@@ -88,6 +88,7 @@
                 <data android:scheme="safesolo" android:host="medical" />
                 <data android:scheme="safesolo" android:host="ping_circle" />
                 <data android:scheme="safesolo" android:host="share_location" />
+                <data android:scheme="safesolo" android:host="auth" />
             </intent-filter>
         </activity>
 

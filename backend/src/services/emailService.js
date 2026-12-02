@@ -100,8 +100,18 @@ class EmailService {
   async sendLoginOtpEmail(email, otpCode, recipientName = 'Người dùng SafeSolo', meta = {}) {
     const deviceName = meta.deviceName || 'Thiết bị di động SafeSolo';
     const ipAddress = meta.ipAddress || 'Không xác định';
+    const magicLoginUrl = meta.magicLoginUrl ? String(meta.magicLoginUrl).trim() : '';
     const requestedAt = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
-    const subject = `[SafeSolo] Mã OTP đăng nhập: ${otpCode} (Hiệu lực 5 phút)`;
+    const subject = `[SafeSolo] Đăng nhập 1 chạm hoặc mã OTP: ${otpCode}`;
+    const magicCtaHtml = magicLoginUrl
+      ? `
+      <div style="text-align: center; margin-bottom: 22px;">
+        <a href="${magicLoginUrl}" style="display: inline-block; background: linear-gradient(135deg, #059669 0%, #0d9488 100%); color: #ffffff; text-decoration: none; font-weight: 800; font-size: 16px; padding: 16px 30px; border-radius: 14px; box-shadow: 0 6px 18px rgba(5, 150, 105, 0.28);">
+          ✅ Đăng Nhập SafeSolo Ngay (1 Chạm)
+        </a>
+        <div style="font-size: 12px; color: #64748b; margin-top: 8px;">Chạm nút xanh để mở thẳng ứng dụng SafeSolo không cần nhập tay</div>
+      </div>`
+      : '';
     const html = `
 <!DOCTYPE html>
 <html lang="vi">
@@ -134,8 +144,9 @@ class EmailService {
     <div class="content">
       <div class="greeting">Xin chào ${recipientName},</div>
       <div class="desc">
-        Hệ thống vừa nhận được yêu cầu đăng nhập vào tài khoản <strong>SafeSolo</strong> bằng địa chỉ Gmail này. Hãy nhập mã OTP 6 chữ số bên dưới vào ứng dụng:
+        Hệ thống vừa nhận được yêu cầu đăng nhập vào tài khoản <strong>SafeSolo</strong> bằng địa chỉ Gmail này. Bạn có thể chạm nút xanh bên dưới để vào ứng dụng ngay, hoặc nhập mã OTP 6 chữ số:
       </div>
+      ${magicCtaHtml}
       <div class="otp-box">
         <div class="otp-label">MÃ XÁC THỰC ĐĂNG NHẬP (DÙNG 1 LẦN)</div>
         <div class="otp-code">${otpCode}</div>
@@ -181,8 +192,10 @@ class EmailService {
     const methodLabel =
       authMethod === 'GMAIL_OTP'
         ? 'Xác thực Gmail OTP'
+        : authMethod === 'GMAIL_MAGIC_LINK'
+          ? 'Đăng nhập 1 chạm Gmail'
         : authMethod === 'GOOGLE_OAUTH'
-          ? 'Google OAuth'
+          ? 'Google One-Tap OAuth'
           : authMethod === 'TRUSTED_BIOMETRIC'
             ? 'Mở khóa sinh trắc học thiết bị tin cậy'
             : 'Mật khẩu tài khoản';

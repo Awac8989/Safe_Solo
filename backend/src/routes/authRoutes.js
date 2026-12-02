@@ -15,7 +15,10 @@ router.post('/verify-otp', validate(userSchemas.verifyOtp), authController.verif
 router.post('/trusted-login', validate(userSchemas.trustedLogin), authController.trustedLogin);
 router.post('/google-mock', validate(userSchemas.googleMock), authController.googleMock);
 router.post('/google', authController.googleAuth);
+router.get('/google-config', authController.googleConfig);
 router.post('/gmail/send-otp', validate(userSchemas.gmailSendOtp), authController.gmailSendOtp);
+router.get('/gmail-magic', authController.gmailMagicRedirect);
+router.post('/gmail-magic-verify', validate(userSchemas.gmailMagicVerify), authController.gmailMagicVerify);
 router.post('/telegram/send-otp', validate(userSchemas.telegramSendOtp), authController.telegramSendOtp);
 router.post('/telegram/verify-otp', validate(userSchemas.telegramVerifyOtp), authController.telegramVerifyOtp);
 router.post('/telegram/webhook', authController.telegramWebhook);

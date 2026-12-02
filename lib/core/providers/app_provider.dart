@@ -1539,6 +1539,18 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         );
         _authToken = data['authToken'] as String?;
         ApiService.setAuthToken(_authToken);
+        // Nếu kết nối máy chủ Cloud HTTPS (Azure production) mà phiên lưu cũ thiếu JWT
+        // (từ bản dev trước Nhóm 20), tự đưa về cổng đăng nhập 1 chạm Gmail để nhận JWT thật cho SafeCall & SOS.
+        if (_user != null &&
+            (_authToken == null || _authToken!.trim().isEmpty) &&
+            AppConstants.backendBaseUrl.startsWith('https://')) {
+          final legacyEmail = _user!.email.trim().toLowerCase();
+          if (legacyEmail.contains('@') && !legacyEmail.endsWith('@safesolo.vn')) {
+            _recentGmailAccounts.remove(legacyEmail);
+            _recentGmailAccounts.insert(0, legacyEmail);
+          }
+          _user = null;
+        }
         _security = Security.fromJson(
           Map<String, dynamic>.from(data['security'] as Map? ?? const {}),
         );
@@ -2264,6 +2276,83 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       email: email.trim().toLowerCase(),
       deviceName: identity.deviceName,
     );
+  }
+
+  Future<String> fetchGoogleWebClientId() async {
+    const envId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+    if (envId.trim().isNotEmpty && envId.contains('.apps.googleusercontent.com')) {
+      return envId.trim();
+    }
+    try {
+      final res = await _api.getGoogleAuthConfig();
+      final data = res['data'] as Map<String, dynamic>? ?? res;
+      final id = (data['webClientId'] ?? '').toString().trim();
+      if (id.isNotEmpty && id.contains('.apps.googleusercontent.com')) {
+        return id;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  Future<void> loginWithGoogleIdToken({
+    required String idToken,
+    String fallbackEmail = '',
+    bool trustDevice = true,
+  }) async {
+    await _runBusy(() async {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
+      final result = await _api.loginWithGoogle(
+        idToken: idToken,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+        trustDevice: trustDevice,
+      );
+      final data = result['data'] as Map<String, dynamic>?;
+      final userData = data?['user'] as Map<String, dynamic>?;
+      if (userData == null) {
+        throw Exception('Không thể xác thực tài khoản Google.');
+      }
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: data?['token'] as String?,
+        fallbackEmail: fallbackEmail.trim().toLowerCase(),
+        sessionId: data?['sessionId'] as String?,
+        trustedDeviceToken: data?['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
+    });
+  }
+
+  Future<void> verifyGmailMagicLink({
+    required String email,
+    required String token,
+    bool trustDevice = true,
+  }) async {
+    await _runBusy(() async {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
+      final result = await _api.verifyGmailMagicLink(
+        email: email.trim().toLowerCase(),
+        token: token.trim(),
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+        trustDevice: trustDevice,
+      );
+      final data = result['data'] as Map<String, dynamic>?;
+      final userData = data?['user'] as Map<String, dynamic>?;
+      if (userData == null) {
+        throw Exception('Không thể xác thực liên kết đăng nhập Gmail.');
+      }
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: data?['token'] as String?,
+        fallbackEmail: email.trim().toLowerCase(),
+        sessionId: data?['sessionId'] as String?,
+        trustedDeviceToken: data?['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
+    });
   }
 
   Future<void> verifyGmailOtp({

@@ -1208,6 +1208,43 @@ class ApiService {
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
+  Future<Map<String, dynamic>> getGoogleAuthConfig() async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/google-config');
+    final response = await _safeRequest(
+      _client.get(
+        uri,
+        headers: {'x-api-key': 'android-app-key-abc'},
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> verifyGmailMagicLink({
+    required String email,
+    required String token,
+    String? deviceId,
+    String? deviceName,
+    bool trustDevice = true,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/gmail-magic-verify');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        body: jsonEncode({
+          'email': email,
+          'token': token,
+          if (deviceId != null) 'deviceId': deviceId,
+          if (deviceName != null) 'deviceName': deviceName,
+          'trustDevice': trustDevice,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
   Future<Map<String, dynamic>> loginWithPassword({
     required String identifier,
     required String password,

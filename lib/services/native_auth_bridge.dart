@@ -28,8 +28,133 @@ class BiometricAuthResult {
   });
 }
 
+class GoogleNativeSignInResult {
+  final bool success;
+  final String? idToken;
+  final String? email;
+  final String? displayName;
+  final String? photoUrl;
+  final String code;
+  final String? error;
+
+  const GoogleNativeSignInResult({
+    required this.success,
+    this.idToken,
+    this.email,
+    this.displayName,
+    this.photoUrl,
+    required this.code,
+    this.error,
+  });
+}
+
+class GoogleAccountPickerResult {
+  final bool selected;
+  final String? email;
+  final String code;
+
+  const GoogleAccountPickerResult({
+    required this.selected,
+    this.email,
+    required this.code,
+  });
+}
+
 class NativeAuthBridge {
   static const MethodChannel _channel = MethodChannel('com.example.safesolo/auth_native');
+  static void Function(String email, String token)? _magicLinkHandler;
+  static bool _handlerRegistered = false;
+
+  static void registerMagicLinkHandler(
+    void Function(String email, String token)? handler,
+  ) {
+    _magicLinkHandler = handler;
+    if (kIsWeb || WatchSyncManager.kIsTesting || _handlerRegistered) return;
+    _handlerRegistered = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onMagicLinkReceived' && call.arguments is Map) {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final email = (args['email'] ?? '').toString().trim();
+        final token = (args['token'] ?? '').toString().trim();
+        if (email.isNotEmpty && token.isNotEmpty) {
+          _magicLinkHandler?.call(email, token);
+        }
+      }
+    });
+  }
+
+  static Future<Map<String, String>?> consumePendingAuthMagicLink() async {
+    if (kIsWeb || WatchSyncManager.kIsTesting) return null;
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('consumePendingAuthMagicLink');
+      if (raw is Map) {
+        final email = (raw['email'] ?? '').toString().trim();
+        final token = (raw['token'] ?? '').toString().trim();
+        if (email.isNotEmpty && token.isNotEmpty) {
+          return {'email': email, 'token': token};
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<GoogleNativeSignInResult> signInWithGoogle({
+    required String webClientId,
+  }) async {
+    if (kIsWeb || WatchSyncManager.kIsTesting) {
+      return const GoogleNativeSignInResult(
+        success: false,
+        code: 'UNSUPPORTED',
+        error: 'Chưa hỗ trợ Google Credential Manager trên môi trường này.',
+      );
+    }
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('signInWithGoogle', {
+        'webClientId': webClientId.trim(),
+      });
+      if (raw is Map) {
+        return GoogleNativeSignInResult(
+          success: raw['success'] == true,
+          idToken: raw['idToken']?.toString(),
+          email: raw['email']?.toString(),
+          displayName: raw['displayName']?.toString(),
+          photoUrl: raw['photoUrl']?.toString(),
+          code: (raw['code'] ?? 'OK').toString(),
+          error: raw['error']?.toString(),
+        );
+      }
+    } catch (e) {
+      return GoogleNativeSignInResult(
+        success: false,
+        code: 'EXCEPTION',
+        error: e.toString(),
+      );
+    }
+    return const GoogleNativeSignInResult(
+      success: false,
+      code: 'FAILED',
+      error: 'Không thể lấy thông tin tài khoản Google.',
+    );
+  }
+
+  static Future<GoogleAccountPickerResult> pickGoogleAccount() async {
+    if (kIsWeb || WatchSyncManager.kIsTesting) {
+      return const GoogleAccountPickerResult(selected: false, code: 'UNSUPPORTED');
+    }
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('pickGoogleAccount');
+      if (raw is Map) {
+        final selected = raw['selected'] == true;
+        final email = raw['email']?.toString().trim();
+        return GoogleAccountPickerResult(
+          selected: selected && email != null && email.isNotEmpty,
+          email: email,
+          code: (raw['code'] ?? (selected ? 'OK' : 'CANCELLED')).toString(),
+        );
+      }
+    } catch (_) {}
+    return const GoogleAccountPickerResult(selected: false, code: 'ERROR');
+  }
 
   static Future<DeviceAuthIdentity> getDeviceIdentity() async {
     if (WatchSyncManager.kIsTesting) {

@@ -616,7 +616,8 @@ class AuthService {
       throw new AppError('Không thể xác minh Google ID Token lúc này. Hãy dùng đăng nhập Gmail OTP.', 503);
     }
 
-    const expectedClientId = process.env.GOOGLE_CLIENT_ID || '';
+    const expectedClientId =
+      process.env.GOOGLE_WEB_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '';
     if (expectedClientId && tokenInfo.aud !== expectedClientId) {
       throw new AppError('Google ID Token không khớp ứng dụng SafeSolo.', 401);
     }
@@ -866,7 +867,9 @@ class AuthService {
     }
 
     const otp = this.generateOTP();
+    const magicToken = crypto.randomBytes(24).toString('hex');
     const now = new Date();
+    const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
 
     if (!user) {
       isNewUser = true;
@@ -887,32 +890,44 @@ class AuthService {
         isActive: true,
         isVerified: false,
         otpCode: null,
-        otpExpiresAt: new Date(now.getTime() + OTP_TTL_MS),
+        otpExpiresAt: expiresAt,
         otpFailedAttempts: 0,
         otpLastSentAt: now,
+        magicLoginExpiresAt: expiresAt,
         trustScore: 5,
         role: 'user',
         nextDeadline: new Date(now.getTime() + 24 * 60 * 60 * 1000),
       });
       user.otpCodeHash = this.hashSecret(`otp:${user._id}`, otp);
+      user.magicLoginTokenHash = this.hashSecret(`magic:${user._id}`, magicToken);
       await this.ensureSafeId(user);
       await user.save();
       await this.ensureSecurity(user._id);
     } else {
       user.otpCode = null;
       user.otpCodeHash = this.hashSecret(`otp:${user._id}`, otp);
-      user.otpExpiresAt = new Date(now.getTime() + OTP_TTL_MS);
+      user.otpExpiresAt = expiresAt;
       user.otpFailedAttempts = 0;
       user.otpLastSentAt = now;
+      user.magicLoginTokenHash = this.hashSecret(`magic:${user._id}`, magicToken);
+      user.magicLoginExpiresAt = expiresAt;
       await this.ensureSafeId(user);
       await user.save();
     }
+
+    const publicBase = (
+      process.env.PUBLIC_WEB_URL ||
+      (process.env.SAFESOLO_SITE_ADDRESS
+        ? `https://${String(process.env.SAFESOLO_SITE_ADDRESS).replace(/^https?:\/\//, '')}`
+        : 'https://safesolo-102342.eastasia.cloudapp.azure.com')
+    ).replace(/\/+$/, '');
+    const magicLoginUrl = `${publicBase}/api/auth/gmail-magic?email=${encodeURIComponent(normalizedEmail)}&token=${encodeURIComponent(magicToken)}`;
 
     const emailDelivery = await emailService.sendLoginOtpEmail(
       normalizedEmail,
       otp,
       fullName(user),
-      meta,
+      { ...meta, magicLoginUrl },
     );
 
     return {
@@ -920,14 +935,80 @@ class AuthService {
       email: normalizedEmail,
       maskedEmail: this.maskEmail(normalizedEmail),
       isNewUser,
+      magicLinkSent: Boolean(emailDelivery?.success),
       expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
       cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
       ...this.includeOtpPreview(otp),
-      message: `Mã xác thực 6 số đã được gửi tới ${this.maskEmail(normalizedEmail)}. Vui lòng kiểm tra Hộp thư đến hoặc Thư rác.`,
+      message: `Đã gửi nút Đăng nhập 1 chạm & mã OTP 6 số tới ${this.maskEmail(normalizedEmail)}. Mở Gmail bấm nút xanh để vào ứng dụng ngay!`,
       emailDelivery: {
         success: Boolean(emailDelivery?.success),
         mode: emailDelivery?.mode || 'unknown',
       },
+    };
+  }
+
+  getGoogleClientConfig() {
+    const webClientId = String(
+      process.env.GOOGLE_WEB_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
+    ).trim();
+    return {
+      enabled: webClientId.length > 10 && webClientId.includes('.apps.googleusercontent.com'),
+      webClientId,
+    };
+  }
+
+  async verifyMagicLogin(email, magicToken, meta = {}) {
+    const normalizedEmail = normalizeEmail(email);
+    const cleanToken = String(magicToken || '').trim();
+    ensure(normalizedEmail && cleanToken.length >= 24, 'Liên kết đăng nhập không hợp lệ.', 400);
+
+    const user = await User.findOne({ email: normalizedEmail });
+    ensure(user, 'Không tìm thấy tài khoản Gmail tương ứng.', 404);
+    ensure(user.isActive !== false, 'Tài khoản đã bị vô hiệu hóa.', 403);
+    ensure(
+      user.magicLoginTokenHash && user.magicLoginExpiresAt,
+      'Liên kết đăng nhập đã được sử dụng hoặc chưa được yêu cầu.',
+      400,
+    );
+    ensure(
+      new Date(user.magicLoginExpiresAt).getTime() >= Date.now(),
+      'Liên kết đăng nhập đã hết hạn (5 phút). Vui lòng chạm lại nút Gmail trong ứng dụng.',
+      400,
+    );
+
+    const matched = this.verifyHashedSecret(`magic:${user._id}`, cleanToken, user.magicLoginTokenHash);
+    if (!matched) {
+      throw new AppError('Liên kết đăng nhập không hợp lệ hoặc đã bị thu hồi.', 401);
+    }
+
+    // Burn single-use tokens
+    user.magicLoginTokenHash = null;
+    user.magicLoginExpiresAt = null;
+    user.otpCode = null;
+    user.otpCodeHash = null;
+    user.otpExpiresAt = null;
+    user.otpFailedAttempts = 0;
+    user.otpLockUntil = null;
+    user.isVerified = true;
+    user.lastLoginAt = new Date();
+    await this.ensureSafeId(user);
+
+    const sessionMeta = await this.recordLoginSession(user, {
+      ...meta,
+      authMethod: 'GMAIL_MAGIC_LINK',
+      trustDevice: meta.trustDevice !== false,
+    });
+
+    return {
+      user: {
+        ...sanitizeUser(user),
+        security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
+      },
+      token: this.generateToken(user),
+      sessionId: sessionMeta.sessionId,
+      trustedDeviceToken: sessionMeta.trustedDeviceToken,
+      isNewDevice: sessionMeta.isNewDevice,
+      message: 'Đăng nhập 1 chạm qua Gmail thành công!',
     };
   }
 

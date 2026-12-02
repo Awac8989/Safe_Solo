@@ -58,6 +58,13 @@ const userSchemas = {
     email: Joi.string().email().required(),
     deviceName: Joi.string().max(160).allow('', null).optional(),
   }),
+  gmailMagicVerify: Joi.object({
+    email: Joi.string().email().required(),
+    token: Joi.string().min(24).max(256).required(),
+    deviceId: Joi.string().max(128).allow('', null).optional(),
+    deviceName: Joi.string().max(160).allow('', null).optional(),
+    trustDevice: Joi.boolean().optional(),
+  }),
   telegramSendOtp: Joi.object({
     identifier: Joi.string().allow('', null).optional(),
     chatId: Joi.string().allow('', null).optional(),

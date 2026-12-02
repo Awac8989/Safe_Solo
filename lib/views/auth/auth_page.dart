@@ -63,6 +63,9 @@ class _AuthPageState extends State<AuthPage> {
   bool _isBiometricUnlocking = false;
   String? _biometricError;
 
+  // 1-Tap Google / Gmail native login state
+  bool _isGoogleOneTapBusy = false;
+
   // Registration state
   final _regFormKey = GlobalKey<FormState>();
   final _regNameController = TextEditingController();
@@ -81,7 +84,8 @@ class _AuthPageState extends State<AuthPage> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    NativeAuthBridge.registerMagicLinkHandler(_handleMagicLinkLogin);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final provider = context.read<AppProvider>();
       if (_gmailController.text.isEmpty && provider.recentGmailAccounts.isNotEmpty) {
@@ -89,11 +93,16 @@ class _AuthPageState extends State<AuthPage> {
           _gmailController.text = provider.recentGmailAccounts.first;
         });
       }
+      final pending = await NativeAuthBridge.consumePendingAuthMagicLink();
+      if (pending != null && mounted) {
+        _handleMagicLinkLogin(pending['email']!, pending['token']!);
+      }
     });
   }
 
   @override
   void dispose() {
+    NativeAuthBridge.registerMagicLinkHandler(null);
     _gmailTimer?.cancel();
     _gmailController.dispose();
     _pwdIdentifierController.dispose();
@@ -230,6 +239,101 @@ class _AuthPageState extends State<AuthPage> {
       });
     } finally {
       if (mounted) setState(() => _isSendingGmailOtp = false);
+    }
+  }
+
+  Future<void> _handleMagicLinkLogin(String email, String token) async {
+    if (!mounted || _isVerifyingGmailOtp || _isGoogleOneTapBusy) return;
+    setState(() {
+      _portalMode = 0;
+      _method = _AuthMethod.gmail;
+      _gmailController.text = email;
+      _isVerifyingGmailOtp = true;
+      _gmailError = null;
+      _gmailNotice = 'Đang tự động xác thực Gmail $email...';
+    });
+    try {
+      await context.read<AppProvider>().verifyGmailMagicLink(
+        email: email,
+        token: token,
+        trustDevice: _gmailTrustDevice,
+      );
+      _gmailTimer?.cancel();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Color(0xFF059669),
+          content: Text('Đăng nhập 1 chạm Gmail thành công!'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _gmailError = _friendlyError(e));
+    } finally {
+      if (mounted) setState(() => _isVerifyingGmailOtp = false);
+    }
+  }
+
+  Future<void> _handleOneTapGoogleSignIn() async {
+    if (_isGoogleOneTapBusy || _isSendingGmailOtp) return;
+    setState(() {
+      _isGoogleOneTapBusy = true;
+      _gmailError = null;
+      _gmailNotice = null;
+    });
+
+    try {
+      final provider = context.read<AppProvider>();
+
+      // Engine 1: Native Android Credential Manager (Google One-Tap Sign-In -> 1 chạm vào thẳng app)
+      final webClientId = await provider.fetchGoogleWebClientId();
+      if (webClientId.isNotEmpty) {
+        final googleRes = await NativeAuthBridge.signInWithGoogle(
+          webClientId: webClientId,
+        );
+        if (googleRes.success && (googleRes.idToken ?? '').isNotEmpty) {
+          await provider.loginWithGoogleIdToken(
+            idToken: googleRes.idToken!,
+            fallbackEmail: googleRes.email ?? '',
+            trustDevice: _gmailTrustDevice,
+          );
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF059669),
+              content: Text('Chào mừng ${googleRes.displayName ?? googleRes.email ?? 'bạn'} quay lại SafeSolo!'),
+            ),
+          );
+          return;
+        }
+        if (googleRes.code == 'CANCELLED') {
+          return;
+        }
+      }
+
+      // Engine 2: Native Android Google Account Chooser (chọn Gmail sẵn trên máy không cần gõ tay)
+      // + tự gửi nút Đăng nhập 1 chạm về Gmail
+      final picked = await NativeAuthBridge.pickGoogleAccount();
+      if (!mounted) return;
+      if (picked.selected && (picked.email ?? '').isNotEmpty) {
+        setState(() {
+          _gmailController.text = picked.email!;
+          _gmailError = null;
+          _isGoogleOneTapBusy = false;
+        });
+        await _sendGmailOtp();
+        return;
+      }
+      if (picked.code != 'CANCELLED') {
+        setState(() {
+          _gmailError = 'Máy chưa có tài khoản Google khả dụng hoặc chưa cấp Google OAuth. Hãy nhập nhanh Gmail ở bên dưới.';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _gmailError = _friendlyError(e));
+    } finally {
+      if (mounted) setState(() => _isGoogleOneTapBusy = false);
     }
   }
 
@@ -1274,6 +1378,105 @@ class _AuthPageState extends State<AuthPage> {
         const SizedBox(height: 18),
 
         if (_gmailStep == 0) ...[
+          // Nút chính 1 chạm chọn tài khoản Google / Gmail có sẵn trên máy
+          Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF4285F4).withValues(alpha: isDark ? 0.22 : 0.14),
+                  blurRadius: 14,
+                  offset: const Offset(0, 5),
+                ),
+              ],
+            ),
+            child: ElevatedButton(
+              key: const Key('google_one_tap_btn'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                foregroundColor: isDark ? Colors.white : const Color(0xFF0F172A),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(
+                    color: isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
+                    width: 1.3,
+                  ),
+                ),
+                elevation: 0,
+              ),
+              onPressed: (_isGoogleOneTapBusy || _isSendingGmailOtp)
+                  ? null
+                  : _handleOneTapGoogleSignIn,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (_isGoogleOneTapBusy)
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2.2, color: Color(0xFFEA4335)),
+                    )
+                  else
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEA4335).withValues(alpha: 0.12),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Center(
+                        child: Text(
+                          'G',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFFEA4335),
+                          ),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _isGoogleOneTapBusy
+                              ? 'Đang mở danh sách Gmail trên máy...'
+                              : 'Tiếp tục bằng Google / Gmail',
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          'Chạm chọn Gmail có sẵn trên điện thoại · Không cần nhập tay',
+                          style: TextStyle(fontSize: 11.5, color: textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(Icons.arrow_forward_ios_rounded, size: 15, color: textSecondary),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(child: Divider(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0))),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(
+                  'hoặc nhập Gmail thủ công',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: textSecondary),
+                ),
+              ),
+              Expanded(child: Divider(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0))),
+            ],
+          ),
+          const SizedBox(height: 14),
+
           // Recent verified Gmail chips (1-tap fill, still requires real OTP)
           if (provider.recentGmailAccounts.isNotEmpty) ...[
             Text(
@@ -1500,7 +1703,30 @@ class _AuthPageState extends State<AuthPage> {
               ],
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEA4335),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 13),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              elevation: 0,
+            ),
+            onPressed: _openGmailInbox,
+            icon: const Icon(Icons.mark_email_read_rounded, size: 19),
+            label: const Text(
+              'Mở ứng dụng Gmail → Chạm nút Đăng nhập 1 chạm',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Center(
+            child: Text(
+              'Hoặc nhập mã OTP 6 số trong email',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textSecondary),
+            ),
+          ),
+          const SizedBox(height: 10),
 
           OtpPinField(
             key: _gmailOtpKey,

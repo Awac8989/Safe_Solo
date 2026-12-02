@@ -65,6 +65,9 @@ class MainActivity : FlutterActivity() {
 
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
     private var pendingCallPermissionResult: MethodChannel.Result? = null
+    private var pendingAccountPickerResult: MethodChannel.Result? = null
+    private var authMethodChannel: MethodChannel? = null
+    private var pendingAuthMagicLink: Map<String, String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,6 +75,7 @@ class MainActivity : FlutterActivity() {
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         initSensors()
         handleWearLaunchIntent(intent)
+        handleAuthDeepLinkIntent(intent)
     }
 
     override fun onRequestPermissionsResult(
@@ -94,6 +98,47 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleWearLaunchIntent(intent)
+        handleAuthDeepLinkIntent(intent)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == NativeGoogleSignIn.REQ_CODE_PICK_GOOGLE_ACCOUNT) {
+            val cb = pendingAccountPickerResult
+            pendingAccountPickerResult = null
+            if (resultCode == android.app.Activity.RESULT_OK && data != null) {
+                val accountName = data.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)?.trim() ?: ""
+                if (accountName.isNotEmpty()) {
+                    cb?.success(mapOf("selected" to true, "email" to accountName))
+                } else {
+                    cb?.success(mapOf("selected" to false, "code" to "EMPTY_ACCOUNT"))
+                }
+            } else {
+                cb?.success(mapOf("selected" to false, "code" to "CANCELLED"))
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun handleAuthDeepLinkIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme.equals("safesolo", ignoreCase = true) &&
+            uri.host.equals("auth", ignoreCase = true) &&
+            (uri.path == "/magic" || uri.path == "/magic/")
+        ) {
+            val email = uri.getQueryParameter("email")?.trim() ?: ""
+            val token = uri.getQueryParameter("token")?.trim() ?: ""
+            if (email.isNotEmpty() && token.isNotEmpty()) {
+                val payload = mapOf("email" to email, "token" to token)
+                pendingAuthMagicLink = payload
+                mainHandler.post {
+                    try {
+                        authMethodChannel?.invokeMethod("onMagicLinkReceived", payload)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
     }
 
     private fun handleWearLaunchIntent(intent: Intent?) {
@@ -502,8 +547,8 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUTH_METHOD_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        authMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUTH_METHOD_CHANNEL)
+        authMethodChannel?.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getDeviceIdentity" -> {
                         val model = Build.MODEL ?: "Android"
@@ -534,6 +579,26 @@ class MainActivity : FlutterActivity() {
                     }
                     "openGmailApp" -> {
                         result.success(NativeBiometricAuth.openGmailApp(this))
+                    }
+                    "signInWithGoogle" -> {
+                        val webClientId = call.argument<String>("webClientId") ?: ""
+                        NativeGoogleSignIn.signInWithCredentialManager(this, webClientId) { payload ->
+                            mainHandler.post { result.success(payload) }
+                        }
+                    }
+                    "pickGoogleAccount" -> {
+                        pendingAccountPickerResult?.success(mapOf("selected" to false, "code" to "SUPERSEDED"))
+                        pendingAccountPickerResult = result
+                        val launched = NativeGoogleSignIn.launchGoogleAccountPicker(this)
+                        if (!launched) {
+                            pendingAccountPickerResult = null
+                            result.success(mapOf("selected" to false, "code" to "PICKER_UNAVAILABLE"))
+                        }
+                    }
+                    "consumePendingAuthMagicLink" -> {
+                        val payload = pendingAuthMagicLink
+                        pendingAuthMagicLink = null
+                        result.success(payload)
                     }
                     else -> result.notImplemented()
                 }

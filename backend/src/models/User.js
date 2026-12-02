@@ -129,6 +129,8 @@ const UserSchema = new mongoose.Schema(
     otpFailedAttempts: { type: Number, default: 0 },
     otpLockUntil: { type: Date, default: null },
     otpLastSentAt: { type: Date, default: null },
+    magicLoginTokenHash: { type: String, default: null },
+    magicLoginExpiresAt: { type: Date, default: null },
     lastLoginAt: { type: Date, default: null },
     password: { type: String, default: null },
     failedLoginAttempts: { type: Number, default: 0 },

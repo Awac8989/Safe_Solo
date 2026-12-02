@@ -65,10 +65,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.byKey(const Key('google_one_tap_btn')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('gmail_email_input')));
       await tester.enterText(find.byKey(const Key('gmail_email_input')), 'minhquan');
       await tester.pumpAndSettle();
 
       expect(find.text('minhquan@gmail.com'), findsOneWidget);
+      await tester.ensureVisible(find.text('minhquan@gmail.com'));
       await tester.tap(find.text('minhquan@gmail.com'));
       await tester.pumpAndSettle();
 
@@ -90,7 +93,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.byKey(const Key('gmail_email_input')));
       await tester.enterText(find.byKey(const Key('gmail_email_input')), 'not-an-email');
+      await tester.ensureVisible(find.byKey(const Key('gmail_send_otp_btn')));
       await tester.tap(find.byKey(const Key('gmail_send_otp_btn')));
       await tester.pumpAndSettle();
 

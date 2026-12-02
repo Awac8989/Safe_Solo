@@ -17,8 +17,11 @@ const PUBLIC_QR_NFC_PATHS = [
 ];
 
 const requireApiKey = (req, res, next) => {
-  // Cho phép Webhook và các đường dẫn quét mã QR/NFC công khai không bắt buộc header x-api-key
+  // Cho phép Webhook, nút bấm 1 chạm từ Email Gmail (GET /auth/gmail-magic) và các đường dẫn quét mã QR/NFC công khai
   const reqPath = String(req.path || '');
+  if (req.method === 'GET' && reqPath.endsWith('/auth/gmail-magic')) {
+    return next();
+  }
   if (PUBLIC_QR_NFC_PATHS.some((prefix) => reqPath.includes(prefix))) {
     return next();
   }
