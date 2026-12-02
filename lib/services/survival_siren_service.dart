@@ -1,15 +1,14 @@
 import 'dart:async';
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Dịch vụ Còi Hú & Chớp Đèn Sinh Tồn (Survival Siren & Strobe Service)
-/// Phục vụ: Định vị nạn nhân trong bóng tối, bụi rậm, hẻm vắng hoặc khi bất tỉnh
+import 'native_alarm_bridge.dart';
+
+/// Dịch vụ Còi Hú, Đèn Flash LED SOS & Loa Phát Thanh Song Ngữ 100% Thật (Nhóm 22C/22D)
 class SurvivalSirenService {
   SurvivalSirenService._();
   static final SurvivalSirenService instance = SurvivalSirenService._();
 
-  final AudioPlayer _audioPlayer = AudioPlayer();
   Timer? _strobeTimer;
   Timer? _vibrateTimer;
 
@@ -25,28 +24,32 @@ class SurvivalSirenService {
   bool get isStrobeActive => _isStrobeActive;
   bool get isBystanderVoiceActive => _isBystanderVoiceActive;
 
-  /// Bật/Tắt chế độ Loa Phát Thanh Trợ Giúp Người Qua Đường (Bystander Assistance Voice)
-  Future<void> toggleBystanderBroadcast() async {
+  /// Bật/Tắt chế độ Loa Phát Thanh Trợ Giúp Người Qua Đường thật (Android TTS song ngữ + Còi + Flash)
+  Future<void> toggleBystanderBroadcast({String? messageVi, String? messageEn}) async {
     if (_isBystanderVoiceActive) {
       await stopBystanderBroadcast();
     } else {
-      await startBystanderBroadcast();
+      await startBystanderBroadcast(messageVi: messageVi, messageEn: messageEn);
     }
   }
 
-  Future<void> startBystanderBroadcast() async {
+  Future<void> startBystanderBroadcast({String? messageVi, String? messageEn}) async {
     _isBystanderVoiceActive = true;
     bystanderVoiceNotifier.value = true;
-    await startSiren();
+    await NativeAlarmBridge.instance.startBystanderBroadcast(
+      messageVi: messageVi,
+      messageEn: messageEn,
+    );
     startStrobe();
   }
 
   Future<void> stopBystanderBroadcast() async {
     _isBystanderVoiceActive = false;
     bystanderVoiceNotifier.value = false;
+    await NativeAlarmBridge.instance.stopBystanderBroadcast();
   }
 
-  /// Bật/Tắt Còi Hú Cứu Nạn Âm Lượng Cực Đại
+  /// Bật/Tắt Còi Hú Cứu Nạn Âm Lượng Cực Đại (Native AudioTrack STREAM_ALARM 880-1380Hz)
   Future<void> toggleSiren() async {
     if (_isSirenActive) {
       await stopSiren();
@@ -59,17 +62,8 @@ class SurvivalSirenService {
     _isSirenActive = true;
     sirenActiveNotifier.value = true;
 
-    try {
-      await _audioPlayer.setReleaseMode(ReleaseMode.loop);
-      await _audioPlayer.setVolume(1.0);
-      // Phát âm thanh cảnh báo tần số cao chuẩn cứu nạn
-      await _audioPlayer.play(
-        AssetSource('sounds/emergency_alarm.mp3'),
-      ).catchError((_) async {
-        // Fallback sang âm thanh hệ thống nếu asset chưa sẵn sàng
-        _startHapticSirenFallback();
-      });
-    } catch (_) {
+    final nativeOk = await NativeAlarmBridge.instance.startSiren(maxAlarmVolume: true);
+    if (!nativeOk) {
       _startHapticSirenFallback();
     }
   }
@@ -79,9 +73,7 @@ class SurvivalSirenService {
     sirenActiveNotifier.value = false;
     _vibrateTimer?.cancel();
     _vibrateTimer = null;
-    try {
-      await _audioPlayer.stop();
-    } catch (_) {}
+    await NativeAlarmBridge.instance.stopSiren();
   }
 
   void _startHapticSirenFallback() {
@@ -97,7 +89,7 @@ class SurvivalSirenService {
     });
   }
 
-  /// Bật/Tắt Chớp Đèn Sinh Tồn Mã Morse SOS (... --- ...)
+  /// Bật/Tắt Chớp Đèn Flash LED sau Mã Morse SOS (... --- ...) + nháy màn hình
   void toggleStrobe() {
     if (_isStrobeActive) {
       stopStrobe();
@@ -109,15 +101,11 @@ class SurvivalSirenService {
   void startStrobe() {
     _isStrobeActive = true;
     _strobeTimer?.cancel();
+    unawaited(NativeAlarmBridge.instance.startTorchStrobe());
 
-    // Chu kỳ chớp nháy màn hình / đèn flash cứu hộ
-    _strobeTimer = Timer.periodic(const Duration(milliseconds: 180), (_) {
+    // Đồng bộ nháy UI song song với đèn Flash LED phần cứng
+    _strobeTimer = Timer.periodic(const Duration(milliseconds: 220), (_) {
       strobeLightNotifier.value = !strobeLightNotifier.value;
-      if (strobeLightNotifier.value) {
-        try {
-          HapticFeedback.lightImpact();
-        } catch (_) {}
-      }
     });
   }
 
@@ -126,6 +114,7 @@ class SurvivalSirenService {
     _strobeTimer?.cancel();
     _strobeTimer = null;
     strobeLightNotifier.value = false;
+    unawaited(NativeAlarmBridge.instance.stopTorchStrobe());
   }
 
   Future<void> stopAll() async {

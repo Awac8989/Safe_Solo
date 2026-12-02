@@ -9,7 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/constants.dart';
 import '../models/watch_protocol.dart';
 import 'fall_fusion_engine.dart';
+import 'blackbox_service.dart';
 import 'pedometer_service.dart';
+import 'solo_health_guardian_service.dart';
 import 'wear_os_service.dart';
 
 enum WatchConnectionType {
@@ -101,6 +103,8 @@ class WatchSyncManager extends ChangeNotifier {
 
   // Getters
   bool get isPaired => _isPaired;
+  bool get isConnected => _isPaired && _connectionType != WatchConnectionType.disconnected;
+  int get heartRate => isConnected ? WearOsService.instance.heartRate : 0;
   WatchConnectionType get connectionType => _connectionType;
   String get deviceId => _deviceId;
   String get deviceModel => _deviceModel;
@@ -194,6 +198,7 @@ class WatchSyncManager extends ChangeNotifier {
   void Function(Map<String, dynamic> payload)? onTocDispatchAckReceived;
   void Function(Map<String, dynamic> payload)? onRouteDeviationCheckReceived;
   void Function(Map<String, dynamic> payload)? onJourneyCheckSafeReceived;
+  void Function(Map<String, dynamic> payload)? onCprSyncReceived;
 
   // Wear OS Data Layer & Tile native delegates (registered by WatchHardwareSensorService)
   Future<Map<String, dynamic>> Function(String path, String payloadJson)? _wearDataLayerSender;
@@ -1057,11 +1062,14 @@ class WatchSyncManager extends ChangeNotifier {
 
         const emergencyActions = {
           WatchAction.fallDetected,
+          WatchAction.softCollapseDetected,
           WatchAction.accidentCrash,
           WatchAction.freeFallImpact,
           WatchAction.hardwareSos,
           WatchAction.duressSos,
           WatchAction.cardiacDistress,
+          WatchAction.restingHrAnomaly,
+          WatchAction.strokeGoldenHourEmergency,
           WatchAction.hypoxiaRisk,
         };
         if (!relayOk && emergencyActions.contains(packet.action)) {
@@ -1215,10 +1223,54 @@ class WatchSyncManager extends ChangeNotifier {
         onWatchCheckinReceived?.call(mood);
         break;
 
-      // Nhận sự kiện từ đồng hồ: Té ngã
+      // Nhận sự kiện từ đồng hồ: Té ngã / Khuỵu đột quỵ / Nhịp tim nghỉ / Giờ Vàng Đột Quỵ
       case WatchAction.fallDetected:
-        debugPrint('[WatchSyncManager] Received FALL_DETECTED from watch: ${packet.payload}');
+      case WatchAction.softCollapseDetected:
+      case WatchAction.restingHrAnomaly:
+      case WatchAction.strokeGoldenHourEmergency:
+        debugPrint('[WatchSyncManager] Received ${packet.action} from watch: ${packet.payload}');
         onWatchEmergencyReceived?.call(packet.action, packet.payload);
+        break;
+
+      // Đồng bộ danh sách thuốc từ Phone -> Watch 5
+      case WatchAction.medicationSync:
+        final rawMeds = packet.payload['medications'];
+        if (rawMeds is List) {
+          SoloHealthGuardianService.instance.setMedicationsFromJsonList(rawMeds);
+        }
+        break;
+
+      // Xác nhận đã uống thuốc từ cổ tay Watch 5 -> Phone
+      case WatchAction.medicationTaken:
+        final medName = packet.payload['medicationName']?.toString() ?? 'Thuốc định kỳ';
+        onWatchCheckinReceived?.call('Đã uống thuốc: $medName');
+        break;
+
+      // Đồng bộ mức nhạy té ngã từ Phone -> Watch 5
+      case WatchAction.fallSensitivitySync:
+        final code = packet.payload['profile']?.toString().toUpperCase() ?? 'STANDARD';
+        final profile = code == 'ELDERLY_HIGH'
+            ? FallSensitivityProfile.elderlyHigh
+            : (code == 'SPORT_STRICT'
+                ? FallSensitivityProfile.sportStrict
+                : FallSensitivityProfile.standard);
+        FallFusionEngine.instance.setSensitivityProfile(profile);
+        break;
+
+      // Đồng bộ bảng chẩn đoán phần cứng cảm biến Watch 5 -> Phone
+      case WatchAction.sensorInventorySync:
+        if (packet.payload['inventory'] is Map) {
+          SoloHealthGuardianService.instance.updateSensorInventory(
+            Map<String, dynamic>.from(packet.payload['inventory'] as Map),
+          );
+        }
+        break;
+
+      // Kết quả đo HRV/Stress 30s & BE-FAST từ Watch 5 -> Phone
+      case WatchAction.hrvCheckupResult:
+      case WatchAction.strokeBefastResult:
+        debugPrint('[WatchSyncManager] Received ${packet.action}: ${packet.payload}');
+        notifyListeners();
         break;
 
       // Nhận sự kiện từ đồng hồ: Tai nạn giao thông / Va chạm mạnh
@@ -1279,6 +1331,14 @@ class WatchSyncManager extends ChangeNotifier {
         final st = p['steps'] as int?;
         final bat = p['battery'] as int?;
         final off = p['isOffWrist'] as bool?;
+        final svmVal = (p['svmG'] as num?)?.toDouble();
+
+        BlackboxService.instance.recordSensorSnapshot(
+          svmG: svmVal,
+          heartRate: hr,
+          spO2: spo2,
+          source: 'WATCH5',
+        );
 
         wearOs.updateMetrics(
           heartRate: hr,
@@ -1314,6 +1374,13 @@ class WatchSyncManager extends ChangeNotifier {
       case WatchAction.journeyCheckSafe:
         onJourneyCheckSafeReceived?.call(packet.payload);
         debugPrint('[WatchSyncManager] Received JOURNEY_CHECK_SAFE from Watch 5!');
+        break;
+
+      // Nhận lệnh đồng bộ nhịp ép tim CPR (Phone/Doctor 115 -> Watch 5 rung theo nhịp)
+      case WatchAction.cprSync:
+        HapticFeedback.heavyImpact();
+        onCprSyncReceived?.call(packet.payload);
+        debugPrint('[WatchSyncManager] Received CPR_SYNC: ${packet.payload['bpm']} BPM (active=${packet.payload['active']})');
         break;
     }
   }
@@ -1601,6 +1668,26 @@ class WatchSyncManager extends ChangeNotifier {
     ));
   }
 
+  /// Phone đồng bộ nhịp ép tim CPR 110 BPM xuống Watch 5 để rung dẫn nhịp
+  void sendCprSyncToWatch({
+    required int bpm,
+    required bool active,
+    String? instruction,
+  }) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.cprSync,
+      payload: {
+        'deviceId': _deviceId,
+        'bpm': bpm,
+        'active': active,
+        if (instruction != null) 'instruction': instruction,
+        'timestamp': DateTime.now().toIso8601String(),
+      },
+    ));
+  }
+
   /// Phone gửi lệnh tìm đồng hồ (Rung)
   void sendFindWatchPing() {
     HapticFeedback.heavyImpact();
@@ -1707,6 +1794,134 @@ class WatchSyncManager extends ChangeNotifier {
         'battery': WearOsService.instance.battery,
         'isOffWrist': WearOsService.instance.isOffWrist,
         'acknowledgedAt': DateTime.now().toIso8601String(),
+      },
+    ));
+  }
+
+  /// Watch gửi kết quả kiểm tra chủ động BE-FAST (Pronator Drift + Giọng nói)
+  void emitStrokeBefastResult(Map<String, dynamic> summary) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.telemetry,
+      action: WatchAction.strokeBefastResult,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        ...summary,
+      },
+    ));
+  }
+
+  /// Watch phát cảnh báo cấp cứu Giờ Vàng Đột Quỵ (TLKW 4.5h)
+  void emitStrokeGoldenHourEmergency(Map<String, dynamic> payload) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.emergency,
+      action: WatchAction.strokeGoldenHourEmergency,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'heartRate': WearOsService.instance.heartRate,
+        'spO2': WearOsService.instance.spO2,
+        ...payload,
+      },
+    ));
+  }
+
+  /// Watch gửi kết quả đo BioActive HRV/Stress/AFib 30s
+  void emitHrvCheckupResult(Map<String, dynamic> checkupPayload) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.telemetry,
+      action: WatchAction.hrvCheckupResult,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        ...checkupPayload,
+      },
+    ));
+  }
+
+  /// Watch cảnh báo Nhịp tim khi nghỉ bất thường (>122 hoặc <44 BPM kéo dài >60s)
+  void emitRestingHrAnomaly({
+    required int heartRate,
+    required int restingBaseline,
+    required String reason,
+  }) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.emergency,
+      action: WatchAction.restingHrAnomaly,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'heartRate': heartRate,
+        'restingBaseline': restingBaseline,
+        'alert': reason,
+      },
+    ));
+  }
+
+  /// Phone đồng bộ lịch uống thuốc hằng ngày xuống cổ tay Watch 5
+  void emitMedicationSync(List<Map<String, dynamic>> medications) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.medicationSync,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'medications': medications,
+      },
+    ));
+  }
+
+  /// Watch báo đã uống thuốc 1 chạm ngay trên cổ tay -> cập nhật DB & gia hạn Dead-Man
+  void emitMedicationTaken({
+    required String medicationId,
+    required String medicationName,
+    String dosage = '',
+  }) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.telemetry,
+      action: WatchAction.medicationTaken,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'medicationId': medicationId,
+        'medicationName': medicationName,
+        'dosage': dosage,
+        'takenAt': DateTime.now().toIso8601String(),
+      },
+    ));
+  }
+
+  /// Phone đồng bộ mức độ nhạy té ngã xuống Watch 5
+  void emitFallSensitivitySync(FallSensitivityProfile profile) {
+    FallFusionEngine.instance.setSensitivityProfile(profile);
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.fallSensitivitySync,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'profile': FallFusionEngine.instance.sensitivityApiCode,
+      },
+    ));
+  }
+
+  /// Watch gửi danh sách kiểm tra phần cứng cảm biến thật lên Phone & TOC
+  void emitSensorInventorySync(Map<String, dynamic> inventory) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.telemetry,
+      action: WatchAction.sensorInventorySync,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'inventory': inventory,
       },
     ));
   }

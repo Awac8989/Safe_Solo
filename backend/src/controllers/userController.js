@@ -54,49 +54,7 @@ function isValidHourMinute(value) {
 
 async function ensureUserById(userId) {
   if (!userId) return null;
-  let user = await User.findById(userId);
-  if (!user) {
-    const now = new Date();
-    try {
-      user = await User.create({
-        _id: userId,
-        fullName: 'Đoàn Minh Quân',
-        phoneNumber: '0901111004',
-        email: 'hiepsi.safesolo@gmail.com',
-        role: 'user',
-        timerIntervalMinutes: 720,
-        lastCheckinTime: now,
-        nextDeadline: new Date(now.getTime() + 720 * 60 * 1000),
-        currentStatus: 'SAFE',
-        isKycVerified: true,
-        authProvider: userId.startsWith('google_') ? 'google' : 'phone',
-        emergencyContacts: [
-          {
-            name: 'Mẹ Lan',
-            phone: '0901112222',
-            relation: 'Người thân',
-            priority: 1,
-          },
-        ],
-      });
-    } catch (_) {
-      user = await User.findById(userId);
-    }
-  }
-  if (user && (!user.emergencyContacts || user.emergencyContacts.length === 0)) {
-    user.emergencyContacts = [
-      {
-        name: 'Mẹ Lan',
-        phone: '0901112222',
-        relation: 'Người thân',
-        priority: 1,
-      },
-    ];
-    try {
-      await user.save();
-    } catch (_) {}
-  }
-  return user;
+  return User.findById(userId);
 }
 
 async function ensureUserByPhone(phoneNumber) {
@@ -1392,6 +1350,7 @@ async function updateMedicalProfile(req, res) {
     return res.status(404).json({ message: 'User not found' });
   }
 
+  const rawBloodType = String(req.body.bloodType || '').trim();
   const profile = await MedicalProfile.findOneAndUpdate(
     { userId: id },
     {
@@ -1399,7 +1358,9 @@ async function updateMedicalProfile(req, res) {
       ...buildEncryptedMedicalUpdate(id, {
         fullName: String(req.body.fullName || '').trim(),
         birthYear: String(req.body.birthYear || '').trim(),
-        bloodType: String(req.body.bloodType || 'O+').trim() || 'O+',
+        citizenId: String(req.body.citizenId || '').trim(),
+        permanentAddress: String(req.body.permanentAddress || '').trim(),
+        bloodType: rawBloodType,
         allergies: String(req.body.allergies || '').trim(),
         conditions: String(req.body.conditions || '').trim(),
         medications: String(req.body.medications || '').trim(),
@@ -1418,7 +1379,7 @@ async function updateMedicalProfile(req, res) {
     source: 'USER',
     title: 'Cap nhat ho so y te',
     message: 'Medical profile da duoc dong bo len backend',
-    metadata: { bloodType: req.body.bloodType || 'O+' },
+    metadata: { bloodType: rawBloodType || 'Chưa cập nhật' },
   });
 
   return res.json(mapMedicalProfileDoc(profile));
@@ -1621,14 +1582,28 @@ async function createDeviceSignal(req, res) {
     io = { emit() {} };
   }
 
-  // Real-time broadcast to Web Admin Dispatch and Knights
-  io.emit('DEVICE_SIGNAL_UPDATE', {
+  // Real-time targeted broadcast to Owner, Guardians & Admin TOC (never leak to strangers)
+  const signalBroadcast = {
     userId: id,
-    userName: userDoc.name,
+    userName: userDoc.fullName || 'Người dùng SafeSolo',
     signalType,
     payload,
     timestamp: new Date(),
-  });
+  };
+  if (typeof io.to === 'function') {
+    io.to(`user:${id}`).emit('DEVICE_SIGNAL_UPDATE', signalBroadcast);
+    io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalBroadcast);
+    const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+    resolveGuardiansForUser(id)
+      .then((guardians) => {
+        for (const g of guardians || []) {
+          if (g.userId && g.userId !== String(id)) {
+            io.to(`user:${g.userId}`).emit('DEVICE_SIGNAL_UPDATE', signalBroadcast);
+          }
+        }
+      })
+      .catch(() => {});
+  }
 
   const automation = await ensureAutomationSettings(id);
   let action = 'RECORDED';
@@ -1677,7 +1652,17 @@ async function createDeviceSignal(req, res) {
     (signalType === 'WATCH_CRITICAL_SPO2') ||
     (signalType === 'SHAKE_SOS' && automation.shakeSos)
   ) {
-    await triggerSosForUser(io, mapUserDoc(userDoc));
+    await triggerSosForUser(io, mapUserDoc(userDoc), {
+      incidentType: signalType,
+      triggerSource: signalType,
+      source: signalType.startsWith('WATCH_') ? 'SAMSUNG_GALAXY_WATCH_5' : 'DEVICE_SIGNAL',
+      location:
+        Number.isFinite(Number(payload?.lat)) && Number.isFinite(Number(payload?.lng))
+          ? { lat: Number(payload.lat), lng: Number(payload.lng) }
+          : null,
+      heartRate: payload?.heartRate || null,
+      battery: payload?.battery ?? null,
+    });
     await createAlertEvent({
       userId: id,
       level: (signalType === 'WATCH_EMERGENCY_SOS' || signalType === 'SHAKE_SOS')
@@ -1771,36 +1756,65 @@ async function deletePushToken(req, res) {
 
 async function sendFamilyPing(req, res) {
   const { id } = req.params;
-  const { fromName, fromPhone, message } = req.body;
+  const { fromUserId, fromName, fromPhone, message } = req.body || {};
 
   const targetUser = await ensureUserById(id);
   if (!targetUser) {
     return res.status(404).json({ message: 'User not found' });
   }
 
+  const resolvedFromUserId = String(fromUserId || req.headers['x-user-id'] || '').trim();
+  let resolvedFromName = String(fromName || '').trim();
+  let resolvedFromPhone = String(fromPhone || '').trim();
+  if (resolvedFromUserId && (!resolvedFromName || !resolvedFromPhone)) {
+    const senderDoc = await User.findById(resolvedFromUserId).lean().catch(() => null);
+    if (senderDoc) {
+      if (!resolvedFromName) resolvedFromName = senderDoc.fullName || 'Người thân';
+      if (!resolvedFromPhone) resolvedFromPhone = senderDoc.phoneNumber || '';
+    }
+  }
+  if (!resolvedFromName) resolvedFromName = 'Người thân';
+
+  const pingId = crypto.randomUUID();
+  const now = new Date();
   const pingItem = {
-    fromName: String(fromName || 'Nguoi than').trim(),
-    fromPhone: String(fromPhone || '').trim(),
-    message: String(message || 'Gui cai om am ap! Ban van khoe chu?').trim(),
-    requestedAt: new Date(),
+    id: pingId,
+    fromUserId: resolvedFromUserId,
+    fromUserName: resolvedFromName,
+    fromName: resolvedFromName,
+    fromPhone: resolvedFromPhone,
+    message: String(message || 'Bạn đang ổn chứ? Nhắn 1 chạm báo bình an nhé!').trim(),
     status: 'PENDING',
+    sentAt: now,
+    requestedAt: now,
   };
 
   if (!Array.isArray(targetUser.pendingFamilyPings)) {
     targetUser.pendingFamilyPings = [];
   }
   targetUser.pendingFamilyPings.push(pingItem);
+  if (targetUser.pendingFamilyPings.length > 30) {
+    targetUser.pendingFamilyPings = targetUser.pendingFamilyPings.slice(-30);
+  }
   await targetUser.save();
 
   const io = getIo();
   if (io) {
-    io.emit('family:ping_received', {
-      targetUserId: id,
+    const payload = {
+      targetUserId: String(id),
+      pingId,
+      fromUserId: resolvedFromUserId,
+      fromUserName: resolvedFromName,
+      fromPhone: resolvedFromPhone,
+      message: pingItem.message,
+      sentAt: now.toISOString(),
       ping: pingItem,
-    });
+    };
+    io.to(`user:${id}`).emit('family:ping_received', payload);
   }
 
   return res.status(201).json({
+    success: true,
     message: 'Family ping sent successfully',
     ping: pingItem,
     user: mapUserDoc(targetUser),
@@ -1809,19 +1823,24 @@ async function sendFamilyPing(req, res) {
 
 async function respondFamilyPing(req, res) {
   const { id } = req.params;
-  const { pingId, responseMessage, location } = req.body;
+  const { pingId, responseMessage, location } = req.body || {};
 
   const targetUser = await ensureUserById(id);
   if (!targetUser) {
     return res.status(404).json({ message: 'User not found' });
   }
 
+  let matchedPing = null;
   if (Array.isArray(targetUser.pendingFamilyPings)) {
-    const ping = targetUser.pendingFamilyPings.find(
-      (p) => String(p._id) === String(pingId) || String(p.id) === String(pingId)
+    matchedPing = targetUser.pendingFamilyPings.find(
+      (p) => String(p._id) === String(pingId) || String(p.id) === String(pingId),
     );
-    if (ping) {
-      ping.status = 'ANSWERED';
+    if (!matchedPing && targetUser.pendingFamilyPings.length > 0) {
+      matchedPing = [...targetUser.pendingFamilyPings].reverse().find((p) => p.status !== 'ANSWERED') || null;
+    }
+    if (matchedPing) {
+      matchedPing.status = 'ANSWERED';
+      matchedPing.respondedAt = new Date();
     }
   }
 
@@ -1834,7 +1853,6 @@ async function respondFamilyPing(req, res) {
   if (location && typeof location.lat === 'number' && typeof location.lng === 'number') {
     targetUser.lastKnownLocation = { lat: location.lat, lng: location.lng, updatedAt: now };
   }
-  await targetUser.save();
 
   // Resolve message from templateIndex if provided
   const automation = await ensureAutomationSettings(id);
@@ -1854,33 +1872,72 @@ async function respondFamilyPing(req, res) {
     }
   }
   if (!finalResponseMessage) {
-    finalResponseMessage = 'Vẫn khỏe, cả nhà yên tâm!';
+    finalResponseMessage = 'Mình ổn, yên tâm nhé! ✅';
   }
+  if (matchedPing) {
+    matchedPing.responseMessage = finalResponseMessage;
+  }
+  await targetUser.save();
 
   await CheckInHistory.create({
     userId: id,
     checkinTime: now,
     locationAtCheckin: targetUser.lastKnownLocation,
     type: 'FAMILY_PING_REPLY',
-    familyPingRef: pingId || null,
+    familyPingRef: pingId || matchedPing?.id || null,
     metadata: { responseMessage: finalResponseMessage, templateIndex: req.body.templateIndex ?? null },
     isSystemAutoTriggered: false,
   });
 
   const io = getIo();
+  const senderUserId = String(matchedPing?.fromUserId || req.body?.fromUserId || '').trim();
+
+  // Mirror 1-tap Safety Ping response into 1-1 ChatRoom so both phones keep a clear timeline!
+  if (senderUserId && senderUserId !== String(id)) {
+    try {
+      const chatService = require('../services/chatService');
+      const room = await chatService.getOrCreateDirectRoom(String(id), senderUserId);
+      const chatMsg = await chatService.createMessage(
+        String(room._id),
+        String(id),
+        'SAFETY_CARD',
+        finalResponseMessage,
+        {
+          cardType: 'SAFE_CHECKIN',
+          fromSafetyPing: true,
+          pingId: pingId || matchedPing?.id || null,
+          lat: targetUser.lastKnownLocation?.lat ?? null,
+          lng: targetUser.lastKnownLocation?.lng ?? null,
+          batteryLevel: targetUser.batteryLevel ?? null,
+        },
+      );
+      await chatService.broadcastMessage(io, String(room._id), chatMsg);
+    } catch (chatErr) {
+      console.warn('[userController.respondFamilyPing] Mirror to chat skipped:', chatErr.message);
+    }
+  }
+
   if (io) {
-    io.emit('family:ping_replied', {
-      userId: id,
-      pingId,
+    const replyPayload = {
+      userId: String(id),
+      responderName: targetUser.fullName || 'Người thân',
+      pingId: pingId || matchedPing?.id || null,
       responseMessage: finalResponseMessage,
       templateIndex: req.body.templateIndex ?? null,
+      deadmanExtendedTo: targetUser.nextDeadline.toISOString(),
       timestamp: now.toISOString(),
-    });
+    };
+    io.emit('family:ping_replied', replyPayload);
+    if (senderUserId) {
+      io.to(`user:${senderUserId}`).emit('family:ping_responded', replyPayload);
+    }
   }
 
   return res.status(200).json({
+    success: true,
     message: 'Đã phản hồi lời nhắn gia đình và hoàn tất điểm danh',
     responseMessage: finalResponseMessage,
+    deadmanExtendedTo: targetUser.nextDeadline.toISOString(),
     user: mapUserDoc(targetUser),
   });
 }
@@ -1932,6 +1989,86 @@ async function listUserNotifications(req, res) {
   return res.status(200).json(result);
 }
 
+const userGrowthService = require('../services/userGrowthService');
+
+async function getSafetyReadiness(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const data = await userGrowthService.computeSafetyReadinessPayload(user);
+  return res.status(200).json({ success: true, data });
+}
+
+async function applyPersonaPreset(req, res) {
+  try {
+    const user = await ensureUserById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const data = await userGrowthService.applyPersonaPresetForUser(user, req.body?.personaType);
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ success: false, message: err.message });
+  }
+}
+
+async function completeSosDrill(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const data = await userGrowthService.completeSosDrillForUser(user, req.body?.stepsCompleted);
+  return res.status(200).json({ success: true, data });
+}
+
+async function getFavoriteRoutes(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const mapped = mapUserDoc(user);
+  return res.status(200).json({ success: true, data: mapped.favoriteRoutes || [] });
+}
+
+async function saveFavoriteRoutes(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const data = await userGrowthService.saveFavoriteRoutesForUser(user, req.body || {});
+  return res.status(200).json({ success: true, data });
+}
+
+async function getWeeklyDigest(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const data = await userGrowthService.buildWeeklyDigestForUser(user);
+  return res.status(200).json({ success: true, data });
+}
+
+async function sendWeeklyDigestTelegram(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const data = await userGrowthService.sendWeeklyDigestTelegramForUser(user, req.body?.customMessage);
+  return res.status(200).json({ success: true, data });
+}
+
+async function getUserMedications(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const data = await userGrowthService.getMedicationsForUser(user);
+  return res.status(200).json({ success: true, data });
+}
+
+async function saveUserMedications(req, res) {
+  const user = await ensureUserById(req.params.id);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  const data = await userGrowthService.saveMedicationsForUser(user, req.body || {});
+  return res.status(200).json({ success: true, data });
+}
+
+async function markUserMedicationTaken(req, res) {
+  try {
+    const user = await ensureUserById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const data = await userGrowthService.markMedicationTakenForUser(user, req.params.medId);
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ success: false, message: err.message });
+  }
+}
+
 module.exports = {
   registerUser,
   checkin,
@@ -1963,4 +2100,14 @@ module.exports = {
   respondFamilyPing,
   listCheckInMoments,
   listUserNotifications,
+  getSafetyReadiness,
+  applyPersonaPreset,
+  completeSosDrill,
+  getFavoriteRoutes,
+  saveFavoriteRoutes,
+  getWeeklyDigest,
+  sendWeeklyDigestTelegram,
+  getUserMedications,
+  saveUserMedications,
+  markUserMedicationTaken,
 };

@@ -12,12 +12,16 @@ class ResolvedLocation {
   final double lat;
   final double lng;
   final bool isFresh;
+
+  /// True khi có tọa độ GPS thật (mới đo hoặc tọa độ thật gần nhất), False khi chưa định vị được
+  bool get hasRealFix => isFresh || (lat != 0.0 || lng != 0.0);
 }
 
 class LocationService {
   static const _lookupTimeout = Duration(seconds: 6);
-  static const _defaultLat = 10.7765;
-  static const _defaultLng = 106.7009;
+  // Tuyệt đối không dùng tọa độ giả Quận 1 (10.7765, 106.7009) để tránh dẫn cứu hộ sai địa chỉ
+  static const _unavailableLat = 0.0;
+  static const _unavailableLng = 0.0;
 
   Future<ResolvedLocation> getBestEffortLocation({
     double? fallbackLat,
@@ -73,9 +77,12 @@ class LocationService {
     double? fallbackLat,
     double? fallbackLng,
   }) {
+    final hasSaved = fallbackLat != null &&
+        fallbackLng != null &&
+        (fallbackLat != 0.0 || fallbackLng != 0.0);
     return ResolvedLocation(
-      lat: fallbackLat ?? _defaultLat,
-      lng: fallbackLng ?? _defaultLng,
+      lat: hasSaved ? fallbackLat : _unavailableLat,
+      lng: hasSaved ? fallbackLng : _unavailableLng,
       isFresh: false,
     );
   }

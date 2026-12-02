@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { io, type Socket } from "socket.io-client";
+import { getSocketBaseUrl } from "@/lib/api";
 import { getStoredAdminToken } from "@/lib/api";
 import {
   Phone,
@@ -29,11 +30,7 @@ interface DispatchCommsConsoleProps {
   heroPhone?: string;
 }
 
-const SOCKET_URL = (() => {
-  const envUrl = import.meta.env?.VITE_API_URL as string | undefined;
-  if (!envUrl) return "http://127.0.0.1:4000";
-  return envUrl.replace(/\/api\/?$/, "");
-})();
+const SOCKET_URL = getSocketBaseUrl();
 
 export function DispatchCommsConsole({
   incidentId = "global_toc",

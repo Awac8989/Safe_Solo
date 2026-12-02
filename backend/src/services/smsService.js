@@ -2,12 +2,14 @@ const crypto = require('crypto');
 
 const SmsDispatchLog = require('../models/SmsDispatchLog');
 
-function buildEmergencyMessage({ user, location }) {
-  return [
+function buildEmergencyMessage({ user, location, trackingUrl }) {
+  const parts = [
     `[SOS] SafeSolo canh bao khan cap cho ${user.fullName}.`,
     `So dien thoai: ${user.phoneNumber}.`,
     `Vi tri cuoi: ${location ? `${location.lat}, ${location.lng}` : 'khong co du lieu'}.`,
-  ].join(' ');
+  ];
+  if (trackingUrl) parts.push(`Theo doi & xac nhan 1-cham: ${trackingUrl}`);
+  return parts.join(' ');
 }
 
 function providerConfig(kind) {
@@ -199,8 +201,8 @@ async function sendToSingleContact({
   };
 }
 
-async function sendEmergencySms({ emergencyLogId, user, contacts, location }) {
-  const text = buildEmergencyMessage({ user, location });
+async function sendEmergencySms({ emergencyLogId, user, contacts, location, trackingUrl, customMessage }) {
+  const text = customMessage || buildEmergencyMessage({ user, location, trackingUrl });
   const policy = readPolicy();
   const primary = providerConfig('primary');
   const fallback = providerConfig('fallback');

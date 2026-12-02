@@ -1,0 +1,120 @@
+name: Deploy SafeSolo 24/7 to Microsoft Azure
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "backend/**"
+      - "web-admin/**"
+      - "azure/**"
+      - ".github/workflows/deploy_azure.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  verify-backend:
+    name: Verify Backend Syntax & Dependencies
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "./backend/package-lock.json"
+      - run: npm ci
+      - run: node -c server.js && node -c src/services/storageService.js
+
+  deploy-web-admin-static-web-apps:
+    name: Deploy Web Admin to Azure Static Web Apps
+    needs: verify-backend
+    if: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "./web-admin/package-lock.json"
+      - name: Build Web Admin SPA
+        working-directory: ./web-admin
+        env:
+          VITE_BUILD_TARGET: azure-spa
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || '/api' }}
+          VITE_MAPTILER_API_KEY: ${{ secrets.VITE_MAPTILER_API_KEY || '' }}
+          VITE_MAPTILER_STYLE: ${{ vars.VITE_MAPTILER_STYLE || 'streets-v2' }}
+        run: |
+          npm ci
+          npm run build:azure
+      - name: Deploy to Azure Static Web Apps
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          action: "upload"
+          app_location: "web-admin/dist/client"
+          skip_app_build: true
+
+  deploy-backend-container-apps:
+    name: Build GHCR Image & Deploy Azure Container App
+    needs: verify-backend
+    if: ${{ vars.AZURE_CONTAINER_APP_NAME != '' && secrets.AZURE_CREDENTIALS != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Login to GitHub Container Registry (Free)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & Push Backend Docker Image
+        id: build-push
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/safesolo-backend:${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/safesolo-backend:latest
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Update Azure Container App
+        run: |
+          az containerapp update \
+            --name "${{ vars.AZURE_CONTAINER_APP_NAME }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP || 'rg-safesolo-prod' }}" \
+            --image "ghcr.io/${{ github.repository_owner }}/safesolo-backend:${{ github.sha }}"
+
+  deploy-azure-vm-ssh:
+    name: Deploy 24/7 Docker Stack to Azure VM
+    needs: verify-backend
+    if: ${{ secrets.AZURE_VM_HOST != '' && secrets.AZURE_VM_SSH_KEY != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH to Azure VM
+        env:
+          VM_HOST: ${{ secrets.AZURE_VM_HOST }}
+          VM_USER: ${{ secrets.AZURE_VM_USER || 'azureuser' }}
+          VM_SSH_KEY: ${{ secrets.AZURE_VM_SSH_KEY }}
+          VM_APP_DIR: ${{ vars.AZURE_VM_APP_DIR || '/opt/safesolo' }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/azure_key.pem
+          chmod 600 ~/.ssh/azure_key.pem
+          ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/azure_key.pem "${VM_USER}@${VM_HOST}" "
+            set -e
+            cd ${VM_APP_DIR}
+            git pull --ff-only
+            bash azure/scripts/deploy-vm.sh
+          "

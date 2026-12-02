@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.widget.RemoteViews
 import es.antonborri.home_widget.HomeWidgetProvider
 import java.io.File
@@ -21,13 +22,15 @@ class LocketWidgetProvider : HomeWidgetProvider() {
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.locket_widget)
 
-            // Get data from SharedPreferences (set by Flutter app)
             val author = widgetData.getString("locket_author", "SafeSolo Circle")
-            val caption = widgetData.getString("locket_caption", "Chờ khoảnh khắc đầu tiên...")
+            val caption = widgetData.getString("locket_caption", "Chạm để chụp khoảnh khắc bình an...")
+            val timeLabel = widgetData.getString("locket_time", "Vừa xong")
+            val reactions = widgetData.getString("locket_reactions", "📸 Locket")
             val imagePath = widgetData.getString("locket_image_path", null)
 
-            views.setTextViewText(R.id.widget_author, author)
+            views.setTextViewText(R.id.widget_author, "$author · $timeLabel")
             views.setTextViewText(R.id.widget_caption, caption)
+            views.setTextViewText(R.id.widget_reactions, reactions)
 
             if (imagePath != null) {
                 val imgFile = File(imagePath)
@@ -43,9 +46,11 @@ class LocketWidgetProvider : HomeWidgetProvider() {
                 }
             }
 
-            // Click to open MainActivity
+            // Open directly to SafeSolo Circle Locket screen
             val intent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                action = Intent.ACTION_VIEW
+                data = Uri.parse("safesolo://circle")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,

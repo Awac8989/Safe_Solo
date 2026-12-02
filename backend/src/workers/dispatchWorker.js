@@ -35,17 +35,27 @@ async function processDispatchLifecycle() {
 
     // =========================================================================
     // 1. GIAI ĐOẠN DÃN BÁN KÍNH: VÒNG 1 (1.2km) -> VÒNG 2 (4.5km)
+    // Bao gồm cả ca ban đêm đang chờ Hiệp sĩ thứ 2 (WAITING_BUDDY)
     // =========================================================================
     const ring1Candidates = await RescueIncident.find({
       status: 'DISPATCHING_R1',
-      assignedVolunteerId: null,
-      $or: [
+      $and: [
         {
-          severityLevel: 'P1_CRITICAL',
-          createdAt: { $lte: new Date(now.getTime() - P1_RING_1_TIMEOUT_MS) },
+          $or: [
+            { assignedVolunteerId: null },
+            { buddyStatus: 'WAITING_BUDDY', buddyVolunteerId: null },
+          ],
         },
         {
-          createdAt: { $lte: new Date(now.getTime() - RING_1_TIMEOUT_MS) },
+          $or: [
+            {
+              severityLevel: 'P1_CRITICAL',
+              createdAt: { $lte: new Date(now.getTime() - P1_RING_1_TIMEOUT_MS) },
+            },
+            {
+              createdAt: { $lte: new Date(now.getTime() - RING_1_TIMEOUT_MS) },
+            },
+          ],
         },
       ],
     });
@@ -162,7 +172,15 @@ async function processDispatchLifecycle() {
     const ring2Timeouts = await RescueIncident.find({
       status: 'DISPATCHING_R2',
       assignedVolunteerId: null,
-      createdAt: { $lte: new Date(now.getTime() - RING_2_TIMEOUT_MS) },
+      $or: [
+        {
+          severityLevel: 'P1_CRITICAL',
+          createdAt: { $lte: new Date(now.getTime() - P1_RING_2_TIMEOUT_MS) },
+        },
+        {
+          createdAt: { $lte: new Date(now.getTime() - RING_2_TIMEOUT_MS) },
+        },
+      ],
     });
 
     for (const incident of ring2Timeouts) {
@@ -428,6 +446,11 @@ async function processDispatchLifecycle() {
         );
       }
     }
+
+    // =========================================================================
+    // 5. WATCHDOG XOAY VÒNG NGƯỜI THÂN KHI CHƯA AI XÁC NHẬN (60s GUARDIAN ACK)
+    // =========================================================================
+    await processGuardianEscalations(now, io);
   } catch (loopError) {
     console.error('[DispatchWorker] Global loop error:', loopError.message);
   } finally {
@@ -456,8 +479,89 @@ function stopDispatchWorker() {
   }
 }
 
+async function escalateIncidentGuardianNow(incidentDoc, io, now = new Date()) {
+  if (!incidentDoc || incidentDoc.guardianAckStatus !== 'PENDING' || (incidentDoc.guardianEscalationStep || 1) >= 2) {
+    return false;
+  }
+  const victim = await User.findById(incidentDoc.victimId).lean();
+  const contacts = Array.isArray(victim?.emergencyContacts) ? victim.emergencyContacts : [];
+  const backupContacts = contacts.length > 1 ? contacts.slice(1) : contacts;
+
+  incidentDoc.guardianEscalationStep = 2;
+  incidentDoc.auditTrail.push({
+    action: 'GUARDIAN_UNACK_ESCALATED',
+    timestamp: now,
+    metadata: {
+      elapsedSeconds: Math.round((now.getTime() - new Date(incidentDoc.createdAt).getTime()) / 1000),
+      escalatedContactsCount: backupContacts.length,
+    },
+  });
+  await incidentDoc.save();
+
+  if (backupContacts.length > 0 && victim) {
+    const { sendEmergencySms } = require('../services/smsService');
+    const webBase = (process.env.WEB_ADMIN_PUBLIC_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const trackUrl = incidentDoc.shareToken ? `${webBase}/track/${incidentDoc.shareToken}` : '';
+    await sendEmergencySms({
+      user: victim,
+      contacts: backupContacts,
+      location: { lat: incidentDoc.exactLat, lng: incidentDoc.exactLng },
+      trackingUrl: trackUrl,
+      customMessage: `[KHAN CAP CAP 2] Chua thay nguoi than chinh xac nhan SOS cho ${victim.fullName}. Bam ngay de xac nhan/theo doi: ${trackUrl}`,
+    }).catch(() => {});
+  }
+
+  const event = await createAlertEvent({
+    userId: incidentDoc.victimId,
+    level: 'CRITICAL',
+    status: 'GUARDIAN_UNACK_ESCALATED',
+    source: 'SYSTEM',
+    title: '60s chưa có Người thân xác nhận SOS',
+    message: `Hệ thống đã xoay vòng gọi/SMS tới ${backupContacts.length} liên hệ dự phòng và bật ưu tiên trên TOC.`,
+    metadata: { incidentId: incidentDoc._id, shareToken: incidentDoc.shareToken },
+  }).catch(() => null);
+
+  if (io) {
+    io.emit('sos:guardian_escalated', {
+      incidentId: incidentDoc._id,
+      shareToken: incidentDoc.shareToken,
+      guardianEscalationStep: 2,
+    });
+    if (event) io.emit('ALERT_EVENT', event);
+  }
+  return true;
+}
+
+async function processGuardianEscalations(now = new Date(), io = null) {
+  const cutoff = new Date(now.getTime() - 60 * 1000);
+  const candidates = await RescueIncident.find({
+    status: { $in: ['ACTIVE', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE'] },
+    guardianAckStatus: 'PENDING',
+    guardianEscalationStep: { $lt: 2 },
+    createdAt: { $lte: cutoff },
+  }).limit(20);
+
+  for (const incident of candidates) {
+    try {
+      await escalateIncidentGuardianNow(incident, io, now);
+    } catch (escErr) {
+      console.error(`[DispatchWorker] Guardian cascade error for ${incident._id}:`, escErr.message);
+    }
+  }
+
+  // Nhóm 16A: Tự động nâng SOS P1 cho các phiên Hẹn giờ An toàn ngắn hạn (15-120p) bị quá hạn
+  try {
+    const safetyTimerService = require('../services/safetyTimerService');
+    await safetyTimerService.processOverdueSafetyTimers();
+  } catch (timerErr) {
+    console.error('[DispatchWorker] SafetyTimer overdue sweep error:', timerErr.message);
+  }
+}
+
 module.exports = {
   startDispatchWorker,
   stopDispatchWorker,
   processDispatchLifecycle,
+  processGuardianEscalations,
+  escalateIncidentGuardianNow,
 };

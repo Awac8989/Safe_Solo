@@ -14,6 +14,7 @@ import { Route as UsersRouteImport } from './routes/users'
 import { Route as SafepointsRouteImport } from './routes/safepoints'
 import { Route as RevenueRouteImport } from './routes/revenue'
 import { Route as OmnichannelRouteImport } from './routes/omnichannel'
+import { Route as MciRouteImport } from './routes/mci'
 import { Route as KycRouteImport } from './routes/kyc'
 import { Route as HeroshieldRouteImport } from './routes/heroshield'
 import { Route as HeroesRouteImport } from './routes/heroes'
@@ -23,6 +24,9 @@ import { Route as B2bRouteImport } from './routes/b2b'
 import { Route as AuditRouteImport } from './routes/audit'
 import { Route as AnalyticsRouteImport } from './routes/analytics'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as TrackTokenRouteImport } from './routes/track/$token'
+import { Route as JourneyTokenRouteImport } from './routes/journey/$token'
+import { Route as InviteCodeRouteImport } from './routes/invite/$code'
 
 const VitalsRoute = VitalsRouteImport.update({
   id: '/vitals',
@@ -47,6 +51,11 @@ const RevenueRoute = RevenueRouteImport.update({
 const OmnichannelRoute = OmnichannelRouteImport.update({
   id: '/omnichannel',
   path: '/omnichannel',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MciRoute = MciRouteImport.update({
+  id: '/mci',
+  path: '/mci',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KycRoute = KycRouteImport.update({
@@ -94,6 +103,21 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TrackTokenRoute = TrackTokenRouteImport.update({
+  id: '/track/$token',
+  path: '/track/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const JourneyTokenRoute = JourneyTokenRouteImport.update({
+  id: '/journey/$token',
+  path: '/journey/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InviteCodeRoute = InviteCodeRouteImport.update({
+  id: '/invite/$code',
+  path: '/invite/$code',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -105,11 +129,15 @@ export interface FileRoutesByFullPath {
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
   '/kyc': typeof KycRoute
+  '/mci': typeof MciRoute
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
+  '/invite/$code': typeof InviteCodeRoute
+  '/journey/$token': typeof JourneyTokenRoute
+  '/track/$token': typeof TrackTokenRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -121,11 +149,15 @@ export interface FileRoutesByTo {
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
   '/kyc': typeof KycRoute
+  '/mci': typeof MciRoute
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
+  '/invite/$code': typeof InviteCodeRoute
+  '/journey/$token': typeof JourneyTokenRoute
+  '/track/$token': typeof TrackTokenRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -138,11 +170,15 @@ export interface FileRoutesById {
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
   '/kyc': typeof KycRoute
+  '/mci': typeof MciRoute
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
+  '/invite/$code': typeof InviteCodeRoute
+  '/journey/$token': typeof JourneyTokenRoute
+  '/track/$token': typeof TrackTokenRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -156,11 +192,15 @@ export interface FileRouteTypes {
     | '/heroes'
     | '/heroshield'
     | '/kyc'
+    | '/mci'
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
     | '/users'
     | '/vitals'
+    | '/invite/$code'
+    | '/journey/$token'
+    | '/track/$token'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -172,11 +212,15 @@ export interface FileRouteTypes {
     | '/heroes'
     | '/heroshield'
     | '/kyc'
+    | '/mci'
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
     | '/users'
     | '/vitals'
+    | '/invite/$code'
+    | '/journey/$token'
+    | '/track/$token'
   id:
     | '__root__'
     | '/'
@@ -188,11 +232,15 @@ export interface FileRouteTypes {
     | '/heroes'
     | '/heroshield'
     | '/kyc'
+    | '/mci'
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
     | '/users'
     | '/vitals'
+    | '/invite/$code'
+    | '/journey/$token'
+    | '/track/$token'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -205,11 +253,15 @@ export interface RootRouteChildren {
   HeroesRoute: typeof HeroesRoute
   HeroshieldRoute: typeof HeroshieldRoute
   KycRoute: typeof KycRoute
+  MciRoute: typeof MciRoute
   OmnichannelRoute: typeof OmnichannelRoute
   RevenueRoute: typeof RevenueRoute
   SafepointsRoute: typeof SafepointsRoute
   UsersRoute: typeof UsersRoute
   VitalsRoute: typeof VitalsRoute
+  InviteCodeRoute: typeof InviteCodeRoute
+  JourneyTokenRoute: typeof JourneyTokenRoute
+  TrackTokenRoute: typeof TrackTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -247,6 +299,13 @@ declare module '@tanstack/react-router' {
       path: '/omnichannel'
       fullPath: '/omnichannel'
       preLoaderRoute: typeof OmnichannelRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/mci': {
+      id: '/mci'
+      path: '/mci'
+      fullPath: '/mci'
+      preLoaderRoute: typeof MciRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/kyc': {
@@ -312,6 +371,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/track/$token': {
+      id: '/track/$token'
+      path: '/track/$token'
+      fullPath: '/track/$token'
+      preLoaderRoute: typeof TrackTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/journey/$token': {
+      id: '/journey/$token'
+      path: '/journey/$token'
+      fullPath: '/journey/$token'
+      preLoaderRoute: typeof JourneyTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/invite/$code': {
+      id: '/invite/$code'
+      path: '/invite/$code'
+      fullPath: '/invite/$code'
+      preLoaderRoute: typeof InviteCodeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -325,11 +405,15 @@ const rootRouteChildren: RootRouteChildren = {
   HeroesRoute: HeroesRoute,
   HeroshieldRoute: HeroshieldRoute,
   KycRoute: KycRoute,
+  MciRoute: MciRoute,
   OmnichannelRoute: OmnichannelRoute,
   RevenueRoute: RevenueRoute,
   SafepointsRoute: SafepointsRoute,
   UsersRoute: UsersRoute,
   VitalsRoute: VitalsRoute,
+  InviteCodeRoute: InviteCodeRoute,
+  JourneyTokenRoute: JourneyTokenRoute,
+  TrackTokenRoute: TrackTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

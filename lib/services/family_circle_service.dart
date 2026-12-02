@@ -1,20 +1,11 @@
-import 'dart:async';
 import 'package:flutter/foundation.dart';
 
-/// ============================================================================
-/// SAFESOLO — PHÂN HỆ 141: SAFESOLO 3-TIER FAMILY CIRCLE HUB SERVICE
-/// Bảo vệ toàn diện gia đình 3 thế hệ:
-/// - Tier 1 (Trẻ em): Giám sát hàng rào địa lý Geo-Fence an toàn trường học / nhà
-/// - Tier 2 (Người cao tuổi): Cảnh báo ngã AI & Giám sát uống thuốc định kỳ
-/// - Tier 3 (Người độc thân / Đi xa): Dead-Man Switch định kỳ 30 phút & GPS Trail
-///
-/// Tác giả: Đoàn Minh Quân - MSSV: 2224801030137 - KTPM03 - TDMU
-/// ============================================================================
+import '../core/providers/app_provider.dart';
 
 enum FamilyMemberTier {
-  child,      // Trẻ em học sinh (Cần Geofence & Check-in tan trường)
-  elderly,    // Người cao tuổi (Cần phát hiện té ngã & Nhắc thuốc)
-  soloAdult,  // Người lớn độc hành (Cần Dead-Man Switch & SOS hành trình)
+  child,
+  elderly,
+  soloAdult,
 }
 
 class FamilyMemberProfile {
@@ -45,6 +36,7 @@ class FamilyMemberProfile {
   final String? alertMessage;
 }
 
+/// Service Vòng Tròn Gia Đình chạy từ dữ liệu thật của User & EmergencyContacts (không còn nhân vật giả lập).
 class FamilyCircleService extends ChangeNotifier {
   FamilyCircleService._();
   static final FamilyCircleService instance = FamilyCircleService._();
@@ -52,91 +44,59 @@ class FamilyCircleService extends ChangeNotifier {
   final List<FamilyMemberProfile> _members = [];
   List<FamilyMemberProfile> get members => List.unmodifiable(_members);
 
-  bool _isInitialized = false;
+  /// Đồng bộ thành viên thật từ AppProvider (chủ tài khoản + danh sách Người bảo hộ thật)
+  void syncFromProvider(AppProvider provider, {Map<String, dynamic>? peaceOfMind}) {
+    final user = provider.user;
+    final next = <FamilyMemberProfile>[];
 
-  void initializeDemoData() {
-    if (_isInitialized) return;
-    _isInitialized = true;
-    _members.addAll([
-      FamilyMemberProfile(
-        id: 'fam_01',
-        name: 'Bé Minh Triết',
-        relationship: 'Con trai',
-        tier: FamilyMemberTier.child,
-        phone: '0908111222',
-        lastKnownLat: 10.9805,
-        lastKnownLng: 106.6745,
-        lastUpdated: DateTime.now().subtract(const Duration(minutes: 5)),
-        isSafe: true,
-        alertMessage: 'Đang trong Vùng an toàn: Trường Tiểu học Phú Hòa',
-      ),
-      FamilyMemberProfile(
-        id: 'fam_02',
-        name: 'Bà Nội (Nguyễn Thị Mai)',
-        relationship: 'Mẹ',
-        tier: FamilyMemberTier.elderly,
-        phone: '0912333444',
-        lastKnownLat: 10.9782,
-        lastKnownLng: 106.6720,
-        lastUpdated: DateTime.now().subtract(const Duration(minutes: 2)),
-        isSafe: true,
-        alertMessage: 'Nhịp tim 76 bpm bình thường. Đã uống thuốc tim mạch sáng.',
-      ),
-      FamilyMemberProfile(
-        id: 'fam_03',
-        name: 'Đoàn Minh Quân',
-        relationship: 'Bản thân',
-        tier: FamilyMemberTier.soloAdult,
-        phone: '0987654321',
-        lastKnownLat: 10.9800,
-        lastKnownLng: 106.6730,
-        lastUpdated: DateTime.now(),
-        isSafe: true,
-        alertMessage: 'Dead-Man Switch 30m đang kích hoạt. Hành trình an toàn.',
-      ),
-    ]);
+    if (user != null) {
+      final loc = user.lastKnownLocation;
+      final peaceScore = peaceOfMind?['peaceOfMindIndex'];
+      final peaceLabel = peaceOfMind?['statusLabel']?.toString();
+      next.add(
+        FamilyMemberProfile(
+          id: user.id,
+          name: user.name.isNotEmpty ? user.name : 'Tài khoản của bạn',
+          relationship: 'Bản thân',
+          tier: FamilyMemberTier.soloAdult,
+          phone: user.phoneNumber,
+          lastKnownLat: loc?.lat ?? 0,
+          lastKnownLng: loc?.lng ?? 0,
+          lastUpdated: user.lastCheckinTime ?? DateTime.now(),
+          isSafe: user.currentStatus.toUpperCase() != 'SOS',
+          alertMessage: peaceLabel != null
+              ? '$peaceLabel${peaceScore != null ? " ($peaceScore/100)" : ""}'
+              : 'Chu kỳ Dead-Man ${user.graceHours}h · Trạng thái ${user.currentStatus}',
+        ),
+      );
+
+      for (final contact in user.emergencyContacts) {
+        final lowerRel = contact.relation.toLowerCase();
+        final tier = (lowerRel.contains('bố') || lowerRel.contains('ba') || lowerRel.contains('mẹ') || lowerRel.contains('ông') || lowerRel.contains('bà'))
+            ? FamilyMemberTier.elderly
+            : (lowerRel.contains('con') || lowerRel.contains('bé'))
+                ? FamilyMemberTier.child
+                : FamilyMemberTier.soloAdult;
+        next.add(
+          FamilyMemberProfile(
+            id: 'guardian_${contact.phone}',
+            name: contact.name,
+            relationship: contact.relation,
+            tier: tier,
+            phone: contact.phone,
+            lastKnownLat: 0,
+            lastKnownLng: 0,
+            lastUpdated: DateTime.now(),
+            isSafe: true,
+            alertMessage: 'Người bảo hộ ưu tiên #${contact.priority} · SĐT ${contact.phone}',
+          ),
+        );
+      }
+    }
+
+    _members
+      ..clear()
+      ..addAll(next);
     notifyListeners();
-  }
-
-  /// Kích hoạt cảnh báo vi phạm rào chắn trường học (Trẻ em)
-  void triggerGeofenceBreach(String memberId, String locationName) {
-    final idx = _members.indexWhere((m) => m.id == memberId);
-    if (idx != -1) {
-      final old = _members[idx];
-      _members[idx] = FamilyMemberProfile(
-        id: old.id,
-        name: old.name,
-        relationship: old.relationship,
-        tier: old.tier,
-        phone: old.phone,
-        lastKnownLat: old.lastKnownLat,
-        lastKnownLng: old.lastKnownLng,
-        lastUpdated: DateTime.now(),
-        isSafe: false,
-        alertMessage: 'CẢNH BÁO: Rời khỏi vùng an toàn $locationName lúc ${DateTime.now().hour}:${DateTime.now().minute.toString().padLeft(2, '0')}',
-      );
-      notifyListeners();
-    }
-  }
-
-  /// Kích hoạt cảnh báo té ngã người cao tuổi
-  void triggerElderlyFallAlert(String memberId) {
-    final idx = _members.indexWhere((m) => m.id == memberId);
-    if (idx != -1) {
-      final old = _members[idx];
-      _members[idx] = FamilyMemberProfile(
-        id: old.id,
-        name: old.name,
-        relationship: old.relationship,
-        tier: old.tier,
-        phone: old.phone,
-        lastKnownLat: old.lastKnownLat,
-        lastKnownLng: old.lastKnownLng,
-        lastUpdated: DateTime.now(),
-        isSafe: false,
-        alertMessage: 'KHẨN CẤP: Phát hiện va đập té ngã! Không thấy cử động sau 30 giây.',
-      );
-      notifyListeners();
-    }
   }
 }

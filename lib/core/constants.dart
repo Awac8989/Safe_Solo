@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,12 +10,26 @@ class AppConstants {
   static const String _defaultLanBaseUrl = 'http://192.168.1.10:4000/api';
   static const String _localhostBaseUrl = 'http://127.0.0.1:4000/api';
   static const String _defaultMapTilerStyle = 'streets-v2';
+  static const String _envApiBaseUrl = String.fromEnvironment('API_BASE_URL');
 
   static String _customBaseUrl = '';
   static const String customBaseUrlStorageKey = 'safesolo_custom_base_url';
+  static const String legacyCustomApiUrlStorageKey = 'safesolo_custom_api_url';
+
+  static String normalizeBaseUrl(String url) {
+    var clean = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (clean.isEmpty) return '';
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+      clean = 'https://$clean';
+    }
+    if (!clean.endsWith('/api') && !clean.endsWith('/api/v1')) {
+      clean = '$clean/api';
+    }
+    return clean;
+  }
 
   static Future<void> setCustomBaseUrl(String url) async {
-    _customBaseUrl = url.trim();
+    _customBaseUrl = url.trim().isEmpty ? '' : normalizeBaseUrl(url);
     await _persistCustomBaseUrl(_customBaseUrl);
   }
 
@@ -24,13 +39,67 @@ class AppConstants {
     await setCustomBaseUrl('http://$host/api');
   }
 
+  /// Phân tích nhiều định dạng cấu hình máy chủ dán vào Settings / QR Deep Link:
+  /// - `safesolo://server?url=http://192.168.1.5:4000/api`
+  /// - JSON `{"apiUrl": "http://..."}` hoặc `{"url": "http://..."}`
+  /// - IP thuần `192.168.1.5` hoặc `192.168.1.5:4000` -> `http://192.168.1.5:4000/api`
+  /// - URL đầy đủ `http://...` hoặc `https://...`
+  static String? parseServerPayload(String rawInput) {
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) return null;
+
+    if (trimmed.startsWith('safesolo://')) {
+      final uri = Uri.tryParse(trimmed);
+      final target = uri?.queryParameters['url'] ?? uri?.queryParameters['apiUrl'];
+      if (target != null && target.trim().isNotEmpty) {
+        return normalizeBaseUrl(target);
+      }
+      return null;
+    }
+
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          final candidate = decoded['apiUrl'] ?? decoded['url'] ?? decoded['baseUrl'];
+          if (candidate != null && candidate.toString().trim().isNotEmpty) {
+            return normalizeBaseUrl(candidate.toString());
+          }
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final ipv4Regex = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$');
+    if (ipv4Regex.hasMatch(trimmed)) {
+      final host = trimmed.contains(':') ? trimmed : '$trimmed:4000';
+      return normalizeBaseUrl('http://$host/api');
+    }
+
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return normalizeBaseUrl(trimmed);
+    }
+
+    return normalizeBaseUrl(trimmed);
+  }
+
+  static Future<String?> parseAndApplyServerPayload(String rawInput) async {
+    final parsed = parseServerPayload(rawInput);
+    if (parsed == null || parsed.isEmpty) return null;
+    await setCustomBaseUrl(parsed);
+    return parsed;
+  }
+
   static Future<void> _persistCustomBaseUrl(String url) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (url.isEmpty) {
         await prefs.remove(customBaseUrlStorageKey);
+        await prefs.remove(legacyCustomApiUrlStorageKey);
       } else {
         await prefs.setString(customBaseUrlStorageKey, url);
+        await prefs.setString(legacyCustomApiUrlStorageKey, url);
       }
     } catch (_) {}
   }
@@ -38,17 +107,20 @@ class AppConstants {
   static Future<void> loadPersistedBaseUrl() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getString(customBaseUrlStorageKey);
+      final saved =
+          prefs.getString(customBaseUrlStorageKey) ??
+          prefs.getString(legacyCustomApiUrlStorageKey);
       if (saved != null && saved.trim().isNotEmpty) {
-        if (saved.contains('192.168.1.')) {
-          _customBaseUrl = saved.replaceAll(RegExp(r'192\.168\.1\.\d+'), '192.168.1.10');
-          await _persistCustomBaseUrl(_customBaseUrl);
+        final trimmed = saved.trim();
+        // If APK was built with an explicit cloud API_BASE_URL and only the old default LAN IP was cached, prefer the baked cloud URL.
+        if (_envApiBaseUrl.isNotEmpty && trimmed == _defaultLanBaseUrl) {
+          _customBaseUrl = '';
+          await _persistCustomBaseUrl('');
         } else {
-          _customBaseUrl = saved.trim();
+          _customBaseUrl = normalizeBaseUrl(trimmed);
         }
       } else {
-        _customBaseUrl = 'http://192.168.1.10:4000/api';
-        await _persistCustomBaseUrl(_customBaseUrl);
+        _customBaseUrl = '';
       }
     } catch (_) {}
   }
@@ -59,9 +131,8 @@ class AppConstants {
     if (_customBaseUrl.isNotEmpty) {
       return _customBaseUrl;
     }
-    const overridden = String.fromEnvironment('API_BASE_URL');
-    if (overridden.isNotEmpty) {
-      return overridden;
+    if (_envApiBaseUrl.isNotEmpty) {
+      return normalizeBaseUrl(_envApiBaseUrl);
     }
 
     if (!kIsWeb) {
@@ -73,6 +144,51 @@ class AppConstants {
     }
 
     return _localhostBaseUrl;
+  }
+
+  static String get backendOrigin {
+    final base = backendBaseUrl;
+    return base.replaceFirst(RegExp(r'/api(/v1)?/?$'), '');
+  }
+
+  /// Origin của Cổng Web Công Khai (/track/:token, /journey/:token, /invite/:code)
+  /// Tự suy ra từ host của backendBaseUrl (port 4000 -> port 5173) để hoạt động cả LAN & localhost.
+  static String get publicWebBaseUrl {
+    const envWebUrl = String.fromEnvironment('PUBLIC_WEB_URL');
+    if (envWebUrl.trim().isNotEmpty) {
+      return envWebUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+    final uri = Uri.tryParse(backendOrigin);
+    if (uri != null && uri.host.isNotEmpty) {
+      final scheme = uri.scheme.isNotEmpty ? uri.scheme : 'http';
+      final host = uri.host == '10.0.2.2' ? 'localhost' : uri.host;
+      if (uri.port == 4000 || !uri.hasPort) {
+        return '$scheme://$host:5173';
+      }
+      return '$scheme://$host:5173';
+    }
+    return 'http://localhost:5173';
+  }
+
+  static String publicJourneyUrl(String shareToken) =>
+      '$publicWebBaseUrl/journey/$shareToken';
+
+  static String publicTrackUrl(String shareToken) =>
+      '$publicWebBaseUrl/track/$shareToken';
+
+  static String publicInviteUrl(String inviteCode) =>
+      '$publicWebBaseUrl/invite/$inviteCode';
+
+  static String resolveMediaUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('data:')) {
+      return trimmed;
+    }
+    final cleanPath = trimmed.replaceFirst(RegExp(r'^/+'), '');
+    return '$backendOrigin/$cleanPath';
   }
 
   static const String userIdStorageKey = 'safesolo_user_id';

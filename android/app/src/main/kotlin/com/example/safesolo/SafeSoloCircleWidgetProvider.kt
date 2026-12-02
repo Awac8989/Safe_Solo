@@ -18,17 +18,17 @@ class SafeSoloCircleWidgetProvider : HomeWidgetProvider() {
     ) {
         appWidgetIds.forEach { widgetId ->
             val views = RemoteViews(context.packageName, R.layout.safesolo_widget_circle).apply {
-                val userInfo = widgetData.getString("widget_user_info", "BS. CKII Lê Hoàng Nam")
-                val statusBadge = widgetData.getString("widget_circle_badge", "🛡️ 4 AN TOÀN")
+                val userInfo = widgetData.getString("widget_user_info", "SafeSolo")
+                val statusBadge = widgetData.getString("widget_circle_badge", "🛡️ VÒNG TRÒN BẢO HỘ")
 
-                val m1Name = widgetData.getString("circle_m1_name", "👩 Mẹ Lan • Mẹ")
-                val m1Status = widgetData.getString("circle_m1_status", "🟢 Ở nhà • 🔋 88%")
-                val m2Name = widgetData.getString("circle_m2_name", "👨 Ba Hùng • Ba")
-                val m2Status = widgetData.getString("circle_m2_status", "🟢 Phòng ngủ • ⚡ 94%")
-                val m3Name = widgetData.getString("circle_m3_name", "👧 Linh • Bạn thân")
-                val m3Status = widgetData.getString("circle_m3_status", "🟡 Đi xe về • 🔋 38%")
-                val m4Name = widgetData.getString("circle_m4_name", "👦 Anh Hai • Anh")
-                val m4Status = widgetData.getString("circle_m4_status", "🟢 Khu CNC • 🔋 75%")
+                val m1Name = widgetData.getString("circle_m1_name", "Chưa có thành viên")
+                val m1Status = widgetData.getString("circle_m1_status", "Mở SafeSolo để kết bạn bảo hộ")
+                val m2Name = widgetData.getString("circle_m2_name", "")
+                val m2Status = widgetData.getString("circle_m2_status", "")
+                val m3Name = widgetData.getString("circle_m3_name", "")
+                val m3Status = widgetData.getString("circle_m3_status", "")
+                val m4Name = widgetData.getString("circle_m4_name", "")
+                val m4Status = widgetData.getString("circle_m4_status", "")
 
                 setTextViewText(R.id.widget_circle_user_info, userInfo)
                 setTextViewText(R.id.widget_circle_status_badge, statusBadge)

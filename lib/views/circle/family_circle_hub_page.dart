@@ -1,15 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-import '../../core/app_theme.dart';
+import '../../core/providers/app_provider.dart';
+import '../../services/api_service.dart';
 import '../../services/family_circle_service.dart';
 
-/// ============================================================================
-/// SAFESOLO — MÀN HÌNH BẢO VỆ GIA ĐÌNH 3 THẾ HỆ (PHÂN HỆ 141)
-/// Quản lý trạng thái an toàn: Trẻ em (Geofence), Người già (Ngã & Thuốc), Độc hành
-///
-/// Tác giả: Đoàn Minh Quân - MSSV: 2224801030137 - KTPM03 - TDMU
-/// ============================================================================
-
+/// Màn hình Vòng Tròn Gia Đình — hiển thị 100% thành viên thật & Chỉ số An tâm từ Backend
 class FamilyCircleHubPage extends StatefulWidget {
   const FamilyCircleHubPage({super.key});
 
@@ -19,12 +16,29 @@ class FamilyCircleHubPage extends StatefulWidget {
 
 class _FamilyCircleHubPageState extends State<FamilyCircleHubPage> {
   final _family = FamilyCircleService.instance;
+  Map<String, dynamic>? _peaceOfMind;
 
   @override
   void initState() {
     super.initState();
-    _family.initializeDemoData();
     _family.addListener(_onUpdate);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshRealData());
+  }
+
+  Future<void> _refreshRealData() async {
+    if (!mounted) return;
+    final provider = context.read<AppProvider>();
+    _family.syncFromProvider(provider);
+    final userId = provider.user?.id;
+    if (userId != null && userId.isNotEmpty) {
+      try {
+        final data = await ApiService.instance.getPeaceOfMindIndex(userId);
+        if (mounted) {
+          setState(() => _peaceOfMind = data);
+          _family.syncFromProvider(provider, peaceOfMind: data);
+        }
+      } catch (_) {}
+    }
   }
 
   @override
@@ -37,9 +51,19 @@ class _FamilyCircleHubPageState extends State<FamilyCircleHubPage> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _callPhone(String phone) async {
+    final clean = phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (clean.isEmpty) return;
+    final uri = Uri(scheme: 'tel', path: clean);
+    try {
+      await launchUrl(uri);
+    } catch (_) {}
+  }
+
   @override
   Widget build(BuildContext context) {
     final members = _family.members;
+    final peaceScore = _peaceOfMind?['peaceOfMindIndex'];
 
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
@@ -47,7 +71,7 @@ class _FamilyCircleHubPageState extends State<FamilyCircleHubPage> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         title: const Text(
-          'SafeSolo 3-Tier Family Circle',
+          'Vòng Tròn Gia Đình & Người Bảo Hộ',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
         ),
         leading: IconButton(
@@ -55,151 +79,142 @@ class _FamilyCircleHubPageState extends State<FamilyCircleHubPage> {
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          // Banner giới thiệu
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF1E3A8A), Color(0xFF3B82F6)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.family_restroom_rounded, color: Colors.white, size: 36),
-                SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Vòng Tròn Bảo Vệ Đa Thế Hệ',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
-                      ),
-                      SizedBox(height: 4),
-                      Text(
-                        'Trẻ em (Geofence) • Người cao tuổi (AI ngã) • Độc hành (Dead-Man 30m)',
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                    ],
-                  ),
+      body: RefreshIndicator(
+        onRefresh: _refreshRealData,
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF1E3A8A), Color(0xFF059669)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
                 ),
-              ],
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.family_restroom_rounded, color: Colors.white, size: 36),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          peaceScore != null
+                              ? 'Chỉ Số An Tâm Gia Đình: $peaceScore/100'
+                              : 'Vòng Tròn Bảo Vệ Thật',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _peaceOfMind?['statusLabel']?.toString() ??
+                              'Hiển thị đúng chủ tài khoản & Người bảo hộ đã lưu trong hồ sơ.',
+                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-
-          const SizedBox(height: 24),
-          const Text(
-            'Thành viên trong vòng tròn:',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
-          ),
-          const SizedBox(height: 12),
-
-          ...members.map((member) => _buildMemberCard(member)),
-        ],
+            const SizedBox(height: 20),
+            if (members.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  children: [
+                    const Icon(Icons.group_add_rounded, color: Colors.white54, size: 42),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Chưa có Người Bảo Hộ nào được thêm',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Hãy thêm hoặc gửi link mời /invite cho bố mẹ, bạn thân để hình thành Vòng Tròn An Tâm thật.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    const SizedBox(height: 14),
+                    ElevatedButton.icon(
+                      onPressed: () => Navigator.pushNamed(context, '/network'),
+                      icon: const Icon(Icons.person_add_alt_1_rounded),
+                      label: const Text('Thêm & Mời Người Bảo Hộ'),
+                    ),
+                  ],
+                ),
+              )
+            else ...[
+              Text(
+                'Thành viên đã liên kết (${members.length}):',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+              ),
+              const SizedBox(height: 12),
+              ...members.map(_buildMemberCard),
+            ],
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildMemberCard(FamilyMemberProfile member) {
-    Color tierColor;
-    String tierLabel;
-    IconData tierIcon;
-
-    switch (member.tier) {
-      case FamilyMemberTier.child:
-        tierColor = const Color(0xFF38BDF8);
-        tierLabel = 'Tier 1: Trẻ em (Geofence)';
-        tierIcon = Icons.school_rounded;
-        break;
-      case FamilyMemberTier.elderly:
-        tierColor = const Color(0xFFF43F5E);
-        tierLabel = 'Tier 2: Người cao tuổi (Fall AI)';
-        tierIcon = Icons.elderly_rounded;
-        break;
-      case FamilyMemberTier.soloAdult:
-        tierColor = const Color(0xFF10B981);
-        tierLabel = 'Tier 3: Độc hành (Dead-Man 30m)';
-        tierIcon = Icons.hiking_rounded;
-        break;
-    }
-
+    final isSelf = member.relationship == 'Bản thân';
     return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
         color: const Color(0xFF1E293B),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: member.isSafe ? const Color(0xFF334155) : const Color(0xFFEF4444),
-          width: member.isSafe ? 1 : 2,
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Row(
-            children: [
-              CircleAvatar(
-                backgroundColor: tierColor.withOpacity(0.2),
-                child: Icon(tierIcon, color: tierColor, size: 22),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      member.name,
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                    Text(
-                      '${member.relationship} • $tierLabel',
-                      style: TextStyle(color: tierColor, fontSize: 12, fontWeight: FontWeight.w500),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: member.isSafe ? const Color(0xFF10B981).withOpacity(0.2) : const Color(0xFFEF4444).withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  member.isSafe ? 'An toàn' : 'NGUY HIỂM',
-                  style: TextStyle(
-                    color: member.isSafe ? const Color(0xFF10B981) : const Color(0xFFEF4444),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (member.alertMessage != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                member.alertMessage!,
-                style: TextStyle(
-                  color: member.isSafe ? Colors.white70 : const Color(0xFFFCA5A5),
-                  fontSize: 12,
-                ),
-              ),
+          CircleAvatar(
+            backgroundColor: const Color(0xFF10B981).withValues(alpha: 0.2),
+            child: Icon(
+              isSelf ? Icons.shield_rounded : Icons.person_rounded,
+              color: const Color(0xFF34D399),
             ),
-          ],
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  member.name,
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14.5),
+                ),
+                Text(
+                  '${member.relationship} · ${member.phone}',
+                  style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+                ),
+                if (member.alertMessage != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    member.alertMessage!,
+                    style: const TextStyle(color: Color(0xFF93C5FD), fontSize: 11.5),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (!isSelf && member.phone.isNotEmpty)
+            IconButton(
+              tooltip: 'Gọi điện',
+              icon: const Icon(Icons.call_rounded, color: Color(0xFF34D399)),
+              onPressed: () => _callPhone(member.phone),
+            ),
         ],
       ),
     );

@@ -18,6 +18,7 @@ import {
   Scale,
   Globe,
   ExternalLink,
+  Layers,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { canAccessPath } from "@/lib/rbac";
@@ -41,6 +42,7 @@ const operationItems = [
   { title: "Ngân hàng máu SafeBlood", url: "/bloodrelay", icon: Droplets },
   { title: "Bản đồ hiểm họa", url: "/hazards", icon: AlertTriangle },
   { title: "Sinh tồn đa nạn nhân", url: "/vitals", icon: HeartPulse },
+  { title: "Thảm họa Đa nạn nhân", url: "/mci", icon: Layers },
 ];
 
 const fleetAndB2bItems = [

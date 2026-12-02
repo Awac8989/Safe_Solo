@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safesolo/core/providers/app_provider.dart';
 import 'package:safesolo/views/auth/auth_page.dart';
 import 'package:safesolo/views/auth/profile_setup_page.dart';
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({
@@ -25,8 +26,8 @@ void main() {
     });
   });
 
-  group('Auth Portal Redesign & Profile Setup Tests', () {
-    testWidgets('Tapping Google login opens Account Chooser with accounts list',
+  group('Redesigned Secure Gmail Auth Portal & Profile Setup Tests', () {
+    testWidgets('Gmail-first portal renders cleanly with zero fake mock bypass buttons',
         (WidgetTester tester) async {
       final provider = AppProvider();
 
@@ -38,27 +39,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to Gmail tab
-      await tester.tap(find.text('Gmail / Google'));
-      await tester.pumpAndSettle();
+      // Default tab is Gmail with secure OTP
+      expect(find.text('Đăng nhập bằng Gmail'), findsOneWidget);
+      expect(find.text('Gửi mã OTP 6 số về Gmail'), findsOneWidget);
+      expect(find.text('Tin cậy thiết bị này'), findsOneWidget);
 
-      // Tap on Continue with Google Account
-      await tester.tap(find.text('Tiếp tục với tài khoản Google'));
-      await tester.pumpAndSettle();
-
-      // Verify Account Chooser Modal Bottom Sheet opened
-      expect(find.text('Chọn tài khoản để tiếp tục với SafeSolo'), findsOneWidget);
-      expect(find.text('Nguyễn Văn Minh'), findsOneWidget);
-      expect(find.text('minh.safesolo@gmail.com'), findsOneWidget);
-      expect(find.text('Google SafeSolo User'), findsOneWidget);
-      expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('user.safesolo@gmail.com')), findsOneWidget);
-      expect(find.text('Cứu Hộ SafeSolo 115'), findsOneWidget);
-      expect(find.text('Sử dụng tài khoản Google khác...'), findsOneWidget);
+      // Fake unverified bypasses & mock buttons must NOT exist
+      expect(find.text('Apple ID'), findsNothing);
+      expect(find.text('Microsoft'), findsNothing);
+      expect(find.text('Chọn tài khoản để tiếp tục với SafeSolo'), findsNothing);
+      expect(find.text('CHỌN NHANH TÀI KHOẢN TRẢI NGHIỆM'), findsNothing);
 
       provider.dispose();
     });
 
-    testWidgets('Tapping Telegram account button opens Telegram Chooser sheet',
+    testWidgets('Smart @gmail.com quick-fill chip appears while typing username',
         (WidgetTester tester) async {
       final provider = AppProvider();
 
@@ -70,23 +65,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to Telegram tab
-      await tester.tap(find.text('Telegram Bot'));
+      await tester.enterText(find.byKey(const Key('gmail_email_input')), 'minhquan');
       await tester.pumpAndSettle();
 
-      // Tap on Choose Telegram Account
-      await tester.tap(find.text('Chọn tài khoản Telegram để tiếp tục'));
+      expect(find.text('minhquan@gmail.com'), findsOneWidget);
+      await tester.tap(find.text('minhquan@gmail.com'));
       await tester.pumpAndSettle();
 
-      // Verify Telegram Chooser Bottom Sheet opened
-      expect(find.text('Đăng nhập với Telegram'), findsOneWidget);
-      expect(find.text('SafeSolo Telegram User'), findsOneWidget);
-      expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('@safesolo_user')), findsOneWidget);
+      final field = tester.widget<TextField>(find.byKey(const Key('gmail_email_input')));
+      expect(field.controller?.text, 'minhquan@gmail.com');
 
       provider.dispose();
     });
 
-    testWidgets('New Google user without profile navigates to ProfileSetupPage and can complete profile',
+    testWidgets('Invalid Gmail shows friendly validation error before network call',
         (WidgetTester tester) async {
       final provider = AppProvider();
 
@@ -98,24 +90,62 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to Gmail tab
-      await tester.tap(find.text('Gmail / Google'));
+      await tester.enterText(find.byKey(const Key('gmail_email_input')), 'not-an-email');
+      await tester.tap(find.byKey(const Key('gmail_send_otp_btn')));
       await tester.pumpAndSettle();
 
-      // Open Google Chooser
-      await tester.tap(find.text('Tiếp tục với tài khoản Google'));
+      expect(find.textContaining('Vui lòng nhập địa chỉ Gmail hợp lệ'), findsOneWidget);
+
+      provider.dispose();
+    });
+
+    testWidgets('Trusted device card appears when a trusted Gmail session is saved on device',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({
+        'safesolo_state_v3': jsonEncode({
+          'onboarded': true,
+          'permissionsGranted': false,
+          'streak': 0,
+          'highContrast': false,
+          'medical': <String, dynamic>{},
+          'automation': <String, dynamic>{},
+          'security': <String, dynamic>{},
+          'badges': <String>[],
+          'circlePosts': <Map<String, dynamic>>[],
+          'chatThreads': <Map<String, dynamic>>[],
+        }),
+        'safesolo_auth_portal_prefs_v1': jsonEncode({
+          'recentGmails': ['minhquandoan66@gmail.com'],
+          'trustedDevice': {
+            'email': 'minhquandoan66@gmail.com',
+            'name': 'Doan Minh Quan',
+            'deviceId': 'android_a53_test',
+            'deviceName': 'Samsung SM-A536E',
+            'trustedDeviceToken': 'abcdef1234567890abcdef1234567890',
+          },
+        }),
+      });
+
+      final provider = AppProvider();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: AuthPage()),
+        ),
+      );
       await tester.pumpAndSettle();
 
-      // Tap on new account "Nguyễn Văn Minh"
-      await tester.tap(find.text('Nguyễn Văn Minh'));
-      await tester.pumpAndSettle();
+      expect(find.text('Thiết bị tin cậy'), findsOneWidget);
+      expect(find.text('Doan Minh Quan'), findsOneWidget);
+      expect(find.text('Mở khóa nhanh bằng Vân tay / Khuôn mặt'), findsOneWidget);
 
-      // User signed in but profile incomplete
-      expect(provider.user, isNotNull);
-      expect(provider.user!.email, 'minh.safesolo@gmail.com');
-      expect(provider.hasCompletedProfile, isFalse);
+      provider.dispose();
+    });
 
-      // Now verify ProfileSetupPage handles input and finishes setup
+    testWidgets('ProfileSetupPage completes safety profile for new Gmail users',
+        (WidgetTester tester) async {
+      final provider = AppProvider();
+
       await tester.pumpWidget(
         ChangeNotifierProvider<AppProvider>.value(
           value: provider,
@@ -125,10 +155,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Thiết lập Hồ sơ An toàn'), findsOneWidget);
-      expect(find.text('1. Thông tin cá nhân của bạn'), findsOneWidget);
-      expect(find.text('2. Người liên hệ khẩn cấp (Người thân)'), findsOneWidget);
-
-      // Fill required fields
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Số điện thoại của bạn *'),
         '0912345678',
@@ -142,7 +168,6 @@ void main() {
         '0987654321',
       );
 
-      // Scroll to complete button if needed
       await tester.dragUntilVisible(
         find.text('Hoàn tất hồ sơ & Vào SafeSolo'),
         find.byType(ListView),
@@ -150,119 +175,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Tap complete profile
       await tester.tap(find.text('Hoàn tất hồ sơ & Vào SafeSolo'));
       await tester.pumpAndSettle();
 
-      // Verify profile is now complete
       expect(provider.hasCompletedProfile, isTrue);
       expect(provider.user!.phoneNumber, '0912345678');
       expect(provider.user!.emergencyContacts.first.name, 'Mẹ Lan');
-      expect(provider.user!.emergencyContacts.first.phone, '0987654321');
-
-      provider.dispose();
-    });
-
-    testWidgets('Existing Google user with profile enters MainNavigation directly',
-        (WidgetTester tester) async {
-      final provider = AppProvider();
-
-      await tester.pumpWidget(
-        ChangeNotifierProvider<AppProvider>.value(
-          value: provider,
-          child: const MaterialApp(home: AuthPage()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Switch to Gmail tab
-      await tester.tap(find.text('Gmail / Google'));
-      await tester.pumpAndSettle();
-
-      // Open Google Chooser
-      await tester.tap(find.text('Tiếp tục với tài khoản Google'));
-      await tester.pumpAndSettle();
-
-      // Tap on existing account "Google SafeSolo User"
-      await tester.tap(find.text('Google SafeSolo User'));
-      await tester.pumpAndSettle();
-
-      // Verify existing user completes profile directly
-      expect(provider.user, isNotNull);
-      expect(provider.user!.email, 'user.safesolo@gmail.com');
-      expect(provider.hasCompletedProfile, isTrue);
-
-      provider.dispose();
-    });
-
-    testWidgets('Logging in with Hiệp Sĩ account from Google chooser grants KYC verification',
-        (WidgetTester tester) async {
-      final provider = AppProvider();
-
-      await tester.pumpWidget(
-        ChangeNotifierProvider<AppProvider>.value(
-          value: provider,
-          child: const MaterialApp(home: AuthPage()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Switch to Gmail tab
-      await tester.tap(find.text('Gmail / Google'));
-      await tester.pumpAndSettle();
-
-      // Open Google Chooser
-      await tester.tap(find.text('Tiếp tục với tài khoản Google'));
-      await tester.pumpAndSettle();
-
-      // Verify Hiệp Sĩ account appears
-      expect(find.text('Đoàn Minh Quân (Hiệp Sĩ SafeSolo)'), findsOneWidget);
-      expect(find.text('Hiệp Sĩ KYC'), findsWidgets);
-
-      // Tap on Hiệp Sĩ account
-      await tester.tap(find.text('Đoàn Minh Quân (Hiệp Sĩ SafeSolo)'));
-      await tester.pumpAndSettle();
-
-      // Verify user is logged in, profile complete, and KYC verified
-      expect(provider.user, isNotNull);
-      expect(provider.user!.name, 'Đoàn Minh Quân (Hiệp Sĩ SafeSolo)');
-      expect(provider.user!.email, 'hiepsi.safesolo@gmail.com');
-      expect(provider.hasCompletedProfile, isTrue);
-      expect(provider.user!.isKycVerified, isTrue);
-
-      provider.dispose();
-    });
-
-    testWidgets('Logging in with Hiệp Sĩ account from Telegram chooser grants KYC verification',
-        (WidgetTester tester) async {
-      final provider = AppProvider();
-
-      await tester.pumpWidget(
-        ChangeNotifierProvider<AppProvider>.value(
-          value: provider,
-          child: const MaterialApp(home: AuthPage()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Switch to Telegram tab
-      await tester.tap(find.text('Telegram Bot'));
-      await tester.pumpAndSettle();
-
-      // Open Telegram Chooser
-      await tester.tap(find.text('Chọn tài khoản Telegram để tiếp tục'));
-      await tester.pumpAndSettle();
-
-      // Verify Hiệp Sĩ account appears
-      expect(find.text('Đoàn Minh Quân (Hiệp Sĩ Cứu Hộ)'), findsOneWidget);
-
-      // Tap on Hiệp Sĩ account
-      await tester.tap(find.text('Đoàn Minh Quân (Hiệp Sĩ Cứu Hộ)'));
-      await tester.pumpAndSettle();
-
-      // Verify user is logged in, profile complete, and KYC verified
-      expect(provider.user, isNotNull);
-      expect(provider.user!.isKycVerified, isTrue);
 
       provider.dispose();
     });

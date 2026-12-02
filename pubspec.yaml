@@ -46,6 +46,7 @@ dependencies:
   qr_flutter: ^4.1.0
   google_maps_flutter: ^2.12.3
   flutter_local_notifications: ^21.0.0
+  timezone: ^0.11.0
   sensors_plus: ^7.0.0
   pedometer: ^4.1.1
   record: ^6.2.0
@@ -85,6 +86,7 @@ flutter:
 
   assets:
     - assets/models/safesolo_ai.tflite
+    - assets/models/safesolo_ai_metadata.json
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

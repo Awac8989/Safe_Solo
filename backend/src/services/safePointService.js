@@ -185,6 +185,8 @@ class SafePointService {
       type: raw.assetType || 'AED',
       status: isReady ? 'ACTIVE' : (raw.status === 'IN_USE' ? 'IN_USE' : 'MAINTENANCE'),
       rawStatus: raw.status || 'READY',
+      maintenanceReason: raw.maintenanceReason || '',
+      usageCount: Number(raw.usageCount || 0),
       location: {
         type: 'Point',
         coordinates: raw.location?.coordinates || [106.7009, 10.7769],
@@ -724,6 +726,68 @@ class SafePointService {
       oralElectrolytesPackets: best.asset.medicalEquipment?.heatstrokeSupplies?.oralElectrolytesPackets || 20,
       protocolGuidance:
         'Túi đá chườm ngay vào nách, bẹn, cổ. Pha gói Oresol bù điện giải nếu nạn nhân còn tỉnh táo uống được.',
+    };
+  }
+
+  /**
+   * Nhóm 11: Xác nhận thay điện cực AED & nạp pin -> Khôi phục trạng thái READY
+   */
+  async restockSafePointAsset(id, payload = {}) {
+    const asset = await SafePointAsset.findOne({
+      $or: [{ _id: id }, { serialNumber: id }],
+    });
+    if (!asset) {
+      throw new Error('Không tìm thấy trạm SafePoint / AED để xác nhận bảo trì');
+    }
+
+    const now = new Date();
+    const batteryPercent = Math.max(85, Math.min(100, Number(payload.batteryPercent || 100)));
+    const actorName = String(payload.actorName || 'Kỹ thuật viên TOC SafePoint');
+    const note = String(payload.note || 'Đã thay bộ điện cực AED mới & kiểm định nguồn pin 100%');
+
+    asset.status = 'READY';
+    asset.maintenanceReason = '';
+    asset.padsExpiryDate = new Date(now.getTime() + 730 * 24 * 3600 * 1000);
+    asset.batteryExpiryDate = new Date(now.getTime() + 730 * 24 * 3600 * 1000);
+    asset.lastInspectionAt = now;
+    asset.iotCabinet = {
+      ...(asset.iotCabinet || {}),
+      batteryPercent,
+      doorState: 'CLOSED',
+      tamperAlertActive: false,
+      tamperReason: '',
+      lastPingAt: now,
+    };
+    await asset.save();
+
+    await SystemLog.create({
+      actionType: 'SAFEPOINT_AED_RESTOCKED',
+      metadata: {
+        stationId: asset._id,
+        serialNumber: asset.serialNumber,
+        actorName,
+        batteryPercent,
+        note,
+        restockedAt: now.toISOString(),
+      },
+    }).catch(() => {});
+
+    try {
+      const { getIo } = require('../sockets/socketServer');
+      getIo().emit('safepoint:restocked', {
+        id: asset._id,
+        serialNumber: asset.serialNumber,
+        status: 'READY',
+        batteryPercent,
+      });
+    } catch (_) {}
+
+    return {
+      station: this.formatSafePointDoc(asset),
+      actorName,
+      batteryPercent,
+      note,
+      restockedAt: now.toISOString(),
     };
   }
 }

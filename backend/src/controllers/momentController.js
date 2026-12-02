@@ -1,57 +1,206 @@
+const crypto = require('crypto');
 const SafeMoment = require('../models/SafeMoment');
 const User = require('../models/User');
+const CheckInHistory = require('../models/CheckInHistory');
 const fcmService = require('../services/fcmService');
+const storageService = require('../services/storageService');
+const chatService = require('../services/chatService');
+
+const ALLOWED_EMOJIS = new Set(['❤️', '🔥', '🥺', '👏', '😂', '🫂', '✨']);
+const ALLOWED_MOMENT_TYPES = new Set(['NORMAL_SAFE', 'SAFE_ARRIVAL', 'NEED_CHECK_IN']);
+
+function getIoFromReq(req) {
+  try {
+    return req.app.get('io') || require('../sockets/socketServer').getIo();
+  } catch (_) {
+    return null;
+  }
+}
+
+function computeStreakDays(moments) {
+  if (!Array.isArray(moments) || moments.length === 0) return 0;
+  const dayKeys = new Set(
+    moments.map((m) => {
+      const d = new Date(m.createdAt || Date.now());
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }),
+  );
+  let streak = 0;
+  const cursor = new Date();
+  for (let i = 0; i < 30; i += 1) {
+    const key = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
+    if (dayKeys.has(key)) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    } else if (i === 0) {
+      // Allow checking yesterday if today hasn't posted yet
+      cursor.setDate(cursor.getDate() - 1);
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
 
 exports.createMoment = async (req, res) => {
   try {
-    const { userId, caption, mood } = req.body;
-    
+    const {
+      userId,
+      caption,
+      mood,
+      locationTag,
+      visibility,
+      momentType,
+      batteryLevel,
+      heartRateBpm,
+      approxArea,
+      lat,
+      lng,
+      verifiedLiveCamera,
+    } = req.body || {};
+
     let photoUrl = null;
     if (req.file) {
-      photoUrl = `/uploads/${req.file.filename}`;
+      photoUrl = await storageService.persistUploadedFile(req.file);
     }
 
-    const mongoose = require('mongoose');
-    let authorName = 'Người thân';
-    if (userId && mongoose.isValidObjectId(userId)) {
-      const user = await User.findById(userId);
-      if (user && user.fullName) {
-        authorName = user.fullName;
+    const cleanUserId = String(userId || req.headers['x-user-id'] || '').trim();
+    const rawType = String(momentType || 'NORMAL_SAFE').trim().toUpperCase();
+    const safeMomentType = ALLOWED_MOMENT_TYPES.has(rawType) ? rawType : 'NORMAL_SAFE';
+
+    const parsedBattery =
+      batteryLevel !== undefined && batteryLevel !== null && String(batteryLevel).trim() !== ''
+        ? Math.max(0, Math.min(100, Math.round(Number(batteryLevel))))
+        : null;
+    const parsedHr =
+      heartRateBpm !== undefined && heartRateBpm !== null && String(heartRateBpm).trim() !== ''
+        ? Math.max(30, Math.min(240, Math.round(Number(heartRateBpm))))
+        : null;
+    const parsedLat =
+      lat !== undefined && lat !== null && String(lat).trim() !== '' && Number.isFinite(Number(lat))
+        ? Number(lat)
+        : null;
+    const parsedLng =
+      lng !== undefined && lng !== null && String(lng).trim() !== '' && Number.isFinite(Number(lng))
+        ? Number(lng)
+        : null;
+    const isVerifiedLive =
+      verifiedLiveCamera === true ||
+      String(verifiedLiveCamera || '').toLowerCase() === 'true';
+
+    let authorName = 'Người dùng SafeSolo';
+    let avatarUrl = null;
+    let deadmanExtendedTo = null;
+    let autoCheckedIn = false;
+
+    // Fix UUID lookup: SafeSolo User._id is a UUID string, NOT a 24-hex ObjectId!
+    if (cleanUserId && cleanUserId !== 'anonymous' && cleanUserId !== 'guest_user') {
+      const user = await User.findById(cleanUserId).catch(() => null);
+      if (user) {
+        authorName = user.fullName || user.email || authorName;
+        avatarUrl = user.avatar || null;
+
+        // Locket Check-in Integration: posting a live photo confirms user is safe -> extend Dead-Man
+        const now = new Date();
+        const intervalMin = Number(user.timerIntervalMinutes || 720);
+        user.lastCheckinTime = now;
+        user.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
+        if (user.currentStatus !== 'SOS') {
+          user.currentStatus = 'SAFE';
+        }
+        await user.save();
+        deadmanExtendedTo = user.nextDeadline.toISOString();
+        autoCheckedIn = true;
+
+        const checkinPrefix =
+          safeMomentType === 'SAFE_ARRIVAL'
+            ? 'Khoảnh khắc Đã về nhà an toàn'
+            : safeMomentType === 'NEED_CHECK_IN'
+              ? 'Khoảnh khắc Cần người thân hỏi thăm'
+              : 'Khoảnh khắc bình an';
+
+        await CheckInHistory.create({
+          userId: String(user._id),
+          status: 'SAFE',
+          note: `${checkinPrefix}: ${String(caption || locationTag || 'Đã gửi ảnh bình an').slice(0, 120)}`,
+        }).catch(() => {});
       }
     }
 
+    const defaultCaption =
+      safeMomentType === 'SAFE_ARRIVAL'
+        ? 'Đã về đến nhà an toàn rồi nhé 🏠✨'
+        : safeMomentType === 'NEED_CHECK_IN'
+          ? 'Hôm nay hơi mệt, người thân để ý mình nhé 💛'
+          : 'Tôi đang bình an cùng SafeSolo ✨';
+
     const moment = new SafeMoment({
-      userId: userId || 'anonymous',
+      userId: cleanUserId || 'anonymous',
       authorName,
-      caption: caption || 'Bình an cùng SafeSolo',
-      mood: mood || 'calm',
+      avatarUrl,
+      caption: String(caption || defaultCaption).trim().slice(0, 220),
+      mood: String(mood || (safeMomentType === 'NEED_CHECK_IN' ? 'tired' : 'calm')).trim(),
+      locationTag: String(locationTag || approxArea || '').trim().slice(0, 60),
+      visibility: visibility === 'FAMILY_ONLY' ? 'FAMILY_ONLY' : 'ALL_GUARDIANS',
+      momentType: safeMomentType,
+      safetySnapshot: {
+        batteryLevel: Number.isFinite(parsedBattery) ? parsedBattery : null,
+        heartRateBpm: Number.isFinite(parsedHr) ? parsedHr : null,
+        approxArea: String(approxArea || locationTag || '').trim().slice(0, 80),
+        lat: parsedLat,
+        lng: parsedLng,
+        verifiedLiveCamera: isVerifiedLive,
+        deadmanExtendedTo: deadmanExtendedTo ? new Date(deadmanExtendedTo) : null,
+      },
+      autoCheckedIn,
       photoUrl,
     });
 
     await moment.save();
 
-    // Broadcast via socketio if available
-    const io = req.app.get('io');
+    const payload = {
+      ...moment.toObject(),
+      deadmanExtendedTo,
+    };
+
+    const io = getIoFromReq(req);
     if (io) {
-      io.emit('new_moment', moment);
+      io.emit('new_moment', payload);
+      if (safeMomentType === 'NEED_CHECK_IN') {
+        io.emit('moment:need_checkin_alert', {
+          momentId: String(moment._id),
+          userId: moment.userId,
+          authorName,
+          caption: moment.caption,
+          safetySnapshot: moment.safetySnapshot,
+          createdAt: moment.createdAt,
+        });
+      }
     }
 
-    // Gửi FCM notification (Locket style)
     try {
-      if (fcmService.isConfigured()) {
-        const title = `📷 Khoảnh khắc mới từ ${authorName}`;
-        const body = caption || 'Vừa chia sẻ một bức ảnh mới!';
-        await fcmService.sendAlertFanout(userId, {
-          title,
-          body,
-          data: { type: 'NEW_MOMENT', momentId: moment._id.toString() },
+      if (fcmService.isConfigured() && cleanUserId) {
+        const pushTitle =
+          safeMomentType === 'NEED_CHECK_IN'
+            ? `💛 ${authorName} đang hơi mệt / cần hỏi thăm`
+            : safeMomentType === 'SAFE_ARRIVAL'
+              ? `🏠 ${authorName} đã về đến nhà an toàn`
+              : `📸 Khoảnh khắc mới từ ${authorName}`;
+        await fcmService.sendAlertFanout(cleanUserId, {
+          title: pushTitle,
+          body: moment.caption,
+          data: {
+            type: 'NEW_MOMENT',
+            momentId: moment._id.toString(),
+            momentType: safeMomentType,
+          },
         });
       }
     } catch (pushErr) {
       console.error('[momentController] Lỗi gửi push:', pushErr);
     }
 
-    res.status(201).json(moment);
+    res.status(201).json(payload);
   } catch (err) {
     console.error('[momentController.createMoment] Error:', err);
     res.status(500).json({ error: 'Lỗi server' });
@@ -60,12 +209,186 @@ exports.createMoment = async (req, res) => {
 
 exports.getMoments = async (req, res) => {
   try {
-    const moments = await SafeMoment.find()
+    const authorId = String(req.query.authorId || '').trim();
+    const scope = String(req.query.scope || '').trim().toLowerCase();
+    const viewerId = String(req.query.viewerId || req.headers['x-user-id'] || '').trim();
+    const limit = Math.max(1, Math.min(60, Number(req.query.limit || 30)));
+    let filter = authorId ? { userId: authorId } : {};
+
+    if (!authorId && scope === 'friends' && viewerId) {
+      const friendService = require('../services/friendService');
+      const friendIds = await friendService.getAcceptedFriendIds(viewerId).catch(() => []);
+      filter = { userId: { $in: [viewerId, ...friendIds] } };
+    }
+
+    const moments = await SafeMoment.find(filter)
       .sort({ createdAt: -1 })
-      .limit(20);
+      .limit(limit)
+      .lean();
+
+    const streak = computeStreakDays(moments);
+    res.setHeader('X-Locket-Streak-Days', String(streak));
     res.json(moments);
   } catch (err) {
     console.error('[momentController.getMoments] Error:', err);
     res.status(500).json({ error: 'Lỗi server' });
+  }
+};
+
+exports.reactMoment = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const emoji = String(req.body?.emoji || '❤️').trim();
+    const userId = String(req.body?.userId || req.headers['x-user-id'] || 'anonymous').trim();
+    const safeEmoji = ALLOWED_EMOJIS.has(emoji) ? emoji : '❤️';
+
+    const moment = await SafeMoment.findById(id);
+    if (!moment) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy khoảnh khắc Locket' });
+    }
+
+    let userName = String(req.body?.userName || '').trim();
+    if (!userName && userId && userId !== 'anonymous') {
+      const user = await User.findById(userId).lean().catch(() => null);
+      userName = user?.fullName || 'Người thân';
+    }
+    if (!userName) userName = 'Người thân';
+
+    moment.reactions.push({
+      userId,
+      userName,
+      emoji: safeEmoji,
+      createdAt: new Date(),
+    });
+    if (moment.reactions.length > 100) {
+      moment.reactions = moment.reactions.slice(-100);
+    }
+    await moment.save();
+
+    const io = getIoFromReq(req);
+    if (io) {
+      io.emit('moment:reacted', {
+        momentId: String(moment._id),
+        userId,
+        userName,
+        emoji: safeEmoji,
+        reactions: moment.reactions,
+      });
+    }
+
+    return res.json({ success: true, data: moment });
+  } catch (err) {
+    console.error('[momentController.reactMoment] Error:', err);
+    return res.status(500).json({ success: false, error: 'Lỗi thả cảm xúc' });
+  }
+};
+
+exports.replyMoment = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const message = String(req.body?.message || '').trim();
+    const userId = String(req.body?.userId || req.headers['x-user-id'] || 'anonymous').trim();
+
+    if (!message) {
+      return res.status(400).json({ success: false, error: 'Nội dung trả lời không được để trống' });
+    }
+
+    const moment = await SafeMoment.findById(id);
+    if (!moment) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy khoảnh khắc Locket' });
+    }
+
+    let userName = String(req.body?.userName || '').trim();
+    if (!userName && userId && userId !== 'anonymous') {
+      const user = await User.findById(userId).lean().catch(() => null);
+      userName = user?.fullName || 'Người thân';
+    }
+    if (!userName) userName = 'Người thân';
+
+    const reply = {
+      id: crypto.randomUUID(),
+      userId,
+      userName,
+      message: message.slice(0, 300),
+      createdAt: new Date(),
+    };
+
+    moment.replies.push(reply);
+    if (moment.replies.length > 50) {
+      moment.replies = moment.replies.slice(-50);
+    }
+    await moment.save();
+
+    const io = getIoFromReq(req);
+    if (io) {
+      io.emit('moment:replied', {
+        momentId: String(moment._id),
+        reply,
+        replies: moment.replies,
+      });
+    }
+
+    // Bridge Locket Story Reply -> real 1-1 DIRECT ChatRoom (or Family Room if replying to own moment)
+    let chatRoomId = null;
+    let chatMessage = null;
+    const isRealReplier = userId && userId !== 'anonymous' && userId !== 'guest_user';
+    const isRealAuthor =
+      moment.userId && moment.userId !== 'anonymous' && moment.userId !== 'guest_user';
+    if (isRealReplier && isRealAuthor) {
+      try {
+        const room =
+          moment.userId !== userId
+            ? await chatService.getOrCreateDirectRoom(userId, moment.userId)
+            : await chatService.getOrCreateFamilyRoom(userId);
+        chatRoomId = String(room._id);
+        chatMessage = await chatService.createMessage(
+          chatRoomId,
+          userId,
+          'MOMENT_REPLY',
+          reply.message,
+          {
+            momentId: String(moment._id),
+            momentPhotoUrl: moment.photoUrl || null,
+            momentCaption: moment.caption || '',
+            momentAuthorId: String(moment.userId),
+            momentAuthorName: moment.authorName || 'Người thân',
+            momentType: moment.momentType || 'NORMAL_SAFE',
+          },
+        );
+        await chatService.broadcastMessage(io, chatRoomId, chatMessage);
+      } catch (chatErr) {
+        console.warn('[momentController.replyMoment] Could not mirror reply to chat:', chatErr.message);
+      }
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: moment,
+      reply,
+      chatRoomId,
+      chatMessage,
+    });
+  } catch (err) {
+    console.error('[momentController.replyMoment] Error:', err);
+    return res.status(500).json({ success: false, error: 'Lỗi gửi lời nhắn' });
+  }
+};
+
+exports.deleteMoment = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const requesterId = String(req.body?.userId || req.query?.userId || req.headers['x-user-id'] || '').trim();
+    const moment = await SafeMoment.findById(id);
+    if (!moment) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy khoảnh khắc Locket' });
+    }
+    if (requesterId && moment.userId !== 'anonymous' && moment.userId !== requesterId) {
+      return res.status(403).json({ success: false, error: 'Chỉ chủ khoảnh khắc mới có quyền xóa' });
+    }
+    await SafeMoment.deleteOne({ _id: id });
+    return res.json({ success: true, deletedId: id });
+  } catch (err) {
+    console.error('[momentController.deleteMoment] Error:', err);
+    return res.status(500).json({ success: false, error: 'Lỗi xóa khoảnh khắc' });
   }
 };

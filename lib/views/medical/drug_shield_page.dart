@@ -37,8 +37,8 @@ class _DrugShieldPageState extends State<DrugShieldPage> {
     final medical = context.read<AppProvider>().medical;
     final result = DrugShieldService.instance.checkDrugSafety(
       drugName: drugName,
-      victimAllergies: medical.allergies.isEmpty ? 'Dị ứng Penicillin, Hải sản' : medical.allergies,
-      victimConditions: medical.conditions.isEmpty ? 'Viêm loét dạ dày' : medical.conditions,
+      victimAllergies: medical.allergies.trim(),
+      victimConditions: medical.conditions.trim(),
     );
     setState(() {
       _checkResult = result;
@@ -98,14 +98,27 @@ class _DrugShieldPageState extends State<DrugShieldPage> {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'Dị ứng đã lưu: ${medical.allergies.isEmpty ? "Penicillin, NSAID, Hải sản" : medical.allergies}',
+                    'Dị ứng đã lưu: ${medical.allergies.trim().isEmpty ? "Chưa khai báo (dữ liệu trống)" : medical.allergies}',
+                    key: const Key('drug_shield_allergies_text'),
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Bệnh lý nền: ${medical.conditions.isEmpty ? "Viêm loét dạ dày tá tràng" : medical.conditions}',
+                    'Bệnh lý nền: ${medical.conditions.trim().isEmpty ? "Chưa khai báo" : medical.conditions}',
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
+                  if (medical.allergies.trim().isEmpty && medical.conditions.trim().isEmpty) ...[
+                    const SizedBox(height: 10),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF48CAE4),
+                        padding: EdgeInsets.zero,
+                      ),
+                      onPressed: () => Navigator.pushNamed(context, '/medical'),
+                      icon: const Icon(Icons.edit_note_rounded, size: 18),
+                      label: const Text('Cập nhật Hồ sơ Y tế thật để đối soát chính xác'),
+                    ),
+                  ],
                 ],
               ),
             ),

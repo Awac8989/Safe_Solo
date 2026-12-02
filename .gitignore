@@ -5,6 +5,8 @@
 .pub/
 .pub-cache/
 *.env.json
+flutter.env.*.json
+!flutter.env.*.example.json
 build/
 coverage/
 **/doc/api/
@@ -50,8 +52,16 @@ migrate_working_dir/
 .env.local
 .env.*
 !.env.example
+!.env.aws.example
 !*.example
 !*.example.json
+
+# Azure / Infrastructure secrets & state
+*.pem
+*.ppk
+azure/.env.azure
+azure/.azure/
+backend/migration-dump/
 
 # Legacy folders kept out of repo
 mobile-app/
@@ -59,6 +69,10 @@ database/
 
 # Root temporary screenshots
 /*.png
+
+# Python ML venv
+.venv/
+**/.venv/
 
 # External reference repos
 watch-interface/

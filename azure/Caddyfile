@@ -1,0 +1,50 @@
+{
+	email {$ACME_EMAIL:admin@safesolo.vn}
+}
+
+{$SAFESOLO_SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	# Security headers
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# 1. Backend Health Check
+	handle /health {
+		reverse_proxy backend:4000
+	}
+
+	# 2. Backend REST API
+	handle /api* {
+		reverse_proxy backend:4000 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# 3. Uploaded Media (local disk or Azure Blob proxy fallback)
+	handle /uploads* {
+		reverse_proxy backend:4000
+	}
+
+	# 4. Socket.IO Real-time Duplex & WebRTC Signaling (WebSockets + Polling)
+	handle /socket.io* {
+		reverse_proxy backend:4000 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				read_timeout 86400s
+				write_timeout 86400s
+			}
+		}
+	}
+
+	# 5. Web Admin Dispatch Portal (React + Vite SPA)
+	handle {
+		reverse_proxy web-admin:80
+	}
+}

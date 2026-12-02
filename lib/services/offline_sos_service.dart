@@ -258,7 +258,15 @@ class OfflineSosService {
         .take(3)
         .toList();
     if (targets.isEmpty) {
-      targets.add('115');
+      // Không gửi SMS tới 115 vì tổng đài 115 Việt Nam chỉ tiếp nhận cuộc gọi thoại
+      return [
+        const SmsDispatchResult(
+          sent: false,
+          method: 'NO_GUARDIAN_CONTACTS',
+          phoneNumber: '',
+          error: 'Chưa có số điện thoại người bảo hộ nào để gửi SMS khẩn cấp',
+        ),
+      ];
     }
     final results = <SmsDispatchResult>[];
     for (var i = 0; i < targets.length; i++) {

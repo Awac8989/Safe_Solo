@@ -120,6 +120,34 @@ const RescueIncidentSchema = new mongoose.Schema(
     },
 
     evidenceAudioUrl: { type: String, default: null },
+    shareToken: {
+      type: String,
+      default: () => crypto.randomBytes(8).toString('hex'),
+      unique: true,
+      sparse: true,
+      index: true,
+    },
+    guardianAckStatus: {
+      type: String,
+      enum: ['PENDING', 'ACK_SAFE', 'ACK_EN_ROUTE', 'ACK_NEED_115'],
+      default: 'PENDING',
+      index: true,
+    },
+    guardianEscalationStep: { type: Number, default: 1 },
+    guardianResponses: [
+      {
+        guardianName: { type: String, default: 'Người thân' },
+        guardianPhone: { type: String, default: null },
+        channel: { type: String, default: 'PUBLIC_TRACK' },
+        ackStatus: {
+          type: String,
+          enum: ['ACK_SAFE', 'ACK_EN_ROUTE', 'ACK_NEED_115'],
+          default: 'ACK_EN_ROUTE',
+        },
+        note: { type: String, default: '' },
+        respondedAt: { type: Date, default: Date.now },
+      },
+    ],
     legalConsentSigned: { type: Boolean, default: true },
     legalConsentSignedAt: { type: Date, default: Date.now },
 

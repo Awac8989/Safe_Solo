@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../../services/api_service.dart';
 import '../../services/widget_service.dart';
 
 import '../../core/app_strings.dart';
@@ -16,11 +16,11 @@ import '../../services/pedometer_service.dart';
 import '../../services/wear_os_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../../services/ai_signal_processor.dart';
+import '../../services/ai_solocare_service.dart';
 import '../../services/hrv_stroke_service.dart';
 import '../../services/notification_center_service.dart';
 import '../../services/offline_sync_engine.dart';
 import '../../services/tflite_ai_engine.dart';
-import '../community_radar/community_radar_page.dart';
 import '../health/health_history_page.dart';
 import '../sos_map/sos_map_page.dart';
 import '../watch/widgets/add_smartwatch_sheet.dart';
@@ -28,11 +28,14 @@ import '../journey/widgets/home_journey_card.dart';
 import '../emergency/false_alarm_verification_dialog.dart';
 import '../emergency/first_aid_guide_page.dart';
 import '../emergency/offline_emergency_sheet.dart';
+import '../emergency/safety_timer_sheet.dart';
 import '../emergency/solocare_ai_sheet.dart';
+import '../emergency/sos_dry_run_drill_sheet.dart';
 import '../heroes/hero_workspace_page.dart';
 import '../../services/survival_siren_service.dart';
 import 'widgets/disaster_alert_card.dart';
 import 'widgets/disaster_live_feed_section.dart';
+import 'widgets/quick_safety_convenience_dock.dart';
 import 'widgets/widget_gallery_sheet.dart';
 
 class HomePage extends StatefulWidget {
@@ -43,20 +46,18 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
-  static const _demoPushKey = 'safesolo_demo_push_v1';
-
   late final AnimationController _pulseController = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1500),
   )..repeat(reverse: true);
 
   Timer? _ticker;
-  Timer? _demoPushTimer;
   Timer? _holdTimer;
   Timer? _holdProgressTimer;
   double _holdProgress = 0.0;
   bool _isHoldingSos = false;
   DateTime _now = DateTime.now();
+  List<Map<String, dynamic>> _dailyMedications = const [];
 
   @override
   void initState() {
@@ -64,26 +65,59 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     PedometerService.instance.initialize();
     WearOsService.instance.initialize();
     if (!WatchSyncManager.kIsTesting) {
-      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
         if (mounted) {
           setState(() => _now = DateTime.now());
         }
       });
-      _scheduleDemoPush();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final user = context.read<AppProvider>().user;
-      if (user?.id != null && user!.id.isNotEmpty) {
+      if (user != null && user.id.isNotEmpty) {
         NotificationCenterService.instance.syncFromBackend(user.id);
+        SafetyTimerSheet.syncActiveFromBackend(user.id);
+        _loadDailyMedications(user.id);
       }
     });
+  }
+
+  Future<void> _loadDailyMedications(String userId) async {
+    if (WatchSyncManager.kIsTesting || userId.trim().isEmpty) return;
+    try {
+      final res = await ApiService.instance.getDailyMedications(userId);
+      final meds = (res['medications'] as List? ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      if (mounted) {
+        setState(() => _dailyMedications = meds);
+      }
+    } catch (_) {
+      // Keep local list empty when offline
+    }
+  }
+
+  Future<void> _launchDirectCall(String phone, String name) async {
+    final clean = phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (clean.isEmpty) return;
+    final uri = Uri(scheme: 'tel', path: clean);
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        TopToast.show(context, message: 'Gọi $name: $clean', icon: Icons.call_rounded);
+      }
+    } catch (_) {
+      if (mounted) {
+        TopToast.show(context, message: 'Số điện thoại $name: $clean', icon: Icons.call_rounded);
+      }
+    }
   }
 
   @override
   void dispose() {
     _pulseController.dispose();
     _ticker?.cancel();
-    _demoPushTimer?.cancel();
     _holdTimer?.cancel();
     _holdProgressTimer?.cancel();
     super.dispose();
@@ -228,23 +262,27 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       icon: Icons.emergency_rounded,
     );
 
-    // 2. Phát tín hiệu khẩn cấp đa tầng ngầm trong nền (không block giao diện cấp cứu)
-    unawaited(
-      appProvider.triggerEmergencyIncident(
-        incidentType: 'CRITICAL_$code',
-        details: '⚡ CẤP CỨU KHẨN CẤP 0-GIÂY: $reason',
-        severity: 2,
-        severityLevel: 'P1_CRITICAL',
-      ),
-    );
+    // 2. Phát tín hiệu khẩn cấp đa tầng (đợi tối đa 1.5s lấy incidentId thật trước khi mở bản đồ)
+    final createdIncident = await appProvider
+        .triggerEmergencyIncident(
+          incidentType: 'CRITICAL_$code',
+          details: '⚡ CẤP CỨU KHẨN CẤP 0-GIÂY: $reason',
+          severity: 2,
+          severityLevel: 'P1_CRITICAL',
+        )
+        .timeout(
+          const Duration(milliseconds: 1500),
+          onTimeout: () => appProvider.activeRescueIncident,
+        );
+    if (!mounted) return;
 
-    // 3. Chuyển ngay lập tức (0ms) vào Bàn Tác Chiến Cứu Nạn Thời Gian Thực
+    // 3. Chuyển ngay vào Bàn Tác Chiến Cứu Nạn Thời Gian Thực kèm incident thật
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
         builder: (_) => SosMapPage(
           victimName: victimName,
-          incident: appProvider.activeRescueIncident,
+          incident: createdIncident ?? appProvider.activeRescueIncident,
         ),
       ),
     );
@@ -302,8 +340,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final state = _buttonState(remaining, appProvider.isVacation);
     final guardians = user?.emergencyContacts.take(3).toList() ?? const [];
     final mood = appProvider.mood;
-    final pulse = 1 + (_pulseController.value * state.pulseStrength);
-    debugPrint('--> HOMEPAGE BUILD: userName=$userName, guardians=${guardians.length}, isVacation=${appProvider.isVacation}');
 
     return AppPage(
       child: ListView(
@@ -563,39 +599,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             ),
             const SizedBox(height: 14),
           ],
-          if (guardians.isNotEmpty)
-            AppCard(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? AppDarkColors.card
-                  : const Color(0xFFFFFBF4),
-              child: Row(
-                children: [
-                  const Icon(Icons.phone_outlined, color: AppColors.primary),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      strings.text(
-                        'Liên hệ khẩn cấp: ${guardians.first.name}',
-                        'Emergency contact: ${guardians.first.name}',
-                      ),
-                      style: AppTextStyles.bodyStrong,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    guardians.first.phone,
-                    style: AppTextStyles.caption.copyWith(
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? AppDarkColors.textSecondary
-                          : AppColors.textMuted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (guardians.isNotEmpty) const SizedBox(height: 22),
           Center(
             child: SizedBox(
               width: 340,
@@ -626,16 +629,19 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                             ),
                           ),
                         ),
-                      Transform.scale(scale: pulse, child: child),
+                      Transform.scale(
+                        scale: 1 + (_pulseController.value * state.pulseStrength),
+                        child: child,
+                      ),
                       SizedBox(
                         width: 292,
                         height: 292,
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: _handleCircleTap,
-                          onTapDown: (_) => _startHoldSos(),
-                          onTapUp: (_) => _cancelHoldSos(),
-                          onTapCancel: _cancelHoldSos,
+                          onLongPressStart: (_) => _startHoldSos(),
+                          onLongPressEnd: (_) => _cancelHoldSos(),
+                          onLongPressCancel: _cancelHoldSos,
                           child: const SizedBox.expand(),
                         ),
                       ),
@@ -793,21 +799,69 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           ),
           const SizedBox(height: 12),
           _buildInstantCriticalSosBar(context, appProvider, strings, isDark),
+          _buildActiveSafetyTimerBanner(context, isDark),
           const SizedBox(height: 12),
           _buildQuickCheckInActionBar(context, appProvider, strings),
           const SizedBox(height: 18),
           _buildHomeScreenWidgetSyncCard(context, strings, appProvider),
           const SizedBox(height: 14),
-          if (guardians.isNotEmpty)
+          if (guardians.isEmpty)
+            InkWell(
+              key: const Key('home_guardians_card'),
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => Navigator.pushNamed(context, '/network'),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: isDark ? Colors.white12 : AppColors.border),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.group_add_rounded, color: AppColors.primary, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        strings.text(
+                          'Chưa có Người Bảo Hộ · Bấm để mời người thân',
+                          'No Guardians yet · Tap to invite family',
+                        ),
+                        style: AppTextStyles.caption.copyWith(fontWeight: FontWeight.w600),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.textMuted),
+                  ],
+                ),
+              ),
+            )
+          else
             AppCard(
+              key: const Key('home_guardians_card'),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    strings.text('Người bảo hộ đang online', 'Guardians online'),
-                    style: AppTextStyles.title,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          strings.text('Người bảo hộ đang online', 'Guardians online'),
+                          style: AppTextStyles.title,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => Navigator.pushNamed(context, '/network'),
+                        icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                        label: Text(
+                          strings.text('Mời / Quản lý', 'Manage'),
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   for (final guardian in guardians) ...[
                     Row(
                       children: [
@@ -833,27 +887,34 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(guardian.name, style: AppTextStyles.bodyStrong, maxLines: 1, overflow: TextOverflow.ellipsis),
-                              Text(guardian.relation, style: AppTextStyles.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              Text(
+                                guardian.name,
+                                style: AppTextStyles.bodyStrong,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                guardian.relation,
+                                style: AppTextStyles.caption,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                guardian.phone,
+                                style: AppTextStyles.caption.copyWith(
+                                  fontSize: 11,
+                                  color: isDark ? AppDarkColors.textSecondary : AppColors.textMuted,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ],
                           ),
                         ),
-                        Icon(
-                          Icons.battery_5_bar_rounded,
-                          size: 18,
-                          color: isDark ? AppDarkColors.primaryGlow : AppColors.primary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          _guardianBattery(guardian.phone),
-                          style: AppTextStyles.caption.copyWith(
-                            color: isDark ? AppDarkColors.textSecondary : AppColors.textMuted,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        const CircleAvatar(
-                          radius: 5,
-                          backgroundColor: AppColors.success,
+                        IconButton(
+                          tooltip: 'Gọi trực tiếp ${guardian.name}',
+                          icon: const Icon(Icons.call_rounded, color: AppColors.primary),
+                          onPressed: () => _launchDirectCall(guardian.phone, guardian.name),
                         ),
                       ],
                     ),
@@ -862,7 +923,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 ],
               ),
             ),
-          if (guardians.isNotEmpty) const SizedBox(height: 24),
+          if (_dailyMedications.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _buildTodayMedicationsHomeCard(context, appProvider, strings, isDark),
+          ],
+          const SizedBox(height: 16),
           Text(
             strings.text('Trạng thái nhanh', 'Quick status'),
             style: AppTextStyles.title,
@@ -924,6 +989,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               ),
             ],
           ),
+          const SizedBox(height: 16),
+          const QuickSafetyConvenienceDock(),
           if (appProvider.automation.stepTrackingEnabled) ...[
             const SizedBox(height: 16),
             AppCard(
@@ -996,6 +1063,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             ),
           ],
           const SizedBox(height: 18),
+          _buildSafetyReadinessCompactCard(context, appProvider, strings),
+          const SizedBox(height: 12),
           _buildWatchHealthGlanceCard(context, strings),
           const HomeJourneyCard(),
           const SizedBox(height: 10),
@@ -1010,6 +1079,112 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           const DisasterLiveFeedSection(),
           const SizedBox(height: 14),
           _buildAccidentReportingBanner(context, strings),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSafetyReadinessCompactCard(
+    BuildContext context,
+    AppProvider provider,
+    AppStrings strings,
+  ) {
+    int score = 15;
+    if (provider.user?.emergencyContacts.isNotEmpty ?? false) score += 20;
+    if (provider.medical.bloodType.isNotEmpty) score += 20;
+    if (provider.badges.contains('sos_drill_master')) score += 15;
+    if (provider.isKycVerified || provider.activeJourney != null) score += 10;
+    score = score.clamp(15, 100);
+
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        key: const Key('home_safety_readiness_card'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.verified_user_rounded, color: AppColors.primary, size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.text('Lá chắn sẵn sàng bảo vệ: $score%', 'Safety Readiness: $score%'),
+                      style: AppTextStyles.bodyStrong.copyWith(fontSize: 13.5),
+                    ),
+                    Text(
+                      strings.text(
+                        'Thiết lập đủ 6 trụ cột & luyện SOS 30s không báo động thật',
+                        'Complete 6 pillars & practice 30s safe SOS dry-run',
+                      ),
+                      style: AppTextStyles.caption.copyWith(fontSize: 11),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pushNamed(context, '/achievements'),
+                child: Text(
+                  strings.text('Chi tiết', 'View'),
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(
+            value: score / 100,
+            minHeight: 6,
+            borderRadius: BorderRadius.circular(999),
+            backgroundColor: AppColors.border,
+            valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primary),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('home_open_sos_drill_btn'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () => SosDryRunDrillSheet.show(context),
+                  icon: const Icon(Icons.health_and_safety_outlined, size: 16),
+                  label: Text(
+                    strings.text('Diễn tập SOS 30s', '30s SOS Drill'),
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () => Navigator.pushNamed(context, '/achievements'),
+                  icon: const Icon(Icons.family_restroom_rounded, size: 16),
+                  label: Text(
+                    strings.text('Báo cáo Tuần', 'Weekly Digest'),
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -1185,7 +1360,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerRight,
                           child: TextButton(
-                            onPressed: () => Navigator.pop(dialogContext, null),
+                            onPressed: () => Navigator.pop(dialogContext, {'action': 'QUICK_CHECKIN'}),
                             child: Text(strings.text('Điểm danh nhanh', 'Quick Check-in')),
                           ),
                         ),
@@ -1201,11 +1376,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
 
     if (result == null) {
-      await _handleCheckIn(null);
       return;
     }
 
     final action = result['action'] as String?;
+    if (action == 'QUICK_CHECKIN') {
+      await _handleCheckIn(null);
+      return;
+    }
     if (action == 'TRIGGER_SOS_MODAL') {
       if (!mounted) return;
       final escalated = await FalseAlarmVerificationDialog.show(
@@ -1551,26 +1729,197 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
+  Widget _buildActiveSafetyTimerBanner(BuildContext context, bool isDark) {
+    return ValueListenableBuilder<Map<String, dynamic>?>(
+      valueListenable: SafetyTimerSheet.activeSessionNotifier,
+      builder: (context, session, _) {
+        if (session == null || session['status'] != 'ACTIVE') {
+          return const SizedBox.shrink();
+        }
+        final exp = DateTime.tryParse(session['expiresAt']?.toString() ?? '');
+        final diff = exp?.difference(_now);
+        final rem = (diff == null || diff.isNegative)
+            ? 'QUÁ HẠN'
+            : '${diff.inMinutes}p ${(diff.inSeconds % 60).toString().padLeft(2, '0')}s';
+        final note = session['contextNote']?.toString() ?? '';
+
+        return Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: InkWell(
+            key: const Key('home_active_safety_timer_banner'),
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => SafetyTimerSheet.show(context),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.2 : 0.12),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFF59E0B), width: 1.4),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.timer_rounded, color: Color(0xFFD97706)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Hẹn giờ An toàn đang chạy · còn $rem',
+                          style: AppTextStyles.bodyStrong.copyWith(color: const Color(0xFFD97706)),
+                        ),
+                        if (note.isNotEmpty)
+                          Text(
+                            note,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.caption,
+                          ),
+                      ],
+                    ),
+                  ),
+                  const Text(
+                    'Mở ›',
+                    style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFD97706)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTodayMedicationsHomeCard(
+    BuildContext context,
+    AppProvider provider,
+    AppStrings strings,
+    bool isDark,
+  ) {
+    final userId = provider.user?.id ?? '';
+    final takenCount = _dailyMedications.where((m) => m['takenToday'] == true).length;
+    return AppCard(
+      key: const Key('home_today_meds_card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.medication_rounded, color: Color(0xFFF59E0B), size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  strings.text(
+                    'Lịch thuốc hôm nay ($takenCount/${_dailyMedications.length})',
+                    'Today medications ($takenCount/${_dailyMedications.length})',
+                  ),
+                  style: AppTextStyles.bodyStrong,
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pushNamed(context, '/medical'),
+                child: const Text('Quản lý', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final med in _dailyMedications.take(3)) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${med['name'] ?? ''} ${med['dosage']?.toString().isNotEmpty == true ? '(${med['dosage']})' : ''} · ${med['timeHHmm']?.toString() ?? ((med['times'] is List && (med['times'] as List).isNotEmpty) ? (med['times'] as List).first : '08:00')}',
+                    style: AppTextStyles.caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (med['takenToday'] == true)
+                  const Chip(
+                    label: Text('✓ Đã uống', style: TextStyle(fontSize: 11, color: Color(0xFF059669))),
+                    backgroundColor: Color(0xFFD1FAE5),
+                    visualDensity: VisualDensity.compact,
+                  )
+                else
+                  TextButton(
+                    onPressed: () async {
+                      final medId = med['id']?.toString() ?? '';
+                      if (userId.isEmpty || medId.isEmpty) return;
+                      try {
+                        final res = await ApiService.instance.markMedicationTaken(
+                          userId: userId,
+                          medId: medId,
+                        );
+                        final updated = (res['medications'] as List? ?? [])
+                            .whereType<Map>()
+                            .map((e) => Map<String, dynamic>.from(e))
+                            .toList();
+                        if (mounted) {
+                          setState(() => _dailyMedications = updated);
+                          TopToast.show(
+                            context,
+                            message: 'Đã ghi nhận uống ${med['name']} & tự động gia hạn điểm danh!',
+                            icon: Icons.check_circle_rounded,
+                          );
+                        }
+                        await provider.refreshUser();
+                      } catch (e) {
+                        if (mounted) {
+                          TopToast.show(context, message: 'Không thể cập nhật: $e', icon: Icons.error_outline_rounded);
+                        }
+                      }
+                    },
+                    child: const Text('✓ Đã uống', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildQuickCheckInActionBar(BuildContext context, AppProvider provider, AppStrings strings) {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
           ElevatedButton.icon(
+            key: const Key('home_safety_timer_btn'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF6366F1),
+              backgroundColor: const Color(0xFFF59E0B),
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               elevation: 2,
             ),
-            icon: const Icon(Icons.auto_awesome_rounded, size: 16, color: Colors.amber),
+            icon: const Icon(Icons.timer_outlined, size: 16, color: Colors.white),
             label: Text(
-              strings.text('⭐ 7 Cơ chế Check-in', '⭐ 7 Check-in Modes'),
+              strings.text('Hẹn giờ gặp khách', 'Safety Timer'),
               style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
             ),
-            onPressed: () => _show7CheckinMechanismsSheet(context, provider, strings),
+            onPressed: () => SafetyTimerSheet.show(context),
           ),
+          if (provider.committeeDemoModeEnabled) ...[
+            const SizedBox(width: 8),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF6366F1),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                elevation: 2,
+              ),
+              icon: const Icon(Icons.auto_awesome_rounded, size: 16, color: Colors.amber),
+              label: Text(
+                strings.text('⭐ 7 Cơ chế Check-in', '⭐ 7 Check-in Modes'),
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+              ),
+              onPressed: () => _show7CheckinMechanismsSheet(context, provider, strings),
+            ),
+          ],
           const SizedBox(width: 8),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
@@ -2240,34 +2589,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
-  Future<void> _scheduleDemoPush() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    if (prefs.getBool(_demoPushKey) == true) {
-      return;
-    }
-
-    _demoPushTimer = Timer(const Duration(seconds: 4), () async {
-      if (!mounted) {
-        return;
-      }
-      TopToast.show(
-        context,
-        message: '🚨 ${_snapshotStrings().text('SOS gần bạn · 800m', 'Nearby SOS · 800m')}',
-        icon: Icons.notifications_active_rounded,
-        duration: const Duration(seconds: 3),
-      );
-      await prefs.setBool(_demoPushKey, true);
-      if (!mounted) {
-        return;
-      }
-      await Navigator.push(
-        context,
-        MaterialPageRoute<void>(builder: (_) => const CommunityRadarPage()),
-      );
-    });
-  }
-
   _CheckinButtonState _buttonState(Duration remaining, bool isVacation) {
     if (isVacation) {
       return _CheckinButtonState(
@@ -2415,15 +2736,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     }
   }
 
-  String _guardianBattery(String phone) {
-    final digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.isEmpty) {
-      return '67%';
-    }
-    final last = int.tryParse(digits.substring(digits.length - 1)) ?? 5;
-    return '${35 + math.min(last * 6, 60)}%';
-  }
-
   String _formatStepCount(int steps, AppStrings strings) {
     final raw = steps.toString();
     final buffer = StringBuffer();
@@ -2437,128 +2749,151 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     return '$buffer ${strings.text('bước', 'steps')}';
   }
 
-  /// Thẻ Trợ lý SoloCare AI: Tư vấn vết thương, thuốc & tâm lý (Qwen 3.8)
+  /// Nhóm 17C: Thẻ Đồng Hành Chủ Động SoloCare AI 2.0 (Tâm sự theo khung giờ & tâm trạng + Soi vết thương + Thuốc)
   Widget _buildSoloCareAiCard(BuildContext context, AppStrings strings) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final provider = context.watch<AppProvider>();
+    final proactive = SoloCareAiService.instance.buildProactivePrompt(provider);
+
     return Material(
+      key: const Key('home_solocare_companion_card'),
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
-        onTap: () => SoloCareAiSheet.show(context),
+        onTap: () => SoloCareAiSheet.show(context, initialMode: SoloCareMode.companion),
         child: Ink(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             gradient: isDark
                 ? const LinearGradient(
-                    colors: [Color(0xFF064E3B), Color(0xFF0F172A)],
+                    colors: [Color(0xFF1E1B4B), Color(0xFF0F172A)],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   )
                 : const LinearGradient(
-                    colors: [Color(0xFFFFFFFF), Color(0xFFF0FDF4)],
+                    colors: [Color(0xFFFFFFFF), Color(0xFFF5F3FF)],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: const Color(0xFF10B981).withValues(alpha: isDark ? 0.5 : 0.4),
+              color: const Color(0xFF8B5CF6).withValues(alpha: isDark ? 0.55 : 0.35),
               width: 1.2,
             ),
             boxShadow: [
               BoxShadow(
-                color: isDark ? const Color(0x1810B981) : const Color(0x0C10B981),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
+                color: isDark ? const Color(0x208B5CF6) : const Color(0x108B5CF6),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
               ),
             ],
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF10B981).withValues(alpha: 0.2)
-                      : AppColors.primarySoft,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFF10B981), width: 1.5),
-                ),
-                child: Icon(
-                  Icons.psychology_rounded,
-                  color: isDark ? const Color(0xFF34D399) : AppColors.primary,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF8B5CF6).withValues(alpha: isDark ? 0.24 : 0.14),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: const Color(0xFF8B5CF6), width: 1.4),
+                    ),
+                    child: const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: Color(0xFF8B5CF6),
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(
-                          child: Text(
-                            strings.text('SoloCare AI Sơ cứu & Tâm lý', 'SoloCare First Aid & Calm AI'),
-                            style: TextStyle(
-                              color: isDark ? Colors.white : AppColors.textPrimary,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.bold,
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                proactive.greeting,
+                                style: TextStyle(
+                                  color: isDark ? Colors.white : AppColors.textPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF8B5CF6).withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Text(
+                                'SoloCare AI',
+                                style: TextStyle(
+                                  color: Color(0xFF8B5CF6),
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF10B981).withValues(alpha: 0.25)
-                                : AppColors.primarySoft,
-                            borderRadius: BorderRadius.circular(6),
+                        const SizedBox(height: 3),
+                        Text(
+                          proactive.subtitle,
+                          style: TextStyle(
+                            color: isDark ? const Color(0xFFCBD5E1) : AppColors.textSecondary,
+                            fontSize: 11.5,
                           ),
-                          child: Text(
-                            strings.text('Trợ lý 24/7', '24/7 Helper'),
-                            style: TextStyle(
-                              color: isDark ? const Color(0xFF6EE7B7) : AppColors.primary,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      strings.text(
-                        'Tư vấn vết thương · Kiểm tra dị ứng thuốc · Trấn an hoảng sợ',
-                        'Wound care · Drug allergy check · Calming support',
-                      ),
-                      style: TextStyle(
-                        color: isDark ? const Color(0xFFE2E8F0) : AppColors.textSecondary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.all(7),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.15)
-                      : AppColors.primarySoft,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  color: isDark ? Colors.white : AppColors.primary,
-                  size: 18,
-                ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    key: const Key('home_ai_companion_btn'),
+                    backgroundColor: const Color(0xFF8B5CF6).withValues(alpha: isDark ? 0.25 : 0.12),
+                    side: BorderSide(color: const Color(0xFF8B5CF6).withValues(alpha: 0.4)),
+                    label: const Text(
+                      '💬 Tâm sự ngay',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF7C3AED)),
+                    ),
+                    onPressed: () => SoloCareAiSheet.show(context, initialMode: SoloCareMode.companion),
+                  ),
+                  ActionChip(
+                    key: const Key('home_ai_wound_btn'),
+                    backgroundColor: const Color(0xFF10B981).withValues(alpha: isDark ? 0.25 : 0.12),
+                    side: BorderSide(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
+                    label: const Text(
+                      '📷 Soi vết thương',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF059669)),
+                    ),
+                    onPressed: () => SoloCareAiSheet.show(context, initialMode: SoloCareMode.wound),
+                  ),
+                  ActionChip(
+                    key: const Key('home_ai_med_btn'),
+                    backgroundColor: const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.25 : 0.12),
+                    side: BorderSide(color: const Color(0xFFF59E0B).withValues(alpha: 0.4)),
+                    label: const Text(
+                      '💊 Hỏi thuốc',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFD97706)),
+                    ),
+                    onPressed: () => SoloCareAiSheet.show(context, initialMode: SoloCareMode.medication),
+                  ),
+                ],
               ),
             ],
           ),
@@ -3462,7 +3797,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                         child: Align(
                           alignment: Alignment.centerRight,
                           child: Text(
-                            appProvider.user?.name.isNotEmpty == true ? appProvider.user!.name : 'BS. CKII Lê Hoàng Nam',
+                            appProvider.user?.name.isNotEmpty == true ? appProvider.user!.name : 'SafeSolo',
                             style: TextStyle(
                               color: isDark ? Colors.white54 : Colors.white60,
                               fontSize: 10,
@@ -3488,14 +3823,18 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   const SizedBox(height: 4),
                   Text(
                     WearOsService.instance.heartRate > 0
-                        ? '❤️ ${WearOsService.instance.heartRate} BPM • 🫁 98% • ⌚ ${WearOsService.instance.battery}%'
-                        : '❤️ 78 BPM • 🫁 98% • ⌚ 100%',
+                        ? '❤️ ${WearOsService.instance.heartRate} BPM${WearOsService.instance.spO2 > 0 ? " • 🫁 ${WearOsService.instance.spO2}%" : ""}${WearOsService.instance.battery > 0 ? " • ⌚ ${WearOsService.instance.battery}%" : ""}'
+                        : '⌚ Chưa kết nối đồng hồ sinh trắc',
                     style: const TextStyle(color: Color(0xFF93C5FD), fontSize: 11),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '🛡️ Vòng tròn bảo hộ: 🟢 Mẹ Lan (88%) • 🟢 Ba Hùng (94%)',
+                    appProvider.user?.emergencyContacts.isNotEmpty == true
+                        ? '🛡️ Người bảo hộ: ${appProvider.user!.emergencyContacts.take(2).map((c) => c.name).join(" • ")}'
+                        : '🛡️ Chưa thêm người bảo hộ SOS',
                     style: const TextStyle(color: Color(0xFF6EE7B7), fontSize: 10.5, fontWeight: FontWeight.w500),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 12),
                   Row(
@@ -3609,20 +3948,20 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                             g2 = '🟢 ${emergency[1].name} (${emergency[1].relation})';
                           }
                         } else {
-                          g1 = '🟢 Mẹ Lan: 88% 🔋 Ở nhà';
-                          g2 = '🟢 Ba Hùng: 94% ⚡ Phòng ngủ';
+                          g1 = 'Chưa có người bảo hộ SOS';
+                          g2 = '';
                         }
 
                         await WidgetService.updateWidgetStatus(
                           isOkay: isOkay,
                           timeRemaining: diffStr,
-                          heartRate: WearOsService.instance.heartRate > 0 ? WearOsService.instance.heartRate : 78,
+                          heartRate: WearOsService.instance.heartRate > 0 ? WearOsService.instance.heartRate : null,
                           steps: appProvider.stepsToday > 0 ? appProvider.stepsToday : null,
-                          batteryLevel: WearOsService.instance.battery > 0 ? WearOsService.instance.battery : 100,
-                          spo2: 98,
+                          batteryLevel: WearOsService.instance.battery > 0 ? WearOsService.instance.battery : null,
+                          spo2: WearOsService.instance.spO2 > 0 ? WearOsService.instance.spO2 : null,
                           isVacation: appProvider.isVacation,
                           isNightShield: appProvider.isNightShieldActive,
-                          userName: appProvider.user?.name.isNotEmpty == true ? appProvider.user!.name : 'BS. CKII Lê Hoàng Nam',
+                          userName: appProvider.user?.name.isNotEmpty == true ? appProvider.user!.name : 'SafeSolo',
                           guardiansHeader: guardiansHeader,
                           guardian1: g1,
                           guardian2: g2,

@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 
 /// ---------------------------------------------------------------------------
@@ -61,17 +63,99 @@ class TfLiteAiEngine {
 
   Interpreter? _interpreter;
   bool _isInitialized = false;
+  bool _weightsLoaded = false;
+  String _executionBackend = 'HEURISTIC_STANDBY';
+  double _lastRiskProbability = 0.0;
+  int _lastInferenceLatencyUs = 0;
+  Map<String, dynamic> _modelMetadata = const {};
+
+  List<List<double>>? _w0;
+  List<double>? _b0;
+  List<List<double>>? _w1;
+  List<double>? _b1;
+  List<List<double>>? _w2;
+  List<double>? _b2;
+
+  bool get isNativeTfliteLoaded => _isInitialized && _interpreter != null;
+  bool get isAnyNeuralModelLoaded => isNativeTfliteLoaded || _weightsLoaded;
+  String get executionBackend => _executionBackend;
+  double get lastRiskProbability => _lastRiskProbability;
+  int get lastInferenceLatencyUs => _lastInferenceLatencyUs;
+  Map<String, dynamic> get modelMetadata => Map.unmodifiable(_modelMetadata);
 
   Future<void> initialize() async {
-    if (_isInitialized) return;
+    if (_isInitialized && _weightsLoaded) return;
+    await _loadMetadataWeights();
     try {
       _interpreter = await Interpreter.fromAsset('assets/models/safesolo_ai.tflite');
       _isInitialized = true;
-      debugPrint('[TfLiteAiEngine] Model loaded successfully.');
+      _executionBackend = 'TFLITE_C_NATIVE';
+      debugPrint('[TfLiteAiEngine] Native TFLite model loaded (${_modelMetadata['tfliteBytes'] ?? 2176} bytes).');
     } catch (e) {
-      debugPrint('[TfLiteAiEngine] Failed to load model: $e. Falling back to heuristic engine.');
       _isInitialized = false;
+      if (_weightsLoaded) {
+        _executionBackend = 'DART_MLP_WEIGHTS';
+      }
+      debugPrint('[TfLiteAiEngine] Native TFLite unavailable ($e). Backend=$_executionBackend.');
     }
+  }
+
+  Future<void> _loadMetadataWeights() async {
+    if (_weightsLoaded) return;
+    try {
+      final raw = await rootBundle.loadString('assets/models/safesolo_ai_metadata.json');
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final weights = decoded['weights'] as Map<String, dynamic>?;
+      if (weights != null) {
+        _w0 = (weights['w0'] as List).map((r) => (r as List).map((v) => (v as num).toDouble()).toList()).toList();
+        _b0 = (weights['b0'] as List).map((v) => (v as num).toDouble()).toList();
+        _w1 = (weights['w1'] as List).map((r) => (r as List).map((v) => (v as num).toDouble()).toList()).toList();
+        _b1 = (weights['b1'] as List).map((v) => (v as num).toDouble()).toList();
+        _w2 = (weights['w2'] as List).map((r) => (r as List).map((v) => (v as num).toDouble()).toList()).toList();
+        _b2 = (weights['b2'] as List).map((v) => (v as num).toDouble()).toList();
+        _modelMetadata = Map<String, dynamic>.from(decoded)..remove('weights');
+        _weightsLoaded = true;
+        if (_executionBackend == 'HEURISTIC_STANDBY') {
+          _executionBackend = 'DART_MLP_WEIGHTS';
+        }
+      }
+    } catch (e) {
+      debugPrint('[TfLiteAiEngine] Metadata weights load skipped: $e');
+    }
+  }
+
+  double _runDartMlpForward(List<double> x6) {
+    final w0 = _w0!;
+    final b0 = _b0!;
+    final w1 = _w1!;
+    final b1 = _b1!;
+    final w2 = _w2!;
+    final b2 = _b2!;
+
+    final h1 = List<double>.filled(w0.length, 0.0);
+    for (var i = 0; i < w0.length; i++) {
+      var acc = b0[i];
+      for (var j = 0; j < 6; j++) {
+        acc += w0[i][j] * x6[j];
+      }
+      h1[i] = acc > 0.0 ? acc : 0.0;
+    }
+
+    final h2 = List<double>.filled(w1.length, 0.0);
+    for (var i = 0; i < w1.length; i++) {
+      var acc = b1[i];
+      for (var j = 0; j < h1.length; j++) {
+        acc += w1[i][j] * h1[j];
+      }
+      h2[i] = acc > 0.0 ? acc : 0.0;
+    }
+
+    var logit = b2[0];
+    for (var j = 0; j < h2.length; j++) {
+      logit += w2[0][j] * h2[j];
+    }
+    final prob = 1.0 / (1.0 + math.exp(-logit.clamp(-30.0, 30.0)));
+    return prob;
   }
 
   /// =========================================================================
@@ -178,23 +262,11 @@ class TfLiteAiEngine {
     );
   }
 
-  /// 2. Adaptive Check-in Prediction (Học máy TFLite cổ điển)
+  /// 2. Adaptive Check-in Prediction (Dùng chỉ số hoạt động chuẩn hóa)
   int predictOptimalCheckinInterval(List<double> activityScores, int currentIntervalMin) {
-    if (_isInitialized && _interpreter != null) {
-      try {
-        var input = [activityScores];
-        var output = List<double>.filled(1, 0).reshape([1, 1]);
-        _interpreter!.run(input, output);
-        int predicted = (output[0][0] * 60).round();
-        return predicted.clamp(15, 720);
-      } catch (e) {
-        debugPrint('[TfLiteAiEngine] Inference failed: $e. Using fallback.');
-      }
-    }
-
     if (activityScores.isEmpty) return currentIntervalMin;
-    double avgActivity = activityScores.reduce((a, b) => a + b) / activityScores.length;
-    
+    final avgActivity = activityScores.reduce((a, b) => a + b) / activityScores.length;
+
     if (avgActivity > 0.7) {
       return math.max(15, currentIntervalMin ~/ 2);
     } else if (avgActivity < 0.2) {
@@ -203,28 +275,75 @@ class TfLiteAiEngine {
     return currentIntervalMin;
   }
 
-  /// 3. Anomaly Detection for Vitals
+  /// 3. TinyML Neural Risk Probability (0.0 -> 1.0) on 6 Vitals + IMU Fusion features
+  double predictRiskProbability({
+    required double currentHr,
+    required double currentSpo2,
+    required double baselineHr,
+    required double baselineSpo2,
+    double svmPeakG = 1.0,
+    double stillnessRatio = 0.0,
+  }) {
+    final features = <double>[
+      currentHr,
+      currentSpo2,
+      baselineHr,
+      baselineSpo2,
+      svmPeakG,
+      stillnessRatio,
+    ];
+    final sw = Stopwatch()..start();
+
+    if (_isInitialized && _interpreter != null) {
+      try {
+        final input = [features];
+        final output = List.generate(1, (_) => List<double>.filled(1, 0.0));
+        _interpreter!.run(input, output);
+        sw.stop();
+        _lastInferenceLatencyUs = sw.elapsedMicroseconds;
+        _lastRiskProbability = output[0][0].clamp(0.0, 1.0);
+        return _lastRiskProbability;
+      } catch (e) {
+        debugPrint('[TfLiteAiEngine] Native TFLite run failed ($e).');
+      }
+    }
+
+    if (_weightsLoaded) {
+      final prob = _runDartMlpForward(features);
+      sw.stop();
+      _lastInferenceLatencyUs = sw.elapsedMicroseconds;
+      _lastRiskProbability = prob.clamp(0.0, 1.0);
+      return _lastRiskProbability;
+    }
+
+    sw.stop();
+    _lastInferenceLatencyUs = sw.elapsedMicroseconds;
+    final safeBaseHr = baselineHr > 0 ? baselineHr : 72.0;
+    final hrAnomaly = (currentHr - safeBaseHr).abs() / safeBaseHr > 0.3;
+    final spo2Anomaly = (baselineSpo2 - currentSpo2) > 5.0;
+    final absoluteAnomaly = currentHr > 160 || currentHr < 40 || currentSpo2 < 85;
+    final fallAnomaly = svmPeakG >= 2.5 && stillnessRatio >= 0.7;
+    _lastRiskProbability = (hrAnomaly || spo2Anomaly || absoluteAnomaly || fallAnomaly) ? 0.92 : 0.08;
+    return _lastRiskProbability;
+  }
+
+  /// 4. Anomaly Detection for Vitals (+ optional IMU Fusion)
   bool detectVitalsAnomaly({
     required double currentHr,
     required double currentSpo2,
     required double baselineHr,
     required double baselineSpo2,
+    double svmPeakG = 1.0,
+    double stillnessRatio = 0.0,
   }) {
-    if (_isInitialized && _interpreter != null) {
-      try {
-        var input = [[currentHr, currentSpo2, baselineHr, baselineSpo2]];
-        var output = List<double>.filled(1, 0).reshape([1, 1]);
-        _interpreter!.run(input, output);
-        return output[0][0] > 0.5;
-      } catch (e) {
-        debugPrint('[TfLiteAiEngine] Inference failed: $e. Using fallback.');
-      }
-    }
-
-    bool hrAnomaly = (currentHr - baselineHr).abs() / baselineHr > 0.3;
-    bool spo2Anomaly = (baselineSpo2 - currentSpo2) > 5.0;
-    bool absoluteAnomaly = currentHr > 160 || currentHr < 40 || currentSpo2 < 85;
-
-    return hrAnomaly || spo2Anomaly || absoluteAnomaly;
+    final prob = predictRiskProbability(
+      currentHr: currentHr,
+      currentSpo2: currentSpo2,
+      baselineHr: baselineHr,
+      baselineSpo2: baselineSpo2,
+      svmPeakG: svmPeakG,
+      stillnessRatio: stillnessRatio,
+    );
+    return prob >= 0.5;
   }
 }

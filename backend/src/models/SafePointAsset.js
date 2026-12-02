@@ -43,6 +43,8 @@ const safePointAssetSchema = new mongoose.Schema(
     },
     batteryExpiryDate: { type: Date, default: () => new Date(Date.now() + 365 * 24 * 3600 * 1000 * 2) },
     padsExpiryDate: { type: Date, default: () => new Date(Date.now() + 365 * 24 * 3600 * 1000 * 2) },
+    maintenanceReason: { type: String, default: '' },
+    usageCount: { type: Number, default: 0 },
     lastInspectionAt: { type: Date, default: Date.now },
     verifiedByUserId: { type: String, default: null },
 

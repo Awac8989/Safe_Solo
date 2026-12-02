@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
@@ -54,11 +55,32 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
     });
   }
 
+  Future<void> _launchPhoneCall(BuildContext context, String number, String label) async {
+    final clean = number.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (clean.isEmpty) return;
+    final uri = Uri(scheme: 'tel', path: clean);
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && context.mounted) {
+        TopToast.show(context, message: 'Gọi trực tiếp $label: $clean', icon: Icons.call_rounded);
+      }
+    } catch (_) {
+      if (context.mounted) {
+        TopToast.show(context, message: 'Số khẩn cấp $label: $clean', icon: Icons.call_rounded);
+      }
+    }
+  }
+
   Future<void> _sendOfflineEmergencySms(BuildContext context) async {
     final app = context.read<AppProvider>();
     final victimName = app.user?.name ?? 'Người dùng SafeSolo';
     final med = app.medical;
-    final guardianPhone = med.emergencyPhone.isNotEmpty ? med.emergencyPhone : '115';
+    final primaryGuardianPhone = app.user?.emergencyContacts.isNotEmpty == true
+        ? app.user!.emergencyContacts.first.phone
+        : '';
+    final guardianPhone = primaryGuardianPhone.isNotEmpty
+        ? primaryGuardianPhone
+        : (med.emergencyPhone.isNotEmpty ? med.emergencyPhone : '115');
 
     final smsBody = _resilience.formatComprehensiveOfflineSms(
       victimName: victimName,
@@ -81,8 +103,11 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
+    final app = context.watch<AppProvider>();
     final pdr = _resilience.calculatePdrEstimate();
     final isSirenOn = _resilience.isSirenActive;
+    final primaryGuardian =
+        app.user?.emergencyContacts.isNotEmpty == true ? app.user!.emergencyContacts.first : null;
 
     return Container(
       decoration: const BoxDecoration(
@@ -90,10 +115,11 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
           // Pull bar
           Center(
             child: Container(
@@ -141,6 +167,108 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
             ],
           ),
           const SizedBox(height: 20),
+
+          // 16C: Real 1-Tap Native Emergency Calling (115 / 113 / 114 / Primary Guardian)
+          Text(
+            strings.text(
+              'GỌI KHẨN CẤP QUỐC GIA (1 CHẠM — KHÔNG CẦN MẠNG)',
+              'DIRECT EMERGENCY CALLS (NO INTERNET NEEDED)',
+            ),
+            style: const TextStyle(
+              color: Color(0xFFFCA5A5),
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton(
+                  key: const Key('offline_call_115_btn'),
+                  onPressed: () => _launchPhoneCall(context, '115', 'Cấp cứu 115'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  child: const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('115', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 16)),
+                      Text('Cấp cứu', style: TextStyle(color: Colors.white70, fontSize: 10.5)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton(
+                  key: const Key('offline_call_113_btn'),
+                  onPressed: () => _launchPhoneCall(context, '113', 'Công an 113'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1D4ED8),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  child: const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('113', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 16)),
+                      Text('Công an', style: TextStyle(color: Colors.white70, fontSize: 10.5)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton(
+                  key: const Key('offline_call_114_btn'),
+                  onPressed: () => _launchPhoneCall(context, '114', 'Cứu hỏa 114'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFD97706),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  child: const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('114', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 16)),
+                      Text('Cứu hỏa', style: TextStyle(color: Colors.white70, fontSize: 10.5)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (primaryGuardian != null) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const Key('offline_call_guardian_btn'),
+                onPressed: () => _launchPhoneCall(
+                  context,
+                  primaryGuardian.phone,
+                  primaryGuardian.name,
+                ),
+                icon: const Icon(Icons.phone_in_talk_rounded, color: Color(0xFF4ADE80), size: 18),
+                label: Text(
+                  'Gọi Người Bảo Hộ #1: ${primaryGuardian.name} (${primaryGuardian.phone})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                  side: const BorderSide(color: Color(0xFF4ADE80)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
 
           // Status indicators
           Row(
@@ -337,6 +465,7 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
             ),
           ),
         ],
+      ),
       ),
     );
   }

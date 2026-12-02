@@ -20,6 +20,9 @@ class _PermissionsPageState extends State<PermissionsPage> {
   bool _notificationGranted = false;
   bool _microphoneGranted = false;
   bool _contactsGranted = false;
+  bool _cameraGranted = false;
+  bool _smsGranted = false;
+  bool _bluetoothGranted = false;
   bool _batteryOptGranted = false;
   bool _hasPermanentlyDeniedPermission = false;
   bool _isLoading = false;
@@ -49,13 +52,24 @@ class _PermissionsPageState extends State<PermissionsPage> {
     });
   }
 
+  Future<PermissionStatus> _safeStatus(Permission permission) async {
+    try {
+      return await permission.status;
+    } catch (_) {
+      return PermissionStatus.denied;
+    }
+  }
+
   Future<Map<Permission, PermissionStatus>> _readStatuses() async {
     return {
-      Permission.location: await Permission.location.status,
-      Permission.notification: await Permission.notification.status,
-      Permission.microphone: await Permission.microphone.status,
-      Permission.contacts: await Permission.contacts.status,
-      Permission.ignoreBatteryOptimizations: await Permission.ignoreBatteryOptimizations.status,
+      Permission.location: await _safeStatus(Permission.location),
+      Permission.notification: await _safeStatus(Permission.notification),
+      Permission.microphone: await _safeStatus(Permission.microphone),
+      Permission.contacts: await _safeStatus(Permission.contacts),
+      Permission.camera: await _safeStatus(Permission.camera),
+      Permission.sms: await _safeStatus(Permission.sms),
+      Permission.bluetoothConnect: await _safeStatus(Permission.bluetoothConnect),
+      Permission.ignoreBatteryOptimizations: await _safeStatus(Permission.ignoreBatteryOptimizations),
     };
   }
 
@@ -64,6 +78,9 @@ class _PermissionsPageState extends State<PermissionsPage> {
     _notificationGranted = statuses[Permission.notification]?.isGranted ?? false;
     _microphoneGranted = statuses[Permission.microphone]?.isGranted ?? false;
     _contactsGranted = statuses[Permission.contacts]?.isGranted ?? false;
+    _cameraGranted = statuses[Permission.camera]?.isGranted ?? false;
+    _smsGranted = statuses[Permission.sms]?.isGranted ?? false;
+    _bluetoothGranted = statuses[Permission.bluetoothConnect]?.isGranted ?? false;
     _batteryOptGranted = statuses[Permission.ignoreBatteryOptimizations]?.isGranted ?? false;
     _hasPermanentlyDeniedPermission = statuses.values.any(
       (status) => status.isPermanentlyDenied,
@@ -140,6 +157,10 @@ class _PermissionsPageState extends State<PermissionsPage> {
       if (!_notificationGranted) Permission.notification,
       if (!_microphoneGranted) Permission.microphone,
       if (!_contactsGranted) Permission.contacts,
+      if (!_cameraGranted) Permission.camera,
+      if (!_smsGranted) Permission.sms,
+      if (!_bluetoothGranted) Permission.bluetoothConnect,
+      if (!_bluetoothGranted) Permission.bluetoothScan,
       if (!_batteryOptGranted) Permission.ignoreBatteryOptimizations,
     ].request();
 
@@ -261,6 +282,39 @@ class _PermissionsPageState extends State<PermissionsPage> {
                       ),
                       granted: _contactsGranted,
                       onTap: () => _requestSinglePermission(Permission.contacts),
+                    ),
+                    const SizedBox(height: 14),
+                    _PermissionCard(
+                      icon: Icons.videocam_outlined,
+                      title: strings.text('Camera hiện trường (WebRTC & Hộp đen)', 'Camera (Field WebRTC & Blackbox)'),
+                      description: strings.text(
+                        'Phát video 1 chiều cho Bác sĩ 115 và chụp bằng chứng khẩn cấp TimeMark.',
+                        'Stream live camera to 115 medics and capture emergency TimeMark evidence.',
+                      ),
+                      granted: _cameraGranted,
+                      onTap: () => _requestSinglePermission(Permission.camera),
+                    ),
+                    const SizedBox(height: 14),
+                    _PermissionCard(
+                      icon: Icons.sms_failed_outlined,
+                      title: strings.text('SMS khẩn cấp 0-chạm', 'Zero-Touch Emergency SMS'),
+                      description: strings.text(
+                        'Tự động gửi tin nhắn kèm tọa độ GPS khi mất 4G, ngã mạnh hoặc nhập Duress PIN.',
+                        'Automatically send GPS SOS SMS via SmsManager when offline or under duress.',
+                      ),
+                      granted: _smsGranted,
+                      onTap: () => _requestSinglePermission(Permission.sms),
+                    ),
+                    const SizedBox(height: 14),
+                    _PermissionCard(
+                      icon: Icons.bluetooth_connected_rounded,
+                      title: strings.text('Bluetooth BLE Mesh & Watch 5', 'Bluetooth BLE Mesh & Watch 5'),
+                      description: strings.text(
+                        'Kết nối trực tiếp Galaxy Watch 5 và tiếp sức gói tin SOS BLE khi mất mạng.',
+                        'Connect Galaxy Watch 5 directly and relay offline BLE Mesh SOS packets.',
+                      ),
+                      granted: _bluetoothGranted,
+                      onTap: () => _requestSinglePermission(Permission.bluetoothConnect),
                     ),
                     const SizedBox(height: 14),
                     _PermissionCard(

@@ -27,8 +27,8 @@ class CustomBottomNav extends StatelessWidget {
     _NavItem(
       BottomTab.circle,
       BottomNavLabel.circle,
-      Icons.auto_awesome_outlined,
-      Icons.auto_awesome_rounded,
+      Icons.photo_camera_front_outlined,
+      Icons.photo_camera_front_rounded,
     ),
     _NavItem(
       BottomTab.messages,

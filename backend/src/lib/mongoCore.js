@@ -27,6 +27,8 @@ function normalizeContacts(rawContacts) {
       name: String(item?.name || '').trim(),
       phone: String(item?.phone || '').trim(),
       relation: String(item?.relation || '').trim(),
+      verificationStatus: item?.verificationStatus === 'VERIFIED' ? 'VERIFIED' : 'PENDING',
+      verifiedAt: toIso(item?.verifiedAt),
     }))
     .filter((item) => item.name && item.phone && item.relation);
 }
@@ -50,6 +52,15 @@ function mapUserDoc(doc) {
     isKycVerified: Boolean(row.isKycVerified),
     trustScore: Number(row.trustScore || 0),
     rescuesCount: Number(row.rescuesCount || 0),
+    falseAlarmStrikes: Number(row.falseAlarmStrikes || 0),
+    prankWatchlistUntil: toIso(row.prankWatchlistUntil),
+    strikeHistory: Array.isArray(row.strikeHistory) ? row.strikeHistory : [],
+    isOnlineForRescue: Boolean(row.isOnlineForRescue),
+    dutyRadiusKm: Number(row.dutyRadiusKm || 3),
+    heroBio: row.heroBio || '',
+    heroCooldownUntil: toIso(row.heroCooldownUntil),
+    heroCooldownReason: row.heroCooldownReason || '',
+    lastDebriefStressScore: row.lastDebriefStressScore ?? null,
     batteryLevel: row.batteryLevel ?? null,
     approxAddress: row.approxAddress || null,
     medicalNotes: row.medicalNotes || '',
@@ -73,6 +84,31 @@ function mapUserDoc(doc) {
     sleepModeUntil: toIso(row.sleepModeUntil),
     falseAlertGraceMinutes: row.falseAlertGraceMinutes ?? 3,
     personaType: row.personaType || 'GENERAL_SOLO',
+    completedSosDrillAt: toIso(row.completedSosDrillAt),
+    streakShieldsRemaining: Number(row.streakShieldsRemaining ?? 1),
+    streakShieldResetAt: toIso(row.streakShieldResetAt),
+    favoriteRoutes: Array.isArray(row.favoriteRoutes)
+      ? row.favoriteRoutes.map((r) => ({
+          id: r.id || String(r._id || ''),
+          label: r.label || r.destinationLabel || 'Lối về quen thuộc',
+          destinationLabel: r.destinationLabel || r.label || '',
+          durationMinutes: Number(r.durationMinutes || 20),
+          travelMode: r.travelMode || 'CAR_TAXI',
+          defaultProvider: r.defaultProvider || '',
+          createdAt: toIso(r.createdAt),
+        }))
+      : [],
+    dailyMedications: Array.isArray(row.dailyMedications)
+      ? row.dailyMedications.map((m) => ({
+          id: m.id || String(m._id || ''),
+          name: m.name || '',
+          dosage: m.dosage || '',
+          timeHHmm: m.timeHHmm || '08:00',
+          notes: m.notes || '',
+          lastTakenAt: toIso(m.lastTakenAt),
+          takenDates: Array.isArray(m.takenDates) ? m.takenDates : [],
+        }))
+      : [],
     consecutiveSoftCheckins: Number(row.consecutiveSoftCheckins || 0),
     maxSoftCheckinAllowed: Number(row.maxSoftCheckinAllowed || 3),
     softExtensionMinutes: Number(row.softExtensionMinutes || 45),
@@ -132,7 +168,9 @@ function mapMedicalProfileDoc(doc) {
     userId: row.userId,
     fullName: payload?.fullName || '',
     birthYear: payload?.birthYear || '',
-    bloodType: payload?.bloodType || row.bloodType || 'O+',
+    citizenId: payload?.citizenId || '',
+    permanentAddress: payload?.permanentAddress || '',
+    bloodType: payload?.bloodType || row.bloodType || '',
     allergies: payload?.allergies || '',
     conditions: payload?.conditions || '',
     medications: payload?.medications || '',

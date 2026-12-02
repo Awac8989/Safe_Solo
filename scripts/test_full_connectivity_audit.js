@@ -265,7 +265,7 @@ async function main() {
     const usersRes = await requestJson(4000, '/api/admin/users', { headers: { 'x-api-key': API_KEY } });
     const users = Array.isArray(usersRes.body?.data) ? usersRes.body.data : [];
     assert(users.length > 0, 'No users found in /api/admin/users');
-    const victim = users[0];
+    const victim = users.find((u) => u.phoneNumber === '0908889999') || users[0];
     const victimId = victim.id || victim._id;
 
     // Open SSE stream

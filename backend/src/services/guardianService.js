@@ -622,6 +622,260 @@ class GuardianService {
       lastEvaluatedAt: new Date(),
     };
   }
+
+  /**
+   * Nhóm 15A: Tạo link mời Người Bảo Hộ công khai (hết hạn 7 ngày)
+   */
+  async createGuardianInviteLink(inviterUserId, payload = {}) {
+    const GuardianInvite = require('../models/GuardianInvite');
+    const User = require('../models/User');
+    const inviter = await User.findById(inviterUserId);
+    if (!inviter) {
+      const err = new Error('Không tìm thấy tài khoản người mời');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const invite = await GuardianInvite.create({
+      inviterUserId: String(inviter._id),
+      inviterName: inviter.fullName || 'Người dùng SafeSolo',
+      relationHint: String(payload.relationHint || 'Người thân').trim().slice(0, 40),
+      customNote: String(payload.customNote || '').trim().slice(0, 180),
+      expiresAt: new Date(Date.now() + 7 * 24 * 3600 * 1000),
+    });
+
+    const webBase = String(payload.publicWebBaseUrl || process.env.PUBLIC_WEB_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const publicInviteUrl = `${webBase}/invite/${invite.inviteCode}`;
+
+    return {
+      id: invite._id,
+      inviteCode: invite.inviteCode,
+      inviterUserId: invite.inviterUserId,
+      inviterName: invite.inviterName,
+      relationHint: invite.relationHint,
+      customNote: invite.customNote,
+      status: invite.status,
+      expiresAt: invite.expiresAt.toISOString(),
+      publicInviteUrl,
+      shareMessage:
+        `🛡️ ${invite.inviterName} mời bạn làm Người Bảo Hộ An Tâm trên SafeSolo.\n` +
+        `Không theo dõi 24/7 — chỉ gửi cảnh báo khi khẩn cấp hoặc khi chủ động chia sẻ chuyến đi đêm.\n` +
+        `Xác nhận 1 chạm (miễn đăng nhập): ${publicInviteUrl}`,
+    };
+  }
+
+  /**
+   * Nhóm 15A: Xem thông tin công khai của lời mời Người Bảo Hộ (Zero-Login)
+   */
+  async getPublicGuardianInvite(inviteCode) {
+    const GuardianInvite = require('../models/GuardianInvite');
+    const cleanCode = String(inviteCode || '').trim().toUpperCase();
+    const invite = await GuardianInvite.findOne({ inviteCode: cleanCode });
+    if (!invite) {
+      const err = new Error('Liên kết mời Người Bảo Hộ không tồn tại hoặc đã bị thu hồi.');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    let status = invite.status;
+    if (status === 'PENDING' && invite.expiresAt && new Date(invite.expiresAt).getTime() < Date.now()) {
+      status = 'EXPIRED';
+      invite.status = 'EXPIRED';
+      await invite.save();
+    }
+
+    return {
+      inviteCode: invite.inviteCode,
+      inviterName: invite.inviterName,
+      relationHint: invite.relationHint,
+      customNote: invite.customNote,
+      status,
+      acceptedByName: invite.acceptedByName || '',
+      acceptedAt: invite.acceptedAt ? invite.acceptedAt.toISOString() : null,
+      expiresAt: invite.expiresAt.toISOString(),
+      privacyGuarantee: 'SafeSolo không chia sẻ vị trí 24/7. Bạn chỉ nhận tọa độ khi có sự cố SOS, quá hạn Dead-Man hoặc khi người thân chủ động gửi link chuyến đi.',
+    };
+  }
+
+  /**
+   * Nhóm 15A: Người thân xác nhận 1 chạm trở thành Người Bảo Hộ Đã Xác Minh (Zero-Login)
+   */
+  async acceptPublicGuardianInvite(inviteCode, payload = {}) {
+    const GuardianInvite = require('../models/GuardianInvite');
+    const User = require('../models/User');
+    const SystemLog = require('../models/SystemLog');
+    const {
+      buildEncryptedUserSensitiveUpdate,
+      decryptUserSensitivePayload,
+    } = require('../lib/userSensitiveCodec');
+
+    const cleanCode = String(inviteCode || '').trim().toUpperCase();
+    const invite = await GuardianInvite.findOne({ inviteCode: cleanCode });
+    if (!invite) {
+      const err = new Error('Không tìm thấy lời mời Người Bảo Hộ.');
+      err.statusCode = 404;
+      throw err;
+    }
+    if (invite.status === 'REVOKED') {
+      const err = new Error('Lời mời này đã bị thu hồi.');
+      err.statusCode = 410;
+      throw err;
+    }
+    if (invite.expiresAt && new Date(invite.expiresAt).getTime() < Date.now() && invite.status !== 'ACCEPTED') {
+      invite.status = 'EXPIRED';
+      await invite.save();
+      const err = new Error('Lời mời này đã hết hạn (quá 7 ngày).');
+      err.statusCode = 410;
+      throw err;
+    }
+
+    const guardianName = String(payload.name || payload.guardianName || '').trim();
+    const guardianPhone = String(payload.phone || payload.guardianPhone || '').trim();
+    const relation = String(payload.relation || invite.relationHint || 'Người thân').trim();
+
+    if (guardianName.length < 2 || guardianPhone.length < 8) {
+      const err = new Error('Vui lòng nhập đầy đủ họ tên và số điện thoại hợp lệ (tối thiểu 8 chữ số).');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const inviter = await User.findById(invite.inviterUserId);
+    if (!inviter) {
+      const err = new Error('Không tìm thấy tài khoản người mời.');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const now = new Date();
+    const sensitive = decryptUserSensitivePayload(inviter);
+    const contacts = Array.isArray(sensitive.emergencyContacts) ? [...sensitive.emergencyContacts] : [];
+    const existingIdx = contacts.findIndex((c) => String(c.phone).replace(/\s+/g, '') === guardianPhone.replace(/\s+/g, ''));
+
+    if (existingIdx >= 0) {
+      contacts[existingIdx] = {
+        ...contacts[existingIdx],
+        name: guardianName,
+        relation,
+        verificationStatus: 'VERIFIED',
+        verifiedAt: now.toISOString(),
+      };
+    } else {
+      contacts.push({
+        name: guardianName,
+        phone: guardianPhone,
+        relation,
+        verificationStatus: 'VERIFIED',
+        verifiedAt: now.toISOString(),
+      });
+    }
+
+    const encryptedUpdate = buildEncryptedUserSensitiveUpdate(String(inviter._id), {
+      approxAddress: sensitive.approxAddress,
+      medicalNotes: sensitive.medicalNotes,
+      emergencyContacts: contacts.slice(0, 5),
+    });
+
+    await User.findByIdAndUpdate(inviter._id, { $set: encryptedUpdate });
+
+    invite.status = 'ACCEPTED';
+    invite.acceptedByName = guardianName;
+    invite.acceptedByPhone = guardianPhone;
+    invite.acceptedRelation = relation;
+    invite.acceptedAt = now;
+    await invite.save();
+
+    await SystemLog.create({
+      actionType: 'GUARDIAN_INVITE_ACCEPTED',
+      metadata: {
+        inviteCode: invite.inviteCode,
+        inviterUserId: invite.inviterUserId,
+        inviterName: invite.inviterName,
+        guardianName,
+        guardianPhone,
+        relation,
+        acceptedAt: now.toISOString(),
+      },
+    }).catch(() => {});
+
+    try {
+      const { getIo } = require('../sockets/socketServer');
+      getIo().emit('guardian:verified', {
+        userId: invite.inviterUserId,
+        guardianName,
+        guardianPhone,
+        relation,
+        verifiedAt: now.toISOString(),
+      });
+    } catch (_) {}
+
+    return {
+      inviteCode: invite.inviteCode,
+      status: 'ACCEPTED',
+      inviterName: invite.inviterName,
+      guardianName,
+      guardianPhone,
+      relation,
+      verificationStatus: 'VERIFIED',
+      verifiedAt: now.toISOString(),
+      totalVerifiedGuardians: contacts.filter((c) => c.verificationStatus === 'VERIFIED').length,
+    };
+  }
+
+  /**
+   * Nhóm 15A: Nhịp Bình An 1 Giây (Soft Pulse — báo an toàn nhẹ nhàng không gây báo động)
+   */
+  async sendSoftPulse(userId, payload = {}) {
+    const User = require('../models/User');
+    const SystemLog = require('../models/SystemLog');
+    const user = await User.findById(userId);
+    if (!user) {
+      const err = new Error('Không tìm thấy tài khoản người gửi');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const preset = String(payload.message || 'Con mới về tới nhà an toàn, cả nhà yên tâm nhé! 💚').trim();
+    const text = `💚 Nhịp Bình An từ ${user.fullName || 'Người thân SafeSolo'}: "${preset}"`;
+
+    let telegramSent = false;
+    try {
+      const telegramBotService = require('./telegramBotService');
+      if (user.telegramChatId && typeof telegramBotService.sendMessage === 'function') {
+        await telegramBotService.sendMessage(user.telegramChatId, text);
+        telegramSent = true;
+      } else if (typeof telegramBotService.broadcastToDefaultGroup === 'function') {
+        await telegramBotService.broadcastToDefaultGroup(text);
+        telegramSent = true;
+      }
+    } catch (_) {}
+
+    await SystemLog.create({
+      actionType: 'GUARDIAN_SOFT_PULSE_SENT',
+      metadata: {
+        userId: String(user._id),
+        userName: user.fullName,
+        message: preset,
+        telegramSent,
+      },
+    }).catch(() => {});
+
+    try {
+      const { getIo } = require('../sockets/socketServer');
+      getIo().emit('guardian:soft_pulse', {
+        userId: String(user._id),
+        userName: user.fullName,
+        message: preset,
+        sentAt: new Date().toISOString(),
+      });
+    } catch (_) {}
+
+    return {
+      sent: true,
+      telegramSent,
+      message: text,
+      sentAt: new Date().toISOString(),
+    };
+  }
 }
 
 module.exports = new GuardianService();

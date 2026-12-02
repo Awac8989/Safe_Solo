@@ -1,15 +1,15 @@
 # CẨM NANG BẢO VỆ ĐỒ ÁN TỐT NGHIỆP ĐẠT ĐIỂM 10 (XUẤT SẮC)
 **Đề tài:** SafeSolo — Hệ Sinh Thái An Toàn Cá Nhân & Cứu Hộ Đơn Độc Đa Nền Tảng  
 **Sinh viên thực hiện:** Đoàn Minh Quân — **MSSV:** 2224801030137  
-**Thiết bị thực nghiệm:** Samsung Galaxy A71 (Android 13) + Samsung Galaxy Watch 5 (Wear OS)  
+**Thiết bị thực nghiệm:** Samsung Galaxy A71 (`SM-A715F`) + Samsung Galaxy A53 5G (`SM-A536E`) + Samsung Galaxy Watch 5 (`SM-R900`) + Web Admin TOC
 
 ---
 
 ## 📑 MỤC LỤC
 1. [Lộ Trình Chuẩn Bị Trước Ngày Bảo Vệ](#1-lộ-trình-chuẩn-bị-trước-ngày-bảo-vệ)
-2. [Kịch Bản Thuyết Trình 15 Phút Chuẩn Mực Từng Slide](#2-kịch-bản-thuyết-trình-15-phút-chuẩn-mực-từng-slide)
-3. [Kịch Bản Live Demo 5 Phút 3 Phân Cảnh Cao Trào](#3-kịch-bản-live-demo-5-phút-3-phân-cảnh-cao-trào)
-4. [Bộ 15 Câu Hỏi Vấn Đáp Chuyên Sâu Của Hội Đồng (Q&A Defense Guide)](#4-bộ-15-câu-hỏi-vấn-đáp-chuyên-sâu-của-hội-đồng)
+2. [Kịch Bản Thuyết Trình 15 Phút Chuẩn Mực Từng Slide (9 Slides)](#2-kịch-bản-thuyết-trình-15-phút-chuẩn-mực-từng-slide)
+3. [Kịch Bản Live Demo 6 Phút 4 Phân Cảnh Cao Trào (Kèm QR Hội Đồng)](#3-kịch-bản-live-demo-6-phút-4-phân-cảnh-cao-trào)
+4. [Bộ Câu Hỏi Vấn Đáp Chuyên Sâu Của Hội Đồng (Q&A Defense Guide + Nhóm 4–9)](#4-bộ-15-câu-hỏi-vấn-đáp-chuyên-sâu-của-hội-đồng)
 5. [Checklist Dự Phòng Rủi Ro Kỹ Thuật (Zero-Risk Contingency)](#5-checklist-dự-phòng-rủi-ro-kỹ-thuật)
 
 ---
@@ -18,15 +18,17 @@
 
 ### 7 Ngày Trước Giờ G:
 * [x] **In ấn tài liệu:** In 3 cuốn Khóa luận đóng bìa cứng mạ vàng (`BAO_CAO_DO_AN_TOT_NGHIEP_SAFESOLO_DOAN_MINH_QUAN.docx`) và kẹp thêm phụ lục Quy trình cứu nạn (`QUY_TRINH_XU_LY_NGUOI_GAP_NAN_SAFESOLO.docx`).
-* [x] **Kiểm tra thiết bị thật:** 
-  * Điện thoại **Samsung Galaxy A71**: Bật chế độ Nhà phát triển, gỡ lỗi USB, sạc đầy pin 100%.
-  * Đồng hồ **Galaxy Watch 5**: Ghép đôi Bluetooth sẵn sàng, bật đo nhịp tim liên tục.
-* [x] **Kiểm thử tự động:** Chạy lệnh `node scripts/run_all_feature_test_cases.js` đạt 569/569 test cases pass (100% bao phủ 142 phân hệ & 144 phác đồ chống chỉ định tử vong) và `flutter test test/detect_pixel_overflow_test.dart` đạt 36/36 màn hình & 46 kịch bản đa kích thước 0 lỗi tràn pixel.
+* [x] **Kiểm tra 3 thiết bị thật:**
+  * **Samsung Galaxy A71 (`SM-A715F` — Nạn nhân `0908889999`):** Bật Gỡ lỗi USB, cài APK mới nhất, cấp quyền Camera/Micro/SMS/BLE/GPS.
+  * **Samsung Galaxy A53 5G (`SM-A536E` — Hiệp sĩ KYC `0913843958`):** Bật Gỡ lỗi USB, kiểm tra âm thanh loa còi, mở sẵn Workspace Hiệp sĩ.
+  * **Samsung Galaxy Watch 5 (`SM-R900` — Wear OS):** Bật Gỡ lỗi qua Wi-Fi, kiểm tra cảm biến BioActive PPG/SpO2 & Wear OS Tile.
+* [x] **Kiểm thử tự động thực chứng:**
+  * `flutter test --reporter compact`: **279/279 tests PASS** (`0 fail`, gồm kiểm thử TFLite thật, Blackbox, OfflineSyncEngine, BLE Mesh, NFC, 36/36 màn hình `0` pixel overflow).
+  * Web Admin & Backend E2E: `npx tsc --noEmit` (`exit 0`), **9/9 bộ E2E hồi quy (`TOTAL_REGRESSION_FAILURES=0`)**, **5/5 kịch bản Nhóm 7–9** (`test_nhom789_e2e.js`), **Defense Demo E2E** (`test_defense_demo_e2e.js`), và `569/569` ma trận quy tắc 142 phân hệ lâm sàng.
 
 ### 24 Giờ Trước Giờ G:
-* [x] **Thiết lập kết nối an toàn:** Mang theo cáp sạc USB Type-C chính hãng (không dựa vào Wi-Fi của trường).
-* [x] **Mở sẵn Slide:** Mở file [docs/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html](file:///c:/Users/Admin/SafeSolo/docs/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html) trên trình duyệt Google Chrome, ấn phím **F11** để vào chế độ Fullscreen trình chiếu.
-* [x] **Chạy lệnh khởi động 1-click:** Nhấp đúp file `c:\Users\Admin\SafeSolo\START_DEMO_KHOALUAN.bat`.
+* [x] **Thiết lập kết nối an toàn:** Mang theo 2 cáp USB Type-C chất lượng tốt (không phụ thuộc Wi-Fi trường nhờ `adb reverse tcp:4000 tcp:4000`).
+* [x] **Khởi chạy 1-Click Orchestrator:** Nhấp đúp [START_DEMO_KHOALUAN.bat](file:///c:/Users/Admin/SafeSolo/START_DEMO_KHOALUAN.bat) — script tự bật MongoDB, Backend `:4000`, Web Admin `:5173`, cấp sẵn toàn bộ quyền Android, giữ sáng màn hình khi cắm USB, gọi `POST /api/admin/defense-demo/prepare` làm sạch sân khấu, và mở sẵn Chrome tới Web TOC + Slide thuyết trình (`F11`).
 
 ---
 
@@ -34,44 +36,38 @@
 
 | Thời gian | Slide | Nội dung trình bày (Lời thoại sinh viên) | Điểm nhấn cần nhấn mạnh |
 | :---: | :---: | :--- | :--- |
-| **00:00 - 01:30** | **Slide 1: Mở đầu** | *"Kính thưa Thầy/Cô Chủ tịch và các Thầy/Cô trong Hội đồng chấm khóa luận tốt nghiệp! Em tên là Đoàn Minh Quân, MSSV: 2224801030137. Hôm nay, em xin phép được báo cáo đề tài khóa luận tốt nghiệp: SafeSolo — Hệ sinh thái An toàn Cá nhân & Cứu hộ Đơn độc Đa nền tảng."* | Thái độ tự tin, trang phục chỉnh tề, mắt nhìn thẳng Hội đồng. |
-| **01:30 - 03:30** | **Slide 2: Tính cấp thiết** | *"Xuất phát từ thực trạng xã hội: Việt Nam có hơn 4.3 triệu người sống một mình. Khi xảy ra đột quỵ hoặc ngừng tuần hoàn hô hấp, tế bào não sẽ bắt đầu chết không thể hồi phục chỉ sau **4 PHÚT VÀNG**. Tuy nhiên, xe cấp cứu 115 tiếp cận trung bình mất từ 15–25 phút. Khoảng trống 15 phút ngoại viện này chính là ranh giới giữa sự sống và cái chết."* | Đánh trúng nỗi đau thực tế: 4 Phút Vàng y tế AHA. |
-| **03:30 - 05:30** | **Slide 3: Giải pháp** | *"SafeSolo giải quyết bài toán này bằng kiến trúc 4 tầng khép kín: (1) Mobile App Flutter cho người dân, (2) Smartwatch Galaxy Watch 5 giám sát sinh trắc học thời gian thực, (3) Mạng lưới Hiệp sĩ sơ cứu cộng đồng được thẩm định KYC y tế, và (4) Trung tâm điều phối Web TOC."* | Thể hiện tầm nhìn đa nền tảng hoàn chỉnh. |
-| **05:30 - 08:00** | **Slide 4: 7 Cơ chế Check-in** | *"Điểm sáng kỹ thuật đầu tiên của đồ án là Hệ sinh thái 4 Nhóm — 7 Cơ chế Điểm danh Sinh tồn Dead-Man Switch. Thay vì 1 nút bấm đơn điệu dễ gây quên, SafeSolo tích hợp: Nhịp tim thức giấc Sleep Wake-up Pulse trên đồng hồ, Neo sạc Home Wi-Fi, Lắc cổ tay Double Wrist-Twist, Phím cứng vật lý, Khẩu lệnh rảnh tay, Điểm danh chéo Buddy, và đặc biệt là **Mật mã cưỡng bức Duress PIN 9999** kích hoạt Silent SOS khi bị uy hiếp."* | Đây là điểm sáng độc nhất chưa app nào có. |
-| **08:00 - 10:30** | **Slide 5: Bypass 0s & AED** | *"Điểm đột phá kỹ thuật thứ hai là **Quy trình nghiệp vụ cứu người gấp 0-Giây**. Khi nạn nhân nguy kịch, bấm 1 chạm là vào ngay War Room trong 0.01 giây mà không bị nghẽn mạng. Hệ thống tự động kích hoạt **Loa phát thanh song ngữ 100% âm lượng** kêu gọi người xung quanh ép tim CPR, đồng thời HUD trên bản đồ ghim trạm **Máy sốc tim AED công cộng gần nhất và cấp mã PIN 1150 mở tủ khẩn cấp**."* | Nhấn mạnh tính tối ưu độ trễ 0-giây. |
-| **10:30 - 12:30** | **Slide 6: SBD & Multi-Wave** | *"Để đưa người có chuyên môn tới hiện trường nhanh nhất, em xây dựng giải thuật **Skill-Based Dispatch (SBD)** kết hợp trọng số chuyên môn y tế 35%, khoảng cách 30%, độ uy tín 20% và trạng thái sẵn sàng 15%. Kèm cơ chế khóa nguyên tử Atomic Lock chống xung đột và Watchdog 45s phạt hiệp sĩ đứng im."* | Thể hiện chiều sâu thuật toán và cơ sở dữ liệu. |
-| **12:30 - 14:00** | **Slide 7: Thực nghiệm 513 Tests** | *"Hệ thống đã trải qua quy trình kiểm thử nghiêm ngặt với **513/513 kịch bản kiểm thử tự động đạt 100% PASS** bao phủ toàn bộ 128 phân hệ nghiệp vụ y khoa ngoại viện, an ninh đô thị chuyên sâu, tự động vá lỗi CSDL, và các phác đồ cứu sinh tối cấp mới nhất: từ Check-in, Bypass 0s, AED, Đột quỵ FAST-ED, 131 phác đồ chống chỉ định y khoa tối cấp, cho tới Phân hệ 113 Tự động vá lỗi CSDL (Self-Healing Engine), và các phân hệ cứu hộ ong bắp cày bão cytokine, rơi xuống biển ban đêm H.E.L.P, hạ thân nhiệt cởi áo tử thần, ngộ độc Paraquat cửa sổ vàng, xoắn tinh hoàn cấp tính."* | Đưa ra số liệu định lượng thuyết phục (513/513 Pass 100%, 128 Phân hệ). |
-| **14:00 - 15:00** | **Slide 8: Kết luận & Demo** | *"SafeSolo tuân thủ chặt chẽ Điều 87 Luật Khám chữa bệnh 2023 bảo vệ người sơ cứu, sẵn sàng tích hợp với Trung tâm Cấp cứu 115. Sau đây, em xin phép kính mời Hội đồng theo dõi phần Demo trực tiếp trên thiết bị thật!"* | Chuyển mượt mà sang phần biểu diễn demo. |
+| **00:00 - 01:15** | **Slide 1: Mở đầu** | *"Kính thưa Thầy/Cô Chủ tịch và các Thầy/Cô trong Hội đồng chấm khóa luận tốt nghiệp! Em tên là Đoàn Minh Quân, MSSV: 2224801030137. Hôm nay, em xin phép được báo cáo đề tài khóa luận tốt nghiệp: SafeSolo — Hệ sinh thái An toàn Cá nhân & Cứu hộ Đơn độc Đa nền tảng."* | Thái độ tự tin, trang phục chỉnh tề, mắt nhìn thẳng Hội đồng. |
+| **01:15 - 02:45** | **Slide 2: Tính cấp thiết** | *"Xuất phát từ thực trạng xã hội: Việt Nam có hơn 4.3 triệu người sống một mình. Khi xảy ra đột quỵ hoặc ngừng tuần hoàn hô hấp, tế bào não sẽ bắt đầu chết không thể hồi phục chỉ sau **4 PHÚT VÀNG**. Tuy nhiên, xe cấp cứu 115 tiếp cận trung bình mất từ 15–25 phút. Khoảng trống 15 phút ngoại viện này chính là ranh giới giữa sự sống và cái chết."* | Đánh trúng nỗi đau thực tế: 4 Phút Vàng y tế AHA. |
+| **02:45 - 04:30** | **Slide 3: Giải pháp 4 Tầng** | *"SafeSolo giải quyết bài toán này bằng kiến trúc 4 tầng khép kín: (1) Mobile App Flutter cho người dân, (2) Smartwatch Galaxy Watch 5 giám sát sinh trắc học thời gian thực, (3) Mạng lưới Hiệp sĩ sơ cứu cộng đồng được thẩm định KYC y tế, và (4) Trung tâm điều phối Web TOC."* | Thể hiện tầm nhìn đa nền tảng hoàn chỉnh. |
+| **04:30 - 06:30** | **Slide 4: 7 Cơ chế Check-in** | *"Điểm sáng kỹ thuật đầu tiên là Hệ sinh thái 4 Nhóm — 7 Cơ chế Điểm danh Sinh tồn Dead-Man Switch: Nhịp tim thức giấc Sleep Wake-up Pulse, Neo sạc Home Wi-Fi, Lắc cổ tay Double Wrist-Twist, Phím cứng vật lý, Khẩu lệnh rảnh tay, Điểm danh chéo Buddy, và đặc biệt **Mật mã cưỡng bức Duress PIN 9999** kích hoạt Silent SOS khi bị uy hiếp."* | Điểm sáng độc đáo giải quyết cả an ninh lẫn y tế. |
+| **06:30 - 08:30** | **Slide 5: Bypass 0s & AED** | *"Điểm đột phá thứ hai là **Quy trình cứu người gấp 0-Giây**: mở War Room trong 0.01 giây, kích hoạt **Loa phát thanh song ngữ 100% âm lượng**, ghim tủ **Máy sốc tim AED gần nhất (PIN 1150)** và dẫn nhịp **CPR 110 BPM** đồng bộ xuống cả đồng hồ Watch 5."* | Nhấn mạnh độ trễ cực thấp & trải nghiệm cứu người thực tế. |
+| **08:30 - 10:15** | **Slide 6: SBD & Multi-Wave** | *"Giải thuật **Skill-Based Dispatch (SBD)** chấm điểm theo chuyên môn y tế 35%, khoảng cách 30%, uy tín 20% và sẵn sàng 15%, kết hợp khóa nguyên tử Atomic Lock trên MongoDB chống tranh chấp ca và Watchdog 45s."* | Thể hiện chiều sâu thuật toán và CSDL. |
+| **10:15 - 12:00** | **Slide 7: Kiểm thử Thực nghiệm** | *"Hệ thống được kiểm chứng nghiêm ngặt qua **279/279 Flutter unit & widget tests PASS (0 fail)**, **14 bộ kiểm thử E2E Backend & Web Admin (0 lỗi Console/JS/HTTP)**, 36/36 màn hình 0 lỗi tràn pixel cùng **569/569 ma trận quy tắc trên 142 phân hệ lâm sàng**."* | Số liệu định lượng thật, có thể chạy kiểm chứng tại chỗ. |
+| **12:00 - 13:45** | **Slide 8: Phần cứng thật, Edge AI & Pháp y SHA-256** | *"Đặc biệt, em đã nâng cấp toàn bộ lõi kỹ thuật sang phần cứng thật: mạng nơ-ron **TinyML `.tflite` 2,176 bytes** chạy native trên A53/A71; **kháng đứt mạng 4 tầng** (Watch BT → `WatchDirectCloudRelay` FIFO → `OfflineSyncEngine` → Zero-Touch `SmsManager` & BLE Mesh `0xFE9F`); **Blackbox Camera2 + Audio thật** khóa **chuỗi băm SHA-256**, cổng công khai tự khóa GPS **`/track/:token` + Guardian 1-Tap ACK**, bảng **MCI START Triage (`/mci`)** và ký số **Bàn giao ca TOC (`/audit`)**."* | Đây là slide phân hóa điểm 10 xuất sắc về chiều sâu kỹ thuật. |
+| **13:45 - 15:00** | **Slide 9: Kết luận & Chuyển Demo** | *"SafeSolo tuân thủ Điều 87 Luật Khám chữa bệnh 2023 bảo vệ người sơ cứu. Sau đây em kính mời Hội đồng theo dõi phần Live Demo 6 phút trên 3 thiết bị thật và cùng tương tác trực tiếp bằng camera điện thoại của Thầy/Cô!"* | Chuyển mượt sang Live Demo tương tác. |
 
 ---
 
-## 3. KỊCH BẢN LIVE DEMO 5 PHÚT 3 PHÂN CẢNH CAO TRÀO
+## 3. KỊCH BẢN LIVE DEMO 6 PHÚT 4 PHÂN CẢNH CAO TRÀO
+*(Chi tiết từng thao tác bấm nút, tài khoản và dự phòng xem thêm tại [KICH_BAN_DEMO_THUC_TE_3_THIET_BI_SAFESOLO.md](file:///c:/Users/Admin/SafeSolo/docs/KICH_BAN_DEMO_THUC_TE_3_THIET_BI_SAFESOLO.md))*
 
-### 🎬 Phân cảnh 1: Cuộc sống thường nhật & Điểm danh rảnh tay (60 giây)
-1. **Thao tác:** Mở app trên điện thoại Samsung Galaxy A71, chỉ vào vòng tròn đếm ngược an toàn (Heartbeat timer).
-2. **Thao tác:** Lắc nhẹ cổ tay đeo Galaxy Watch 5 hai nhịp nhanh (Double Wrist-Twist) -> Màn hình đồng hồ chớp xanh, điện thoại tự động gia hạn an toàn +12h.
-3. **Thuyết minh:** *"Thưa Thầy Cô, khi người dùng đang lái xe hoặc bận nấu ăn, chỉ cần lắc cổ tay 2 nhịp là hệ thống tự xác nhận an toàn thời gian thực qua Socket.IO mà không cần chạm vào điện thoại."*
+### 🎬 Phân cảnh 1: Hệ sinh thái 3 Thiết bị Thật, Edge AI `.tflite` & VNeID NFC (75 giây)
+1. Cho Hội đồng thấy **Galaxy A71 + Galaxy A53 + Galaxy Watch 5** hoạt động song song cùng **Web Admin TOC** (`http://localhost:5173/`).
+2. Trên **A71**, mở **Thông tin Y tế → Quét NFC VNeID** & kiểm tra **Drug Shield** khóa dị ứng `Penicillin`; trên **Watch 5**, lắc cổ tay 2 nhịp gia hạn Dead-Man Switch.
 
-### 🎬 Phân cảnh 2: Tình huống bị bắt cóc / kẻ gian uy hiếp (60 giây)
-1. **Thao tác:** Nhấn nút mở khóa an toàn, nhập mã **Duress PIN: `9999`** (thay vì PIN thật `1234`).
-2. **Hiện tượng:** Màn hình điện thoại hiện dấu tích xanh an toàn và đồng hồ đếm ngược bình thường (để đánh lừa kẻ thủ ác).
-3. **Hiện tượng ngầm:** Backend ghi nhận sự cố SOS Silent P0, tự động bật Hộp đen ghi âm 15 giây môi trường và gửi tọa độ GPS về trung tâm điều hành.
-4. **Thuyết minh:** *"Đây là tính năng Duress PIN bí mật. Kẻ gian nhìn vào tưởng nạn nhân đã tắt báo động, nhưng thực tế gia đình và cơ quan cứu hộ đã nhận được tọa độ kèm file ghi âm tiếng hiện trường."*
+### 🎬 Phân cảnh 2: Duress PIN `9999`, Blackbox Camera2/Audio Thật & Hội Đồng Quét QR `/track/:token` (90 giây)
+1. Trên **A71**, nhập **Duress PIN `9999`** (hoặc bấm **🎥 THU BLACKBOX THẬT** trong *Defense Sandbox*): màn hình hiện tích xanh giả, nhưng ngầm chụp ảnh **Camera2 + Micro `AudioRecorder` + 30 mẫu Ring Buffer** đẩy về Backend băm **SHA-256**.
+2. Trên **Web Admin TOC**, bấm nút **🎬 Demo Hội Đồng** (hoặc mở Dispatch Drawer → **QR Quét**) để hiện mã **QR Offline `/track/:token`** dùng IP LAN.
+3. **Mời Thầy/Cô dùng camera điện thoại quét QR** mở trang theo dõi công khai **miễn đăng nhập** và bấm **"Tôi đang tới (`ACK_EN_ROUTE`)"** → badge trên Web Admin cập nhật tức thì! Có thể bấm thử **Leo thang 60s** để chứng minh bước nhảy `B1 → B2`.
 
-### 🎬 Phân cảnh 3: Tình huống Ngừng tim đột ngột — 4 Phút Vàng (180 giây)
-1. **Thao tác:** Tại Trang chủ, nhấn nút **"🫀 Ngừng tim | CPR & AED"** trên Thanh Bypass 0-Giây.
-2. **Hiện tượng trên A71:**
-   * Màn hình mở ngay lập tức **Phòng tác chiến SOS Map (0.01 giây)**.
-   * Điện thoại tự động phát thanh loa ngoài song ngữ: *"CẤP CỨU! CÓ NGƯỜI NGUY KỊCH TẠI ĐÂY! XIN HÃY GIÚP ĐỠ HOẶC GỌI 115!"*
-   * Đèn flash camera chớp nháy liên tục thu hút người xung quanh.
-   * HUD hiển thị: **Tủ máy sốc tim AED cách 350m (4 phút đi bộ) • Mã mở tủ: PIN 1150**.
-   * Âm thanh CPR Metronome gõ nhịp chuẩn 110 nhịp/phút hướng dẫn ép tim.
-3. **Hiện tượng trên Web TOC Admin:**
-   * Bản đồ chỉ huy sáng đèn đỏ ca cấp cứu tại Quận 1.
-   * Thuật toán SBD quét thấy Hiệp sĩ có chứng chỉ CPR/AED gần nhất và điều phối.
-4. **Hiện tượng bàn giao:**
-   * Bấm nút **"Bàn giao Y tế 115"** -> Xuất mã **QR Code lâm sàng SBAR** đầy đủ nhịp tim, thuốc dị ứng, thời gian ép tim cho kíp bác sĩ 115 quét nhận hồ sơ trong 1 giây.
-5. **Thuyết minh:** *"Toàn bộ quy trình từ lúc nạn nhân gục xuống đến khi có người ép tim, lấy máy sốc điện và chuyển giao xe cứu thương đều diễn ra trọn vẹn trong 4 phút vàng."*
+### 🎬 Phân cảnh 3: Kháng Đứt Mạng (`OfflineSyncEngine` + Watch Cloud Fallback) & Tác Chiến 115 (105 giây)
+1. Trên **A71 (Defense Sandbox)**, bấm **Xếp Hàng Offline (`Queue: 1`)** rồi bấm **Flush Đồng Bộ (`Queue: 0`)** chứng minh `OfflineSyncEngine` không làm mất gói SOS/bằng chứng khi rớt mạng.
+2. Trên Web Admin **🎬 Demo Hội Đồng**, kích hoạt **Watch 5 Direct Cloud Fallback (FIFO)** → mở `/vitals` xem nhịp tim `146 BPM`, `SpO2 88%`, sóng IMU `4.12G` & Fusion 3 pha cập nhật qua SSE.
+3. Trên **A53 (Hiệp sĩ)**, nhận ca (Atomic Lock) → dẫn đường AED **PIN `1150`** → kết nối WebRTC 115 + rung nhịp **CPR 110 BPM** → đóng ca trên Web và tải lại `/track/:token` để chứng minh **GPS tự động bị khóa bảo vệ riêng tư**.
+
+### 🎬 Phân cảnh 4: Thảm Họa Đa Nạn Nhân `/mci` & Bàn Giao Ca TOC Ký Số SHA-256 (90 giây)
+1. Bấm **Thảm Họa Đa Nạn Nhân MCI START Triage** → mở **`/mci`** đối chiếu đồng bộ hai chiều với bottom sheet **START Triage** trên **A53 (`/hero-workspace`)** (4 nạn nhân Đỏ/Vàng/Xanh/Đen, cân bằng tải bệnh viện).
+2. Mở **`/audit`** ký **Bàn Giao Ca TOC SHA-256** (`chainVerified: true`) và mở `IncidentDossierModal` kiểm tra chuỗi băm bằng chứng pháp y.
 
 ---
 
@@ -1303,19 +1299,44 @@
 
 ---
 
+### Nhóm 5: Câu Hỏi Chuyên Sâu Kiến Trúc Thực Chiến & Pháp Y Dữ Liệu (Nhóm 4–9)
+
+#### ❓ Câu A1: Mô hình AI trên Mobile có phải chỉ là `if-else` không? Tại sao chọn TinyML `.tflite` chạy tại biên?
+* **Trả lời chuẩn:** *"Dạ thưa Thầy/Cô, SafeSolo không dùng `if-else` cứng hay file giả. Em huấn luyện mạng nơ-ron đa tầng `MLP 6 → 16 → 8 → 1` (`scripts/ml/train_safesolo_tflite.py`) trên 6 đặc trưng sinh học/vận động và xuất tệp FlatBuffer `TFL3` thật (`safesolo_ai.tflite`, dung lượng chỉ **2,176 bytes**, độ chính xác kiểm định 99.83%, AUC 1.0000). Trên Android thật (Galaxy A53/A71), ứng dụng nạp trực tiếp qua thư viện TFLite C native (`[TfLiteAiEngine] Native TFLite model loaded (2176 bytes)`), suy luận dưới 2ms hoàn toàn offline và kết hợp bộ lọc Fusion 3 pha trên Watch 5 (`IMU ≥ 2.5G` → `Off-Body == false` → `PPG`)."*
+
+#### ❓ Câu A2: Làm sao đảm bảo ảnh/âm thanh Blackbox và biên bản Bàn giao ca TOC không bị sửa đổi sau sự cố?
+* **Trả lời chuẩn:** *"Dạ thưa Thầy/Cô, em áp dụng **Chuỗi băm toàn vẹn mật mã SHA-256 (Tamper-Evident Hash Chain)** cho cả hai phân hệ pháp lý:*
+  * *1. Bằng chứng Blackbox (`EmergencyEvidence`): Mỗi gói ảnh Camera2/âm thanh AudioRecorder được gắn `sequenceNumber`, `prevHash` của bản ghi liền trước và `evidenceHash = SHA256(prevHash | seq | userId | incidentId | trigger | ts | sha256(photo) | sha256(audio))`. Khi kiểm toán ở `IncidentDossierModal`, chỉ cần sửa 1 byte ảnh trong MongoDB là chuỗi băm phát hiện giả mạo ngay tại đúng số thứ tự `#seq`.*
+  * *2. Bàn giao ca trực TOC (`ShiftHandoverLog` tại `/audit`): Tự động chụp thống kê ca đang mở, ca P1, tủ AED và băm nối chuỗi với ca trước (`prevHandoverHash`), ngăn chặn chối bỏ trách nhiệm khi giao ca."*
+
+#### ❓ Câu A3: Link công khai `/track/:shareToken` không bắt người thân đăng nhập thì có rủi ro lộ tọa độ GPS lâu dài không?
+* **Trả lời chuẩn:** *"Dạ thưa Thầy/Cô, bài toán thực tế là khi nhận tin báo con/cha mẹ gặp nạn, người thân thường đang hoảng loạn hoặc chưa từng cài app SafeSolo — nếu ép đăng ký tài khoản và xác thực OTP sẽ làm mất những phút vàng quý giá. Do đó, SafeSolo cấp token ngẫu nhiên 128-bit (`crypto.randomBytes(8).toString('hex')`) chỉ mở quyền xem vị trí & bấm **1-Tap Guardian ACK** trong lúc sự cố đang `ACTIVE`. Ngay khi sự cố chuyển sang `RESOLVED`/`RESOLVED_SAFE`, API `GET /api/emergencies/track/:shareToken` **tự động khóa và xóa hoàn toàn tọa độ GPS chi tiết**, trả về trạng thái đã đóng ca để bảo vệ quyền riêng tư tuyệt đối cho nạn nhân."*
+
+#### ❓ Câu A4: Nếu cả điện thoại mất mạng lẫn đồng hồ Watch 5 mất kết nối Bluetooth với điện thoại thì dữ liệu có bị mất không?
+* **Trả lời chuẩn:** *"Dạ không ạ. Hệ thống thiết kế **Kháng đứt mạng 4 tầng (Zero-Drop Resilience)**:*
+  * *Nếu Watch 5 mất Bluetooth tới điện thoại, `WatchDirectCloudRelay.kt` tự lưu gói tin vào hàng đợi FIFO bền vững (tối đa 20 gói trong `SharedPreferences`) và đẩy thẳng HTTP `POST /watch/packet` qua Wi-Fi/LTE độc lập của đồng hồ.*
+  * *Nếu điện thoại rớt mạng khi Blackbox/SOS đang gửi, `OfflineSyncEngine` tự động xếp hàng cục bộ và lắng nghe `connectivity_plus` để tự flush ngay khi có sóng lại.*
+  * *Trường hợp mất sóng dữ liệu hoàn toàn khi nạn nhân bất tỉnh hoặc nhập Duress PIN `9999`, kênh native Android `SmsManager` gửi SMS tọa độ **không cần chạm nút Gửi**, đồng thời phát BLE Mesh Beacon 16-byte `0xFE9F` qua thiết bị lân cận."*
+
+#### ❓ Câu A5: Trong tai nạn hàng loạt (MCI), tính năng `/mci` START Triage giúp ích gì so với điều phối đơn lẻ?
+* **Trả lời chuẩn:** *"Dạ thưa Thầy/Cô, khi có nhiều nạn nhân cùng lúc (cháy chung cư, tai nạn liên hoàn), lỗi phổ biến nhất là dồn toàn bộ xe cấp cứu về một bệnh viện gần nhất gây vỡ trận phòng cấp cứu. Bảng `/mci` kết hợp bottom sheet trên app Hiệp sĩ áp dụng cây quyết định chuẩn quốc tế **START Triage** (Đi lại → Hô hấp → Tưới máu CRT/mạch quay → Tri giác) phân loại tức thì 4 nhóm **ĐỎ (Cấp cứu ngay) / VÀNG / XANH / ĐEN**, đồng bộ thời gian thực qua Socket.IO `mci:updated` và phân bổ chuyển viện cân bằng theo năng lực tiếp nhận của từng bệnh viện."*
+
+---
+
 ## 5. CHECKLIST DỰ PHÒNG RỦI RO KỸ THUẬT (ZERO-RISK CONTINGENCY)
 
 Khi đi bảo vệ đồ án tốt nghiệp, **sự cố kỹ thuật (mất mạng, hết pin, không kết nối được điện thoại)** là nguyên nhân hàng đầu khiến sinh viên mất điểm. Hãy tuân thủ nghiêm ngặt bảng checklist sau:
 
 | Tình huống rủi ro | Giải pháp kỹ thuật xử lý ngay tức thì (10 giây) |
 | :--- | :--- |
-| **Wi-Fi phòng hội đồng bị chặn kết nối nội bộ** | 👉 **Cắm dây cáp USB trực tiếp từ điện thoại vào máy tính**.<br>Mở CMD chạy lệnh: `adb reverse tcp:4000 tcp:4000`. Khi đó điện thoại gọi thẳng vào `localhost:4000` của máy tính qua dây cáp, tốc độ 100MB/s không cần Wi-Fi! |
-| **Mất sóng 4G / Rớt mạng Internet** | 👉 Bật tính năng **Phát Wi-Fi di động (Hotspot)** từ điện thoại cá nhân cho máy tính kết nối. Mọi API của SafeSolo đều có bộ đệm Offline SQLite hoạt động trơn tru. |
-| **Màn hình điện thoại bị khóa hoặc tắt ngẫu nhiên** | 👉 Vào Cài đặt Android -> Màn hình -> Thời gian chờ màn hình: Chọn **"Không bao giờ tắt"** hoặc **"10 phút"**. |
-| **Hội đồng hỏi số liệu kiểm thử cụ thể** | 👉 Mở ngay file [scripts/run_all_feature_test_cases.js](file:///c:/Users/Admin/SafeSolo/scripts/run_all_feature_test_cases.js) và cho chạy lệnh `node scripts/run_all_feature_test_cases.js` trước mặt Hội đồng để thấy **569/569 Test Cases PASS màu xanh 100% (134 Phân hệ & 136 Phác đồ)**, hoặc mở báo cáo bảng tổng hợp [BANG_TONG_HOP_TEST_CASES_CHI_TIET_TAT_CA_TINH_NANG_SAFESOLO.xlsx](file:///c:/Users/Admin/SafeSolo/docs/BANG_TONG_HOP_TEST_CASES_CHI_TIET_TAT_CA_TINH_NANG_SAFESOLO.xlsx). |
-| **Hội đồng muốn xem báo cáo văn bản chi tiết** | 👉 Mở file [BAO_CAO_CHUYEN_DE_5_YEU_CAU_HOI_DONG_SAFESOLO.md](file:///c:/Users/Admin/SafeSolo/docs/BAO_CAO_CHUYEN_DE_5_YEU_CAU_HOI_DONG_SAFESOLO.md), [BAO_CAO_DO_AN_TOT_NGHIEP_SAFESOLO_DOAN_MINH_QUAN.docx](file:///c:/Users/Admin/SafeSolo/BAO_CAO_DO_AN_TOT_NGHIEP_SAFESOLO_DOAN_MINH_QUAN.docx) và [QUY_TRINH_XU_LY_NGUOI_GAP_NAN_SAFESOLO.docx](file:///c:/Users/Admin/SafeSolo/QUY_TRINH_XU_LY_NGUOI_GAP_NAN_SAFESOLO.docx). |
+| **Wi-Fi phòng hội đồng bị chặn kết nối nội bộ** | 👉 **Cắm dây cáp USB từ Galaxy A71 & A53 vào laptop** và nhấp đúp **[START_DEMO_KHOALUAN.bat](file:///c:/Users/Admin/SafeSolo/START_DEMO_KHOALUAN.bat)** (`adb reverse tcp:4000 tcp:4000` đi qua cáp USB, tốc độ cực nhanh không cần Wi-Fi!). |
+| **Đổi Wi-Fi / Phát Hotspot điện thoại cá nhân cho Hội đồng quét QR** | 👉 Trên Web Admin bấm nút **🎬 Demo Hội Đồng**, chọn IP LAN mới trong danh sách → 2 mã **QR Offline** (`safesolo://server?url=...` và `/track/:token`) cập nhật tức thì mà không cần Internet hay build lại APK. |
+| **Hội đồng yêu cầu diễn lại kịch bản từ đầu** | 👉 Trong modal **🎬 Demo Hội Đồng**, bấm **"Reset & Chuẩn bị Sân khấu"** (2 giây dọn sạch ca cũ, tạo mới ca mẫu sạch & reset Watch 5). |
+| **Màn hình điện thoại bị khóa hoặc tắt ngẫu nhiên** | 👉 `START_DEMO_KHOALUAN.bat` tự kích hoạt `svc power stayon usb` giữ màn hình sáng khi cắm cáp, đồng thời cấp sẵn toàn bộ quyền Camera/Mic/SMS/BLE/Sensors. |
+| **Hội đồng hỏi số liệu kiểm thử thực tế** | 👉 Cho chạy trực tiếp `flutter test --reporter compact` (**279/279 PASS**), `node scripts/test_nhom789_e2e.js`, `node scripts/test_defense_demo_e2e.js`, hoặc `node scripts/run_all_feature_test_cases.js` (**569/569 PASS**). |
+| **Hội đồng muốn xem báo cáo văn bản chi tiết** | 👉 Mở [BAO_CAO_CHUYEN_DE_5_YEU_CAU_HOI_DONG_SAFESOLO.md](file:///c:/Users/Admin/SafeSolo/docs/BAO_CAO_CHUYEN_DE_5_YEU_CAU_HOI_DONG_SAFESOLO.md), [KICH_BAN_DEMO_THUC_TE_3_THIET_BI_SAFESOLO.md](file:///c:/Users/Admin/SafeSolo/docs/KICH_BAN_DEMO_THUC_TE_3_THIET_BI_SAFESOLO.md), và [BAO_CAO_DO_AN_TOT_NGHIEP_SAFESOLO_DOAN_MINH_QUAN.docx](file:///c:/Users/Admin/SafeSolo/BAO_CAO_DO_AN_TOT_NGHIEP_SAFESOLO_DOAN_MINH_QUAN.docx). |
 
 ---
 
 > 🏆 **LỜI KHUYÊN DÀNH CHO ĐOÀN MINH QUÂN:**  
-> Đề tài của bạn là một đề tài **rất hiếm hoi đạt được độ hoàn thiện từ phần cứng thiết bị thật (Samsung Galaxy A71 + Galaxy Watch 5), mã nguồn ứng dụng di động Flutter mượt mà, máy chủ thời gian thực Node.js/MongoDB và giá trị nhân văn cứu người thực tế**. Hãy tự tin, nói to, dõng dạc và làm chủ hoàn toàn buổi bảo vệ. Điểm 10 xuất sắc nằm trọn trong tay bạn!
+> Đề tài của bạn đạt độ hoàn thiện thực chiến rất cao trên **cả 3 thiết bị vật lý (Samsung Galaxy A71, Galaxy A53 5G, Galaxy Watch 5)**, **Edge AI `.tflite` thật**, **Kháng đứt mạng 4 tầng**, **Pháp y SHA-256**, và **tương tác trực tiếp với Hội đồng qua QR `/track/:token`**. Hãy tự tin, nói to, rõ ràng và làm chủ toàn bộ sân khấu bảo vệ!

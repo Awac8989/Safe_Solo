@@ -22,17 +22,20 @@ class SafeTagController {
       };
       const result = await safeTagService.resolvePublicICEData(code, scanMetadata);
       const info = result.emergencyInfo || {};
-      const allergies = Array.isArray(info.allergies) ? info.allergies.join(', ') : (info.allergies || 'None');
+      const rawAllergies = info.criticalAllergies ?? info.allergies;
+      const allergies = Array.isArray(rawAllergies)
+        ? (rawAllergies.length ? rawAllergies.join(', ') : 'Chưa ghi nhận')
+        : (rawAllergies || 'Chưa ghi nhận');
       const conditions = Array.isArray(info.criticalConditions)
-        ? info.criticalConditions.join(', ')
-        : (info.criticalConditions || 'None');
+        ? (info.criticalConditions.length ? info.criticalConditions.join(', ') : 'Chưa ghi nhận')
+        : (info.criticalConditions || 'Chưa ghi nhận');
       res.json({
         success: true,
         data: {
           ...result,
           tagUid: result.tagCode,
-          fullName: info.fullName || 'Nạn nhân SafeSolo',
-          bloodType: info.bloodType || 'Unknown',
+          fullName: info.displayName || info.fullName || 'Nạn nhân SafeSolo',
+          bloodType: info.bloodType || 'Chưa cập nhật',
           allergiesSummary: allergies,
           emergencyContacts: info.emergencyContacts || [],
           dnrOrder: Boolean(info.dnrOrder),

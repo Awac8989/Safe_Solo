@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
@@ -41,19 +42,27 @@ class OfflineSyncEngine {
   static final OfflineSyncEngine instance = OfflineSyncEngine._();
 
   static const String _queueKey = 'offline_sync_queue';
-  
+
   final ValueNotifier<bool> isOfflineMode = ValueNotifier(false);
   final ValueNotifier<double> syncProgress = ValueNotifier(0.0);
   final ValueNotifier<int> pendingCount = ValueNotifier(0);
 
   List<QueuedRequest> _queue = [];
   bool _isFlushing = false;
+  bool _initialized = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+
+  @visibleForTesting
+  Future<void> Function(QueuedRequest req)? requestSenderOverrideForTest;
 
   Future<void> initialize() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_queueKey);
-    if (raw != null) {
-      try {
+    if (_initialized) return;
+    _initialized = true;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_queueKey);
+      if (raw != null) {
         final list = jsonDecode(raw) as List;
         _queue = list.map((e) => QueuedRequest.fromJson(e as Map<String, dynamic>)).toList();
         _queue.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
@@ -62,16 +71,31 @@ class OfflineSyncEngine {
           isOfflineMode.value = true;
           unawaited(flushQueue());
         }
-      } catch (e) {
-        debugPrint('Failed to load sync queue: $e');
       }
+    } catch (e) {
+      debugPrint('[OfflineSyncEngine] Failed loading queue: $e');
+    }
+
+    try {
+      _connectivitySub?.cancel();
+      _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+        final hasConnection = results.any((r) => r != ConnectivityResult.none);
+        if (hasConnection && _queue.isNotEmpty) {
+          debugPrint('[OfflineSyncEngine] Connectivity restored -> flushing ${_queue.length} queued items...');
+          unawaited(flushQueue());
+        }
+      });
+    } catch (e) {
+      debugPrint('[OfflineSyncEngine] Connectivity listener skipped: $e');
     }
   }
 
   Future<void> _saveQueue() async {
-    final prefs = await SharedPreferences.getInstance();
-    final data = _queue.map((e) => e.toJson()).toList();
-    await prefs.setString(_queueKey, jsonEncode(data));
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final data = _queue.map((e) => e.toJson()).toList();
+      await prefs.setString(_queueKey, jsonEncode(data));
+    } catch (_) {}
     pendingCount.value = _queue.length;
   }
 
@@ -80,13 +104,14 @@ class OfflineSyncEngine {
     String method = 'POST',
     required Map<String, dynamic> body,
   }) async {
+    final normalized = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
     final req = QueuedRequest(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      endpoint: endpoint,
-      method: method,
+      id: '${DateTime.now().millisecondsSinceEpoch}_${_queue.length}',
+      endpoint: normalized,
+      method: method.toUpperCase(),
       body: {
         ...body,
-        '_clientTimestamp': DateTime.now().toIso8601String(), // For conflict resolution (Last Write Wins)
+        '_clientTimestamp': DateTime.now().toIso8601String(),
       },
       timestampMs: DateTime.now().millisecondsSinceEpoch,
     );
@@ -95,31 +120,32 @@ class OfflineSyncEngine {
     isOfflineMode.value = true;
   }
 
-  Future<void> flushQueue() async {
+  Future<int> flushQueue() async {
     if (_queue.isEmpty || _isFlushing) {
       if (_queue.isEmpty) isOfflineMode.value = false;
-      return;
+      return 0;
     }
-    
+
     _isFlushing = true;
-    isOfflineMode.value = false; // Attempting to sync, so assuming online
+    isOfflineMode.value = false;
     final total = _queue.length;
     int processed = 0;
 
-    // Use a copy to iterate
     final currentQueue = List<QueuedRequest>.from(_queue);
 
     for (final req in currentQueue) {
       try {
-        if (req.method == 'POST') {
+        if (requestSenderOverrideForTest != null) {
+          await requestSenderOverrideForTest!(req);
+        } else if (req.method == 'POST') {
           await ApiService.instance.postRaw(req.endpoint, req.body);
         } else if (req.method == 'PUT') {
           await ApiService.instance.putRaw(req.endpoint, req.body);
         }
-        
+
         _queue.removeWhere((e) => e.id == req.id);
         await _saveQueue();
-        
+
         processed++;
         syncProgress.value = processed / total;
       } catch (e) {
@@ -131,7 +157,7 @@ class OfflineSyncEngine {
             msg.contains('401') ||
             msg.contains('403') ||
             msg.contains('404');
-        debugPrint('Failed to sync req ${req.id}: $e');
+        debugPrint('[OfflineSyncEngine] Failed sync req ${req.id}: $e');
         if (isPermanentClientError) {
           _queue.removeWhere((item) => item.id == req.id);
           await _saveQueue();
@@ -139,14 +165,29 @@ class OfflineSyncEngine {
           syncProgress.value = processed / total;
           continue;
         }
-        isOfflineMode.value = true; // Still offline
-        break; // Stop flushing if a network error occurs
+        isOfflineMode.value = true;
+        break;
       }
     }
-    
+
     _isFlushing = false;
     Future.delayed(const Duration(seconds: 2), () {
       if (syncProgress.value >= 1.0) syncProgress.value = 0.0;
     });
+    return processed;
+  }
+
+  @visibleForTesting
+  Future<void> resetForTesting() async {
+    await _connectivitySub?.cancel();
+    _connectivitySub = null;
+    _queue.clear();
+    _isFlushing = false;
+    _initialized = false;
+    requestSenderOverrideForTest = null;
+    isOfflineMode.value = false;
+    syncProgress.value = 0.0;
+    pendingCount.value = 0;
+    await _saveQueue();
   }
 }

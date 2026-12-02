@@ -1,7 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
 
+import '../core/constants.dart';
 import 'notification_center_service.dart';
 
 class NotificationService {
@@ -12,6 +15,10 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
+  bool _tzInitialized = false;
+
+  static const int _medReminderBaseId = 4100;
+  static const int _medReminderMaxSlots = 20;
 
   static const AndroidNotificationChannel _alertsChannel =
       AndroidNotificationChannel(
@@ -47,7 +54,10 @@ class NotificationService {
         '@mipmap/ic_launcher',
       );
       const settings = InitializationSettings(android: androidSettings);
-      await _plugin.initialize(settings: settings);
+      await _plugin.initialize(
+        settings: settings,
+        onDidReceiveNotificationResponse: _handleNotificationTap,
+      );
 
       final androidImplementation =
           _plugin.resolvePlatformSpecificImplementation<
@@ -68,6 +78,110 @@ class NotificationService {
     }
 
     _initialized = true;
+  }
+
+  void _ensureTimezone() {
+    if (_tzInitialized) return;
+    try {
+      tz_data.initializeTimeZones();
+      tz.setLocalLocation(tz.getLocation('Asia/Ho_Chi_Minh'));
+      _tzInitialized = true;
+    } catch (_) {}
+  }
+
+  void _handleNotificationTap(NotificationResponse response) {
+    final payload = (response.payload ?? '').trim();
+    final nav = AppConstants.navigatorKey.currentState;
+    if (nav == null) return;
+    if (payload.startsWith('medication:')) {
+      nav.pushNamed('/medical');
+    } else if (payload == 'emergency_sos' || payload == 'guardian_sos') {
+      nav.pushNamed('/notifications');
+    }
+  }
+
+  /// Lập lịch thông báo nhắc uống thuốc hằng ngày thật bằng Android Alarm/zonedSchedule (kể cả khi đóng app)
+  Future<int> scheduleDailyMedicationReminders(
+    List<Map<String, dynamic>> medications, {
+    bool isVietnamese = true,
+  }) async {
+    await initialize(requestPermission: false);
+    _ensureTimezone();
+
+    // Hủy các slot cũ trước khi lập lịch mới
+    for (var i = 0; i < _medReminderMaxSlots; i++) {
+      try {
+        await _plugin.cancel(id: _medReminderBaseId + i);
+      } catch (_) {}
+    }
+
+    if (!_tzInitialized || medications.isEmpty) return 0;
+
+    int scheduledCount = 0;
+    final now = tz.TZDateTime.now(tz.local);
+
+    for (var i = 0; i < medications.length && i < _medReminderMaxSlots; i++) {
+      final med = medications[i];
+      final name = '${med['name'] ?? ''}'.trim();
+      final dosage = '${med['dosage'] ?? ''}'.trim();
+      final timeStr = '${med['timeHHmm'] ?? ''}'.trim();
+      final parts = timeStr.split(':');
+      if (name.isEmpty || parts.length != 2) continue;
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+      if (hour == null || minute == null || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        continue;
+      }
+
+      var target = tz.TZDateTime(tz.local, now.year, now.month, now.day, hour, minute);
+      if (!target.isAfter(now)) {
+        target = target.add(const Duration(days: 1));
+      }
+
+      final details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _remindersChannel.id,
+          _remindersChannel.name,
+          channelDescription: _remindersChannel.description,
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+      );
+
+      final title = isVietnamese ? '💊 Đến giờ uống thuốc ($timeStr)' : '💊 Medication reminder ($timeStr)';
+      final body = dosage.isNotEmpty
+          ? (isVietnamese ? '$name · $dosage — Chạm để đánh dấu đã uống & gia hạn bình an.' : '$name · $dosage — Tap to mark taken.')
+          : (isVietnamese ? '$name — Chạm để xác nhận đã uống.' : '$name — Tap to confirm taken.');
+
+      try {
+        await _plugin.zonedSchedule(
+          id: _medReminderBaseId + i,
+          title: title,
+          body: body,
+          scheduledDate: target,
+          notificationDetails: details,
+          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+          matchDateTimeComponents: DateTimeComponents.time,
+          payload: 'medication:${med['id'] ?? i}',
+        );
+        scheduledCount++;
+      } catch (_) {
+        try {
+          await _plugin.zonedSchedule(
+            id: _medReminderBaseId + i,
+            title: title,
+            body: body,
+            scheduledDate: target,
+            notificationDetails: details,
+            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+            matchDateTimeComponents: DateTimeComponents.time,
+            payload: 'medication:${med['id'] ?? i}',
+          );
+          scheduledCount++;
+        } catch (_) {}
+      }
+    }
+    return scheduledCount;
   }
 
   Future<void> showOverdueCheckIn({required bool isVietnamese}) async {

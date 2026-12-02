@@ -1,0 +1,310 @@
+const os = require('os');
+
+const User = require('../models/User');
+const FriendConnection = require('../models/FriendConnection');
+const GuardianRelationship = require('../models/GuardianRelationship');
+const MedicalProfile = require('../models/MedicalProfile');
+const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
+const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
+
+function normalizeVnPhoneCanonical(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('84') && digits.length >= 10) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+function getPhoneLookupVariants(rawPhone) {
+  const raw = String(rawPhone || '').trim();
+  const canonical = normalizeVnPhoneCanonical(raw);
+  const out = new Set();
+  if (raw) out.add(raw);
+  if (canonical) {
+    out.add(canonical);
+    if (canonical.startsWith('0') && canonical.length >= 9) {
+      out.add(`+84${canonical.slice(1)}`);
+      out.add(`84${canonical.slice(1)}`);
+    }
+  }
+  return [...out];
+}
+
+function getPublicWebBaseUrl(overrideUrl = null) {
+  const envUrl = String(
+    overrideUrl || process.env.WEB_ADMIN_PUBLIC_URL || process.env.PUBLIC_WEB_URL || '',
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (envUrl && !envUrl.includes('localhost') && !envUrl.includes('127.0.0.1')) {
+    return envUrl;
+  }
+
+  try {
+    const nets = os.networkInterfaces();
+    const candidates = [];
+    for (const iface of Object.values(nets)) {
+      for (const info of iface || []) {
+        if (info.family === 'IPv4' && !info.internal && info.address) {
+          candidates.push(info.address);
+        }
+      }
+    }
+    const preferred =
+      candidates.find((ip) => ip.startsWith('192.168.')) ||
+      candidates.find((ip) => ip.startsWith('10.')) ||
+      candidates[0];
+    if (preferred) {
+      return `http://${preferred}:5173`;
+    }
+  } catch (_) {}
+
+  return envUrl || 'http://localhost:5173';
+}
+
+/**
+ * Hợp nhất toàn bộ Người bảo hộ thật của một người dùng từ 3 nguồn:
+ * 1. FriendConnection (relationshipType === 'GUARDIAN_SOS', status === 'ACCEPTED')
+ * 2. User.emergencyContacts (đã giải mã + đối chiếu tài khoản SafeSolo theo SĐT/Email)
+ * 3. GuardianRelationship (status === 'ACTIVE' | 'ACCEPTED')
+ */
+async function resolveGuardiansForUser(victimId) {
+  const cleanId = String(victimId || '').trim();
+  if (!cleanId) return [];
+
+  const [victimDoc, friendConns, legacyRels] = await Promise.all([
+    User.findById(cleanId).lean(),
+    FriendConnection.find({
+      status: 'ACCEPTED',
+      relationshipType: 'GUARDIAN_SOS',
+      $or: [{ requesterId: cleanId }, { recipientId: cleanId }],
+    }).lean(),
+    GuardianRelationship.find({
+      $or: [{ userId: cleanId }, { seniorId: cleanId }],
+      status: { $in: ['ACTIVE', 'ACCEPTED', 'VERIFIED'] },
+    })
+      .lean()
+      .catch(() => []),
+  ]);
+
+  const byKey = new Map();
+  const candidateUserIds = new Set();
+  const phoneVariants = new Set();
+  const emailsToLookup = new Set();
+
+  for (const conn of friendConns || []) {
+    const peerId =
+      String(conn.requesterId) === cleanId
+        ? String(conn.recipientId)
+        : String(conn.requesterId);
+    if (peerId && peerId !== cleanId) {
+      candidateUserIds.add(peerId);
+    }
+  }
+
+  for (const rel of legacyRels || []) {
+    const gid = String(rel.guardianId || rel.guardianUserId || '').trim();
+    if (gid && gid !== cleanId) {
+      candidateUserIds.add(gid);
+    }
+  }
+
+  const decryptedContacts = victimDoc
+    ? decryptUserSensitivePayload(victimDoc).emergencyContacts || []
+    : [];
+
+  for (const c of decryptedContacts) {
+    if (c?.userId && String(c.userId) !== cleanId) {
+      candidateUserIds.add(String(c.userId));
+    }
+    if (c?.phone) {
+      for (const v of getPhoneLookupVariants(c.phone)) {
+        phoneVariants.add(v);
+      }
+    }
+    if (c?.email) {
+      emailsToLookup.add(String(c.email).trim().toLowerCase());
+    }
+  }
+
+  const userQueries = [];
+  if (candidateUserIds.size) userQueries.push({ _id: { $in: [...candidateUserIds] } });
+  if (phoneVariants.size) userQueries.push({ phoneNumber: { $in: [...phoneVariants] } });
+  if (emailsToLookup.size) userQueries.push({ email: { $in: [...emailsToLookup] } });
+
+  const matchedUsers = userQueries.length
+    ? await User.find({ $or: userQueries }).lean()
+    : [];
+
+  const userById = new Map();
+  const userByPhone = new Map();
+  const userByEmail = new Map();
+  for (const u of matchedUsers) {
+    if (String(u._id) === cleanId) continue;
+    userById.set(String(u._id), u);
+    const canon = normalizeVnPhoneCanonical(u.phoneNumber);
+    if (canon) userByPhone.set(canon, u);
+    if (u.email) userByEmail.set(String(u.email).trim().toLowerCase(), u);
+  }
+
+  const upsertGuardian = (entry) => {
+    const uid = entry.userId ? String(entry.userId).trim() : null;
+    if (uid && uid === cleanId) return;
+    const canonPhone = normalizeVnPhoneCanonical(entry.phone);
+    const cleanEmail = String(entry.email || '').trim().toLowerCase();
+    const dedupKey = uid ? `u:${uid}` : canonPhone ? `p:${canonPhone}` : cleanEmail ? `e:${cleanEmail}` : null;
+    if (!dedupKey) return;
+
+    const existing = byKey.get(dedupKey);
+    if (!existing) {
+      byKey.set(dedupKey, {
+        userId: uid,
+        name: String(entry.name || 'Người bảo hộ').trim(),
+        phone: String(entry.phone || '').trim(),
+        email: cleanEmail,
+        relation: String(entry.relation || 'Người bảo hộ SOS').trim(),
+        telegramChatId: entry.telegramChatId ? String(entry.telegramChatId).trim() : null,
+        pushTokens: Array.isArray(entry.pushTokens) ? [...entry.pushTokens] : [],
+        sources: [entry.source || 'EMERGENCY_CONTACT'],
+      });
+    } else {
+      if (!existing.userId && uid) existing.userId = uid;
+      if (!existing.email && cleanEmail) existing.email = cleanEmail;
+      if (!existing.phone && entry.phone) existing.phone = String(entry.phone).trim();
+      if (!existing.telegramChatId && entry.telegramChatId) {
+        existing.telegramChatId = String(entry.telegramChatId).trim();
+      }
+      if (Array.isArray(entry.pushTokens) && entry.pushTokens.length) {
+        existing.pushTokens = [...new Set([...existing.pushTokens, ...entry.pushTokens])];
+      }
+      if (entry.source && !existing.sources.includes(entry.source)) {
+        existing.sources.push(entry.source);
+      }
+    }
+  };
+
+  // Priority 1: Accepted GUARDIAN_SOS friends
+  for (const conn of friendConns || []) {
+    const peerId =
+      String(conn.requesterId) === cleanId
+        ? String(conn.recipientId)
+        : String(conn.requesterId);
+    const u = userById.get(peerId);
+    if (u) {
+      upsertGuardian({
+        userId: String(u._id),
+        name: u.fullName || 'Người bảo hộ SafeSolo',
+        phone: u.phoneNumber || '',
+        email: u.email || '',
+        relation: 'Người bảo hộ SOS (SafeSolo)',
+        telegramChatId: u.telegramChatId || null,
+        pushTokens: u.pushTokens || [],
+        source: 'FRIEND_GUARDIAN_SOS',
+      });
+    }
+  }
+
+  // Priority 2: Legacy GuardianRelationship
+  for (const rel of legacyRels || []) {
+    const gid = String(rel.guardianId || rel.guardianUserId || '').trim();
+    const u = userById.get(gid);
+    if (u) {
+      upsertGuardian({
+        userId: String(u._id),
+        name: u.fullName || 'Người bảo hộ',
+        phone: u.phoneNumber || '',
+        email: u.email || '',
+        relation: rel.relation || 'Người bảo hộ',
+        telegramChatId: u.telegramChatId || null,
+        pushTokens: u.pushTokens || [],
+        source: 'GUARDIAN_RELATIONSHIP',
+      });
+    }
+  }
+
+  // Priority 3: Decrypted emergencyContacts (enriched with registered SafeSolo User)
+  for (const c of decryptedContacts) {
+    const canon = normalizeVnPhoneCanonical(c.phone);
+    const cleanEmail = String(c.email || '').trim().toLowerCase();
+    const matched =
+      (c.userId ? userById.get(String(c.userId)) : null) ||
+      (canon ? userByPhone.get(canon) : null) ||
+      (cleanEmail ? userByEmail.get(cleanEmail) : null);
+
+    upsertGuardian({
+      userId: matched ? String(matched._id) : c.userId || null,
+      name: c.name || matched?.fullName || 'Người thân ICE',
+      phone: c.phone || matched?.phoneNumber || '',
+      email: cleanEmail || matched?.email || '',
+      relation: c.relation || 'Người thân khẩn cấp',
+      telegramChatId: c.telegramChatId || matched?.telegramChatId || null,
+      pushTokens: matched?.pushTokens || [],
+      source: 'EMERGENCY_CONTACT',
+    });
+  }
+
+  return [...byKey.values()];
+}
+
+/**
+ * Truy vấn & giải mã Hồ sơ Y tế thật từ collection MedicalProfile.
+ * Tuyệt đối không bịa đặt nhóm máu 'O+' hay 'Khỏe mạnh' khi người dùng chưa nhập.
+ */
+async function resolveRealMedicalSnapshot(victimId, userFallback = null) {
+  const cleanId = String(victimId || '').trim();
+  let medDoc = null;
+  if (cleanId) {
+    medDoc = await MedicalProfile.findOne({ userId: cleanId }).lean().catch(() => null);
+  }
+  const decrypted = medDoc ? decryptMedicalPayload(medDoc) : null;
+
+  const normalizeListOrString = (val) => {
+    if (Array.isArray(val)) return val.map((v) => String(v || '').trim()).filter(Boolean).join(', ');
+    return String(val || '').trim();
+  };
+
+  const rawBlood = String(decrypted?.bloodType || medDoc?.bloodType || '').trim();
+  const bloodType = rawBlood && rawBlood !== 'UNKNOWN' ? rawBlood : 'Chưa cập nhật';
+
+  const allergies =
+    normalizeListOrString(decrypted?.allergies) ||
+    normalizeListOrString(decrypted?.allergiesList) ||
+    'Chưa ghi nhận';
+
+  const conditions =
+    normalizeListOrString(decrypted?.conditions) ||
+    normalizeListOrString(decrypted?.medicalConditions) ||
+    'Chưa ghi nhận';
+
+  const medications =
+    normalizeListOrString(decrypted?.medications) ||
+    normalizeListOrString(decrypted?.medicationsList) ||
+    'Chưa ghi nhận';
+
+  const notes =
+    String(decrypted?.notes || userFallback?.medicalNotes || '').trim() || '';
+
+  const summaryParts = [`Nhóm máu: ${bloodType}`];
+  if (allergies !== 'Chưa ghi nhận') summaryParts.push(`Dị ứng: ${allergies}`);
+  if (conditions !== 'Chưa ghi nhận') summaryParts.push(`Bệnh nền: ${conditions}`);
+  if (medications !== 'Chưa ghi nhận') summaryParts.push(`Thuốc: ${medications}`);
+  if (notes) summaryParts.push(`Ghi chú: ${notes}`);
+
+  return {
+    bloodType,
+    allergies,
+    conditions,
+    medications,
+    notes,
+    summary: summaryParts.join(' • '),
+  };
+}
+
+module.exports = {
+  normalizeVnPhoneCanonical,
+  getPhoneLookupVariants,
+  getPublicWebBaseUrl,
+  resolveGuardiansForUser,
+  resolveRealMedicalSnapshot,
+};

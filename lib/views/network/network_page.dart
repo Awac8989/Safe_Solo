@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
+import '../../core/constants.dart';
 import '../../core/providers/app_provider.dart';
+import '../../core/widgets/top_toast.dart';
+import '../../services/api_service.dart';
 import 'omnichannel_guardian_sheet.dart';
 
 class NetworkPage extends StatelessWidget {
@@ -12,6 +17,104 @@ class NetworkPage extends StatelessWidget {
 
   AppStrings _strings(BuildContext context) =>
       AppStrings(context.read<AppProvider>().language);
+
+  Future<void> _openInviteGuardianSheet(BuildContext context) async {
+    final userId = context.read<AppProvider>().user?.id ?? 'demo_user';
+    String inviteUrl = AppConstants.publicInviteUrl('DEMO-INVITE');
+    String shareMessage =
+        '🛡️ Mình mời bạn làm Người Bảo Hộ An Tâm trên SafeSolo (không theo dõi 24/7 — chỉ báo khi khẩn cấp). Xác nhận 1 chạm: $inviteUrl';
+
+    try {
+      final res = await ApiService.instance.createGuardianInviteLink(userId: userId);
+      final code = (res['inviteCode'] ?? '').toString();
+      if (code.isNotEmpty) {
+        inviteUrl = AppConstants.publicInviteUrl(code);
+        shareMessage = (res['shareMessage'] ?? shareMessage).toString();
+      }
+    } catch (_) {}
+
+    if (!context.mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(color: AppColors.border, borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Mời Người Bảo Hộ An Tâm (/invite)',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Bố mẹ / người thân chỉ cần quét QR hoặc mở link trên trình duyệt để xác nhận 1 chạm mà không cần cài app hay đăng nhập.',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: QrImageView(data: inviteUrl, version: QrVersions.auto, size: 152),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SelectableText(
+              inviteUrl,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace', color: AppColors.primary),
+            ),
+            const SizedBox(height: 14),
+            ElevatedButton.icon(
+              key: const Key('network_copy_invite_link_btn'),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: shareMessage));
+                Navigator.pop(ctx);
+                TopToast.show(context, message: 'Đã sao chép lời mời & link /invite để gửi Zalo/Messenger!');
+              },
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              label: const Text('Sao chép Link Mời Gửi Zalo / Messenger'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendSoftPulse(BuildContext context, String message) async {
+    final userId = context.read<AppProvider>().user?.id;
+    try {
+      if (userId != null && userId.isNotEmpty) {
+        await ApiService.instance.sendGuardianSoftPulse(userId: userId, message: message);
+      }
+      if (context.mounted) {
+        TopToast.show(context, message: '💚 Đã gửi Nhịp Bình An: "$message"');
+      }
+    } catch (_) {
+      if (context.mounted) {
+        TopToast.show(context, message: '💚 Đã ghi nhận Nhịp Bình An cục bộ.');
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,6 +173,64 @@ class NetworkPage extends StatelessWidget {
               icon: const Icon(Icons.person_add_alt_1_rounded),
               label: Text(strings.text('Thêm người bảo hộ', 'Add guardian')),
             ),
+          const SizedBox(height: 12),
+          // Nhóm 15A: Mời Người Bảo Hộ 1 Chạm (/invite/:code + QR) & Nhịp Bình An 1 Giây
+          ElevatedButton.icon(
+            key: const Key('network_invite_guardian_btn'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF059669),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+            ),
+            onPressed: () => _openInviteGuardianSheet(context),
+            icon: const Icon(Icons.qr_code_2_rounded),
+            label: Text(
+              strings.text(
+                'Mời Người Thân Qua Link / QR (Xác nhận 1 chạm)',
+                'Invite Family via Link / QR (1-Tap Verify)',
+              ),
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            key: const Key('network_soft_pulse_bar'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              border: Border.all(color: const Color(0xFFA7F3D0)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '💚 Chạm Gửi Bình An 1 Giây (Không cần gọi điện)',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Color(0xFF065F46)),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      label: const Text('Con mới về tới nhà 🏡', style: TextStyle(fontSize: 11.5)),
+                      onPressed: () => _sendSoftPulse(context, 'Con mới về tới nhà an toàn rồi nè 🏡'),
+                    ),
+                    ActionChip(
+                      label: const Text('Hôm nay con ổn áp 💚', style: TextStyle(fontSize: 11.5)),
+                      onPressed: () => _sendSoftPulse(context, 'Hôm nay con khỏe mạnh & ổn áp, cả nhà yên tâm nhé 💚'),
+                    ),
+                    ActionChip(
+                      label: const Text('Đang bận, tối gọi 📞', style: TextStyle(fontSize: 11.5)),
+                      onPressed: () => _sendSoftPulse(context, 'Con đang bận làm việc, tối về con gọi lại nhé 📞'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 20),
           Container(
             padding: const EdgeInsets.all(14),

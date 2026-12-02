@@ -1,0 +1,8 @@
+node_modules
+dist
+.tanstack
+.wrangler
+.dev.vars
+.env.local
+npm-debug.log*
+*.log

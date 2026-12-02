@@ -1,59 +1,230 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
-import 'package:geolocator/geolocator.dart';
-import 'api_service.dart';
+import 'dart:io';
 
-/// Dịch vụ Hộp đen Bằng chứng Đám mây (Emergency Blackbox Service)
-/// Tự động thu thập bằng chứng hiện trường (ảnh chụp, clip âm thanh, cảm biến) khi kích hoạt SOS hoặc Duress PIN
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
+
+import 'api_service.dart';
+import 'offline_sync_engine.dart';
+
+/// Dịch vụ Hộp đen Bằng chứng Thực địa (Real Emergency Blackbox Service)
+/// Thu âm thanh môi trường thật (AudioRecorder), chụp khung hình Camera2 im lặng (Native Android),
+/// kèm bộ đệm cảm biến 30 giây trước sự cố (Pre-Event Sensor Ring Buffer) và tự đẩy OfflineSyncEngine khi rớt mạng.
 class BlackboxService {
   BlackboxService._();
   static final BlackboxService instance = BlackboxService._();
 
-  final ApiService _api = ApiService();
+  static const MethodChannel _nativeChannel = MethodChannel('com.example.safesolo/watch_native');
+  static const int maxPreBufferSamples = 30;
+
+  final ApiService _api = ApiService.instance;
+  final List<Map<String, dynamic>> _sensorRingBuffer = [];
   bool _isRecording = false;
 
   bool get isRecording => _isRecording;
+  List<Map<String, dynamic>> get sensorPreBuffer => List.unmodifiable(_sensorRingBuffer);
 
-  /// Kích hoạt thu thập bằng chứng khẩn cấp ngầm và đẩy lên backend
+  @visibleForTesting
+  Future<String?> Function()? cameraCaptureOverrideForTest;
+  @visibleForTesting
+  Future<String?> Function()? audioCaptureOverrideForTest;
+  @visibleForTesting
+  Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)? uploadOverrideForTest;
+
+  /// Ghi nhận liên tục tín hiệu sinh tồn / IMU vào bộ đệm vòng 30 mẫu trước sự cố.
+  void recordSensorSnapshot({
+    double? svmG,
+    int? heartRate,
+    int? spO2,
+    double? lat,
+    double? lng,
+    String source = 'SENSOR',
+  }) {
+    _sensorRingBuffer.add({
+      'ts': DateTime.now().toIso8601String(),
+      'source': source,
+      if (svmG != null) 'svmG': double.parse(svmG.toStringAsFixed(2)),
+      if (heartRate != null && heartRate > 0) 'heartRate': heartRate,
+      if (spO2 != null && spO2 > 0) 'spO2': spO2,
+      if (lat != null) 'lat': lat,
+      if (lng != null) 'lng': lng,
+    });
+    while (_sensorRingBuffer.length > maxPreBufferSamples) {
+      _sensorRingBuffer.removeAt(0);
+    }
+  }
+
+  bool get _hasServicesBinding {
+    try {
+      ServicesBinding.instance;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String?> _captureSilentCameraFrame({bool allowNative = true}) async {
+    if (cameraCaptureOverrideForTest != null) {
+      return cameraCaptureOverrideForTest!();
+    }
+    if (!allowNative || kIsWeb || !_hasServicesBinding) return null;
+    try {
+      if (!Platform.isAndroid) return null;
+      final frame = await _nativeChannel
+          .invokeMethod<String>('captureBlackboxFrame')
+          .timeout(const Duration(seconds: 4));
+      if (frame != null && frame.isNotEmpty) return frame;
+    } catch (e) {
+      debugPrint('[BlackboxService] Silent Camera2 snap skipped: $e');
+    }
+    return null;
+  }
+
+  Future<String?> _captureAmbientAudio({int durationSeconds = 5}) async {
+    if (audioCaptureOverrideForTest != null) {
+      return audioCaptureOverrideForTest!();
+    }
+    if (kIsWeb || !_hasServicesBinding) return null;
+    AudioRecorder? recorder;
+    String? tempPath;
+    try {
+      recorder = AudioRecorder();
+      final hasPerm = await recorder.hasPermission().timeout(const Duration(seconds: 2));
+      if (!hasPerm) return null;
+
+      final dir = await getTemporaryDirectory();
+      tempPath = '${dir.path}/blackbox_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 32000,
+          sampleRate: 16000,
+        ),
+        path: tempPath,
+      );
+      await Future.delayed(Duration(seconds: durationSeconds.clamp(1, 15)));
+      final stoppedPath = await recorder.stop();
+      final pathToRead = stoppedPath ?? tempPath;
+      if (pathToRead != null && File(pathToRead).existsSync()) {
+        final bytes = await File(pathToRead).readAsBytes();
+        if (bytes.isNotEmpty && bytes.length < 2 * 1024 * 1024) {
+          return base64Encode(bytes);
+        }
+      }
+    } catch (e) {
+      debugPrint('[BlackboxService] Ambient AudioRecorder skipped: $e');
+    } finally {
+      try {
+        await recorder?.dispose();
+      } catch (_) {}
+      if (tempPath != null) {
+        try {
+          final f = File(tempPath);
+          if (f.existsSync()) await f.delete();
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  /// Kích hoạt thu thập bằng chứng khẩn cấp thật (Camera2 + Micro + Pre-Buffer 30 mẫu) và đẩy lên backend
   Future<Map<String, dynamic>> captureAndUploadEvidence({
     required String userId,
     String? incidentId,
     required String triggerSource,
     Position? position,
     int? batteryLevel,
+    int audioDurationSeconds = 5,
+    bool captureCamera = true,
   }) async {
     _isRecording = true;
     try {
-      debugPrint('[BlackboxService] Triggering blackbox evidence for trigger: $triggerSource');
+      debugPrint('[BlackboxService] Triggering REAL blackbox evidence for trigger: $triggerSource');
+      final preBufferSnapshot = List<Map<String, dynamic>>.from(_sensorRingBuffer);
 
-      // Tạo mẫu dữ liệu bằng chứng ngầm (ảnh ngầm + âm thanh môi trường 15s)
-      // Trong môi trường thực tế sẽ gọi camera và microphone stream; ở đây đóng gói dữ liệu nén an toàn
-      final timestamp = DateTime.now().toIso8601String();
-      final simulatedPhotoBase64 = base64Encode(
-        utf8.encode('SAFESOLO_BLACKBOX_FRAME_${triggerSource}_$timestamp'),
-      );
-      final simulatedAudioBase64 = base64Encode(
-        utf8.encode('SAFESOLO_AMBIENT_AUDIO_RECORDING_15S_$timestamp'),
-      );
+      final results = await Future.wait<String?>([
+        _captureSilentCameraFrame(allowNative: captureCamera),
+        _captureAmbientAudio(durationSeconds: audioDurationSeconds),
+      ]);
+      final photoBase64 = results[0];
+      final audioBase64 = results[1];
 
-      final result = await _api.uploadEmergencyEvidence(
-        userId: userId,
-        incidentId: incidentId,
-        photoBase64: simulatedPhotoBase64,
-        audioBase64: simulatedAudioBase64,
-        triggerSource: triggerSource,
-        lat: position?.latitude,
-        lng: position?.longitude,
-      );
+      final metadata = <String, dynamic>{
+        'capturedAt': DateTime.now().toIso8601String(),
+        'realPhotoCaptured': photoBase64 != null,
+        'realAudioCaptured': audioBase64 != null,
+        'preBufferCount': preBufferSnapshot.length,
+        'sensorPreBuffer': preBufferSnapshot,
+        if (batteryLevel != null) 'batteryLevel': batteryLevel,
+      };
 
-      debugPrint('[BlackboxService] Evidence uploaded successfully: $result');
-      return result;
+      final payload = <String, dynamic>{
+        'userId': userId,
+        'incidentId': incidentId,
+        'photoBase64': photoBase64,
+        'audioBase64': audioBase64,
+        'triggerSource': triggerSource,
+        'lat': position?.latitude,
+        'lng': position?.longitude,
+        'metadata': metadata,
+      };
+
+      final Map<String, dynamic> uploadResult;
+      if (uploadOverrideForTest != null) {
+        uploadResult = await uploadOverrideForTest!(payload);
+      } else {
+        uploadResult = await _api.uploadEmergencyEvidence(
+          userId: userId,
+          incidentId: incidentId,
+          photoBase64: photoBase64,
+          audioBase64: audioBase64,
+          triggerSource: triggerSource,
+          lat: position?.latitude,
+          lng: position?.longitude,
+          metadata: metadata,
+        );
+      }
+
+      if (uploadResult['success'] != true && uploadResult['networkError'] == true) {
+        await OfflineSyncEngine.instance.enqueueRequest(
+          endpoint: '/emergencies/evidence/upload',
+          method: 'POST',
+          body: payload,
+        );
+        return {
+          'success': true,
+          'queuedOffline': true,
+          'realPhotoCaptured': photoBase64 != null,
+          'realAudioCaptured': audioBase64 != null,
+          'preBufferCount': preBufferSnapshot.length,
+        };
+      }
+
+      debugPrint('[BlackboxService] Evidence result: $uploadResult');
+      return {
+        ...uploadResult,
+        'realPhotoCaptured': photoBase64 != null,
+        'realAudioCaptured': audioBase64 != null,
+        'preBufferCount': preBufferSnapshot.length,
+      };
     } catch (e) {
-      debugPrint('[BlackboxService] Evidence upload failed: $e');
+      debugPrint('[BlackboxService] Evidence capture/upload error: $e');
       return {'success': false, 'error': e.toString()};
     } finally {
       _isRecording = false;
     }
+  }
+
+  @visibleForTesting
+  void resetForTesting() {
+    _sensorRingBuffer.clear();
+    cameraCaptureOverrideForTest = null;
+    audioCaptureOverrideForTest = null;
+    uploadOverrideForTest = null;
+    _isRecording = false;
   }
 }

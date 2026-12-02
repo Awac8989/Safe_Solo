@@ -233,6 +233,7 @@ function HeroFleetPage() {
               <option value="ON_DUTY">Đang trực chiến (On-Duty)</option>
               <option value="AVAILABLE">Sẵn sàng phản ứng (Available)</option>
               <option value="ON_MISSION">Đang cứu hộ (On-Mission)</option>
+              <option value="COOLING_DOWN">Đang nghỉ hồi phục tâm lý (Cooldown)</option>
             </select>
           </div>
 
@@ -248,6 +249,7 @@ function HeroFleetPage() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {filteredFleet.map((hero) => {
             const isOnMission = hero.status === "ON_MISSION";
+            const isCoolingDown = hero.status === "COOLING_DOWN";
 
             return (
               <div
@@ -255,6 +257,8 @@ function HeroFleetPage() {
                 className={`rounded-2xl border p-4 shadow-sm transition hover:border-primary/40 ${
                   isOnMission
                     ? "border-amber-500/50 bg-gradient-to-b from-amber-950/15 to-card"
+                    : isCoolingDown
+                    ? "border-purple-500/45 bg-gradient-to-b from-purple-950/20 to-card"
                     : "border-border bg-card"
                 }`}
               >
@@ -283,12 +287,23 @@ function HeroFleetPage() {
                     className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                       isOnMission
                         ? "bg-amber-500/20 text-amber-400 border border-amber-500/30 animate-pulse"
+                        : isCoolingDown
+                        ? "bg-purple-500/20 text-purple-300 border border-purple-500/40"
                         : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                     }`}
                   >
-                    {isOnMission ? "ĐANG CỨU HỘ" : "TRỰC CHIẾN SẴN SÀNG"}
+                    {isOnMission
+                      ? "ĐANG CỨU HỘ"
+                      : isCoolingDown
+                      ? "🧘 NGHỈ HỒI PHỤC (24H)"
+                      : "TRỰC CHIẾN SẴN SÀNG"}
                   </span>
                 </div>
+                {isCoolingDown && hero.heroCooldownReason && (
+                  <div className="mt-2 rounded-lg border border-purple-500/30 bg-purple-950/25 px-2.5 py-1.5 text-[10.5px] text-purple-200">
+                    {hero.heroCooldownReason}
+                  </div>
+                )}
 
                 {/* Details */}
                 <div className="mt-3 space-y-2 text-xs">

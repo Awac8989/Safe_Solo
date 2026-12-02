@@ -16,7 +16,9 @@ function toMinuteOfDay(time) {
 }
 
 function isInQuietHours(now, start, end) {
-  const nowMinute = now.getHours() * 60 + now.getMinutes();
+  // Luôn tính theo múi giờ Việt Nam (UTC+7), tránh lệch giờ khi chạy trên máy chủ UTC
+  const vnTime = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const nowMinute = vnTime.getUTCHours() * 60 + vnTime.getUTCMinutes();
   const startMinute = toMinuteOfDay(start || '23:00');
   const endMinute = toMinuteOfDay(end || '06:00');
 
@@ -52,7 +54,7 @@ function startDeadManWorker(io) {
         console.warn('[DeadManWorker] Journey escalation check error:', journeyErr.message);
       }
 
-      const users = await User.find({ role: 'user' }).sort({ updatedAt: -1 });
+      const users = await User.find({ role: { $in: ['user', 'hero'] } }).sort({ updatedAt: -1 });
       const now = new Date();
 
       for (const userDoc of users) {
@@ -63,8 +65,8 @@ function startDeadManWorker(io) {
         const minutesUntilDeadline = toMinutes(msUntilDeadline);
         const overdueMinutes = toMinutes(-msUntilDeadline);
         const grace = Number(user.falseAlertGraceMinutes || 0);
-        // Home Safe Geofence or Wi-Fi relaxed tolerance: add 30 min grace if inside home zone
-        const homeRelaxationMinutes = (user.homeGeofence?.isInside || user.homeWifiSsid) ? 30 : 0;
+        // Chỉ nới rộng +30 phút khi GPS thực sự nằm trong vùng Nhà an toàn (không cộng vô cớ theo chuỗi homeWifiSsid)
+        const homeRelaxationMinutes = user.homeGeofence?.isInside === true ? 30 : 0;
         const reminderMinutes = Number(user.telegramReminderOffsetMinutes || policy?.level1Minutes || defaultReminderMinutes);
         const warningMinutes = Number(policy?.level2Minutes || defaultWarningMinutes);
         const sosMinutes = Number(policy?.level3Minutes || defaultSosMinutes);
@@ -72,7 +74,7 @@ function startDeadManWorker(io) {
         const sleepModeActive = isSleepModeActive(now, user.sleepModeUntil);
         const security = await SecuritySetting.findOne({ userId: user._id });
 
-        if (inQuietHours || sleepModeActive) {
+        if (sleepModeActive) {
           continue;
         }
 
@@ -98,6 +100,7 @@ function startDeadManWorker(io) {
         }
 
         if (
+          !inQuietHours &&
           minutesUntilDeadline <= reminderMinutes &&
           minutesUntilDeadline >= 0 &&
           (!user.lastReminderAt || new Date(user.lastReminderAt) < new Date(user.lastCheckinTime))
@@ -174,19 +177,31 @@ function startDeadManWorker(io) {
         }
 
         if (overdueMinutes >= sosMinutes + grace + homeRelaxationMinutes && user.currentStatus !== 'SOS') {
-          await triggerSosForUser(io, user);
-          if (policy?.level4Enabled && overdueMinutes >= sosMinutes + grace + 10) {
-            const event = await createAlertEvent({
-              userId: user._id,
-              level: 'LEVEL_4_RESCUE_CALL',
-              status: 'RESCUE_CALL_QUEUED',
-              source: 'SYSTEM',
-              title: 'Kich hoat goi cuu ho',
-              message: 'Vuot nguong SOS, da dua vao hang doi auto-call',
-              metadata: { overdueMinutes, policy },
-            });
-            io?.emit('ALERT_EVENT', event);
-          }
+          await triggerSosForUser(io, user, {
+            incidentType: 'DEADMAN_EXPIRED',
+            triggerSource: 'DEADMAN_EXPIRED',
+            source: 'DEADMAN_WORKER',
+          });
+        }
+        if (
+          policy?.level4Enabled &&
+          user.currentStatus === 'SOS' &&
+          overdueMinutes >= sosMinutes + grace + homeRelaxationMinutes + 10 &&
+          !userDoc.lastLevel4EscalationAt
+        ) {
+          userDoc.lastLevel4EscalationAt = now;
+          await userDoc.save().catch(() => {});
+          const event = await createAlertEvent({
+            userId: user._id,
+            level: 'LEVEL_4_RESCUE_CALL',
+            status: 'RESCUE_CALL_QUEUED',
+            source: 'SYSTEM',
+            title: 'Quá hạn SOS mức 4',
+            message: 'Đã quá ngưỡng SOS mà chưa có xác nhận an toàn, cần liên hệ 115/người thân trực tiếp',
+            metadata: { overdueMinutes, policy },
+          });
+          io?.to(`user:${user._id}`).emit('ALERT_EVENT', event);
+          io?.to('admin_toc').emit('ALERT_EVENT', event);
         }
 
         // MỤC 6.3: Tự động mở Két sinh tử & gửi cho Người bảo hộ khi mất liên lạc 72h (72 * 60 = 4320 phút)

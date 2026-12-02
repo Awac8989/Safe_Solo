@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
+import '../../core/widgets/top_toast.dart';
+import '../../services/api_service.dart';
 
 class VaultPage extends StatefulWidget {
   const VaultPage({super.key});
@@ -157,6 +159,174 @@ class _VaultPageState extends State<VaultPage> {
     );
   }
 
+  Future<void> _openBreakGlassConfigSheet() async {
+    final app = context.read<AppProvider>();
+    final userId = app.user?.id ?? 'demo_user';
+    final doorCtrl = TextEditingController();
+    final keyLocCtrl = TextEditingController();
+    final bqlPhoneCtrl = TextEditingController();
+    final petNamesCtrl = TextEditingController();
+    final petGuideCtrl = TextEditingController();
+    final gasCtrl = TextEditingController();
+    bool hasPets = false;
+    bool allowToc = true;
+    bool saving = false;
+
+    final existing = await ApiService.instance.getVaultBreakGlass(userId: userId);
+    final content = existing?['content'] as Map<String, dynamic>?;
+    if (content != null) {
+      final home = content['homeAccess'] as Map<String, dynamic>? ?? {};
+      final pet = content['petCare'] as Map<String, dynamic>? ?? {};
+      final util = content['utilitiesChecklist'] as Map<String, dynamic>? ?? {};
+      final pol = content['breakGlassPolicy'] as Map<String, dynamic>? ?? {};
+      doorCtrl.text = (home['temporaryDoorCode'] ?? '').toString();
+      keyLocCtrl.text = (home['spareKeyLocation'] ?? '').toString();
+      bqlPhoneCtrl.text = (home['buildingManagementPhone'] ?? '').toString();
+      hasPets = pet['hasPets'] == true;
+      petNamesCtrl.text = (pet['petNames'] ?? '').toString();
+      petGuideCtrl.text = (pet['feedingInstructions'] ?? '').toString();
+      gasCtrl.text = (util['gasValveLocation'] ?? '').toString();
+      allowToc = pol['allowTocOnP1'] != false;
+    }
+
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(20, 16, 20, 20 + bottomInset),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Hộ chiếu Break-Glass (Người sống 1 mình)', style: AppTextStyles.title),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('vault_door_code_field'),
+                    controller: doorCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Mã cửa điện tử tạm thời (4 Phút Vàng)',
+                      hintText: 'VD: 882419# (cấp quyền mở 1 lần)',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: keyLocCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Vị trí chìa khóa dự phòng / Bảo vệ',
+                      hintText: 'VD: Gửi quầy lễ tân Block B',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: bqlPhoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'SĐT Ban Quản Lý / Chủ trọ',
+                      hintText: 'VD: 02839991111',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: gasCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Vị trí van gas / Cầu dao điện / Thẻ BHYT',
+                      hintText: 'VD: Van gas dưới kệ bếp, BHYT ngăn tủ đầu giường',
+                    ),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Có thú cưng ở nhà cần chăm khi nhập viện'),
+                    value: hasPets,
+                    onChanged: (v) => setModalState(() => hasPets = v),
+                  ),
+                  if (hasPets) ...[
+                    TextField(
+                      controller: petNamesCtrl,
+                      decoration: const InputDecoration(labelText: 'Tên & loài thú cưng (VD: Mèo Mướp)'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: petGuideCtrl,
+                      decoration: const InputDecoration(labelText: 'Hướng dẫn cho ăn / SĐT gửi hộ'),
+                    ),
+                  ],
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Cho phép TOC & Hiệp sĩ mở Break-Glass khi gặp ca P1'),
+                    value: allowToc,
+                    onChanged: (v) => setModalState(() => allowToc = v),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      key: const Key('vault_save_break_glass_btn'),
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              setModalState(() => saving = true);
+                              try {
+                                await ApiService.instance.saveVaultBreakGlass(
+                                  userId: userId,
+                                  content: {
+                                    'homeAccess': {
+                                      'temporaryDoorCode': doorCtrl.text.trim(),
+                                      'spareKeyLocation': keyLocCtrl.text.trim(),
+                                      'buildingManagementPhone': bqlPhoneCtrl.text.trim(),
+                                    },
+                                    'petCare': {
+                                      'hasPets': hasPets,
+                                      'petNames': petNamesCtrl.text.trim(),
+                                      'feedingInstructions': petGuideCtrl.text.trim(),
+                                    },
+                                    'utilitiesChecklist': {
+                                      'gasValveLocation': gasCtrl.text.trim(),
+                                    },
+                                    'breakGlassPolicy': {
+                                      'allowTocOnP1': allowToc,
+                                      'allowAssignedHeroOnP1': allowToc,
+                                      'allowAckGuardian': true,
+                                      'autoExpireMinutes': 120,
+                                    },
+                                  },
+                                );
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (mounted) {
+                                  TopToast.show(
+                                    context,
+                                    message: 'Đã mã hóa AES-256 & lưu Hộ chiếu Break-Glass!',
+                                    icon: Icons.verified_user_rounded,
+                                  );
+                                }
+                              } catch (e) {
+                                if (mounted) {
+                                  TopToast.show(
+                                    context,
+                                    message: 'Lưu Break-Glass thất bại: $e',
+                                    icon: Icons.error_outline_rounded,
+                                  );
+                                }
+                              } finally {
+                                if (ctx.mounted) setModalState(() => saving = false);
+                              }
+                            },
+                      child: Text(saving ? 'Đang mã hóa AES-256...' : 'Lưu Két Break-Glass'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppProvider>();
@@ -195,6 +365,45 @@ class _VaultPageState extends State<VaultPage> {
               releasedAt: app.vaultReleaseAt,
               autoWipeAt: app.vaultAutoWipeAt,
               isVacation: app.isVacation,
+            ),
+            const SizedBox(height: 16),
+            Card(
+              key: const Key('vault_break_glass_card'),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.key_rounded, color: AppColors.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Hộ chiếu mở cửa & Thú cưng (Break-Glass)',
+                            style: AppTextStyles.title,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Mã hóa AES-256 trên máy chủ. Chỉ tự động cho TOC/Hiệp sĩ mở xem trong 2 giờ khi gặp ca P1 (không lộ mật khẩu cá nhân).',
+                      style: AppTextStyles.caption,
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        key: const Key('vault_open_break_glass_config_btn'),
+                        onPressed: _openBreakGlassConfigSheet,
+                        icon: const Icon(Icons.lock_open_rounded, size: 18),
+                        label: const Text('Cấu hình Mở Cửa & Chăm Thú Cưng'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
             const SizedBox(height: 16),
             Card(

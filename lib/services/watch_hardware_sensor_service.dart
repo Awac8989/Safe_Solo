@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import 'fall_fusion_engine.dart';
 import 'pedometer_service.dart';
+import 'solo_health_guardian_service.dart';
+import 'stroke_defense_service.dart';
 import 'watch_sync_manager.dart';
 import 'wear_os_service.dart';
 
@@ -152,6 +154,8 @@ class WatchHardwareSensorService extends ChangeNotifier {
 
       // 4. Bắt đầu lắng nghe dòng dữ liệu thời gian thực từ EventChannel (gồm cả Wear Data Layer Bluetooth)
       _startSensorStream();
+      // Kiểm tra danh sách phần cứng cảm biến thật trên Galaxy Watch 5
+      unawaited(fetchHardwareSensorInventory());
       // Kiểm tra các Wear Node Bluetooth đã ghép sẵn
       await WatchSyncManager.instance.refreshWearConnectedNodes();
     } catch (e) {
@@ -159,6 +163,46 @@ class WatchHardwareSensorService extends ChangeNotifier {
       _isHardwareAvailable = false;
       _sensorState = BioActiveSensorState.unavailable;
     }
+  }
+
+  /// Quét danh sách cảm biến phần cứng thật trên máy Watch 5 (không giả lập)
+  Future<Map<String, dynamic>> fetchHardwareSensorInventory() async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) {
+      return const {};
+    }
+    try {
+      final raw = await _methodChannel.invokeMethod<dynamic>('getWatchHardwareSensorInventory');
+      if (raw is Map) {
+        final inventory = Map<String, dynamic>.from(raw);
+        SoloHealthGuardianService.instance.updateSensorInventory(inventory);
+        if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
+          WatchSyncManager.instance.emitSensorInventorySync(inventory);
+        }
+        return inventory;
+      }
+    } catch (e) {
+      debugPrint('[WatchHardwareSensorService] Sensor inventory probe skipped: $e');
+    }
+    return const {};
+  }
+
+  Future<void> setNativeFallSensitivity(FallSensitivityProfile profile) async {
+    FallFusionEngine.instance.setSensitivityProfile(profile);
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('setWatchFallSensitivity', {
+        'profile': FallFusionEngine.instance.sensitivityApiCode,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> syncNativeMedications(String medicationsJson) async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('syncWatchMedications', {
+        'medicationsJson': medicationsJson,
+      });
+    } catch (_) {}
   }
 
   /// Khởi động WatchSensorForegroundService chạy độc lập khi Watch tắt màn hình
@@ -281,6 +325,9 @@ class WatchHardwareSensorService extends ChangeNotifier {
 
       case 'STEP_DETECTOR':
         _processStepDetector();
+        if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
+          FallFusionEngine.instance.ingestStepDetected();
+        }
         break;
 
       case 'SPO2':
@@ -298,13 +345,71 @@ class WatchHardwareSensorService extends ChangeNotifier {
         final axG = (map['axG'] as num?)?.toDouble() ?? 0.0;
         final ayG = (map['ayG'] as num?)?.toDouble() ?? 0.0;
         final azG = (map['azG'] as num?)?.toDouble() ?? 1.0;
-        // Chỉ chạy IMU Watch Sensor Fusion trên đồng hồ (hoặc khi bật giám sát Watch)
         if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
           FallFusionEngine.instance.ingestAccelerometer(
             axG: axG,
             ayG: ayG,
             azG: azG,
           );
+          StrokeDefenseService.instance.ingestWatchAccelerometer(
+            axG: axG,
+            ayG: ayG,
+            azG: azG,
+          );
+        }
+        break;
+
+      case 'GYROSCOPE':
+        final gx = (map['gxRad'] as num?)?.toDouble() ?? 0.0;
+        final gy = (map['gyRad'] as num?)?.toDouble() ?? 0.0;
+        final gz = (map['gzRad'] as num?)?.toDouble() ?? 0.0;
+        final omegaDeg = (map['omegaDegPerSec'] as num?)?.toDouble() ?? 0.0;
+        if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
+          FallFusionEngine.instance.ingestGyroscope(gxRad: gx, gyRad: gy, gzRad: gz);
+          StrokeDefenseService.instance.ingestWatchGyroscope(omegaDeg);
+        }
+        break;
+
+      case 'BAROMETER':
+        final hpa = (map['pressureHpa'] as num?)?.toDouble() ?? 0.0;
+        final altM = (map['altitudeMeters'] as num?)?.toDouble() ?? 0.0;
+        if (hpa > 0) {
+          SoloHealthGuardianService.instance.updateBarometer(
+            pressureHpa: hpa,
+            altitudeMeters: altM,
+          );
+          if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
+            FallFusionEngine.instance.ingestBarometer(
+              pressureHpa: hpa,
+              altitudeMeters: altM,
+            );
+          }
+        }
+        break;
+
+      case 'ORIENTATION':
+        final pitch = (map['pitchDeg'] as num?)?.toDouble() ?? 0.0;
+        final roll = (map['rollDeg'] as num?)?.toDouble() ?? 0.0;
+        if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
+          FallFusionEngine.instance.ingestOrientation(pitchDeg: pitch, rollDeg: roll);
+          StrokeDefenseService.instance.ingestWatchOrientation(pitchDeg: pitch, rollDeg: roll);
+        }
+        break;
+
+      case 'HEART_BEAT':
+        final ibiMs = (map['ibiMs'] as num?)?.toDouble() ?? 0.0;
+        if (ibiMs >= 300 && ibiMs <= 1800 && !_isOffWrist) {
+          StrokeDefenseService.instance.ingestRealBeatIntervalMs(
+            ibiMs,
+            source: 'TYPE_HEART_BEAT',
+          );
+        }
+        break;
+
+      case 'SKIN_TEMP':
+        final tempC = (map['tempC'] as num?)?.toDouble() ?? 0.0;
+        if (tempC >= 24.0 && tempC <= 44.0) {
+          SoloHealthGuardianService.instance.updateSkinTemp(tempC);
         }
         break;
 
@@ -361,6 +466,12 @@ class WatchHardwareSensorService extends ChangeNotifier {
       heartRate: _heartRate,
       spO2: _spO2,
       isOffWrist: _isOffWrist,
+    );
+    StrokeDefenseService.instance.ingestHeartRateBpm(_heartRate!);
+    SoloHealthGuardianService.instance.evaluateVitalsSample(
+      heartRate: _heartRate!,
+      isOffWrist: _isOffWrist,
+      wristSmaG: StrokeDefenseService.instance.leftWrist.sma,
     );
     _syncToSubsystems();
     notifyListeners();

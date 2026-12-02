@@ -7,8 +7,13 @@ const hazardService = require('../services/hazardService');
 
 const router = express.Router();
 router.use((req, res, next) => {
-  // Allow public emergency and hazard endpoints to be accessible without mandatory auth (for bystanders/anonymous)
-  if (req.path.startsWith('/disaster-alerts') || req.path.startsWith('/hazards')) {
+  // Allow public emergency, hazard, community impact & hero directory read endpoints without mandatory auth
+  if (
+    req.path.startsWith('/disaster-alerts') ||
+    req.path.startsWith('/hazards') ||
+    req.path === '/impact-summary' ||
+    (req.method === 'GET' && req.path.startsWith('/heroes'))
+  ) {
     const header = req.headers.authorization || '';
     if (header.startsWith('Bearer ')) {
       return auth(req, res, next);
@@ -21,7 +26,9 @@ router.use((req, res, next) => {
   return auth(req, res, next);
 });
 
+router.get('/impact-summary', communityController.getImpactSummary);
 router.get('/heroes', communityController.listHeroes);
+router.patch('/heroes/duty-status', communityController.updateDutyStatus);
 router.get('/heroes/:id', communityController.getHeroProfile);
 router.post('/heroes/:id/thank-you', validate(communitySchemas.thankYou), communityController.postThankYou);
 
@@ -58,6 +65,7 @@ router.post('/hazards', async (req, res, next) => {
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const storageService = require('../services/storageService');
 
 const accidentUploadDir = path.join(__dirname, '../../uploads/accidents');
 if (!fs.existsSync(accidentUploadDir)) {
@@ -90,6 +98,10 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
     const latVal = body.lat !== undefined && body.lat !== '' && !isNaN(Number(body.lat)) ? Number(body.lat) : 0;
     const lngVal = body.lng !== undefined && body.lng !== '' && !isNaN(Number(body.lng)) ? Number(body.lng) : 0;
 
+    const timemarkPhotoUrl = file
+      ? await storageService.persistUploadedFile(file, 'accidents')
+      : (body.imageUrl || '');
+
     const payload = {
       title: body.title || 'Báo cáo tai nạn / cấp cứu hiện trường',
       description: body.description || body.notes || 'Có ca tai nạn / người cần cấp cứu khẩn cấp.',
@@ -102,7 +114,7 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
       victimCount: body.victimCount || '1 người',
       victimCondition: body.victimCondition || 'Cần hỗ trợ khẩn cấp',
       reportedByPhone: body.reportedByPhone || '',
-      timemarkPhotoUrl: file ? `/uploads/accidents/${file.filename}` : (body.imageUrl || ''),
+      timemarkPhotoUrl,
       timemarkMeta: timemarkMeta || {
         timestamp: new Date().toISOString(),
         lat: latVal,

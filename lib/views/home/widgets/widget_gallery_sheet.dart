@@ -149,9 +149,22 @@ class WidgetGallerySheet extends StatelessWidget {
                   title: '4. SafeSolo Medical I.C.E • Cứu Hộ Khẩn Cấp',
                   sizeBadge: '4x2 (Y Tế & Cấp Cứu)',
                   badgeColor: const Color(0xFFEF4444),
-                  description: 'Thẻ y tế khẩn cấp chuẩn SBAR: Nhóm máu O+, tiền sử dị ứng thuốc, số điện thoại người bảo hộ ưu tiên và phím bấm gọi 115 khẩn cấp.',
+                  description: 'Thẻ y tế khẩn cấp chuẩn SBAR: Nhóm máu, tiền sử dị ứng thuốc, số điện thoại người bảo hộ ưu tiên và phím bấm gọi 115 khẩn cấp.',
                   previewWidget: _buildPreviewMedical(isDark),
                   onPin: () => _handlePin(context, WidgetService.requestPinMedicalWidget, 'Medical I.C.E 4x2'),
+                ),
+                const SizedBox(height: 24),
+
+                // 5. MẪU LOCKET CIRCLE 2x2 (Nhóm 17B)
+                _buildWidgetModelCard(
+                  context: context,
+                  isDark: isDark,
+                  title: '5. SafeSolo Locket • Khung Ảnh Gia Đình',
+                  sizeBadge: '2x2 (Chuẩn Locket)',
+                  badgeColor: const Color(0xFFF59E0B),
+                  description: 'Hiển thị tức thời bức ảnh bình an mới nhất của bạn và người thân ngay trên Màn hình chính — chạm để mở Locket Circle & chụp ảnh điểm danh!',
+                  previewWidget: _buildPreviewLocket(),
+                  onPin: () => _handlePin(context, WidgetService.requestPinLocketWidget, 'SafeSolo Locket 2x2'),
                 ),
                 const SizedBox(height: 20),
               ],
@@ -630,6 +643,83 @@ class WidgetGallerySheet extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPreviewLocket() {
+    return Center(
+      child: Container(
+        width: 146,
+        height: 146,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          gradient: const LinearGradient(
+            colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          border: Border.all(color: const Color(0xFFF59E0B), width: 2),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFF59E0B).withValues(alpha: 0.25),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Stack(
+          children: [
+            const Center(
+              child: Icon(Icons.photo_camera_front_rounded, color: Colors.white24, size: 54),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Text(
+                  '❤️ 3',
+                  style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 8,
+              right: 8,
+              bottom: 8,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Minh An · Vừa xong',
+                      style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      '🏠 Đã về phòng an toàn ✨',
+                      style: TextStyle(color: Color(0xFFE2E8F0), fontSize: 9.5),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

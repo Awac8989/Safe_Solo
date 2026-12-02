@@ -100,6 +100,14 @@ function AdminRootLayout() {
   const { isAuthenticated, adminUser, login } = useAdminAuth();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
+  if (
+    pathname.startsWith("/track/") ||
+    pathname.startsWith("/journey/") ||
+    pathname.startsWith("/invite/")
+  ) {
+    return <Outlet />;
+  }
+
   if (!isAuthenticated) {
     return <AdminLogin onLoginSuccess={login} />;
   }

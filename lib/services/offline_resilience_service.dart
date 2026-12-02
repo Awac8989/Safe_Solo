@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
+import 'survival_siren_service.dart';
+
 /// Dữ liệu ước tính vị trí trong nhà / tầng hầm khi mất hoàn toàn sóng GPS (PDR)
 class PdrIndoorEstimate {
   const PdrIndoorEstimate({
@@ -199,16 +201,13 @@ class OfflineResilienceService {
     return 'SOS SAFESOLO! $victimName$medStr$vitalsStr. $locDetail';
   }
 
-  /// Kích hoạt Còi Cứu hộ Định vị Âm học (Acoustic Rescue Siren)
+  /// Kích hoạt Còi Cứu hộ Định vị Âm học thật (Native AudioTrack STREAM_ALARM + Torch)
   void startAcousticRescueSiren() {
     _isSirenActive = true;
     sirenNotifier.value = true;
     _sirenTimer?.cancel();
-    // Tạo xung nhịp phát âm thanh cứu hộ SOS
-    _sirenTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      // Trong môi trường thiết bị thực, gọi AudioPlayer hoặc SystemSound để phát 110dB SOS tone
-      debugPrint('[OfflineResilience] Beeping Acoustic Rescue Siren 115dB SOS Morse pulse...');
-    });
+    unawaited(SurvivalSirenService.instance.startSiren());
+    SurvivalSirenService.instance.startStrobe();
   }
 
   /// Tắt Còi Cứu hộ Âm học
@@ -217,5 +216,7 @@ class OfflineResilienceService {
     sirenNotifier.value = false;
     _sirenTimer?.cancel();
     _sirenTimer = null;
+    unawaited(SurvivalSirenService.instance.stopSiren());
+    SurvivalSirenService.instance.stopStrobe();
   }
 }

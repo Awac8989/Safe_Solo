@@ -4,8 +4,10 @@ const crypto = require('crypto');
 const { pairingCodes, activePairedDevices } = require('../sockets/watchSocket');
 const { getIo } = require('../sockets/socketServer');
 const DeviceSignal = require('../models/DeviceSignal');
+const WatchDeviceBinding = require('../models/WatchDeviceBinding');
 const User = require('../models/User');
 const SystemLog = require('../models/SystemLog');
+const { createAlertEvent } = require('../services/alertEventService');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 
 const router = express.Router();
@@ -15,6 +17,56 @@ const latestVitals = new Map(); // deviceId -> { deviceId, userId, heartRate, sp
 const telemetryPersistTimestamps = new Map(); // deviceId -> last Mongo persist ms
 const recentWatchEvents = []; // Ring buffer of latest 40 telemetry/command/ACK events
 const sseClients = new Set(); // Connected Web Admin SSE responses
+
+async function syncDeviceBindingToMongo(deviceId, updates = {}) {
+  if (!deviceId || mongoose.connection.readyState !== 1) return;
+  try {
+    await WatchDeviceBinding.findOneAndUpdate(
+      { deviceId: String(deviceId).trim() },
+      { $set: updates },
+      { upsert: true, new: true }
+    );
+  } catch (err) {
+    console.warn('[WatchRoutes] syncDeviceBindingToMongo warning:', err.message);
+  }
+}
+
+async function hydrateWatchStateFromMongo() {
+  if (mongoose.connection.readyState !== 1) return 0;
+  try {
+    const docs = await WatchDeviceBinding.find().lean();
+    let pairedCount = 0;
+    for (const doc of docs) {
+      if (!doc?.deviceId) continue;
+      if (doc.paired && doc.pairedUserId && !isPlaceholderUserId(doc.pairedUserId)) {
+        activePairedDevices.set(doc.deviceId, {
+          userId: String(doc.pairedUserId),
+          deviceModel: doc.deviceModel || 'Samsung Galaxy Watch 5 (SM-R900)',
+          pairedAt: doc.pairedAt ? new Date(doc.pairedAt) : new Date(),
+          lockMode: doc.lockMode || 'EXCLUSIVE_1_TO_1',
+        });
+        pairedCount++;
+      }
+      if (doc.latestVitals && typeof doc.latestVitals === 'object') {
+        latestVitals.set(doc.deviceId, doc.latestVitals);
+      }
+      if (Array.isArray(doc.pendingWatchCommands) && doc.pendingWatchCommands.length > 0) {
+        pendingPacketsForWatch.set(doc.deviceId, doc.pendingWatchCommands.slice(-20));
+      }
+      if (Array.isArray(doc.pendingPhoneCommands) && doc.pendingPhoneCommands.length > 0) {
+        pendingPacketsForPhone.set(doc.deviceId, doc.pendingPhoneCommands.slice(-20));
+      }
+      if (doc.medicalProfile && typeof doc.medicalProfile === 'object') {
+        deviceMedicalProfiles.set(doc.deviceId, doc.medicalProfile);
+      }
+    }
+    console.log(`[WatchRoutes] Hydrated ${docs.length} watch device(s) from MongoDB (${pairedCount} active 1-1 bindings)`);
+    return docs.length;
+  } catch (err) {
+    console.warn('[WatchRoutes] hydrateWatchStateFromMongo warning:', err.message);
+    return 0;
+  }
+}
 
 function pushWatchEventLog(entry) {
   recentWatchEvents.unshift({
@@ -102,7 +154,7 @@ async function persistWatchSignalToMongo({
     Number(vitals.heartRate || 75) < 50 ||
     Boolean(vitals.isOffWrist) ||
     Number(vitals.svmG || 1.0) >= 2.2 ||
-    ['FALL_DETECTED', 'ACCIDENT_CRASH', 'FREE_FALL_IMPACT', 'HARDWARE_SOS', 'DURESS_SOS', 'CRITICAL_SPO2', 'PRECISION_MEASURE_RESULT'].includes(action);
+    ['FALL_DETECTED', 'SOFT_COLLAPSE_DETECTED', 'STROKE_GOLDEN_HOUR_EMERGENCY', 'RESTING_HR_ANOMALY', 'HRV_CHECKUP_RESULT', 'STROKE_BEFAST_RESULT', 'ACCIDENT_CRASH', 'FREE_FALL_IMPACT', 'HARDWARE_SOS', 'DURESS_SOS', 'CRITICAL_SPO2', 'PRECISION_MEASURE_RESULT'].includes(action);
 
   const lastSaved = telemetryPersistTimestamps.get(`${deviceId}:${userId}`) || 0;
   if (!force && !isAbnormal && now - lastSaved < 5000) {
@@ -125,6 +177,16 @@ async function persistWatchSignalToMongo({
         isOffWrist: Boolean(vitals.isOffWrist),
         svmG: vitals.svmG ?? 1.0,
         tiltAngle: vitals.tiltAngle ?? 0.0,
+        ...(vitals.gyroPeakDegPerSec !== undefined ? { gyroPeakDegPerSec: vitals.gyroPeakDegPerSec } : {}),
+        ...(vitals.baroAltitudeDeltaM !== undefined ? { baroAltitudeDeltaM: vitals.baroAltitudeDeltaM } : {}),
+        ...(vitals.fallType ? { fallType: vitals.fallType } : {}),
+        ...(vitals.hrvRmssdMs !== undefined ? { hrvRmssdMs: vitals.hrvRmssdMs } : {}),
+        ...(vitals.hrvSdnnMs !== undefined ? { hrvSdnnMs: vitals.hrvSdnnMs } : {}),
+        ...(vitals.stressScore !== undefined ? { stressScore: vitals.stressScore } : {}),
+        ...(vitals.irregularRhythmSuspected !== undefined ? { irregularRhythmSuspected: Boolean(vitals.irregularRhythmSuspected) } : {}),
+        ...(vitals.skinTempC !== undefined && vitals.skinTempC !== null ? { skinTempC: vitals.skinTempC } : {}),
+        ...(vitals.timeLastKnownWell ? { timeLastKnownWell: vitals.timeLastKnownWell } : {}),
+        ...(vitals.sensorInventory ? { sensorInventory: vitals.sensorInventory } : {}),
         ...(Array.isArray(vitals.gForceWaveform) ? { gForceWaveform: vitals.gForceWaveform.slice(-32) } : {}),
         ...(Array.isArray(vitals.ppgWaveform) ? { ppgWaveform: vitals.ppgWaveform.slice(-32) } : {}),
         ...(vitals.fusion && typeof vitals.fusion === 'object' ? { fusion: vitals.fusion } : {}),
@@ -190,10 +252,19 @@ router.post('/pair/verify-code', (req, res) => {
     unbindUserOtherWatches(resolvedVerifyUserId, targetDeviceId);
   }
 
-  activePairedDevices.set(targetDeviceId, {
+  const pairedMeta = {
     userId: resolvedVerifyUserId || 'anonymous',
     deviceModel: targetModel,
     pairedAt: new Date(),
+    lockMode: 'EXCLUSIVE_1_TO_1',
+  };
+  activePairedDevices.set(targetDeviceId, pairedMeta);
+
+  void syncDeviceBindingToMongo(targetDeviceId, {
+    deviceModel: targetModel,
+    paired: !isPlaceholderUserId(pairedMeta.userId),
+    pairedUserId: !isPlaceholderUserId(pairedMeta.userId) ? pairedMeta.userId : null,
+    pairedAt: pairedMeta.pairedAt,
     lockMode: 'EXCLUSIVE_1_TO_1',
   });
 
@@ -260,10 +331,19 @@ router.post('/pair/auto-pair', (req, res) => {
     unbindUserOtherWatches(resolvedUserId, actualDeviceId);
   }
 
-  activePairedDevices.set(actualDeviceId, {
+  const pairedMeta = {
     userId: resolvedUserId,
     deviceModel: model,
     pairedAt: new Date(),
+    lockMode: 'EXCLUSIVE_1_TO_1',
+  };
+  activePairedDevices.set(actualDeviceId, pairedMeta);
+
+  void syncDeviceBindingToMongo(actualDeviceId, {
+    deviceModel: model,
+    paired: !isPlaceholderUserId(resolvedUserId),
+    pairedUserId: !isPlaceholderUserId(resolvedUserId) ? resolvedUserId : null,
+    pairedAt: pairedMeta.pairedAt,
     lockMode: 'EXCLUSIVE_1_TO_1',
   });
 
@@ -324,6 +404,12 @@ router.post('/pair/unpair', (req, res) => {
 
   activePairedDevices.delete(actualDeviceId);
   latestVitals.delete(actualDeviceId);
+  void syncDeviceBindingToMongo(actualDeviceId, {
+    paired: false,
+    pairedUserId: null,
+    pairedAt: null,
+    latestVitals: null,
+  });
 
   try {
     const io = getIo();
@@ -408,8 +494,7 @@ function sanitizeWaveformArray(arr, fallbackPrev = [], nextScalar = null, maxLen
   return base;
 }
 
-// 3b. Cập nhật thông số sinh tồn trực tiếp từ đồng hồ (Chống ghi đè sai chủ sở hữu)
-router.post('/vitals', async (req, res) => {
+async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) {
   const {
     deviceId,
     userId,
@@ -424,17 +509,15 @@ router.post('/vitals', async (req, res) => {
     ppgWaveform,
     fusion,
     forcePersist,
-  } = req.body || {};
+    action,
+  } = body;
   const actualDeviceId = deviceId || 'watch_galaxy_5';
 
-  const conflictOwner = checkWatchOwnershipConflict(actualDeviceId, userId);
-  if (conflictOwner) {
-    return res.status(403).json({
-      success: false,
-      code: 'WATCH_OWNERSHIP_MISMATCH',
-      ownerUserId: conflictOwner,
-      message: 'Thiết bị đồng hồ đã gắn độc quyền cho người dùng khác; từ chối ghi đè telemetry.',
-    });
+  if (!skipConflictCheck) {
+    const conflictOwner = checkWatchOwnershipConflict(actualDeviceId, userId);
+    if (conflictOwner) {
+      return { conflictOwner };
+    }
   }
 
   const resolvedUserId = resolveUserIdForDevice(actualDeviceId, userId);
@@ -465,30 +548,92 @@ router.post('/vitals', async (req, res) => {
     userId: resolvedUserId,
     signalType: vitals.isOffWrist ? 'WATCH_OFF_WRIST' : 'WATCH_VITALS',
     vitals,
-    action: vitals.isOffWrist ? 'OFF_WRIST_ALERT' : 'VITALS_UPDATE',
+    action: action || (vitals.isOffWrist ? 'OFF_WRIST_ALERT' : 'VITALS_UPDATE'),
     force: Boolean(forcePersist),
   });
 
-  // Phát socket nếu có client kết nối
   try {
     const io = getIo();
     io.to(`watch_room_${actualDeviceId}`).emit('watch:vitals', vitals);
-    io.emit('watch:vitals', vitals);
+    if (resolvedUserId) {
+      io.to(`user:${resolvedUserId}`).emit('watch:vitals', vitals);
+    }
+    io.to('admin_toc').emit('watch:vitals', vitals);
 
     if (vitals.spO2 < 92 || vitals.heartRate > 130 || vitals.isOffWrist || vitals.svmG >= 2.5) {
-      io.emit('DEVICE_SIGNAL_UPDATE', {
+      const sigType = vitals.isOffWrist
+        ? 'WATCH_OFF_WRIST'
+        : vitals.svmG >= 2.5
+          ? 'FALL_DETECTED'
+          : 'CRITICAL_VITALS';
+      const signalPayload = {
         userId: resolvedUserId || 'watch_standalone',
         userName: 'Samsung Galaxy Watch 5',
-        signalType: vitals.isOffWrist ? 'WATCH_OFF_WRIST' : vitals.svmG >= 2.5 ? 'FALL_DETECTED' : 'CRITICAL_VITALS',
+        signalType: sigType,
         payload: vitals,
         timestamp: new Date(),
-      });
+      };
+      if (resolvedUserId) {
+        io.to(`user:${resolvedUserId}`).emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+        if (sigType !== 'WATCH_OFF_WRIST') {
+          const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+          resolveGuardiansForUser(resolvedUserId)
+            .then((guardians) => {
+              for (const g of guardians || []) {
+                if (g.userId && g.userId !== String(resolvedUserId)) {
+                  io.to(`user:${g.userId}`).emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+                }
+              }
+            })
+            .catch(() => {});
+        }
+      } else {
+        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+      }
     }
   } catch (_) {}
 
   broadcastWatchEvent('WATCH_VITALS', vitals);
+  return { vitals };
+}
 
-  return res.json({ success: true, receivedAt: new Date(), vitals });
+async function ensureWatchBindingForDemo({
+  deviceId = 'watch_galaxy_5_sm_r900',
+  userId,
+  deviceModel = 'Samsung Galaxy Watch 5 (SM-R900)',
+} = {}) {
+  if (!userId) return null;
+  unbindUserOtherWatches(String(userId), deviceId);
+  const pairedMeta = {
+    userId: String(userId),
+    deviceModel,
+    pairedAt: new Date(),
+    lockMode: 'EXCLUSIVE_1_TO_1',
+  };
+  activePairedDevices.set(deviceId, pairedMeta);
+  await syncDeviceBindingToMongo(deviceId, {
+    deviceModel,
+    paired: true,
+    pairedUserId: String(userId),
+    pairedAt: pairedMeta.pairedAt,
+    lockMode: 'EXCLUSIVE_1_TO_1',
+  });
+  return { deviceId, ...pairedMeta };
+}
+
+// 3b. Cập nhật thông số sinh tồn trực tiếp từ đồng hồ (Chống ghi đè sai chủ sở hữu)
+router.post('/vitals', async (req, res) => {
+  const result = await ingestWatchVitals(req.body || {});
+  if (result.conflictOwner) {
+    return res.status(403).json({
+      success: false,
+      code: 'WATCH_OWNERSHIP_MISMATCH',
+      ownerUserId: result.conflictOwner,
+      message: 'Thiết bị đồng hồ đã gắn độc quyền cho người dùng khác; từ chối ghi đè telemetry.',
+    });
+  }
+  return res.json({ success: true, receivedAt: new Date(), vitals: result.vitals });
 });
 
 // 3c. Lấy thông số sinh tồn mới nhất của đồng hồ
@@ -537,15 +682,23 @@ router.post('/packet', async (req, res) => {
   const resolvedUserId = resolveUserIdForDevice(deviceId, packet.payload?.userId);
   console.log(`[WatchRoutes] /packet: ${packet.action} (sender=${packet.sender}, deviceId=${deviceId}, userId=${resolvedUserId || 'n/a'})`);
 
-  // Tự động lưu vitals nếu gói tin chứa telemetry hoặc kết quả đo PPG / ACK / Fusion Fall
+  // Tự động lưu vitals nếu gói tin chứa telemetry hoặc kết quả đo PPG / HRV / BE-FAST / Fusion Fall / Sensor Inventory
   const hasVitals =
     packet.payload &&
     (packet.payload.heartRate !== undefined ||
       packet.payload.svmG !== undefined ||
+      packet.payload.hrvRmssdMs !== undefined ||
+      packet.payload.inventory !== undefined ||
       Array.isArray(packet.payload.gForceWaveform) ||
       packet.payload.fusion !== undefined ||
       packet.action === 'VITALS_UPDATE' ||
       packet.action === 'FALL_DETECTED' ||
+      packet.action === 'SOFT_COLLAPSE_DETECTED' ||
+      packet.action === 'RESTING_HR_ANOMALY' ||
+      packet.action === 'STROKE_BEFAST_RESULT' ||
+      packet.action === 'STROKE_GOLDEN_HOUR_EMERGENCY' ||
+      packet.action === 'HRV_CHECKUP_RESULT' ||
+      packet.action === 'SENSOR_INVENTORY_SYNC' ||
       packet.action === 'PRECISION_MEASURE_RESULT');
   if (hasVitals) {
     const prev = latestVitals.get(deviceId) || {};
@@ -561,20 +714,235 @@ router.post('/packet', async (req, res) => {
       isOffWrist: packet.payload.isOffWrist !== undefined ? Boolean(packet.payload.isOffWrist) : Boolean(prev.isOffWrist),
       svmG: mergedSvm,
       tiltAngle: packet.payload.tiltAngle ?? prev.tiltAngle ?? 0.0,
+      gyroPeakDegPerSec: packet.payload.gyroPeakDegPerSec ?? prev.gyroPeakDegPerSec ?? 0.0,
+      baroAltitudeDeltaM: packet.payload.baroAltitudeDeltaM ?? prev.baroAltitudeDeltaM ?? 0.0,
+      fallType: packet.payload.fallType || prev.fallType || null,
+      hrvRmssdMs: packet.payload.hrvRmssdMs ?? prev.hrvRmssdMs ?? 0.0,
+      hrvSdnnMs: packet.payload.hrvSdnnMs ?? prev.hrvSdnnMs ?? 0.0,
+      stressScore: packet.payload.stressScore ?? prev.stressScore ?? 0,
+      irregularRhythmSuspected:
+        packet.payload.irregularRhythmSuspected !== undefined
+          ? Boolean(packet.payload.irregularRhythmSuspected)
+          : Boolean(prev.irregularRhythmSuspected),
+      skinTempC: packet.payload.skinTempC ?? prev.skinTempC ?? null,
+      timeLastKnownWell: packet.payload.timeLastKnownWell || prev.timeLastKnownWell || null,
+      sensorInventory: packet.payload.inventory || prev.sensorInventory || null,
       gForceWaveform: sanitizeWaveformArray(packet.payload.gForceWaveform, prev.gForceWaveform, mergedSvm),
       ppgWaveform: sanitizeWaveformArray(packet.payload.ppgWaveform, prev.ppgWaveform, Number(((Number(mergedHr) / 100) * 0.65).toFixed(3))),
       fusion: packet.payload.fusion && typeof packet.payload.fusion === 'object' ? packet.payload.fusion : (prev.fusion || null),
       updatedAt: Date.now(),
     };
     latestVitals.set(deviceId, mergedVitals);
+    void syncDeviceBindingToMongo(deviceId, {
+      latestVitals: mergedVitals,
+    });
     await persistWatchSignalToMongo({
       deviceId,
       userId: resolvedUserId,
-      signalType: packet.action === 'PRECISION_MEASURE_RESULT' ? 'HEART_RATE' : 'WATCH_VITALS',
+      signalType:
+        packet.action === 'STROKE_GOLDEN_HOUR_EMERGENCY'
+          ? 'STROKE_GOLDEN_HOUR_EMERGENCY'
+          : packet.action === 'SOFT_COLLAPSE_DETECTED'
+            ? 'SOFT_COLLAPSE_DETECTED'
+            : packet.action === 'RESTING_HR_ANOMALY'
+              ? 'RESTING_HR_ANOMALY'
+              : packet.action === 'HRV_CHECKUP_RESULT'
+                ? 'HRV_CHECKUP'
+                : packet.action === 'PRECISION_MEASURE_RESULT'
+                  ? 'HEART_RATE'
+                  : 'WATCH_VITALS',
       vitals: mergedVitals,
       action: packet.action,
-      force: packet.action === 'PRECISION_MEASURE_RESULT' || packet.action === 'FALL_DETECTED',
+      force: [
+        'PRECISION_MEASURE_RESULT',
+        'FALL_DETECTED',
+        'SOFT_COLLAPSE_DETECTED',
+        'STROKE_GOLDEN_HOUR_EMERGENCY',
+        'RESTING_HR_ANOMALY',
+        'HRV_CHECKUP_RESULT',
+        'STROKE_BEFAST_RESULT',
+      ].includes(packet.action),
     });
+  }
+
+  // Nhóm 21: Xác nhận uống thuốc từ cổ tay Watch 5 -> cập nhật User.dailyMedications & gia hạn Dead-Man
+  if (packet.action === 'MEDICATION_TAKEN' && resolvedUserId && mongoose.connection.readyState === 1) {
+    try {
+      const medUser = await User.findById(resolvedUserId);
+      if (medUser) {
+        const now = new Date();
+        const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const targetId = String(packet.payload?.medicationId || '').trim();
+        const targetName = String(packet.payload?.medicationName || '').trim().toLowerCase();
+        let matched = false;
+        if (Array.isArray(medUser.dailyMedications)) {
+          for (const m of medUser.dailyMedications) {
+            const byId = targetId && String(m.id || '') === targetId;
+            const byName = targetName && String(m.name || '').trim().toLowerCase() === targetName;
+            if (byId || byName) {
+              m.lastTakenAt = now;
+              if (!Array.isArray(m.takenDates)) m.takenDates = [];
+              if (!m.takenDates.includes(todayKey)) m.takenDates.push(todayKey);
+              matched = true;
+              break;
+            }
+          }
+        }
+        medUser.lastCheckinTime = now;
+        const intervalMin = Number(medUser.timerIntervalMinutes || 720);
+        medUser.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
+        medUser.currentStatus = 'SAFE';
+        if (matched) {
+          medUser.markModified('dailyMedications');
+        }
+        await medUser.save();
+      }
+    } catch (err) {
+      console.warn('[WatchRoutes] MEDICATION_TAKEN sync warning:', err.message);
+    }
+  }
+
+  // Nhóm 22B: Điểm danh An Toàn trực tiếp từ Watch 5 Tile (hoạt động cả khi điện thoại tắt nguồn)
+  if (packet.action === 'DEADMAN_CHECKIN' && resolvedUserId && mongoose.connection.readyState === 1) {
+    try {
+      const checkinUser = await User.findById(resolvedUserId);
+      if (checkinUser) {
+        const now = new Date();
+        const intervalMin = Number(checkinUser.timerIntervalMinutes || 720);
+        checkinUser.lastCheckinTime = now;
+        checkinUser.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
+        checkinUser.currentStatus = 'SAFE';
+        checkinUser.lastReminderAt = null;
+        checkinUser.lastWarningAt = null;
+        await checkinUser.save();
+        const CheckInHistory = require('../models/CheckInHistory');
+        await CheckInHistory.create({
+          userId: String(resolvedUserId),
+          checkinTime: now,
+          isSystemAutoTriggered: false,
+          source: 'WATCH_5_TILE',
+        }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[WatchRoutes] DEADMAN_CHECKIN warning:', err.message);
+    }
+  }
+
+  // Nhóm 22B: Hủy báo động từ Watch 5 -> đóng sự cố & báo an toàn cho Người bảo hộ + Hiệp sĩ
+  if (packet.action === 'ALERT_CANCELLED' && resolvedUserId && mongoose.connection.readyState === 1) {
+    try {
+      const RescueIncident = require('../models/RescueIncident');
+      const VolunteerResponse = require('../models/VolunteerResponse');
+      const { dispatchSosCancelledNotifications } = require('../services/sosService');
+      const openInc = await RescueIncident.findOne({
+        victimId: String(resolvedUserId),
+        status: { $in: ['ACTIVE', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE'] },
+      }).sort({ createdAt: -1 });
+      let volunteerIds = [];
+      if (openInc) {
+        openInc.status = 'CANCELLED_FALSE_ALARM';
+        openInc.resolvedAt = new Date();
+        await openInc.save();
+        const resps = await VolunteerResponse.find({ incidentId: openInc._id }).lean();
+        volunteerIds = resps.map((r) => r.volunteerId).filter(Boolean);
+      }
+      await dispatchSosCancelledNotifications(null, {
+        userId: String(resolvedUserId),
+        incidentId: openInc ? String(openInc._id) : null,
+        isFalseAlarm: true,
+        notes: packet.payload?.reason || 'Hủy báo động trực tiếp trên Galaxy Watch 5',
+        volunteerIds,
+      });
+    } catch (err) {
+      console.warn('[WatchRoutes] ALERT_CANCELLED warning:', err.message);
+    }
+  }
+
+  // Nhóm 21 + 22B: Kích hoạt đầy đủ chuỗi cấp cứu (Radar + SOS Đa Kênh tới Người bảo hộ thật) khi Watch 5 báo khẩn cấp
+  const WATCH_EMERGENCY_ACTION_MAP = {
+    FALL_DETECTED: 'WATCH_FALL_4PHASE',
+    SOFT_COLLAPSE_DETECTED: 'SOFT_COLLAPSE_DETECTED',
+    STROKE_GOLDEN_HOUR_EMERGENCY: 'STROKE_BEFAST_EMERGENCY',
+    HARDWARE_SOS: 'WATCH_HARDWARE_SOS',
+    DURESS_SOS: 'DURESS_SILENT_SOS',
+    CRITICAL_SPO2: 'WATCH_CRITICAL_SPO2',
+    ACCIDENT_CRASH: 'WATCH_FALL_4PHASE',
+    FREE_FALL_IMPACT: 'WATCH_FALL_4PHASE',
+    RESTING_HR_ANOMALY: 'RESTING_HR_ANOMALY',
+  };
+
+  if (
+    resolvedUserId &&
+    Object.prototype.hasOwnProperty.call(WATCH_EMERGENCY_ACTION_MAP, packet.action)
+  ) {
+    const mappedIncidentType = WATCH_EMERGENCY_ACTION_MAP[packet.action];
+    const isCovertDuress = packet.action === 'DURESS_SOS';
+    const isWarningOnly = packet.action === 'RESTING_HR_ANOMALY' && packet.payload?.autoSos !== true;
+
+    createAlertEvent({
+      userId: String(resolvedUserId),
+      level: isWarningOnly ? 'WARNING' : 'CRITICAL',
+      status: packet.action,
+      source: 'WATCH_5',
+      title:
+        packet.action === 'STROKE_GOLDEN_HOUR_EMERGENCY'
+          ? 'Cấp cứu Đột quỵ Giờ Vàng (BE-FAST Watch 5)'
+          : packet.action === 'SOFT_COLLAPSE_DETECTED'
+            ? 'Phát hiện Ngã Khuỵu Mềm nghi Đột quỵ (Watch 5)'
+            : packet.action === 'RESTING_HR_ANOMALY'
+              ? 'Cảnh báo Nhịp tim nghỉ bất thường (Watch 5)'
+              : `Cảnh báo Khẩn cấp ${packet.action} (Watch 5)`,
+      message: packet.payload?.alert || `Sự kiện y tế khẩn cấp ${packet.action} từ Samsung Galaxy Watch 5`,
+      metadata: packet.payload || {},
+    }).catch(() => {});
+
+    // Kích hoạt chuỗi SOS thật (báo Người bảo hộ + Chat 1-1 + Gmail + Telegram + Radar Hiệp sĩ)
+    // Không chặn HTTP response Watch; ngoại trừ cảnh báo nhịp tim nhẹ chỉ báo nếu autoSos != false
+    if (!isWarningOnly && packet.payload?.skipSosEscalation !== true && mongoose.connection.readyState === 1) {
+      setImmediate(async () => {
+        try {
+          const watchUser = await User.findById(resolvedUserId);
+          if (!watchUser) return;
+          const lat = Number.isFinite(Number(packet.payload?.lat))
+            ? Number(packet.payload.lat)
+            : watchUser.lastKnownLocation?.lat ?? null;
+          const lng = Number.isFinite(Number(packet.payload?.lng))
+            ? Number(packet.payload.lng)
+            : watchUser.lastKnownLocation?.lng ?? null;
+          const radarService = require('../services/radarService');
+          const { triggerSosForUser } = require('../services/sosService');
+          let createdIncidentId = null;
+          let createdShareToken = null;
+          if (lat != null && lng != null) {
+            const broadcastRes = await radarService
+              .broadcastSOS(String(resolvedUserId), mappedIncidentType, lat, lng, {
+                severity: 1,
+                severityLevel: isCovertDuress ? 'P0_SILENT' : 'P1_CRITICAL',
+                source: 'SAMSUNG_GALAXY_WATCH_5',
+                skipOmnichannelSos: true,
+              })
+              .catch(() => null);
+            createdIncidentId = broadcastRes?.incident?.id || broadcastRes?.incident?._id || null;
+            createdShareToken = broadcastRes?.incident?.shareToken || null;
+          }
+          await triggerSosForUser(null, watchUser, {
+            incidentId: createdIncidentId,
+            shareToken: createdShareToken,
+            incidentType: mappedIncidentType,
+            triggerSource: mappedIncidentType,
+            source: 'SAMSUNG_GALAXY_WATCH_5',
+            covert: isCovertDuress,
+            location: lat != null && lng != null ? { lat, lng } : null,
+            heartRate: packet.payload?.heartRate || null,
+            battery: packet.payload?.battery ?? null,
+            extraMetadata: packet.payload || null,
+            skipRadarBroadcast: Boolean(createdIncidentId),
+          });
+        } catch (escErr) {
+          console.warn('[WatchRoutes] Watch SOS escalation warning:', escErr.message);
+        }
+      });
+    }
   }
 
   // Tự động cập nhật timer nếu là gói tin TIMER_SYNC
@@ -623,27 +991,52 @@ router.post('/packet', async (req, res) => {
     const io = getIo();
     if (deviceId) {
       io.to(`watch_room_${deviceId}`).emit('watch:packet', packet);
-    } else {
-      io.emit('watch:packet', packet);
     }
+    if (resolvedUserId) {
+      io.to(`user:${resolvedUserId}`).emit('watch:packet', packet);
+    }
+    io.to('admin_toc').emit('watch:packet', packet);
 
     if (
       packet.action === 'FALL_DETECTED' ||
+      packet.action === 'SOFT_COLLAPSE_DETECTED' ||
+      packet.action === 'STROKE_GOLDEN_HOUR_EMERGENCY' ||
+      packet.action === 'STROKE_BEFAST_RESULT' ||
+      packet.action === 'RESTING_HR_ANOMALY' ||
+      packet.action === 'HRV_CHECKUP_RESULT' ||
       packet.action === 'ACCIDENT_CRASH' ||
       packet.action === 'FREE_FALL_IMPACT' ||
       packet.action === 'HARDWARE_SOS' ||
       packet.action === 'DURESS_SOS' ||
       packet.action === 'CRITICAL_SPO2' ||
       packet.action === 'PRECISION_MEASURE_RESULT' ||
+      packet.action === 'MEDICATION_TAKEN' ||
       packet.action === 'WATCH_COMMAND_ACK'
     ) {
-      io.emit('DEVICE_SIGNAL_UPDATE', {
+      const signalPayload = {
         userId: resolvedUserId || 'watch_standalone',
         userName: packet.sender === 'watch' ? 'Samsung Galaxy Watch 5' : 'User Phone',
         signalType: packet.action,
         payload: packet.payload || {},
         timestamp: new Date(),
-      });
+      };
+      // Chỉ gửi tới đúng chủ thiết bị, Người bảo hộ thật và phòng TOC (không broadcast lộ sang người lạ)
+      if (resolvedUserId) {
+        io.to(`user:${resolvedUserId}`).emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+        const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+        resolveGuardiansForUser(resolvedUserId)
+          .then((guardians) => {
+            for (const g of guardians || []) {
+              if (g.userId && g.userId !== String(resolvedUserId)) {
+                io.to(`user:${g.userId}`).emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+              }
+            }
+          })
+          .catch(() => {});
+      } else {
+        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
+      }
     }
   } catch (_) {}
 
@@ -668,6 +1061,10 @@ router.get('/commands/:deviceId', (req, res) => {
   const packets = map.get(deviceId) || [];
   map.set(deviceId, []); // Lấy xong làm trống hàng đợi (drain queue)
   if (packets.length > 0) {
+    void syncDeviceBindingToMongo(
+      deviceId,
+      target === 'phone' ? { pendingPhoneCommands: [] } : { pendingWatchCommands: [] }
+    );
     console.log(`[WatchRoutes] /commands: target=${target}, deviceId=${deviceId}, returning ${packets.length} commands: ${packets.map(p => p.action).join(', ')}`);
   }
 
@@ -714,6 +1111,7 @@ router.post('/medical-profile/:deviceId', (req, res) => {
   const { medical } = req.body;
   if (medical && typeof medical === 'object') {
     deviceMedicalProfiles.set(deviceId, medical);
+    void syncDeviceBindingToMongo(deviceId, { medicalProfile: medical });
     console.log(`[WatchRoutes] Updated medical profile for device ${deviceId}: ${medical.fullName || 'Unknown'}`);
   }
   return res.json({
@@ -874,6 +1272,10 @@ async function enqueueWatchCommand({
     q.push(packet);
     if (q.length > 20) q.shift();
   }
+  void syncDeviceBindingToMongo(targetDeviceId, {
+    pendingWatchCommands: pendingPacketsForWatch.get(targetDeviceId) || [],
+    pendingPhoneCommands: pendingPacketsForPhone.get(targetDeviceId) || [],
+  });
 
   pushWatchEventLog({
     type: `CMD_${action}`,
@@ -903,7 +1305,11 @@ async function enqueueWatchCommand({
   try {
     const io = getIo();
     io.to(`watch_room_${targetDeviceId}`).emit('watch:packet', packet);
-    io.emit('watch:packet', packet);
+    const targetUid = resolvedUserId || userId || null;
+    if (targetUid) {
+      io.to(`user:${targetUid}`).emit('watch:packet', packet);
+    }
+    io.to('admin_toc').emit('watch:packet', packet);
   } catch (_) {}
 
   broadcastWatchEvent('WATCH_COMMAND_ENQUEUED', packet);
@@ -977,6 +1383,7 @@ router.post('/command', requireAdminAuth, requireAdminRole('superadmin', 'dispat
 
 router.getLatestWatchVitalsByUserId = getLatestWatchVitalsByUserId;
 router.getAllWatchDevicesSnapshot = getAllWatchDevicesSnapshot;
+router.hydrateWatchStateFromMongo = hydrateWatchStateFromMongo;
 router.enqueueWatchCommand = enqueueWatchCommand;
 router.enqueueCommandForUser = (userId, action, payload = {}) =>
   enqueueWatchCommand({ userId, action, payload, issuedBy: 'LiveJourney Watchdog', sender: 'toc' }).catch((err) => {
@@ -984,5 +1391,7 @@ router.enqueueCommandForUser = (userId, action, payload = {}) =>
     return null;
   });
 router.broadcastWatchEvent = broadcastWatchEvent;
+router.ingestWatchVitals = ingestWatchVitals;
+router.ensureWatchBindingForDemo = ensureWatchBindingForDemo;
 
 module.exports = router;

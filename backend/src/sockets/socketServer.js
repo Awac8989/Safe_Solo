@@ -1,15 +1,70 @@
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const { initializeChatSocket } = require('./chatSocket');
 const { initializeWatchSocket } = require('./watchSocket');
+const { resolveCorsOrigin } = require('../lib/corsConfig');
+const chatService = require('../services/chatService');
 
 let ioInstance;
 // Active WebRTC rooms tracking: roomId -> Map<socketId, { peerId, role, name }>
 const activeWebRtcRooms = new Map();
+// Active 2-way SafeCall sessions: callId -> session
+const activeSafeCalls = new Map();
+
+async function persistCallLog(io, session, status, durationSeconds = 0) {
+  if (!session) return null;
+  try {
+    let targetRoomId = session.roomId;
+    if (!targetRoomId && session.callerId && session.calleeId) {
+      const directRoom = await chatService.getOrCreateDirectRoom(
+        session.callerId,
+        session.calleeId,
+      );
+      targetRoomId = String(directRoom._id);
+    }
+    if (!targetRoomId) return null;
+
+    const isVideo = String(session.callType || 'VOICE').toUpperCase() === 'VIDEO';
+    const safeDuration = Math.max(0, Math.round(Number(durationSeconds || 0)));
+    const mm = String(Math.floor(safeDuration / 60)).padStart(2, '0');
+    const ss = String(safeDuration % 60).padStart(2, '0');
+    const label =
+      status === 'MISSED'
+        ? isVideo
+          ? 'Cuộc gọi video nhỡ'
+          : 'Cuộc gọi thoại nhỡ'
+        : status === 'REJECTED'
+          ? 'Cuộc gọi bị từ chối'
+          : `${isVideo ? 'Cuộc gọi video' : 'Cuộc gọi thoại'} · ${mm}:${ss}`;
+
+    const message = await chatService.createMessage(
+      targetRoomId,
+      session.callerId || null,
+      'CALL_LOG',
+      label,
+      {
+        callId: session.callId,
+        callType: isVideo ? 'VIDEO' : 'VOICE',
+        status,
+        durationSeconds: safeDuration,
+        callerId: session.callerId,
+        callerName: session.callerName,
+        calleeId: session.calleeId,
+        calleeName: session.calleeName,
+      },
+    );
+    await chatService.broadcastMessage(io, targetRoomId, message);
+    return message;
+  } catch (err) {
+    console.warn('[socketServer.persistCallLog] Failed:', err.message);
+    return null;
+  }
+}
 
 function initializeSocket(server) {
   ioInstance = new Server(server, {
     cors: {
-      origin: process.env.CORS_ORIGIN || '*',
+      origin: resolveCorsOrigin(),
       methods: ['GET', 'POST', 'PATCH'],
     },
     maxHttpBufferSize: 5e6,
@@ -163,7 +218,186 @@ function initializeSocket(server) {
       });
     });
 
-    socket.on('disconnect', () => {
+    // 3. SafeCall 2-Way Voice & Video Calling (Galaxy A53 <-> Galaxy A71)
+    socket.on('call:invite', (payload = {}) => {
+      const callerId = String(socket.userId || payload.callerId || '').trim();
+      const calleeId = String(payload.calleeId || '').trim();
+      if (!callerId || !calleeId) return;
+
+      const callId = String(payload.callId || crypto.randomUUID());
+      const callType = String(payload.callType || 'VOICE').toUpperCase() === 'VIDEO' ? 'VIDEO' : 'VOICE';
+
+      // Check if callee is already busy in another active call
+      for (const existing of activeSafeCalls.values()) {
+        if (
+          (existing.callerId === calleeId || existing.calleeId === calleeId) &&
+          existing.callId !== callId
+        ) {
+          socket.emit('call:busy', {
+            callId,
+            calleeId,
+            message: 'Người nhận đang trong một cuộc gọi khác',
+          });
+          return;
+        }
+      }
+
+      const session = {
+        callId,
+        roomId: payload.roomId ? String(payload.roomId) : null,
+        callerId,
+        callerName: String(payload.callerName || 'Người thân SafeSolo'),
+        callerPhone: String(payload.callerPhone || ''),
+        callerSocketId: socket.id,
+        calleeId,
+        calleeName: String(payload.calleeName || 'Người thân SafeSolo'),
+        calleePhone: String(payload.calleePhone || ''),
+        calleeSocketId: null,
+        callType,
+        status: 'RINGING',
+        startedAt: Date.now(),
+        connectedAt: null,
+      };
+      activeSafeCalls.set(callId, session);
+      socket.join(`call:${callId}`);
+
+      const calleeRoom = ioInstance.sockets.adapter.rooms.get(`user:${calleeId}`);
+      const calleeOnline = Boolean(calleeRoom && calleeRoom.size > 0);
+
+      ioInstance.to(`user:${calleeId}`).emit('call:incoming', {
+        callId,
+        roomId: session.roomId,
+        callerId,
+        callerName: session.callerName,
+        callerPhone: session.callerPhone,
+        calleeId,
+        calleeName: session.calleeName,
+        callType,
+        startedAt: session.startedAt,
+      });
+
+      socket.emit('call:ringing', {
+        callId,
+        roomId: session.roomId,
+        calleeId,
+        calleeName: session.calleeName,
+        callType,
+        calleeOnline,
+      });
+    });
+
+    socket.on('call:accept', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      const session = activeSafeCalls.get(callId);
+      if (!session) return;
+
+      session.status = 'CONNECTED';
+      session.connectedAt = Date.now();
+      session.calleeSocketId = socket.id;
+      socket.join(`call:${callId}`);
+
+      const acceptPayload = {
+        callId,
+        roomId: session.roomId,
+        callerId: session.callerId,
+        calleeId: session.calleeId,
+        callType: session.callType,
+        connectedAt: session.connectedAt,
+      };
+      ioInstance.to(`call:${callId}`).emit('call:accepted', acceptPayload);
+      ioInstance.to(`user:${session.callerId}`).emit('call:accepted', acceptPayload);
+    });
+
+    socket.on('call:reject', async (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      const session = activeSafeCalls.get(callId);
+      if (!session) return;
+      activeSafeCalls.delete(callId);
+
+      const rejectPayload = {
+        callId,
+        reason: payload.reason || 'REJECTED',
+      };
+      ioInstance.to(`call:${callId}`).emit('call:rejected', rejectPayload);
+      ioInstance.to(`user:${session.callerId}`).emit('call:rejected', rejectPayload);
+      ioInstance.to(`user:${session.calleeId}`).emit('call:rejected', rejectPayload);
+
+      await persistCallLog(ioInstance, session, 'REJECTED', 0);
+    });
+
+    socket.on('call:end', async (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      const session = activeSafeCalls.get(callId);
+      if (!session) return;
+      activeSafeCalls.delete(callId);
+
+      const computedDuration = session.connectedAt
+        ? Math.max(1, Math.round((Date.now() - session.connectedAt) / 1000))
+        : 0;
+      const durationSeconds = Number(payload.durationSeconds || computedDuration || 0);
+      const finalStatus = session.connectedAt ? 'COMPLETED' : 'MISSED';
+
+      const endPayload = {
+        callId,
+        status: finalStatus,
+        durationSeconds,
+        endedBy: socket.userId || null,
+      };
+      ioInstance.to(`call:${callId}`).emit('call:ended', endPayload);
+      ioInstance.to(`user:${session.callerId}`).emit('call:ended', endPayload);
+      ioInstance.to(`user:${session.calleeId}`).emit('call:ended', endPayload);
+
+      await persistCallLog(ioInstance, session, finalStatus, durationSeconds);
+    });
+
+    socket.on('call:audio_chunk', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      if (!callId || !payload.pcmBase64) return;
+      socket.to(`call:${callId}`).emit('call:audio_chunk', {
+        callId,
+        fromUserId: socket.userId || null,
+        pcmBase64: payload.pcmBase64,
+        sampleRate: payload.sampleRate || 16000,
+        ts: Date.now(),
+      });
+    });
+
+    socket.on('call:video_frame', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      if (!callId || !payload.frameBase64) return;
+      socket.to(`call:${callId}`).emit('call:video_frame', {
+        callId,
+        fromUserId: socket.userId || null,
+        frameBase64: payload.frameBase64,
+        facing: payload.facing || 'front',
+        ts: Date.now(),
+      });
+    });
+
+    socket.on('call:toggle_video', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      if (!callId) return;
+      socket.to(`call:${callId}`).emit('call:toggle_video', {
+        callId,
+        fromUserId: socket.userId || null,
+        enabled: Boolean(payload.enabled),
+      });
+    });
+
+    socket.on('call:sos_alert', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      if (!callId) return;
+      socket.to(`call:${callId}`).emit('call:sos_alert', {
+        callId,
+        fromUserId: socket.userId || null,
+        fromName: payload.fromName || 'Người thân',
+        lat: payload.lat || null,
+        lng: payload.lng || null,
+        ts: Date.now(),
+      });
+    });
+
+    socket.on('disconnect', async () => {
       for (const [roomId, peersMap] of activeWebRtcRooms.entries()) {
         if (peersMap.has(socket.id)) {
           const peer = peersMap.get(socket.id);
@@ -174,6 +408,27 @@ function initializeSocket(server) {
             peerId: peer?.peerId || socket.id,
           });
           if (peersMap.size === 0) activeWebRtcRooms.delete(roomId);
+        }
+      }
+
+      // Clean up any SafeCall that this socket was participating in
+      for (const [callId, session] of activeSafeCalls.entries()) {
+        if (session.callerSocketId === socket.id || session.calleeSocketId === socket.id) {
+          activeSafeCalls.delete(callId);
+          const duration = session.connectedAt
+            ? Math.max(1, Math.round((Date.now() - session.connectedAt) / 1000))
+            : 0;
+          const finalStatus = session.connectedAt ? 'COMPLETED' : 'MISSED';
+          const endPayload = {
+            callId,
+            status: finalStatus,
+            durationSeconds: duration,
+            endedBy: socket.userId || 'disconnect',
+          };
+          ioInstance.to(`call:${callId}`).emit('call:ended', endPayload);
+          ioInstance.to(`user:${session.callerId}`).emit('call:ended', endPayload);
+          ioInstance.to(`user:${session.calleeId}`).emit('call:ended', endPayload);
+          await persistCallLog(ioInstance, session, finalStatus, duration);
         }
       }
       console.log('Socket disconnected:', socket.id);

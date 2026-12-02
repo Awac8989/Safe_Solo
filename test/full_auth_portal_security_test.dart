@@ -27,7 +27,7 @@ void main() {
   });
 
   group('Full Auth Portal & Security Architecture Tests', () {
-    testWidgets('Password Tab renders fields, eye toggle, remember me and quick presets',
+    testWidgets('Password Tab renders secure fields, eye toggle, trust toggle and recovery link',
         (WidgetTester tester) async {
       final provider = AppProvider();
 
@@ -39,22 +39,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to Password tab
       await tester.tap(find.text('Mật khẩu'));
       await tester.pumpAndSettle();
 
-      // Verify Password Tab UI components
       expect(find.text('Đăng nhập bằng Mật khẩu'), findsOneWidget);
-      expect(find.text('Ghi nhớ đăng nhập'), findsOneWidget);
+      expect(find.text('Tin cậy thiết bị này'), findsOneWidget);
       expect(find.text('Quên mật khẩu?'), findsOneWidget);
       expect(find.text('Đăng nhập an toàn'), findsOneWidget);
-      expect(find.text('Đăng nhập bằng Vân tay / Face ID (Passkey)'), findsOneWidget);
 
-      // Verify presets
-      expect(find.text('CHỌN NHANH TÀI KHOẢN TRẢI NGHIỆM'), findsOneWidget);
-      expect(find.text('Đoàn Minh Quân'), findsOneWidget);
-      expect(find.text('Nguyễn Văn An'), findsOneWidget);
-      expect(find.text('Trần Thị Mai'), findsOneWidget);
+      // No insecure quick demo presets
+      expect(find.text('CHỌN NHANH TÀI KHOẢN TRẢI NGHIỆM'), findsNothing);
 
       provider.dispose();
     });
@@ -74,19 +68,16 @@ void main() {
       await tester.tap(find.text('Mật khẩu'));
       await tester.pumpAndSettle();
 
-      // Find password field
       final passwordFinder = find.byWidgetPredicate(
         (widget) => widget is TextField && widget.obscureText == true,
       );
       expect(passwordFinder, findsOneWidget);
 
-      // Tap on eye icon
       final eyeIconFinder = find.byIcon(Icons.visibility_off_outlined);
       expect(eyeIconFinder, findsOneWidget);
       await tester.tap(eyeIconFinder);
       await tester.pumpAndSettle();
 
-      // Now it should be visible
       expect(find.byIcon(Icons.visibility_outlined), findsOneWidget);
 
       provider.dispose();
@@ -107,16 +98,14 @@ void main() {
       await tester.tap(find.text('Mật khẩu'));
       await tester.pumpAndSettle();
 
-      // Tap Quên mật khẩu
       await tester.tap(find.text('Quên mật khẩu?'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Khôi phục mật khẩu tự phục vụ'), findsOneWidget);
-      expect(find.text('Bước 1: Nhập Email hoặc SĐT đã đăng ký'), findsOneWidget);
+      expect(find.text('Khôi phục mật khẩu an toàn'), findsOneWidget);
+      expect(find.text('Bước 1: Nhập Gmail hoặc SĐT đã đăng ký'), findsOneWidget);
       expect(find.text('Hộp thư Gmail'), findsOneWidget);
       expect(find.text('Gửi mã OTP về Gmail'), findsOneWidget);
 
-      // Switch to Telegram channel
       await tester.tap(find.text('Telegram Bot').last);
       await tester.pumpAndSettle();
       expect(find.text('Gửi mã OTP về Telegram'), findsOneWidget);
@@ -124,7 +113,7 @@ void main() {
       provider.dispose();
     });
 
-    testWidgets('Tapping Biometrics / Passkey button opens biometric dialog',
+    testWidgets('Seamless switching syncs Gmail input into Password tab',
         (WidgetTester tester) async {
       final provider = AppProvider();
 
@@ -133,28 +122,24 @@ void main() {
           value: provider,
           child: const MaterialApp(home: AuthPage()),
         ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('gmail_email_input')),
+        'security.user@gmail.com',
       );
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Mật khẩu'));
       await tester.pumpAndSettle();
 
-      final bioButtonFinder = find.text('Đăng nhập bằng Vân tay / Face ID (Passkey)');
-      await tester.ensureVisible(bioButtonFinder);
-      await tester.pumpAndSettle();
-
-      // Tap Biometric button
-      await tester.tap(bioButtonFinder);
-      await tester.pumpAndSettle();
-
-      expect(find.text('Xác thực Sinh trắc học'), findsOneWidget);
-      expect(find.text('Quét vân tay hoặc Face ID (Passkey) để đăng nhập 1 chạm an toàn.'), findsOneWidget);
-      expect(find.text('Xác thực'), findsOneWidget);
+      expect(find.text('security.user@gmail.com'), findsOneWidget);
 
       provider.dispose();
     });
 
-    testWidgets('Gmail Tab displays Google, Apple ID, and Microsoft SSO options',
+    testWidgets('Server config dialog opens cleanly from top header',
         (WidgetTester tester) async {
       final provider = AppProvider();
 
@@ -166,41 +151,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Gmail / Google'));
+      await tester.tap(find.byKey(const Key('auth_server_config_btn')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Tiếp tục với tài khoản Google'), findsOneWidget);
-      expect(find.text('Apple ID'), findsOneWidget);
-      expect(find.text('Microsoft'), findsOneWidget);
-
-      provider.dispose();
-    });
-
-    testWidgets('Seamless switching syncs input between Phone and Password tabs',
-        (WidgetTester tester) async {
-      final provider = AppProvider();
-
-      await tester.pumpWidget(
-        ChangeNotifierProvider<AppProvider>.value(
-          value: provider,
-          child: const MaterialApp(home: AuthPage()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Enter custom phone in phone step 0
-      final phoneFieldFinder = find.widgetWithText(TextField, '0913843958');
-      if (phoneFieldFinder.evaluate().isNotEmpty) {
-        await tester.enterText(phoneFieldFinder, '0999888777');
-        await tester.pumpAndSettle();
-      }
-
-      // Switch to Password tab
-      await tester.tap(find.text('Mật khẩu'));
-      await tester.pumpAndSettle();
-
-      // Verify the phone number was synced into Password identifier field
-      expect(find.text('0999888777'), findsOneWidget);
+      expect(find.text('Cấu hình Máy chủ SafeSolo'), findsOneWidget);
+      expect(find.text('Lưu cấu hình'), findsOneWidget);
 
       provider.dispose();
     });
@@ -221,30 +176,25 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Verify tabs
       expect(find.text('Thiết bị'), findsOneWidget);
       expect(find.text('Tài khoản'), findsOneWidget);
       expect(find.text('Mã PIN'), findsOneWidget);
 
-      // Verify Device & Session management elements
       expect(find.text('Quản lý thiết bị & Phiên đăng nhập'), findsOneWidget);
       expect(find.text('THIẾT BỊ HIỆN TẠI NÀY'), findsOneWidget);
       expect(find.text('Thiết bị này'), findsOneWidget);
       final logoutButtonFinder = find.text('Đăng xuất khỏi tất cả các thiết bị khác');
       expect(logoutButtonFinder, findsOneWidget);
 
-      // Tap logout other devices -> dialog opens
       await tester.tap(logoutButtonFinder);
       await tester.pumpAndSettle();
 
       expect(find.text('Đăng xuất thiết bị khác?'), findsOneWidget);
       expect(find.text('Đăng xuất ngay'), findsOneWidget);
 
-      // Cancel dialog
       await tester.tap(find.text('Hủy'));
       await tester.pumpAndSettle();
 
-      // Switch to Account tab
       await tester.tap(find.text('Tài khoản'));
       await tester.pumpAndSettle();
 

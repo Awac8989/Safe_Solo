@@ -142,7 +142,10 @@ class RadarController {
         });
       }
 
-      const resolvedIncident = await radarService.resolveIncident(incidentId, req.user.id);
+      const resolvedIncident = await radarService.resolveIncident(incidentId, req.user.id, {
+        isFalseAlarm: Boolean(req.body?.isFalseAlarm),
+        notes: String(req.body?.notes || '').trim(),
+      });
 
       res.status(200).json({
         success: true,

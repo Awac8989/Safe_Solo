@@ -59,9 +59,35 @@ class SafeSoloWearableListenerService : WearableListenerService() {
 
             // Handle critical offline emergencies on Phone even if UI is killed/asleep
             val isPhone = !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WATCH)
-            if (isPhone && (action == "DURESS_SOS" || action == "HARDWARE_SOS" || action == "FALL_DETECTED" || action == "WEAR_TILE_SOS")) {
+            if (isPhone && (
+                    action == "DURESS_SOS" ||
+                    action == "HARDWARE_SOS" ||
+                    action == "FALL_DETECTED" ||
+                    action == "SOFT_COLLAPSE_DETECTED" ||
+                    action == "STROKE_GOLDEN_HOUR_EMERGENCY" ||
+                    action == "WEAR_TILE_SOS"
+                )
+            ) {
                 Log.w(TAG, "Critical Wear Data Layer emergency received on phone ($action)")
-                // Also wake MainActivity if SOS came from Tile/button while app wasn't open
+                // 1. Gửi SMS Native dự phòng cho danh bạ ICE đã lưu (hoạt động cả khi mất mạng & app đã đóng)
+                if (EmergencySmsHelper.hasSmsPermission(applicationContext)) {
+                    val alertText = payload?.optString("alert", "")?.takeIf { it.isNotBlank() }
+                        ?: "Galaxy Watch 5 phát hiện khẩn cấp ($action)"
+                    EmergencySmsHelper.dispatchSavedContactsOfflineSms(
+                        context = applicationContext,
+                        reason = alertText,
+                        includeLocation = true
+                    )
+                }
+                // 2. Bắn Full-Screen Intent Notification đánh thức màn hình (vượt Android 10-15 BAL)
+                EmergencyAlarmHelper.showEmergencyFullScreenNotification(
+                    context = applicationContext,
+                    title = "🚨 KHẨN CẤP TỪ GALAXY WATCH 5",
+                    body = payload?.optString("alert", "Đã nhận tín hiệu $action từ đồng hồ!") ?: "Đã nhận tín hiệu $action",
+                    wearAction = action,
+                    payloadJson = jsonStr
+                )
+                // 3. Thử mở thẳng MainActivity nếu thiết bị cho phép
                 val intent = Intent(applicationContext, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     putExtra("safesolo_wear_action", action)
@@ -93,6 +119,15 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                         fusionPhase = dataMap.getString("fusionPhase", "IDLE_MONITORING"),
                         deviceId = dataMap.getString("deviceId", "")
                     )
+                } catch (_: Exception) {}
+            } else if (event.type == DataEvent.TYPE_CHANGED && event.dataItem.uri.path == WearDataLayerHelper.PATH_SERVER_CONFIG) {
+                try {
+                    val dataMap = DataMapItem.fromDataItem(event.dataItem).dataMap
+                    val url = dataMap.getString("backendBaseUrl", "")
+                    val key = dataMap.getString("apiKey", "android-app-key-abc")
+                    if (url.isNotBlank()) {
+                        WatchNativeBridgeBus.saveServerConfig(applicationContext, url, key)
+                    }
                 } catch (_: Exception) {}
             }
         }

@@ -2,6 +2,9 @@ const crypto = require('crypto');
 const SafeTag = require('../models/SafeTag');
 const MedicalProfile = require('../models/MedicalProfile');
 const User = require('../models/User');
+const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
+const { resolveGuardiansForUser } = require('./guardianResolverService');
+const emailService = require('./emailService');
 
 class SafeTagService {
   /**
@@ -11,7 +14,9 @@ class SafeTagService {
     const user = await User.findById(userId);
     if (!user) throw new Error('Không tìm thấy người dùng');
 
-    const medicalProfile = await MedicalProfile.findOne({ userId });
+    const rawMedicalProfile = await MedicalProfile.findOne({ userId });
+    const medicalProfile = rawMedicalProfile ? decryptMedicalPayload(rawMedicalProfile) : null;
+    const guardians = await resolveGuardiansForUser(userId);
 
     const tagCode = customCode || `STAG-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
@@ -24,23 +29,24 @@ class SafeTagService {
     const criticalAllergies = Array.isArray(medicalProfile?.allergiesList) && medicalProfile.allergiesList.length > 0
       ? medicalProfile.allergiesList
       : (typeof medicalProfile?.allergies === 'string' && medicalProfile.allergies
-          ? medicalProfile.allergies.split(',').map(s => s.trim())
+          ? medicalProfile.allergies.split(',').map((s) => s.trim()).filter(Boolean)
           : []);
 
     const criticalConditions = Array.isArray(medicalProfile?.medicalConditions) && medicalProfile.medicalConditions.length > 0
       ? medicalProfile.medicalConditions
       : (typeof medicalProfile?.conditions === 'string' && medicalProfile.conditions
-          ? medicalProfile.conditions.split(',').map(s => s.trim())
+          ? medicalProfile.conditions.split(',').map((s) => s.trim()).filter(Boolean)
           : []);
 
-    const emergencyContacts = (user.emergencyContacts || []).slice(0, 2).map(g => ({
-      relationship: g.relation || g.name || g.relationship || 'Người thân',
-      phoneNumber: g.phone || g.phoneNumber,
-    }));
+    const emergencyContacts = guardians.slice(0, 3).map((g) => ({
+      relationship: g.relation || g.name || 'Người thân',
+      name: g.name || 'Người bảo hộ',
+      phoneNumber: g.phone || '',
+    })).filter((c) => c.phoneNumber);
 
     const publicPayload = {
-      displayName: user.fullName || 'Người dùng SafeSolo',
-      bloodType: medicalProfile?.bloodType || 'UNKNOWN',
+      displayName: medicalProfile?.fullName || user.fullName || 'Người dùng SafeSolo',
+      bloodType: medicalProfile?.bloodType || 'Chưa cập nhật',
       criticalAllergies,
       criticalConditions,
       emergencyContacts,
@@ -97,7 +103,8 @@ class SafeTagService {
       throw new Error('Bạn không có thẩm quyền chuyên môn y tế để truy cập hồ sơ chi tiết');
     }
 
-    const fullMedicalProfile = await MedicalProfile.findOne({ userId: safeTag.userId });
+    const rawMed = await MedicalProfile.findOne({ userId: safeTag.userId });
+    const fullMedicalProfile = rawMed ? decryptMedicalPayload(rawMed) : null;
     const victimUser = await User.findById(safeTag.userId).select('fullName phoneNumber approxAddress lastKnownLocation');
 
     // Ghi nhận vết truy cập hồ sơ y tế chuyên sâu
@@ -141,7 +148,8 @@ class SafeTagService {
     const safeTag = await SafeTag.findOne({ tagCode, status: 'ACTIVE' });
     if (!safeTag) throw new Error('Thẻ SafeTag không tồn tại hoặc đã bị khóa');
 
-    const guardianPhone = safeTag.publicPayload.emergencyContacts[0]?.phoneNumber || '0900000000';
+    const guardians = await resolveGuardiansForUser(safeTag.userId);
+    const guardianPhone = guardians[0]?.phone || safeTag.publicPayload.emergencyContacts[0]?.phoneNumber || '';
     const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 phút
 
@@ -152,14 +160,27 @@ class SafeTagService {
     };
     await safeTag.save();
 
-    const maskedPhone = guardianPhone.replace(/(\d{3})\d{4}(\d{3})/, '$1****$2');
+    const guardianEmails = [...new Set(guardians.map((g) => g.email).filter(Boolean))];
+    let deliveredViaEmail = false;
+    if (guardianEmails.length) {
+      const mailRes = await emailService.sendMail({
+        to: guardianEmails,
+        subject: `[SafeSolo SafeTag] Mã OTP mở khóa hồ sơ y tế: ${otpCode}`,
+        text: `Có yêu cầu mở khóa hồ sơ y tế Tầng 2 của thẻ ${tagCode}. Mã OTP xác nhận là ${otpCode} (hiệu lực 5 phút).`,
+      }).catch(() => null);
+      deliveredViaEmail = Boolean(mailRes && mailRes.success !== false && !mailRes.mocked);
+    }
+
+    const maskedPhone = guardianPhone ? guardianPhone.replace(/(\d{3})\d{4}(\d{3})/, '$1****$2') : 'Chưa có SĐT';
     return {
       success: true,
       tagCode,
       maskedPhone,
+      deliveredViaEmail,
       expiresAt,
-      debugOtp: otpCode, // Phục vụ môi trường kiểm thử tự động
-      message: `Mã OTP xác thực mở khóa hồ sơ y tế đã được phát hành tới người thân (${maskedPhone})`,
+      message: deliveredViaEmail
+        ? `Mã OTP mở khóa hồ sơ y tế đã được gửi tới email người bảo hộ (${maskedPhone})`
+        : `Mã OTP xác thực đã được tạo cho người thân (${maskedPhone})`,
     };
   }
 
@@ -193,7 +214,8 @@ class SafeTagService {
     });
     await safeTag.save();
 
-    const fullMedicalProfile = await MedicalProfile.findOne({ userId: safeTag.userId });
+    const rawMed = await MedicalProfile.findOne({ userId: safeTag.userId });
+    const fullMedicalProfile = rawMed ? decryptMedicalPayload(rawMed) : null;
     const victimUser = await User.findById(safeTag.userId).select('fullName phoneNumber approxAddress');
 
     return {
@@ -239,7 +261,8 @@ class SafeTagService {
     });
     await safeTag.save();
 
-    const fullMedicalProfile = await MedicalProfile.findOne({ userId: safeTag.userId });
+    const rawMed = await MedicalProfile.findOne({ userId: safeTag.userId });
+    const fullMedicalProfile = rawMed ? decryptMedicalPayload(rawMed) : null;
     const victimUser = await User.findById(safeTag.userId).select('fullName phoneNumber approxAddress');
 
     return {

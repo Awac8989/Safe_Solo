@@ -4,7 +4,9 @@ function buildMedicalPayload(input = {}) {
   return {
     fullName: String(input.fullName || '').trim(),
     birthYear: String(input.birthYear || '').trim(),
-    bloodType: String(input.bloodType || 'O+').trim() || 'O+',
+    citizenId: String(input.citizenId || '').trim(),
+    permanentAddress: String(input.permanentAddress || '').trim(),
+    bloodType: String(input.bloodType || '').trim(),
     allergies: String(input.allergies || '').trim(),
     conditions: String(input.conditions || '').trim(),
     medications: String(input.medications || '').trim(),

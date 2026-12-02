@@ -9,6 +9,7 @@ router.get('/vouchers/:heroId', (req, res, next) => heroShieldController.getVouc
 router.post('/vouchers/:code/redeem', (req, res, next) => heroShieldController.redeemVoucher(req, res, next));
 router.post('/restock-voucher', (req, res, next) => heroShieldController.issueRestockVoucher(req, res, next));
 router.post('/complete-mission', (req, res, next) => heroShieldController.completeMission(req, res, next));
+router.post('/post-rescue-debrief', (req, res, next) => heroShieldController.submitPostRescueDebrief(req, res, next));
 
 // Micro-Insurance Claims & Good Samaritan Fund
 router.get('/claims', (req, res, next) => heroShieldController.getClaims(req, res, next));

@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'package:home_widget/home_widget.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
 
 class WidgetService {
+  static const MethodChannel _watchNativeChannel =
+      MethodChannel('com.example.safesolo/watch_native');
+  static bool _isWearOsSkipped = false;
   static const String appGroupId = 'safesolo_widget';
   static const String androidWidgetName = 'SafeSoloWidgetProvider';
   static const String miniWidgetName = 'SafeSoloMiniWidgetProvider';
@@ -16,10 +20,29 @@ class WidgetService {
   static StreamSubscription<Uri?>? _widgetClickSub;
   static void Function(String action)? _onWidgetActionHandler;
 
+  static Future<bool> _shouldSkipOnWearOs() async {
+    if (_isWearOsSkipped) return true;
+    if (Platform.isAndroid) {
+      try {
+        final isWatch = await _watchNativeChannel.invokeMethod<bool>('isWearOsDevice');
+        if (isWatch == true) {
+          _isWearOsSkipped = true;
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
   /// Khởi tạo hệ thống widget & lắng nghe tương tác người dùng từ màn hình chính
   static Future<void> initialize({void Function(String action)? onAction}) async {
-    _onWidgetActionHandler = onAction;
+    if (onAction != null) {
+      _onWidgetActionHandler = onAction;
+    }
     try {
+      if (await _shouldSkipOnWearOs()) {
+        return;
+      }
       await HomeWidget.setAppGroupId(appGroupId);
 
       // Đăng ký nhận sự kiện bấm nút từ Android Widget
@@ -81,6 +104,11 @@ class WidgetService {
     return _requestPinNamedWidget(medicalWidgetName, 'SafeSolo Medical I.C.E 4x2');
   }
 
+  /// 5. Yêu cầu ghim Widget Locket Circle 2x2 (Nhóm 17B)
+  static Future<bool> requestPinLocketWidget() async {
+    return _requestPinNamedWidget(locketWidgetName, 'SafeSolo Locket Circle 2x2');
+  }
+
   static Future<bool> _requestPinNamedWidget(String widgetName, String label) async {
     try {
       final isSupported = await isPinWidgetSupported();
@@ -126,6 +154,55 @@ class WidgetService {
     }
   }
 
+  /// Đồng bộ dữ liệu Hồ sơ Y tế Khẩn cấp I.C.E thật xuống Android Medical Widget
+  static Future<void> updateMedicalWidget({
+    required String userName,
+    required String bloodType,
+    required String allergies,
+    required String conditions,
+    required String guardianName,
+    required String guardianPhone,
+    String hospital = '',
+  }) async {
+    try {
+      if (await _shouldSkipOnWearOs()) return;
+      await HomeWidget.saveWidgetData<String>(
+        'widget_user_info',
+        userName.trim().isNotEmpty ? userName.trim() : 'Hồ sơ SafeSolo',
+      );
+      await HomeWidget.saveWidgetData<String>(
+        'widget_medical_blood',
+        bloodType.trim().isNotEmpty ? '🩸 NHÓM ${bloodType.trim()}' : '🩸 Chưa cập nhật',
+      );
+      await HomeWidget.saveWidgetData<String>(
+        'widget_medical_allergies',
+        allergies.trim().isNotEmpty ? '⚠️ Dị ứng: ${allergies.trim()}' : '⚠️ Dị ứng: Chưa ghi nhận',
+      );
+      await HomeWidget.saveWidgetData<String>(
+        'widget_medical_conditions',
+        conditions.trim().isNotEmpty ? '🩺 Bệnh nền: ${conditions.trim()}' : '🩺 Bệnh nền: Chưa ghi nhận',
+      );
+      await HomeWidget.saveWidgetData<String>(
+        'widget_medical_guardian_name',
+        guardianName.trim().isNotEmpty ? '👤 ${guardianName.trim()}' : '👤 Chưa đặt người bảo hộ',
+      );
+      await HomeWidget.saveWidgetData<String>(
+        'widget_medical_guardian_phone',
+        guardianPhone.trim().isNotEmpty ? '📞 ${guardianPhone.trim()}' : '📞 Chưa có SĐT',
+      );
+      await HomeWidget.saveWidgetData<String>(
+        'widget_medical_hospital',
+        hospital.trim().isNotEmpty ? '🏥 ${hospital.trim()}' : '🏥 Bấm để mở hồ sơ Y tế SafeSolo',
+      );
+      await HomeWidget.updateWidget(
+        name: medicalWidgetName,
+        iOSName: medicalWidgetName,
+      );
+    } catch (e) {
+      debugPrint('WidgetService updateMedicalWidget error: $e');
+    }
+  }
+
   /// Cập nhật toàn diện dữ liệu thời gian thực lên TẤT CẢ các mẫu Android Home Screen Widget
   static Future<void> updateWidgetStatus({
     required bool isOkay,
@@ -164,24 +241,18 @@ class WidgetService {
               ? '#A78BFA' // Tím
               : (isOkay ? '#34D399' : '#EF4444')); // Lục hoặc Đỏ
 
-      // Định dạng dòng chỉ số sinh trắc học & thiết bị
+      // Định dạng dòng chỉ số sinh trắc học & thiết bị thật (không bịa số khi chưa có Watch)
       final List<String> vitalsList = [];
       if (heartRate != null && heartRate > 0) {
         vitalsList.add('❤️ $heartRate BPM');
-      } else {
-        vitalsList.add('❤️ 78 BPM');
       }
       if (spo2 != null && spo2 > 0) {
         vitalsList.add('🫁 $spo2%');
-      } else {
-        vitalsList.add('🫁 98%');
       }
       if (batteryLevel != null && batteryLevel > 0) {
         vitalsList.add('⌚ $batteryLevel%');
-      } else {
-        vitalsList.add('⌚ 100%');
       }
-      final vitalsText = vitalsList.join(' • ');
+      final vitalsText = vitalsList.isNotEmpty ? vitalsList.join(' • ') : '⌚ Chưa kết nối đồng hồ';
 
       await HomeWidget.saveWidgetData<bool>('widget_is_okay', isOkay && !isVacation ? isOkay : true);
       await HomeWidget.saveWidgetData<String>('widget_title', title);
@@ -206,24 +277,22 @@ class WidgetService {
         await HomeWidget.saveWidgetData<String>('widget_guardian_3', guardian3);
       }
 
-      // Thông số chuyên biệt cho Family Orbit Widget
-      await HomeWidget.saveWidgetData<String>('widget_circle_badge', '🛡️ 4 AN TOÀN');
-      await HomeWidget.saveWidgetData<String>('circle_m1_name', '👩 Mẹ Lan • Mẹ');
-      await HomeWidget.saveWidgetData<String>('circle_m1_status', '🟢 Ở nhà • 🔋 88%');
-      await HomeWidget.saveWidgetData<String>('circle_m2_name', '👨 Ba Hùng • Ba');
-      await HomeWidget.saveWidgetData<String>('circle_m2_status', '🟢 Phòng ngủ • ⚡ 94%');
-      await HomeWidget.saveWidgetData<String>('circle_m3_name', '👧 Linh • Bạn thân');
-      await HomeWidget.saveWidgetData<String>('circle_m3_status', '🟡 Đi xe về • 🔋 38%');
-      await HomeWidget.saveWidgetData<String>('circle_m4_name', '👦 Anh Hai • Anh');
-      await HomeWidget.saveWidgetData<String>('circle_m4_status', '🟢 Khu CNC • 🔋 75%');
-
-      // Thông số chuyên biệt cho Medical ICE Widget
-      await HomeWidget.saveWidgetData<String>('widget_medical_blood', '🩸 NHÓM O+');
-      await HomeWidget.saveWidgetData<String>('widget_medical_allergies', '⚠️ Dị ứng: Penicillin');
-      await HomeWidget.saveWidgetData<String>('widget_medical_conditions', '🩺 Bệnh nền: Tăng HA');
-      await HomeWidget.saveWidgetData<String>('widget_medical_guardian_name', '👤 Guardian 21A');
-      await HomeWidget.saveWidgetData<String>('widget_medical_guardian_phone', '📞 0911002021');
-      await HomeWidget.saveWidgetData<String>('widget_medical_hospital', '🏥 BV: Chợ Rẫy');
+      // Thông số chuyên biệt cho Family Orbit & Medical ICE Widgets (chỉ dùng dữ liệu thật được truyền vào)
+      await HomeWidget.saveWidgetData<String>(
+        'widget_circle_badge',
+        guardiansHeader ?? '🛡️ VÒNG TRÒN BÌNH AN',
+      );
+      await HomeWidget.saveWidgetData<String>(
+        'circle_m1_name',
+        guardian1 != null && guardian1.isNotEmpty ? guardian1 : 'Chưa có người bảo hộ',
+      );
+      await HomeWidget.saveWidgetData<String>('circle_m1_status', isOkay ? '🟢 An toàn' : '🔴 Cần kiểm tra');
+      await HomeWidget.saveWidgetData<String>('circle_m2_name', guardian2 ?? '');
+      await HomeWidget.saveWidgetData<String>('circle_m2_status', guardian2 != null && guardian2.isNotEmpty ? '🟢 Đã kết nối' : '');
+      await HomeWidget.saveWidgetData<String>('circle_m3_name', guardian3 ?? '');
+      await HomeWidget.saveWidgetData<String>('circle_m3_status', '');
+      await HomeWidget.saveWidgetData<String>('circle_m4_name', '');
+      await HomeWidget.saveWidgetData<String>('circle_m4_status', '');
 
       // Đồng bộ đồng loạt tới tất cả 4 mẫu widget
       await HomeWidget.updateWidget(
@@ -253,29 +322,42 @@ class WidgetService {
     required String author,
     required String caption,
     required String? imageUrl,
+    String? timeLabel,
+    int reactionCount = 0,
   }) async {
-    await HomeWidget.saveWidgetData<String>('locket_author', author);
-    await HomeWidget.saveWidgetData<String>('locket_caption', caption);
+    try {
+      if (await _shouldSkipOnWearOs()) return;
+      await HomeWidget.saveWidgetData<String>('locket_author', author);
+      await HomeWidget.saveWidgetData<String>('locket_caption', caption);
+      await HomeWidget.saveWidgetData<String>('locket_time', timeLabel ?? 'Vừa xong');
+      await HomeWidget.saveWidgetData<String>(
+        'locket_reactions',
+        reactionCount > 0 ? '❤️ $reactionCount' : '📸 Locket',
+      );
 
-    if (imageUrl != null) {
-      try {
-        final uri = Uri.parse(imageUrl);
-        final response = await http.get(uri);
-        if (response.statusCode == 200) {
-          final dir = await getApplicationDocumentsDirectory();
-          final file = File('${dir.path}/locket_widget_img.jpg');
-          await file.writeAsBytes(response.bodyBytes);
-          await HomeWidget.saveWidgetData<String>('locket_image_path', file.path);
+      if (imageUrl != null && imageUrl.isNotEmpty) {
+        try {
+          final uri = Uri.parse(imageUrl);
+          final response = await http.get(uri).timeout(const Duration(seconds: 8));
+          if (response.statusCode == 200) {
+            final dir = await getApplicationDocumentsDirectory();
+            final file = File('${dir.path}/locket_widget_img.jpg');
+            await file.writeAsBytes(response.bodyBytes);
+            await HomeWidget.saveWidgetData<String>('locket_image_path', file.path);
+          }
+        } catch (e) {
+          debugPrint('Lỗi tải ảnh widget: $e');
         }
-      } catch (e) {
-        debugPrint('Lỗi tải ảnh widget: $e');
       }
-    }
 
-    await HomeWidget.updateWidget(
-      name: locketWidgetName,
-      iOSName: locketWidgetName,
-    );
+      await HomeWidget.updateWidget(
+        name: locketWidgetName,
+        androidName: locketWidgetName,
+        iOSName: locketWidgetName,
+      );
+    } catch (e) {
+      debugPrint('updateLocketWidget skipped: $e');
+    }
   }
 
   static void dispose() {

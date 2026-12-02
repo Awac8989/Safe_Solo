@@ -6,6 +6,15 @@ const EmergencyContactSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     phone: { type: String, required: true, trim: true },
     relation: { type: String, trim: true, default: '' },
+    email: { type: String, trim: true, default: '' },
+    userId: { type: String, trim: true, default: null },
+    telegramChatId: { type: String, trim: true, default: null },
+    verificationStatus: {
+      type: String,
+      enum: ['PENDING', 'VERIFIED'],
+      default: 'PENDING',
+    },
+    verifiedAt: { type: Date, default: null },
   },
   { _id: false },
 );
@@ -22,6 +31,15 @@ const LocationSchema = new mongoose.Schema(
 const UserSchema = new mongoose.Schema(
   {
     _id: { type: String, default: () => crypto.randomUUID() },
+    safeId: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      index: {
+        unique: true,
+        partialFilterExpression: { safeId: { $type: 'string', $gt: '' } },
+      },
+    },
     fullName: { type: String, required: true, trim: true },
     phoneNumber: {
       type: String,
@@ -87,8 +105,30 @@ const UserSchema = new mongoose.Schema(
     cmeCredits: { type: Number, default: 0 },
     rescuesCount: { type: Number, default: 0 },
     isOnlineForRescue: { type: Boolean, default: false, index: true },
+    dutyRadiusKm: { type: Number, default: 3, min: 1, max: 15 },
+    heroBio: { type: String, default: '', maxlength: 220 },
+    heroCooldownUntil: { type: Date, default: null, index: true },
+    heroCooldownReason: { type: String, default: '' },
+    lastDebriefStressScore: { type: Number, default: null },
+    falseAlarmStrikes: { type: Number, default: 0 },
+    prankWatchlistUntil: { type: Date, default: null },
+    strikeHistory: {
+      type: [
+        {
+          incidentId: { type: String, default: null },
+          reason: { type: String, default: '' },
+          actorName: { type: String, default: '' },
+          recordedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     otpCode: { type: String, default: null },
+    otpCodeHash: { type: String, default: null },
     otpExpiresAt: { type: Date, default: null },
+    otpFailedAttempts: { type: Number, default: 0 },
+    otpLockUntil: { type: Date, default: null },
+    otpLastSentAt: { type: Date, default: null },
     lastLoginAt: { type: Date, default: null },
     password: { type: String, default: null },
     failedLoginAttempts: { type: Number, default: 0 },
@@ -97,11 +137,27 @@ const UserSchema = new mongoose.Schema(
     twoFactorSecret: { type: String, default: null },
     resetPasswordToken: { type: String, default: null },
     resetPasswordExpires: { type: Date, default: null },
+    trustedDevices: {
+      type: [
+        {
+          deviceId: { type: String, required: true },
+          deviceName: { type: String, default: 'Thiết bị tin cậy' },
+          tokenHash: { type: String, required: true },
+          ipAddress: { type: String, default: '127.0.0.1' },
+          createdAt: { type: Date, default: Date.now },
+          lastUsedAt: { type: Date, default: Date.now },
+          revoked: { type: Boolean, default: false },
+        },
+      ],
+      default: [],
+    },
     activeSessions: {
       type: [
         {
           sessionId: { type: String, default: () => crypto.randomUUID() },
+          deviceId: { type: String, default: null },
           deviceName: { type: String, default: 'Thiết bị không xác định' },
+          authMethod: { type: String, default: 'PASSWORD' },
           ipAddress: { type: String, default: '127.0.0.1' },
           userAgent: { type: String, default: '' },
           lastActiveAt: { type: Date, default: Date.now },
@@ -146,8 +202,48 @@ const UserSchema = new mongoose.Schema(
     vaultReleasedAt: { type: Date, default: null },
     personaType: {
       type: String,
-      enum: ['ELDERLY', 'CHRONIC_ILLNESS', 'SOLO_TRAVELER', 'SINGLE_YOUTH'],
+      enum: [
+        'ELDERLY',
+        'ELDERLY_CARE',
+        'CHRONIC_ILLNESS',
+        'SOLO_TRAVELER',
+        'SINGLE_YOUTH',
+        'GENERAL_SOLO',
+        'NIGHT_SHIFT',
+        'COMMUNITY_HERO',
+      ],
       default: 'SINGLE_YOUTH',
+    },
+    completedSosDrillAt: { type: Date, default: null },
+    streakShieldsRemaining: { type: Number, default: 1 },
+    streakShieldResetAt: { type: Date, default: null },
+    favoriteRoutes: {
+      type: [
+        {
+          id: { type: String, default: () => crypto.randomUUID() },
+          label: { type: String, trim: true, default: '' },
+          destinationLabel: { type: String, trim: true, default: '' },
+          durationMinutes: { type: Number, default: 20 },
+          travelMode: { type: String, default: 'CAR_TAXI' },
+          defaultProvider: { type: String, default: '' },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
+    dailyMedications: {
+      type: [
+        {
+          id: { type: String, default: () => crypto.randomUUID() },
+          name: { type: String, trim: true, required: true },
+          dosage: { type: String, trim: true, default: '' },
+          timeHHmm: { type: String, trim: true, default: '08:00' },
+          notes: { type: String, trim: true, default: '' },
+          lastTakenAt: { type: Date, default: null },
+          takenDates: { type: [String], default: [] },
+        },
+      ],
+      default: [],
     },
     consecutiveSoftCheckins: { type: Number, default: 0 },
     maxSoftCheckinAllowed: { type: Number, default: 3 },
@@ -184,10 +280,14 @@ const UserSchema = new mongoose.Schema(
     pendingFamilyPings: {
       type: [
         {
-          id: { type: String },
-          fromUserId: { type: String },
-          fromUserName: { type: String },
-          message: { type: String },
+          id: { type: String, default: () => crypto.randomUUID() },
+          fromUserId: { type: String, default: '' },
+          fromUserName: { type: String, default: 'Người thân' },
+          fromPhone: { type: String, default: '' },
+          message: { type: String, default: '' },
+          status: { type: String, enum: ['PENDING', 'ANSWERED'], default: 'PENDING' },
+          responseMessage: { type: String, default: '' },
+          respondedAt: { type: Date, default: null },
           sentAt: { type: Date, default: Date.now },
         },
       ],

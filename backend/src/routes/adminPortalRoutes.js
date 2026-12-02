@@ -49,6 +49,7 @@ router.get('/vitals/active', allowDispatchRoles, controller.getMultiVictimVitals
 router.post('/vitals/:id/instant-dispatch', allowDispatchRoles, controller.instantDispatchVictim);
 router.post('/users/:id/ping-checkin', allowDispatchRoles, controller.pingUserCheckin);
 router.post('/users/:id/escalate-guardian', allowDispatchRoles, controller.escalateUserGuardian);
+router.post('/users/:id/reset-strikes', allowDispatchRoles, controller.resetUserStrikes);
 router.get('/b2b/overview', allowSuperAdminOnly, controller.getB2BOverview);
 router.post('/b2b/ping-worker', allowSuperAdminOnly, controller.pingB2BWorker);
 router.get('/heroes/fleet', allowAllTocRoles, controller.getHeroFleet);
@@ -77,5 +78,13 @@ router.put('/disaster-alerts/:id/resolve', allowDispatchRoles, controller.resolv
 
 // Analytics Dashboard
 router.get('/analytics', allowSuperAdminOnly, controller.getAnalyticsDashboard);
+
+// TOC Shift Handover SHA-256 Chain
+router.get('/shift-handovers', allowAllTocRoles, controller.listShiftHandovers);
+router.post('/shift-handovers', allowDispatchRoles, controller.createShiftHandover);
+
+// Defense Stage Preparation & Live Committee Scenarios
+router.post('/defense-demo/prepare', allowDispatchRoles, controller.prepareDefenseStage);
+router.post('/defense-demo/scenario', allowDispatchRoles, controller.triggerDefenseScenario);
 
 module.exports = router;

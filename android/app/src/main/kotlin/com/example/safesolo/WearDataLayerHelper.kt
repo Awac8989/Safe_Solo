@@ -18,6 +18,7 @@ object WearDataLayerHelper {
     const val PATH_COMMAND = "/safesolo/cmd"
     const val PATH_TILE_ACTION = "/safesolo/tile_action"
     const val PATH_VITALS_DATA = "/safesolo/vitals_state"
+    const val PATH_SERVER_CONFIG = "/safesolo/config"
 
     fun getConnectedNodes(context: Context, callback: (List<Map<String, Any>>) -> Unit) {
         try {
@@ -152,6 +153,22 @@ object WearDataLayerHelper {
             Wearable.getDataClient(context).putDataItem(req)
                 .addOnFailureListener { e ->
                     Log.d(TAG, "putDataItem skipped: ${e.message}")
+                }
+        } catch (_: Exception) {}
+    }
+
+    fun syncServerConfigDataItem(context: Context, backendBaseUrl: String, apiKey: String = "android-app-key-abc") {
+        try {
+            val clean = backendBaseUrl.trim().trimEnd('/')
+            if (clean.isEmpty()) return
+            val req = PutDataMapRequest.create(PATH_SERVER_CONFIG).apply {
+                dataMap.putString("backendBaseUrl", clean)
+                dataMap.putString("apiKey", apiKey.trim())
+                dataMap.putLong("updatedAt", System.currentTimeMillis())
+            }.asPutDataRequest().setUrgent()
+            Wearable.getDataClient(context).putDataItem(req)
+                .addOnFailureListener { e ->
+                    Log.d(TAG, "syncServerConfigDataItem skipped: ${e.message}")
                 }
         } catch (_: Exception) {}
     }

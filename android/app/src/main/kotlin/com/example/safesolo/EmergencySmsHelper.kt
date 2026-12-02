@@ -82,16 +82,28 @@ object EmergencySmsHelper {
         }
     }
 
-    fun dispatchSavedContactsOfflineSms(context: Context, reason: String): List<Map<String, Any>> {
+    fun dispatchSavedContactsOfflineSms(
+        context: Context,
+        reason: String,
+        includeLocation: Boolean = true
+    ): List<Map<String, Any>> {
         val (phones, victimName, coords) = WatchNativeBridgeBus.getSavedEmergencyContext(context)
+        if (phones.isEmpty()) return emptyList()
         val snap = WatchNativeBridgeBus.readSnapshot(context)
         val hr = snap.optInt("heartRate", 0)
         val spo2 = snap.optInt("spO2", 0)
         val bat = snap.optInt("battery", 0)
-        val latStr = "%.5f".format(coords.first)
-        val lngStr = "%.5f".format(coords.second)
+        val hasGps = includeLocation && !coords.first.isNaN() && !coords.second.isNaN() &&
+            (coords.first != 0.0 || coords.second != 0.0)
+        val locText = if (hasGps) {
+            val latStr = "%.5f".format(coords.first)
+            val lngStr = "%.5f".format(coords.second)
+            " Vi tri: https://maps.google.com/?q=$latStr,$lngStr"
+        } else {
+            " Chua dinh vi duoc GPS - hay goi kiem tra ngay!"
+        }
         val vitals = if (hr > 0) " [HR:$hr,SpO2:$spo2%,Pin:$bat%]" else ""
-        val msg = "SAFESOLO SOS! $victimName: $reason.$vitals Vi tri: https://maps.google.com/?q=$latStr,$lngStr"
+        val msg = "SAFESOLO SOS! $victimName: $reason.$vitals$locText"
 
         return phones.map { phone ->
             sendDirectSms(context, phone, msg)

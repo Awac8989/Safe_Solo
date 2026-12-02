@@ -19,14 +19,14 @@ class SafeSoloMedicalWidgetProvider : HomeWidgetProvider() {
     ) {
         appWidgetIds.forEach { widgetId ->
             val views = RemoteViews(context.packageName, R.layout.safesolo_widget_medical).apply {
-                val userInfo = widgetData.getString("widget_user_info", "BS. CKII Lê Hoàng Nam")
-                val bloodBadge = widgetData.getString("widget_medical_blood", "🩸 NHÓM O+")
-                val allergies = widgetData.getString("widget_medical_allergies", "⚠️ Dị ứng: Penicillin")
-                val conditions = widgetData.getString("widget_medical_conditions", "🩺 Bệnh nền: Tăng HA")
-                val vitals = widgetData.getString("widget_vitals", "🫁 98% SpO2 • ❤️ 78 BPM")
-                val guardianName = widgetData.getString("widget_medical_guardian_name", "👤 Guardian 21A")
-                val guardianPhone = widgetData.getString("widget_medical_guardian_phone", "📞 0911002021")
-                val hospital = widgetData.getString("widget_medical_hospital", "🏥 BV: Chợ Rẫy")
+                val userInfo = widgetData.getString("widget_user_info", "Hồ sơ SafeSolo")
+                val bloodBadge = widgetData.getString("widget_medical_blood", "🩸 Chưa cập nhật")
+                val allergies = widgetData.getString("widget_medical_allergies", "⚠️ Dị ứng: Chưa ghi nhận")
+                val conditions = widgetData.getString("widget_medical_conditions", "🩺 Bệnh nền: Chưa ghi nhận")
+                val vitals = widgetData.getString("widget_vitals", "⌚ Chưa kết nối đồng hồ")
+                val guardianName = widgetData.getString("widget_medical_guardian_name", "👤 Chưa đặt người bảo hộ")
+                val guardianPhone = widgetData.getString("widget_medical_guardian_phone", "📞 Chưa có SĐT")
+                val hospital = widgetData.getString("widget_medical_hospital", "🏥 Mở SafeSolo để cập nhật")
 
                 setTextViewText(R.id.widget_medical_user_info, userInfo)
                 setTextViewText(R.id.widget_medical_blood_badge, bloodBadge)
@@ -45,19 +45,23 @@ class SafeSoloMedicalWidgetProvider : HomeWidgetProvider() {
                 setOnClickPendingIntent(R.id.widget_medical_body, medicalPendingIntent)
                 setOnClickPendingIntent(R.id.widget_medical_root, medicalPendingIntent)
 
-                // Call Guardian
-                val cleanPhone = guardianPhone?.replace("[^0-9+]".toRegex(), "") ?: "0911002021"
-                val dialGuardianIntent = Intent(Intent.ACTION_DIAL).apply {
-                    data = Uri.parse("tel:$cleanPhone")
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                // Call Guardian (chỉ quay số thật nếu đã có SĐT người bảo hộ)
+                val cleanPhone = guardianPhone?.replace("[^0-9+]".toRegex(), "") ?: ""
+                if (cleanPhone.length >= 8) {
+                    val dialGuardianIntent = Intent(Intent.ACTION_DIAL).apply {
+                        data = Uri.parse("tel:$cleanPhone")
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    val dialPendingIntent = android.app.PendingIntent.getActivity(
+                        context,
+                        201,
+                        dialGuardianIntent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                    )
+                    setOnClickPendingIntent(R.id.widget_medical_btn_guardian, dialPendingIntent)
+                } else {
+                    setOnClickPendingIntent(R.id.widget_medical_btn_guardian, medicalPendingIntent)
                 }
-                val dialPendingIntent = android.app.PendingIntent.getActivity(
-                    context,
-                    201,
-                    dialGuardianIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                )
-                setOnClickPendingIntent(R.id.widget_medical_btn_guardian, dialPendingIntent)
 
                 // Call 115 Emergency
                 val dial115Intent = Intent(Intent.ACTION_DIAL).apply {

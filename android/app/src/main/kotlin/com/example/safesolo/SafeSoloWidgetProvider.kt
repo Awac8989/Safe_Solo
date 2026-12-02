@@ -26,14 +26,14 @@ class SafeSoloWidgetProvider : HomeWidgetProvider() {
                 // 1. Đọc dữ liệu từ Flutter WidgetService
                 val isOkay = widgetData.getBoolean("widget_is_okay", true)
                 val title = widgetData.getString("widget_title", if (isOkay) "DEAD-MAN SWITCH" else "ĐÃ QUÁ HẠN")
-                val countdown = widgetData.getString("widget_countdown", if (isOkay) "71h 48m" else "Chạm điểm danh")
+                val countdown = widgetData.getString("widget_countdown", if (isOkay) "Đang bảo vệ" else "Chạm điểm danh")
                 val statusBadge = widgetData.getString("widget_status_badge", if (isOkay) "● AN TOÀN" else "● NGUY CẤP")
                 val badgeColor = widgetData.getString("widget_badge_color", if (isOkay) "#34D399" else "#EF4444")
-                val vitals = widgetData.getString("widget_vitals", "❤️ 78 BPM • 🫁 98% • ⌚ 100%")
-                val userInfo = widgetData.getString("widget_user_info", "BS. CKII Lê Hoàng Nam")
-                val guardiansHeader = widgetData.getString("widget_guardians_header", "🛡️ BẢO HỘ ONLINE (2)")
-                val guardian1 = widgetData.getString("widget_guardian_1", "🟢 Mẹ Lan: 88% 🔋 Ở nhà")
-                val guardian2 = widgetData.getString("widget_guardian_2", "🟢 Ba Hùng: 94% ⚡ Phòng ngủ")
+                val vitals = widgetData.getString("widget_vitals", "⌚ Mở SafeSolo để đồng bộ")
+                val userInfo = widgetData.getString("widget_user_info", "SafeSolo")
+                val guardiansHeader = widgetData.getString("widget_guardians_header", "🛡️ NGƯỜI BẢO HỘ")
+                val guardian1 = widgetData.getString("widget_guardian_1", "Chưa thêm người bảo hộ SOS")
+                val guardian2 = widgetData.getString("widget_guardian_2", "")
                 val guardian3 = widgetData.getString("widget_guardian_3", "")
 
                 // 2. Cập nhật nội dung hiển thị

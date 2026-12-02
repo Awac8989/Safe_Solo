@@ -31,9 +31,9 @@ void main() {
 
     test('Initial properties and hardware defaults', () {
       expect(service.watchModel, contains('Samsung Galaxy Watch 5'));
-      expect(service.battery, inInclusiveRange(1, 100));
-      expect(service.heartRate, inInclusiveRange(40, 200));
-      expect(service.spO2, inInclusiveRange(70, 100));
+      expect(service.battery, inInclusiveRange(0, 100));
+      expect(service.heartRate, inInclusiveRange(0, 200));
+      expect(service.spO2, inInclusiveRange(0, 100));
       expect(service.isOffWrist, isFalse);
       expect(service.isCountdownActive, isFalse);
     });
@@ -190,10 +190,10 @@ void main() {
       expect(find.text('SỨC KHỎE SINH TỒN'), findsOneWidget);
       expect(find.text('♥ NHỊP TIM'), findsOneWidget);
 
-      // Swipe to Page 5: Stroke Shield
+      // Swipe to Page 5: Stroke Shield (BE-FAST Watch 5)
       await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-100, 0));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('ĐỘT QUỴ 2 TAY'), findsOneWidget);
+      expect(find.text('ĐỘT QUỴ BE-FAST'), findsOneWidget);
 
       // Swipe to Page 6: Medical ID
       await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-100, 0));

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:safesolo/core/providers/app_provider.dart';
 import 'package:safesolo/views/auth/auth_page.dart';
+import 'package:safesolo/views/auth/widgets/otp_pin_field.dart';
 
 void main() {
   setUp(() {
@@ -26,97 +27,83 @@ void main() {
   });
 
   Widget buildTestWidget({AppProvider? provider}) {
-    return ChangeNotifierProvider<AppProvider>(
-      create: (_) => provider ?? AppProvider(),
+    return ChangeNotifierProvider<AppProvider>.value(
+      value: provider ?? AppProvider(),
       child: const MaterialApp(
         home: AuthPage(),
       ),
     );
   }
 
-  group('Telegram & Gmail Auth UI Tests', () {
-    testWidgets('Renders all 3 tabs: Phone, Gmail/Google, Telegram Bot', (WidgetTester tester) async {
-      await tester.pumpWidget(buildTestWidget());
+  group('Secure Gmail & Telegram Auth UI + Zero-Bypass Tests', () {
+    testWidgets('Renders Gmail (default), Mật khẩu, Telegram method pills', (WidgetTester tester) async {
+      final provider = AppProvider();
+      await tester.pumpWidget(buildTestWidget(provider: provider));
       await tester.pumpAndSettle();
 
-      expect(find.text('Điện thoại'), findsOneWidget);
-      expect(find.text('Gmail / Google'), findsOneWidget);
-      expect(find.text('Telegram Bot'), findsOneWidget);
+      expect(find.text('Gmail'), findsOneWidget);
+      expect(find.text('Mật khẩu'), findsOneWidget);
+      expect(find.text('Telegram'), findsOneWidget);
+      expect(find.text('Gửi mã OTP 6 số về Gmail'), findsOneWidget);
 
-      // Default tab is Phone
-      expect(find.text('Tiếp tục vào SafeSolo'), findsOneWidget);
+      provider.dispose();
     });
 
-    testWidgets('Switching to Gmail tab renders Google Portal and Gmail OTP form', (WidgetTester tester) async {
-      await tester.pumpWidget(buildTestWidget());
+    testWidgets('Switching to Telegram tab renders @SFESOLOBot OTP form', (WidgetTester tester) async {
+      final provider = AppProvider();
+      await tester.pumpWidget(buildTestWidget(provider: provider));
       await tester.pumpAndSettle();
 
-      // Tap on Gmail / Google tab
-      await tester.tap(find.text('Gmail / Google'));
+      await tester.tap(find.text('Telegram'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Cổng đăng nhập Google'), findsOneWidget);
-      expect(find.text('Tiếp tục với tài khoản Google'), findsOneWidget);
-      expect(find.text('HOẶC NHẬN MÃ QUA GMAIL'), findsOneWidget);
-      expect(find.text('Gửi mã xác thực qua Gmail'), findsOneWidget);
-    });
-
-    testWidgets('Switching to Telegram tab renders @SafeSoloGuardianBot and OTP form', (WidgetTester tester) async {
-      await tester.pumpWidget(buildTestWidget());
-      await tester.pumpAndSettle();
-
-      // Tap on Telegram Bot tab
-      await tester.tap(find.text('Telegram Bot'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('@SFESOLOBot'), findsOneWidget);
+      expect(find.text('Đăng nhập qua @SFESOLOBot'), findsOneWidget);
       expect(find.text('Gửi mã OTP qua Telegram'), findsOneWidget);
-      expect(find.text('Live / Sandbox'), findsOneWidget);
+
+      provider.dispose();
     });
 
-    testWidgets('AppProvider authenticateWithGoogle signs in user', (WidgetTester tester) async {
+    testWidgets('OtpPinField auto-distributes pasted 6-digit code and fires onCompleted',
+        (WidgetTester tester) async {
+      String? completed;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: OtpPinField(
+                onCompleted: (val) => completed = val,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('otp_box_0')), '482910');
+      await tester.pumpAndSettle();
+
+      expect(completed, '482910');
+    });
+
+    testWidgets('AppProvider verifyGmailOtp NEVER falls back to fake offline user when unverified',
+        (WidgetTester tester) async {
       final provider = AppProvider();
       await tester.pumpWidget(buildTestWidget(provider: provider));
       await tester.pumpAndSettle();
 
-      await provider.authenticateWithGoogle(
-        email: 'alex.guardian@gmail.com',
-        name: 'Alex Guardian',
-      );
+      await tester.runAsync(() async {
+        await expectLater(
+          provider.verifyGmailOtp(
+            email: 'unverified.attack@gmail.com',
+            otp: '000000',
+          ),
+          throwsA(anything),
+        );
+      });
+      expect(provider.user, isNull);
 
-      expect(provider.user, isNotNull);
-      expect(provider.user!.email, 'alex.guardian@gmail.com');
-      expect(provider.user!.name, 'Alex Guardian');
-    });
-
-    testWidgets('AppProvider verifyTelegramOtp signs in user', (WidgetTester tester) async {
-      final provider = AppProvider();
-      await tester.pumpWidget(buildTestWidget(provider: provider));
-      await tester.pumpAndSettle();
-
-      await provider.verifyTelegramOtp(
-        identifier: '@guardian_tele',
-        otp: '123456',
-        name: 'Alex Telegram',
-      );
-
-      expect(provider.user, isNotNull);
-      expect(provider.user!.name, 'Alex Telegram');
-    });
-
-    testWidgets('AppProvider verifyGmailOtp signs in user', (WidgetTester tester) async {
-      final provider = AppProvider();
-      await tester.pumpWidget(buildTestWidget(provider: provider));
-      await tester.pumpAndSettle();
-
-      await provider.verifyGmailOtp(
-        email: 'safety.test@gmail.com',
-        otp: '654321',
-        name: 'Safety User',
-      );
-
-      expect(provider.user, isNotNull);
-      expect(provider.user!.email, 'safety.test@gmail.com');
+      provider.dispose();
     });
   });
 }

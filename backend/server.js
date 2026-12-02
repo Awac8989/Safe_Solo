@@ -1,14 +1,19 @@
 require('dotenv').config();
 const express = require('express');
+const os = require('os');
 const { createServer } = require('http');
 const cors = require('cors');
 const path = require('path');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 
+const mongoose = require('mongoose');
 const { initializeSocket } = require('./src/sockets/socketServer');
+const { resolveCorsOrigin } = require('./src/lib/corsConfig');
 const { errorHandler, notFoundHandler } = require('./src/middleware/errorHandler');
 const database = require('./src/config/database');
+const redisClient = require('./src/config/redis');
+const storageService = require('./src/services/storageService');
 const { startDuressWorkers } = require('./src/workers/duressWorker');
 const { startDeadManWorker } = require('./src/workers/deadmanWorker');
 const { startDispatchWorker } = require('./src/workers/dispatchWorker');
@@ -20,8 +25,10 @@ const emergencyRoutes = require('./src/routes/emergencyRoutes');
 const adminPortalRoutes = require('./src/routes/adminPortalRoutes');
 
 const app = express();
+app.set('trust proxy', 1);
 const server = createServer(app);
 const io = initializeSocket(server);
+app.set('io', io);
 const port = process.env.PORT || 4000;
 
 const limiter = rateLimit({
@@ -42,7 +49,7 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
 }));
 app.use(cors({
-  origin: process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(',') : '*',
+  origin: resolveCorsOrigin(),
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-user-id']
 }));
@@ -50,20 +57,60 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use(limiter);
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/uploads', storageService.createUploadProxyMiddleware());
 
-app.get('/health', (_req, res) => {
-  res.status(200).json({
+function getLanIpv4Addresses() {
+  const ifaces = os.networkInterfaces();
+  const ips = [];
+  for (const entries of Object.values(ifaces)) {
+    for (const info of entries || []) {
+      if (info && info.family === 'IPv4' && !info.internal) {
+        ips.push(info.address);
+      }
+    }
+  }
+  return [...new Set(ips)];
+}
+
+function buildHealthPayload() {
+  const dbReady = mongoose.connection.readyState === 1;
+  const mem = process.memoryUsage();
+  const lanIps = getLanIpv4Addresses();
+  return {
     success: true,
+    status: dbReady ? 'ok' : 'degraded',
     message: 'SafeSolo Backend is running',
+    environment: process.env.NODE_ENV || 'development',
+    uptimeSeconds: Math.round(process.uptime()),
+    memoryRssMb: Math.round(mem.rss / 1024 / 1024),
+    lanIps,
+    networkUrls: lanIps.map((ip) => `http://${ip}:${port}/api`),
+    database: {
+      connected: dbReady,
+      readyState: mongoose.connection.readyState,
+      name: mongoose.connection.name || process.env.MONGODB_DB_NAME || 'Safesolo',
+    },
+    redis: {
+      configured: Boolean(process.env.REDIS_URL),
+      status: redisClient ? redisClient.status : 'disabled',
+    },
+    storage: storageService.getStorageSummary(),
     timestamp: new Date().toISOString(),
-  });
+  };
+}
+
+app.get('/health', (req, res) => {
+  const payload = buildHealthPayload();
+  const statusCode = req.query.strict === '1' && !payload.database.connected ? 503 : 200;
+  res.status(statusCode).json(payload);
 });
 
-app.get('/api/health', (_req, res) => {
-  res.status(200).json({
-    success: true,
+app.get('/api/health', (req, res) => {
+  const payload = buildHealthPayload();
+  const statusCode = req.query.strict === '1' && !payload.database.connected ? 503 : 200;
+  res.status(statusCode).json({
+    ...payload,
     message: 'SafeSolo API is running',
-    timestamp: new Date().toISOString(),
   });
 });
 
@@ -81,22 +128,33 @@ app.use('/api/admin', adminPortalRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-process.on('SIGTERM', async () => {
-  console.log('SIGTERM received, shutting down gracefully');
-  await database.$disconnect();
-  process.exit(0);
-});
+async function shutdownGracefully(signal) {
+  console.log(`${signal} received, shutting down gracefully`);
+  server.close(async () => {
+    await database.$disconnect().catch(() => {});
+    process.exit(0);
+  });
+  setTimeout(async () => {
+    await database.$disconnect().catch(() => {});
+    process.exit(0);
+  }, 8000).unref();
+}
 
-process.on('SIGINT', async () => {
-  console.log('SIGINT received, shutting down gracefully');
-  await database.$disconnect();
-  process.exit(0);
-});
+process.on('SIGTERM', () => shutdownGracefully('SIGTERM'));
+process.on('SIGINT', () => shutdownGracefully('SIGINT'));
 
 server.listen(port, '0.0.0.0', async () => {
   try {
     await database.$connect();
     console.log('Database connected successfully');
+    try {
+      const watchRoutes = require('./src/routes/watchRoutes');
+      if (typeof watchRoutes.hydrateWatchStateFromMongo === 'function') {
+        await watchRoutes.hydrateWatchStateFromMongo();
+      }
+    } catch (hydrateErr) {
+      console.warn('Watch binding hydration warning:', hydrateErr.message);
+    }
   } catch (error) {
     console.error('Database connection failed:', error);
     process.exit(1);
@@ -120,11 +178,13 @@ server.listen(port, '0.0.0.0', async () => {
     console.warn('Dispatch worker init warning:', e.message);
   }
 
-  try {
-    const telegramBotService = require('./src/services/telegramBotService');
-    telegramBotService.startPolling();
-  } catch (e) {
-    console.warn('Telegram bot init warning:', e.message);
+  if (process.env.ENABLE_TELEGRAM_POLLING !== 'false') {
+    try {
+      const telegramBotService = require('./src/services/telegramBotService');
+      telegramBotService.startPolling();
+    } catch (e) {
+      console.warn('Telegram bot init warning:', e.message);
+    }
   }
 
   try {

@@ -12,15 +12,15 @@ class PedometerService extends ChangeNotifier {
   final StreamController<Map<String, dynamic>> _watchAlertController =
       StreamController<Map<String, dynamic>>.broadcast();
 
-  int _steps = 4280;
+  int _steps = 0;
   int _initialSteps = -1;
-  int _lastBurstCheckpoint = 4280;
+  int _lastBurstCheckpoint = 0;
   String _status = 'stopped';
   bool _isAvailable = false;
   final String _watchModel = 'Samsung Galaxy Watch 5 (WearOS)';
-  int _heartRate = 78;
-  int _spO2 = 98;
-  int _battery = 88;
+  int _heartRate = 0;
+  int _spO2 = 0;
+  int _battery = 0;
   bool _isPaired = false;
   bool _isOffWrist = false;
 
@@ -94,7 +94,11 @@ class PedometerService extends ChangeNotifier {
     required bool isOffWrist,
     String? status,
   }) {
+    final isFirstSync = _steps == 0 && _lastBurstCheckpoint == 0 && steps > 0;
     _steps = steps;
+    if (isFirstSync) {
+      _lastBurstCheckpoint = steps;
+    }
     _heartRate = heartRate;
     _spO2 = spO2;
     _battery = battery;
@@ -156,8 +160,8 @@ class PedometerService extends ChangeNotifier {
     if (_initialSteps == -1) {
       _initialSteps = event.steps;
     }
-    final sessionSteps = event.steps - _initialSteps;
-    _steps = 4280 + sessionSteps;
+    final sessionSteps = (event.steps - _initialSteps).clamp(0, 1000000);
+    _steps = sessionSteps;
     _checkStepBurst(_steps);
     notifyListeners();
   }

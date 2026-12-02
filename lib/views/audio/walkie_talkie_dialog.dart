@@ -257,17 +257,29 @@ class _WalkieTalkieDialogState extends State<WalkieTalkieDialog> with SingleTick
               ),
               const SizedBox(height: 20),
 
-              // Demo incoming ping button
+              // Real hardware recording playback button
               TextButton.icon(
-                onPressed: isTransmitting
+                key: const Key('walkie_play_last_btn'),
+                onPressed: (isTransmitting || state.lastRecordedPath == null)
                     ? null
                     : () {
-                        _service.simulateIncomingSpeech(speakerName: 'Hiệp sĩ Tuấn Anh', durationSeconds: 3);
+                        _service.playLastRecording();
                       },
-                icon: const Icon(Icons.volume_up_rounded, size: 16, color: Colors.white54),
-                label: const Text(
-                  'Thử tín hiệu nhận từ Hiệp sĩ cứu hộ',
-                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                icon: Icon(
+                  state.isReceiving ? Icons.graphic_eq_rounded : Icons.play_circle_outline_rounded,
+                  size: 18,
+                  color: state.lastRecordedPath != null ? Colors.white : Colors.white38,
+                ),
+                label: Text(
+                  state.lastRecordedPath != null
+                      ? (state.isReceiving
+                          ? 'Đang phát lại đoạn ghi âm (.m4a)...'
+                          : 'Phát lại đoạn thu âm gần nhất (.m4a)')
+                      : 'Giữ nút phía trên để thu âm thật bằng Micro',
+                  style: TextStyle(
+                    color: state.lastRecordedPath != null ? Colors.white : Colors.white54,
+                    fontSize: 12,
+                  ),
                 ),
               ),
             ],

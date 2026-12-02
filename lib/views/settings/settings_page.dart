@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
@@ -8,7 +12,10 @@ import '../../core/app_theme.dart';
 import '../../core/constants.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
+import '../../services/native_alarm_bridge.dart';
 import '../../services/offline_sos_service.dart';
+import '../../services/push_notification_service.dart';
+import '../../services/watch_sync_manager.dart';
 import '../health/health_history_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -141,6 +148,7 @@ class _SettingsPageState extends State<SettingsPage> {
             subtitle: user?.email.isNotEmpty == true
                 ? user!.email
                 : (user?.phoneNumber ?? ''),
+            onTap: () => Navigator.pushNamed(context, '/profile-setup'),
           ),
           const SizedBox(height: 22),
           AppSectionLabel(strings.text('Điểm danh hằng ngày', 'Daily check-in')),
@@ -238,6 +246,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 value: automation.pillReminder,
                 onChanged: (value) => _saveAutomation(provider, pillReminder: value),
               ),
+              const _SectionDivider(),
+              _ActionRow(
+                icon: Icons.alarm_rounded,
+                title: strings.text('Lịch & giờ uống thuốc hằng ngày', 'Daily medication schedule'),
+                valueText: strings.text('Cài đặt giờ', 'Set times'),
+                onTap: () => Navigator.pushNamed(context, '/medical'),
+              ),
             ],
           ),
           const SizedBox(height: 22),
@@ -267,7 +282,9 @@ class _SettingsPageState extends State<SettingsPage> {
               _ActionRow(
                 icon: Icons.watch_rounded,
                 title: strings.text('Thiết bị đeo & Đồng hồ thông minh', 'Wearable & Smartwatch'),
-                valueText: 'Galaxy Watch 5 · Đã kết nối',
+                valueText: WatchSyncManager.instance.isConnected
+                    ? '${WatchSyncManager.instance.deviceModel} · Đã kết nối'
+                    : strings.text('Chưa kết nối thiết bị', 'Not connected'),
                 onTap: () => Navigator.pushNamed(context, '/smartwatch'),
               ),
               const _SectionDivider(),
@@ -304,14 +321,16 @@ class _SettingsPageState extends State<SettingsPage> {
                 valueText: strings.text('12 mẹo', '12 tips'),
                 onTap: () => Navigator.pushNamed(context, '/safety-guides'),
               ),
-              const _SectionDivider(),
-              _ActionRow(
-                icon: Icons.science_rounded,
-                title: strings.text('Hộp Cát Trình Diễn Hội Đồng (Demo Sandbox)', 'Defense Demo Sandbox'),
-                subtitle: strings.text('Kịch bản Ông Tư, Tai nạn xe, Bơm mẫu AFib & Viễn thám HUD', 'Uncle Tu, Crash & Live telemetry'),
-                valueText: strings.text('Mở Demo', 'Open'),
-                onTap: () => Navigator.pushNamed(context, '/demo-sandbox'),
-              ),
+              if (provider.committeeDemoModeEnabled) ...[
+                const _SectionDivider(),
+                _ActionRow(
+                  icon: Icons.science_rounded,
+                  title: strings.text('Hộp Cát Trình Diễn [Dành cho Hội đồng]', 'Defense Demo Sandbox [Committee]'),
+                  subtitle: strings.text('Công cụ giả lập kịch bản kiểm thử khi bảo vệ khóa luận', 'Simulation sandbox for live thesis committee demo'),
+                  valueText: strings.text('Hội đồng', 'Demo'),
+                  onTap: () => Navigator.pushNamed(context, '/demo-sandbox'),
+                ),
+              ],
               const _SectionDivider(),
               _ActionRow(
                 icon: Icons.medical_services_outlined,
@@ -427,10 +446,45 @@ class _SettingsPageState extends State<SettingsPage> {
               _SwitchRow(
                 icon: Icons.notifications_active_outlined,
                 title: strings.text('Thông báo đẩy khẩn cấp', 'Emergency push notifications'),
-                value: provider.fcmPushEnabled,
+                subtitle: PushNotificationService.instance.isConfigured
+                    ? strings.text('Firebase FCM + Socket Realtime đang hoạt động', 'Firebase FCM + Realtime Socket active')
+                    : strings.text('Chưa cấu hình FCM — đang bảo vệ qua Socket Realtime, Gmail SMTP & SMS Native', 'FCM unconfigured — protected via Realtime Socket, Gmail & Native SMS'),
+                value: provider.fcmPushEnabled && PushNotificationService.instance.isConfigured,
                 onChanged: (value) => _runGuarded(
                   () => context.read<AppProvider>().setFcmPushEnabled(value),
                 ),
+              ),
+              const _SectionDivider(),
+              _SwitchRow(
+                icon: Icons.phone_forwarded_rounded,
+                title: strings.text('Tự động gọi thẳng khẩn cấp (CALL_PHONE)', 'Direct Auto-Call Emergency (CALL_PHONE)'),
+                subtitle: strings.text(
+                  'Bật để gọi thẳng 115 / người bảo hộ không cần chạm (dành cho người cao tuổi / ngất xỉu). Mặc định mở màn hình quay số an toàn.',
+                  'Enable zero-touch direct call to 115 / guardians when incapacitated. Default opens dialer safely.',
+                ),
+                value: provider.directCallEmergencyEnabled,
+                onChanged: (value) async {
+                  if (value) {
+                    final granted = await NativeAlarmBridge.instance.requestCallPermission();
+                    if (!context.mounted) return;
+                    if (granted) {
+                      await provider.setDirectCallEmergencyEnabled(true);
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            strings.text(
+                              'Chưa cấp quyền gọi điện (CALL_PHONE). Hệ thống giữ chế độ mở màn hình quay số an toàn.',
+                              'CALL_PHONE permission denied. Keeping safe dialer mode.',
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                  } else {
+                    await provider.setDirectCallEmergencyEnabled(false);
+                  }
+                },
               ),
               const _SectionDivider(),
               _SwitchRow(
@@ -541,6 +595,20 @@ class _SettingsPageState extends State<SettingsPage> {
                   onTap: () => _showServerConfigDialog(context),
                 ),
 
+                const _SectionDivider(),
+                _SwitchRow(
+                  icon: Icons.auto_awesome_rounded,
+                  title: strings.text(
+                    'Hiện công cụ Trình diễn Hội đồng trên Trang chủ',
+                    'Show Thesis Committee Demo tools on Home',
+                  ),
+                  subtitle: strings.text(
+                    'Hiển thị nút mô phỏng 7 cơ chế Check-in để báo cáo đồ án',
+                    'Shows 7 Check-in simulator button for thesis defense',
+                  ),
+                  value: provider.committeeDemoModeEnabled,
+                  onChanged: (value) => provider.setCommitteeDemoModeEnabled(value),
+                ),
                 const _SectionDivider(),
                 _ActionRow(
                   icon: Icons.biotech_rounded,
@@ -795,53 +863,144 @@ class _SettingsPageState extends State<SettingsPage> {
     final strings = _snapshotStrings();
     final provider = context.read<AppProvider>();
     final controller = TextEditingController(text: AppConstants.backendBaseUrl);
+    String? healthCheckStatus;
+    bool? healthCheckOk;
+    bool testingHealth = false;
 
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(strings.text('Cấu hình Máy chủ Backend', 'Backend Server URL')),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              strings.text(
-                'Nhập URL máy chủ công khai (HTTPS) để 5 máy trên nhiều mạng khác nhau kết nối 24/24.',
-                'Enter public HTTPS server URL for multi-device testing over different networks.',
-              ),
-              style: const TextStyle(fontSize: 13, color: Colors.black87),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                hintText: 'https://api.yourdomain.com/api',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await provider.setCustomServerUrl('');
-              if (dialogContext.mounted) {
-                Navigator.pop(dialogContext);
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          Future<void> pingServer() async {
+            final parsed = AppConstants.parseServerPayload(controller.text) ??
+                AppConstants.backendBaseUrl;
+            setDialogState(() {
+              testingHealth = true;
+              healthCheckStatus = strings.text('Đang kiểm tra /health...', 'Checking /health...');
+              healthCheckOk = null;
+            });
+            try {
+              final sw = Stopwatch()..start();
+              final res = await http
+                  .get(Uri.parse('$parsed/health'))
+                  .timeout(const Duration(seconds: 5));
+              sw.stop();
+              if (res.statusCode == 200) {
+                final data = jsonDecode(res.body);
+                final ips = (data is Map && data['lanIps'] is List)
+                    ? (data['lanIps'] as List).join(', ')
+                    : '';
+                setDialogState(() {
+                  testingHealth = false;
+                  healthCheckOk = true;
+                  healthCheckStatus = strings.text(
+                    'OK (${sw.elapsedMilliseconds}ms)${ips.isNotEmpty ? ' · LAN: $ips' : ''}',
+                    'OK (${sw.elapsedMilliseconds}ms)${ips.isNotEmpty ? ' · LAN: $ips' : ''}',
+                  );
+                });
+              } else {
+                setDialogState(() {
+                  testingHealth = false;
+                  healthCheckOk = false;
+                  healthCheckStatus = 'HTTP ${res.statusCode}';
+                });
               }
-            },
-            child: Text(strings.text('Mặc định', 'Default')),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              await provider.setCustomServerUrl(controller.text.trim());
-              if (dialogContext.mounted) {
-                Navigator.pop(dialogContext);
-              }
-            },
-            child: Text(strings.text('Lưu', 'Save')),
-          ),
-        ],
+            } catch (e) {
+              setDialogState(() {
+                testingHealth = false;
+                healthCheckOk = false;
+                healthCheckStatus = strings.text('Không kết nối được: $e', 'Unreachable: $e');
+              });
+            }
+          }
+
+          return AlertDialog(
+            title: Text(strings.text('Cấu hình Máy chủ Backend', 'Backend Server URL')),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    strings.text(
+                      'Nhập IP LAN (vd: 192.168.1.5), URL HTTPS, JSON hoặc URI safesolo://server?url=... sao chép từ Topbar Web Admin.',
+                      'Enter LAN IP, HTTPS URL, JSON or safesolo://server?url=... copied from Web Admin Topbar.',
+                    ),
+                    style: const TextStyle(fontSize: 12.5, color: Colors.black87),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: controller,
+                    decoration: const InputDecoration(
+                      hintText: 'safesolo://server?url=http://192.168.1.5:4000/api',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                          final text = clip?.text?.trim() ?? '';
+                          if (text.isNotEmpty) {
+                            final parsed = AppConstants.parseServerPayload(text);
+                            controller.text = parsed ?? text;
+                            await pingServer();
+                          }
+                        },
+                        icon: const Icon(Icons.content_paste, size: 15),
+                        label: Text(strings.text('Dán URI', 'Paste'), style: const TextStyle(fontSize: 12)),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: testingHealth ? null : pingServer,
+                        icon: const Icon(Icons.network_check, size: 15),
+                        label: Text(strings.text('Test /health', 'Test'), style: const TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                  if (healthCheckStatus != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      healthCheckStatus!,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: healthCheckOk == true
+                            ? Colors.green.shade700
+                            : (healthCheckOk == false ? Colors.red.shade700 : Colors.blueGrey),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () async {
+                  await provider.setCustomServerUrl('');
+                  if (dialogContext.mounted) {
+                    Navigator.pop(dialogContext);
+                  }
+                },
+                child: Text(strings.text('Mặc định', 'Default')),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  final parsed = AppConstants.parseServerPayload(controller.text) ??
+                      controller.text.trim();
+                  await provider.setCustomServerUrl(parsed);
+                  if (dialogContext.mounted) {
+                    Navigator.pop(dialogContext);
+                  }
+                },
+                child: Text(strings.text('Lưu', 'Save')),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -992,56 +1151,61 @@ class _SettingsPageState extends State<SettingsPage> {
 }
 
 class _ProfileCard extends StatelessWidget {
-  const _ProfileCard({required this.name, required this.subtitle});
+  const _ProfileCard({required this.name, required this.subtitle, this.onTap});
 
   final String name;
   final String subtitle;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return AppCard(
-      child: Row(
-        children: [
-          Container(
-            width: 50,
-            height: 50,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: AppColors.safeGradient,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: AppCard(
+        child: Row(
+          children: [
+            Container(
+              width: 50,
+              height: 50,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: AppColors.safeGradient,
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                name.trim().isNotEmpty ? name.trim().substring(0, 1).toUpperCase() : 'U',
+                style: AppTextStyles.h3.copyWith(color: Colors.white),
+              ),
             ),
-            alignment: Alignment.center,
-            child: Text(
-              name.trim().isNotEmpty ? name.trim().substring(0, 1).toUpperCase() : 'U',
-              style: AppTextStyles.h3.copyWith(color: Colors.white),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: AppTextStyles.title.copyWith(
-                    color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    style: AppTextStyles.title.copyWith(
+                      color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: AppTextStyles.body.copyWith(
-                    color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: AppTextStyles.body.copyWith(
+                      color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          Icon(
-            Icons.chevron_right_rounded,
-            color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,
-          ),
-        ],
+            Icon(
+              Icons.chevron_right_rounded,
+              color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,
+            ),
+          ],
+        ),
       ),
     );
   }

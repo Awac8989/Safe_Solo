@@ -1,89 +1,76 @@
-# 🎬 KỊCH BẢN QUAY VIDEO DEMO THỰC TẾ HỆ SINH THÁI SAFESOLO TRÊN 3 THIẾT BỊ
-## Dành Cho Báo Cáo & Thuyết Trình Bảo Vệ Đồ Án Tốt Nghiệp
+# 🎬 KỊCH BẢN LIVE DEMO HỘI ĐỒNG 6 PHÚT — HỆ SINH THÁI SAFESOLO ĐA THIẾT BỊ
+## Phiên Bản Đầy Đủ Nhóm 1–9 (Phần Cứng Thật + Blackbox + QR `/track/:token` + MCI + SHA-256)
 
-> **Tác giả:** Đoàn Minh Quân — MSSV: 2224801030137 — KTPM03, Đại học Thủ Dầu Một (TDMU)  
-> **Hệ sinh thái thiết bị thật:**  
-> 1. 📱 **Samsung Galaxy A71** (`SM-A715F`) — Thiết bị nạn nhân / Người độc thân  
-> 2. 📱 **Samsung Galaxy A53 5G** (`SM-A536E`) — Thiết bị Hiệp sĩ cứu hộ PHTLS  
-> 3. ⌚ **Samsung Galaxy Watch 5** (`SM-R900`) — Thiết bị đeo sinh tồn Wear OS 4 Circular 396×396  
-> 4. 💻 **Web Admin TOC & GIS MapLibre** — Trung tâm Chỉ huy & Điều phối Ngoại viện
-
----
-
-## PHẦN 1: BẢNG PHÂN VAI THIẾT BỊ
-
-```
-+-----------------------------------+------------------------------------+----------------------------------+
-|      SAMSUNG GALAXY A71           |       SAMSUNG GALAXY A53 5G        |     SAMSUNG GALAXY WATCH 5       |
-|    (Nạn nhân / Người độc thân)    |      (Hiệp sĩ cứu hộ PHTLS)        |    (Thiết bị đeo thông minh)     |
-+-----------------------------------+------------------------------------+----------------------------------+
-| • Màn hình chuẩn tham chiếu       | • Knox Vault TEE bảo mật           | • Màn hình tròn Circular 396x396 |
-| • Quét CCCD NFC VNeID tự động     | • Radar điều phối bán kính 500m    | • Đo SpO2 liên tục BioActive     |
-| • Khóa thuốc Drug Shield          | • Hướng dẫn Waypoint trạm OpenAED  | • Lắc cổ tay Double Wrist-Twist  |
-| • Kích hoạt SOS 4 Phút Vàng       | • Tiếp nhận ca & Tác chiến PHTLS   | • Rescuer Exhaustion Watchdog    |
-+-----------------------------------+------------------------------------+----------------------------------+
-```
+> **Tác giả:** Đoàn Minh Quân — **MSSV:** 2224801030137 — KTPM03, Đại học Thủ Dầu Một (TDMU)  
+> **Đội hình 4 Thiết Bị + Tương Tác Trực Tiếp Hội Đồng:**  
+> 1. 📱 **Samsung Galaxy A71** (`SM-A715F` · Tài khoản `0908889999` — *Nguyễn Văn An*) — Thiết bị Nạn nhân / Người sống độc lập  
+> 2. 📱 **Samsung Galaxy A53 5G** (`SM-A536E` · Tài khoản `0913843958` — *Đoàn Minh Quân*) — Thiết bị Hiệp sĩ cứu hộ KYC & PHTLS  
+> 3. ⌚ **Samsung Galaxy Watch 5** (`SM-R900`) — Thiết bị đeo sinh tồn Wear OS (BioActive PPG/SpO2 + IMU Fusion + Direct Cloud Fallback)  
+> 4. 💻 **Web Admin TOC (`http://localhost:5173/`)** — Trung tâm Chỉ huy, bản đồ GIS, WebRTC 115, `/mci`, `/audit`, và nút **🎬 Demo Hội Đồng**  
+> 5. 📲 **Điện thoại của Thầy/Cô Hội đồng** — Quét trực tiếp mã QR công khai `/track/:shareToken` ngay trên màn chiếu (không cần cài app, không cần đăng nhập)
 
 ---
 
-## PHẦN 2: TIẾN TRÌNH QUAY DEMO CHI TIẾT (4 PHÚT VÀNG)
+## ⚡ BƯỚC 0: CHUẨN BỊ SÂN KHẤU 1-CLICK (30 GIÂY TRƯỚC KHI LÊN BỤC)
 
-### ⏱️ Phút 00:00 – 00:45 | Khởi động & Giới thiệu Hệ sinh thái 3 Thiết Bị
-* **Hành động máy quay:** Quay toàn cảnh 3 thiết bị đặt cạnh nhau (giống góc máy bức ảnh thực tế vừa chụp).
-* **Lời bình thoại:**
-  > *"Kính thưa Hội đồng, đây là hệ sinh thái SafeSolo hoạt động đồng thời trên 3 thiết bị phần cứng thật: Samsung Galaxy A71, Samsung Galaxy A53 5G và Galaxy Watch 5 chạy Wear OS 4. Cả 3 thiết bị được kết nối đồng bộ thời gian thực qua WebSockets và chuẩn bảo mật mã hóa phân tán."*
-* **Thao tác trên Watch 5:** Lắc cổ tay 2 nhịp (Double Wrist-Twist) để gia hạn đồng hồ an toàn Dead-Man Switch thêm 120 phút.
+1. Cắm cáp USB cho **Galaxy A71** & **Galaxy A53** (và bật *Wireless Debugging* trên Watch 5 nếu cùng Wi-Fi).
+2. Nhấp đúp file **[START_DEMO_KHOALUAN.bat](file:///c:/Users/Admin/SafeSolo/START_DEMO_KHOALUAN.bat)**:
+   - Tự khởi chạy MongoDB + Backend `:4000` + Web Admin `:5173`.
+   - Tự `adb reverse tcp:4000 tcp:4000`, tự cấp sẵn mọi quyền `CAMERA`, `RECORD_AUDIO`, `SEND_SMS`, `BODY_SENSORS`, `BLUETOOTH_*` (không hiện popup xin quyền giữa buổi báo cáo) và giữ sáng màn hình.
+   - Tự làm sạch các ca test rác, đảm bảo 3 tài khoản mẫu (`0908889999` / `0913843958` / `0901112222`, OTP `888888`) và tạo sẵn 1 ca mẫu sạch có mã `shareToken`.
+   - Mở sẵn 2 tab Chrome: **Web Admin TOC (`http://localhost:5173/`)** (đăng nhập `admin@safesolo.vn` / `admin123`) và **Slide thuyết trình** (bấm `F11`).
+3. Trên Web Admin Topbar, kiểm tra nút **🎬 Demo Hội Đồng** và **IP LAN** đã hiển thị đúng địa chỉ Wi-Fi hội trường.
 
 ---
 
-### ⏱️ Phút 00:45 – 01:30 | Đột phá Nghiệp vụ 1: Quét CCCD NFC VNeID & Khóa Thuốc Drug Shield
-* **Hành động máy quay:** Quay cận cảnh màn hình Samsung Galaxy A71.
+## ⏱️ PHÂN CẢNH 1 (00:00 – 01:15) | HỆ SINH THÁI 3 THIẾT BỊ, EDGE AI `.tflite` & VNeID NFC
+* **Trọng tâm:** Chứng minh chạy thật 100% trên thiết bị vật lý, không phải mô phỏng.
 * **Thao tác:**
-  1. Mở màn hình **Thông tin y tế (Medical ID)**.
-  2. Bấm vào nút **"Quét CCCD NFC VNeID"**.
-  3. Màn hình quét NFC hiện ra với hiệu ứng sóng radio. Hệ thống đọc chip ISO 14443-A và tự động điền Họ tên: **ĐOÀN MINH QUÂN**, số CCCD, năm sinh, địa chỉ thường trú trong < 250ms.
-  4. Bấm vào nút **"Khóa thuốc Drug Shield"**:
-     * Chọn thuốc **Penicillin** ➔ Hệ thống lập tức hiện **CẢNH BÁO ĐỎ: KHÓA CẤM DÙNG** do tiền sử dị ứng trong hồ sơ I.C.E, đề xuất phương án thay thế an toàn.
+  1. Giơ **A71 + A53 + Watch 5** trước bàn Hội đồng; chỉ vào Topbar Web Admin → nút **IP LAN** (cho thấy khả năng đổi mạng phòng thi không cần build lại APK).
+  2. Trên **A71**, mở **Hồ sơ Y tế I.C.E → Quét CCCD NFC VNeID** (chế độ phần cứng `HARDWARE_NFC` tách biệt rõ với `SANDBOX_DEMO`) & nhấn **Khóa thuốc Drug Shield** kiểm tra dị ứng `Penicillin`.
+  3. Trên **Watch 5**, thao tác lắc cổ tay 2 nhịp (*Double Wrist-Twist*) hoặc bấm **Check-in** trên Wear OS Tile để gia hạn Dead-Man Switch theo thời gian thực.
+* **Lời thoại chốt:** *"Toàn bộ mô hình phát hiện bất thường TinyML `.tflite` (2,176 bytes, MLP 6→16→8→1) chạy trực tiếp tại biên trên Android Native, không phụ thuộc cloud."*
 
 ---
 
-### ⏱️ Phút 01:30 – 02:30 | Đột phá Nghiệp vụ 2: Báo Động Khẩn Cấp & Điều Phối Radar
-* **Hành động máy quay:** Quay từ A71 sang A53 5G và màn hình máy tính Web Admin TOC.
+## ⏱️ PHÂN CẢNH 2 (01:15 – 02:45) | ĐIỂM SÁNG ẤN TƯỢNG: DURESS PIN `9999`, BLACKBOX THẬT & HỘI ĐỒNG QUÉT QR `/track/:token`
+* **Trọng tâm:** Hiệu ứng thị giác mạnh nhất trên cả điện thoại thật lẫn điện thoại của Thầy/Cô Hội đồng.
 * **Thao tác:**
-  1. Trên A71, bấm giữ nút **SOS 4 Phút Vàng** (Bypass 0-giây kích hoạt ngay).
-  2. Ngay lập tức trong 0.8 giây:
-     * Trên Web Admin TOC xuất hiện điểm sự cố khẩn cấp màu đỏ nhấp nháy.
-     * Điện thoại Samsung A53 5G (Hiệp sĩ) đổ chuông báo động 118dB và rung dồn dập.
-  3. Hiệp sĩ trên A53 bấm **"TIẾP NHẬN CA"** (Khóa nguyên tử Atomic Lock ngăn chặn tranh chấp ca giữa các hiệp sĩ).
-  4. Bản đồ hiển thị lộ trình rẽ qua trạm **SafePoint OpenAED** lấy máy sốc tim trước khi tiếp cận nạn nhân.
+  1. Trên **A71**, nhập **Duress PIN `9999`** (hoặc vào **Cài đặt → Defense Sandbox → 🎥 THU BLACKBOX THẬT (CAMERA2 + MIC + RINGBUF)**).
+     - Màn hình A71 báo tích xanh an toàn giả để đánh lừa kẻ xấu, nhưng ngầm kích hoạt **Camera2 im lặng + Micro `AudioRecorder` + Bộ đệm vòng 30 mẫu cảm biến** đẩy về Backend và khóa vào chuỗi băm **SHA-256**.
+  2. Chuyển sang **Web Admin TOC (`/`)** → Mở ca vừa bật trên **Dispatch Drawer** (hoặc bấm nút **🎬 Demo Hội Đồng** trên Topbar).
+  3. Bấm nút **QR Quét** để phóng to mã QR Offline `/track/:shareToken` ngay trên màn chiếu.
+  4. **Mời 1 Thầy/Cô Hội đồng giơ camera điện thoại quét QR** (hoặc mở tab phụ trên máy chiếu):
+     - Trang công khai `/track/:token` mở tức thì **không cần đăng nhập**, hiển thị vị trí nạn nhân, nhịp tim Watch 5 và 3 nút **1-Tap Guardian ACK**.
+     - Thầy/Cô bấm **"Tôi đang tới hiện trường (`ACK_EN_ROUTE`)"** → Trạng thái trên Dispatch Drawer Web TOC lập tức đổi xanh `ACK_EN_ROUTE`!
+  5. Nếu cần chứng minh leo thang tự động khi người nhà không phản hồi sau 60s, bấm **"Leo Thang Người Thân Sau 60s"** trong modal **🎬 Demo Hội Đồng** để xem bước leo thang `B1 → B2` nhảy real-time.
 
 ---
 
-### ⏱️ Phút 02:30 – 03:30 | Đột phá Nghiệp vụ 3: Tác Chiến Hiện Trường (CPR Coach & Watch SpO2)
-* **Hành động máy quay:** Quay thao tác thực hiện cấp cứu trên A53 và Watch 5.
+## ⏱️ PHÂN CẢNH 3 (02:45 – 04:30) | KHÁNG ĐỨT MẠNG (`OfflineSyncEngine` + WATCH CLOUD FALLBACK) & TÁC CHIẾN 115
+* **Trọng tâm:** Chứng minh độ bền kỹ thuật thực địa khi rớt mạng & cứu hộ 4 Phút Vàng.
 * **Thao tác:**
-  1. Hiệp sĩ mở màn hình **CPR Quality Coach (AHA 2020)**:
-     * Tiếng nhịp Metronome **110 BPM** vang lên đều đặn.
-     * Thước đo gia tốc Z-axis hiển thị độ sâu **5.4 cm** (đạt chuẩn xanh 5–6 cm).
-     * Đếm đủ 30 nhịp ép ngực ➔ App phát giọng nói: *"Dừng ép tim! Thổi ngạt 2 hơi!"*.
-  2. Trên Galaxy Watch 5:
-     * Hiển thị chỉ số SpO₂ liên tục 98%.
-     * Khi nhịp tim cứu hộ tăng cao, tính năng **Rescuer Exhaustion Watchdog** rung nhắc nhở an toàn.
+  1. **Chứng minh OfflineSyncEngine trên A71:** Trong Defense Sandbox → bấm **"Xếp Hàng Offline"** (badge `Queue: 1` nổi cam ngay lập tức) → bấm **"Flush Đồng Bộ"** (hoặc bật lại Wi-Fi để `connectivity_plus` tự xả hàng đợi về `Queue: 0`).
+  2. **Chứng minh Watch 5 Direct Cloud Fallback:** Trong modal **🎬 Demo Hội Đồng** → bấm **"Watch 5 Direct Cloud Fallback (FIFO)"** → Mở trang `/vitals` để Hội đồng thấy nhịp tim `146 BPM`, `SpO2 88%`, sóng `IMU 4.12G` + `PPG` và trạng thái Fusion 3 pha (`CONFIRMED_EMERGENCY`) cập nhật tức thì qua SSE.
+  3. **Tác chiến Hiệp sĩ trên A53 & WebRTC 115:**
+     - Trên **A53**, Hiệp sĩ *Đoàn Minh Quân* bấm **Tiếp nhận ca** (Atomic Lock chống trùng ca) → nhận dẫn đường tới tủ **AED SafePoint (PIN `1150`)** → bật camera trực tiếp WebRTC về Web Admin để Bác sĩ 115 gửi lệnh **CPR 110 BPM** rung đồng bộ xuống Watch 5.
+  4. **Đóng ca & Bảo vệ Quyền riêng tư:** Trên Web Admin bấm **Hoàn tất / Đóng ca** → tải lại trang `/track/:token` trên điện thoại Hội đồng để chứng minh **GPS tự động bị khóa ẩn hoàn toàn** ngay khi sự cố kết thúc!
 
 ---
 
-### ⏱️ Phút 03:30 – 04:00 | Đột phá Nghiệp vụ 4: Cảnh Báo Trước Bệnh Viện (Pre-Alert HL7 FHIR)
-* **Hành động máy quay:** Hiệp sĩ kích hoạt chuyển viện cấp cứu.
+## ⏱️ PHÂN CẢNH 4 (04:30 – 06:00) | TAI NẠN ĐA NẠN NHÂN `/mci` & PHÁP Y BÀN GIAO CA SHA-256
+* **Trọng tâm:** Nâng tầm quản trị cấp hệ thống (y tế thảm họa & trách nhiệm giải trình pháp lý).
 * **Thao tác:**
-  1. Bấm nút **"GỬI LỆNH PRE-ALERT BỆNH VIỆN"**.
-  2. Chọn Bệnh viện Đa khoa tỉnh Bình Dương ➔ Chọn mức độ **Code Red**.
-  3. Gói tin HL7 FHIR chứa ETA 7 phút, sinh tồn động, cơ chế chấn thương ngực kín được truyền đến Bệnh viện.
-  4. Nhận thông báo **"BV ĐÃ TIẾP NHẬN (ACK-200) — Trauma Team Sẵn Sàng"**.
+  1. Trong modal **🎬 Demo Hội Đồng**, bấm **"Thảm Họa Đa Nạn Nhân MCI START Triage"** → mở trang **`/mci`**:
+     - Trình bày 4 nạn nhân phân loại tự động chuẩn quốc tế START (**ĐỎ / VÀNG / XANH / ĐEN**) và thuật toán điều phối chuyển viện cân bằng tải không làm quá tải 1 bệnh viện.
+     - Trên **A53** (màn hình Hiệp sĩ `/hero-workspace`), mở bottom sheet **START Triage** chứng minh dữ liệu đồng bộ hai chiều qua Socket.IO `mci:updated`.
+  2. Mở **`/audit`** → kéo tới thẻ **Bàn Giao Ca TOC Ký Số (Shift Handover SHA-256)** → nhập tên Trưởng ca kế tiếp và bấm **Ký & Bàn Giao Ca** → chỉ vào dấu xác thực xanh **Chuỗi SHA-256 Hợp Lệ (`chainVerified: true`)** cùng chuỗi bằng chứng pháp y trong `IncidentDossierModal`.
 
 ---
 
-## PHẦN 3: ĐIỂM NHẤN ĂN ĐIỂM TRƯỚC HỘI ĐỒNG CHẤM TỐT NGHIỆP
-1. **Tính thực tiễn tối đa:** Chạy trên thiết bị thật 100%, không dùng máy ảo giả lập.
-2. **Chuẩn y khoa quốc tế:** Tích hợp đầy đủ AHA 2020 (CPR), AHA/ASA 2019 (tPA), PHTLS 9th Ed, Thông tư 51/2017/TT-BYT.
-3. **Chính phủ số:** Đón đầu công nghệ đọc thẻ CCCD gắn chip NFC và tích hợp VNeID theo Nghị định 59/2022/NĐ-CP.
-4. **Kiểm thử bất khả chiến bại:** 142 Phân hệ, 569/569 Test Cases PASS 100%, 0 lỗi tràn pixel trên cả 4 kích thước màn hình.
+## 🛡️ PHƯƠNG ÁN DỰ PHÒNG 10 GIÂY NẾU PHÒNG THI MẤT MẠNG
+| Rủi ro | Xử lý ngay trong 10 giây |
+|---|---|
+| Wi-Fi trường chặn LAN giữa laptop và điện thoại | Cắm cáp USB A71 & A53 → chạy `START_DEMO_KHOALUAN.bat` (`adb reverse tcp:4000` đi thẳng qua cáp USB tốc độ cao). |
+| Điện thoại Hội đồng không cùng Wi-Fi trường | Bật Hotspot từ điện thoại cá nhân cho laptop + 2 máy → mở nút **🎬 Demo Hội Đồng**, chọn IP Hotspot trong dropdown → mã QR tự đổi ngay lập tức. |
+| Cần chạy lại kịch bản từ đầu theo yêu cầu Hội đồng | Nhấn nút xanh **Reset & Chuẩn bị Sân khấu** trong modal **🎬 Demo Hội Đồng** (2 giây sạch toàn bộ ca cũ & sinh ca mới). |

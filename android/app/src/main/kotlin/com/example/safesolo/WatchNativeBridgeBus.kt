@@ -20,6 +20,19 @@ object WatchNativeBridgeBus {
     private const val KEY_STEPS = "steps"
     private const val KEY_OFF_WRIST = "is_off_wrist"
     private const val KEY_SVM_G = "svm_g"
+    private const val KEY_GYRO_PEAK = "gyro_peak_deg_s"
+    private const val KEY_BARO_HPA = "pressure_hpa"
+    private const val KEY_BARO_DELTA_M = "baro_alt_delta_m"
+    private const val KEY_PITCH_DEG = "pitch_deg"
+    private const val KEY_ROLL_DEG = "roll_deg"
+    private const val KEY_HRV_RMSSD = "hrv_rmssd_ms"
+    private const val KEY_STRESS_SCORE = "stress_score"
+    private const val KEY_SKIN_TEMP_C = "skin_temp_c"
+    private const val KEY_IRREGULAR_RHYTHM = "irregular_rhythm"
+    private const val KEY_SLEEP_SHIELD = "sleep_shield_active"
+    private const val KEY_LAST_ACTIVE_MOVE_MS = "last_active_move_ms"
+    private const val KEY_FALL_SENSITIVITY = "fall_sensitivity"
+    private const val KEY_MEDICATIONS_JSON = "medications_json"
     private const val KEY_USER_NAME = "user_name"
     private const val KEY_IS_PAIRED = "is_paired"
     private const val KEY_NEXT_DEADLINE_MS = "next_deadline_ms"
@@ -31,6 +44,8 @@ object WatchNativeBridgeBus {
     private const val KEY_LAST_LNG = "last_lng"
     private const val KEY_DEVICE_ID = "hardware_device_id"
     private const val KEY_PAIRED_USER_ID = "paired_user_id"
+    private const val KEY_BACKEND_URL = "backend_base_url"
+    private const val KEY_API_KEY = "api_key"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
@@ -67,6 +82,17 @@ object WatchNativeBridgeBus {
         steps: Int? = null,
         isOffWrist: Boolean? = null,
         svmG: Double? = null,
+        gyroPeakDegPerSec: Double? = null,
+        pressureHpa: Double? = null,
+        baroAltitudeDeltaM: Double? = null,
+        pitchDeg: Double? = null,
+        rollDeg: Double? = null,
+        hrvRmssdMs: Double? = null,
+        stressScore: Int? = null,
+        skinTempC: Double? = null,
+        irregularRhythm: Boolean? = null,
+        sleepShieldActive: Boolean? = null,
+        lastActiveMovementMs: Long? = null,
         userName: String? = null,
         isPaired: Boolean? = null,
         nextDeadlineMs: Long? = null,
@@ -83,6 +109,19 @@ object WatchNativeBridgeBus {
         if (steps != null && steps >= 0) ed.putInt(KEY_STEPS, steps)
         if (isOffWrist != null) ed.putBoolean(KEY_OFF_WRIST, isOffWrist)
         if (svmG != null) ed.putFloat(KEY_SVM_G, svmG.toFloat())
+        if (gyroPeakDegPerSec != null) ed.putFloat(KEY_GYRO_PEAK, gyroPeakDegPerSec.toFloat())
+        if (pressureHpa != null && pressureHpa > 0) ed.putFloat(KEY_BARO_HPA, pressureHpa.toFloat())
+        if (baroAltitudeDeltaM != null) ed.putFloat(KEY_BARO_DELTA_M, baroAltitudeDeltaM.toFloat())
+        if (pitchDeg != null) ed.putFloat(KEY_PITCH_DEG, pitchDeg.toFloat())
+        if (rollDeg != null) ed.putFloat(KEY_ROLL_DEG, rollDeg.toFloat())
+        if (hrvRmssdMs != null && hrvRmssdMs > 0) ed.putFloat(KEY_HRV_RMSSD, hrvRmssdMs.toFloat())
+        if (stressScore != null && stressScore >= 0) ed.putInt(KEY_STRESS_SCORE, stressScore)
+        if (skinTempC != null && skinTempC > 20.0) ed.putFloat(KEY_SKIN_TEMP_C, skinTempC.toFloat())
+        if (irregularRhythm != null) ed.putBoolean(KEY_IRREGULAR_RHYTHM, irregularRhythm)
+        if (sleepShieldActive != null) ed.putBoolean(KEY_SLEEP_SHIELD, sleepShieldActive)
+        if (lastActiveMovementMs != null && lastActiveMovementMs > 0) {
+            ed.putLong(KEY_LAST_ACTIVE_MOVE_MS, lastActiveMovementMs)
+        }
         if (!userName.isNullOrBlank()) ed.putString(KEY_USER_NAME, userName)
         if (isPaired != null) ed.putBoolean(KEY_IS_PAIRED, isPaired)
         if (nextDeadlineMs != null && nextDeadlineMs > 0) ed.putLong(KEY_NEXT_DEADLINE_MS, nextDeadlineMs)
@@ -102,6 +141,18 @@ object WatchNativeBridgeBus {
             put("steps", prefs.getInt(KEY_STEPS, 0))
             put("isOffWrist", prefs.getBoolean(KEY_OFF_WRIST, false))
             put("svmG", prefs.getFloat(KEY_SVM_G, 1.0f).toDouble())
+            put("gyroPeakDegPerSec", prefs.getFloat(KEY_GYRO_PEAK, 0.0f).toDouble())
+            put("pressureHpa", prefs.getFloat(KEY_BARO_HPA, 0.0f).toDouble())
+            put("baroAltitudeDeltaM", prefs.getFloat(KEY_BARO_DELTA_M, 0.0f).toDouble())
+            put("pitchDeg", prefs.getFloat(KEY_PITCH_DEG, 0.0f).toDouble())
+            put("rollDeg", prefs.getFloat(KEY_ROLL_DEG, 0.0f).toDouble())
+            put("hrvRmssdMs", prefs.getFloat(KEY_HRV_RMSSD, 0.0f).toDouble())
+            put("stressScore", prefs.getInt(KEY_STRESS_SCORE, 0))
+            put("skinTempC", prefs.getFloat(KEY_SKIN_TEMP_C, 0.0f).toDouble())
+            put("irregularRhythm", prefs.getBoolean(KEY_IRREGULAR_RHYTHM, false))
+            put("sleepShieldActive", prefs.getBoolean(KEY_SLEEP_SHIELD, false))
+            put("lastActiveMovementMs", prefs.getLong(KEY_LAST_ACTIVE_MOVE_MS, System.currentTimeMillis()))
+            put("fallSensitivity", prefs.getString(KEY_FALL_SENSITIVITY, "STANDARD") ?: "STANDARD")
             put("userName", prefs.getString(KEY_USER_NAME, "SafeSolo User") ?: "SafeSolo User")
             put("isPaired", prefs.getBoolean(KEY_IS_PAIRED, false))
             put("nextDeadlineMs", prefs.getLong(KEY_NEXT_DEADLINE_MS, 0L))
@@ -110,6 +161,33 @@ object WatchNativeBridgeBus {
             put("deviceId", prefs.getString(KEY_DEVICE_ID, "watch_galaxy_5") ?: "watch_galaxy_5")
             put("pairedUserId", prefs.getString(KEY_PAIRED_USER_ID, "") ?: "")
         }
+    }
+
+    fun saveFallSensitivity(context: Context, profile: String) {
+        val clean = profile.trim().uppercase()
+        if (clean in setOf("ELDERLY_HIGH", "STANDARD", "SPORT_STRICT")) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_FALL_SENSITIVITY, clean)
+                .apply()
+        }
+    }
+
+    fun getFallSensitivity(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_FALL_SENSITIVITY, "STANDARD") ?: "STANDARD"
+    }
+
+    fun saveMedicationsJson(context: Context, json: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_MEDICATIONS_JSON, json)
+            .apply()
+    }
+
+    fun getMedicationsJson(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_MEDICATIONS_JSON, "[]") ?: "[]"
     }
 
     fun saveEmergencyContacts(
@@ -141,8 +219,26 @@ object WatchNativeBridgeBus {
             }
         } catch (_: Exception) {}
         val name = prefs.getString(KEY_VICTIM_NAME, "SafeSolo User") ?: "SafeSolo User"
-        val lat = prefs.getFloat(KEY_LAST_LAT, 10.7769f).toDouble()
-        val lng = prefs.getFloat(KEY_LAST_LNG, 106.7009f).toDouble()
+        val hasLat = prefs.contains(KEY_LAST_LAT) && prefs.contains(KEY_LAST_LNG)
+        val lat = if (hasLat) prefs.getFloat(KEY_LAST_LAT, Float.NaN).toDouble() else Double.NaN
+        val lng = if (hasLat) prefs.getFloat(KEY_LAST_LNG, Float.NaN).toDouble() else Double.NaN
         return Triple(phones, name, Pair(lat, lng))
+    }
+
+    fun saveServerConfig(context: Context, backendBaseUrl: String, apiKey: String = "android-app-key-abc") {
+        val clean = backendBaseUrl.trim().trimEnd('/')
+        if (clean.isEmpty()) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+            putString(KEY_BACKEND_URL, clean)
+            if (apiKey.isNotBlank()) putString(KEY_API_KEY, apiKey.trim())
+        }.apply()
+    }
+
+    fun getServerConfig(context: Context): Pair<String, String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val url = prefs.getString(KEY_BACKEND_URL, "http://192.168.1.10:4000/api")
+            ?: "http://192.168.1.10:4000/api"
+        val key = prefs.getString(KEY_API_KEY, "android-app-key-abc") ?: "android-app-key-abc"
+        return Pair(url.trimEnd('/'), key)
     }
 }

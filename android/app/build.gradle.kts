@@ -68,4 +68,5 @@ dependencies {
     implementation("androidx.wear.protolayout:protolayout:1.2.0")
     implementation("androidx.wear.protolayout:protolayout-material:1.2.0")
     implementation("androidx.concurrent:concurrent-futures:1.2.0")
+    implementation("com.google.zxing:core:3.5.3")
 }

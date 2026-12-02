@@ -310,6 +310,20 @@ class _VneidNfcScanPageState extends State<VneidNfcScanPage>
       ),
       child: Column(
         children: [
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: result.isHardwareVerified ? const Color(0xFF1E88E5) : const Color(0xFFF59E0B),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              result.isHardwareVerified
+                  ? '✓ HARDWARE NFC VERIFIED (${result.apduStatus ?? 'UID'})'
+                  : '⚠ SANDBOX DEMO MODE (CHƯA QUÉT THẺ VẬT LÝ)',
+              style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+            ),
+          ),
           _resultRow('Họ và tên', result.displayFullName),
           _resultRow('Số CCCD', result.documentNumber),
           _resultRow('Ngày sinh', result.displayDateOfBirth),

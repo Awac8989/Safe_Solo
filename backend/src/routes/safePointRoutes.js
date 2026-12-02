@@ -18,7 +18,15 @@ router.post('/:id/confirm', (req, res, next) => safePointController.confirmUnloc
 
 router.get('/fleet-health', (req, res, next) => safePointController.getFleetHealth(req, res, next));
 router.post('/:id/telemetry', (req, res, next) => safePointController.reportTelemetry(req, res, next));
+const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
+
 router.post('/:id/test-iot', (req, res, next) => safePointController.testIotDevice(req, res, next));
 router.post('/:id/tamper-resolve', (req, res, next) => safePointController.resolveTamper(req, res, next));
+router.post(
+  '/:id/restock',
+  requireAdminAuth,
+  requireAdminRole('superadmin', 'dispatcher'),
+  (req, res, next) => safePointController.restockSafePoint(req, res, next),
+);
 
 module.exports = router;

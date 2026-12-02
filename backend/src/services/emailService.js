@@ -50,6 +50,17 @@ class EmailService {
     this.outbox.unshift(outboxItem);
     if (this.outbox.length > 50) this.outbox.pop();
 
+    const recipientStr = Array.isArray(to) ? to.join(',') : String(to || '');
+    if (recipientStr.endsWith('@example.com') || recipientStr.endsWith('@safesolo.test')) {
+      return {
+        success: true,
+        mode: 'test-sink',
+        recipient: to,
+        message: 'Test sink email captured without external SMTP dispatch.',
+        outboxItem,
+      };
+    }
+
     if (this.isConfigured && this.transporter) {
       try {
         console.log(`[EmailService] Đang gửi thư thật qua Gmail SMTP đến: ${to}...`);
@@ -84,10 +95,13 @@ class EmailService {
   }
 
   /**
-   * Template email: Mã OTP Đăng nhập Gmail
+   * Template email: Mã OTP Đăng nhập Gmail (Bảo mật 2 lớp, hiệu lực 5 phút)
    */
-  async sendLoginOtpEmail(email, otpCode, recipientName = 'Người dùng SafeSolo') {
-    const subject = `[SafeSolo] Mã xác thực đăng nhập: ${otpCode}`;
+  async sendLoginOtpEmail(email, otpCode, recipientName = 'Người dùng SafeSolo', meta = {}) {
+    const deviceName = meta.deviceName || 'Thiết bị di động SafeSolo';
+    const ipAddress = meta.ipAddress || 'Không xác định';
+    const requestedAt = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const subject = `[SafeSolo] Mã OTP đăng nhập: ${otpCode} (Hiệu lực 5 phút)`;
     const html = `
 <!DOCTYPE html>
 <html lang="vi">
@@ -97,43 +111,50 @@ class EmailService {
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b; }
     .container { max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
-    .header { background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); padding: 32px 24px; text-align: center; color: #ffffff; }
-    .header h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.5px; }
-    .header p { margin: 6px 0 0 0; font-size: 14px; opacity: 0.9; }
-    .content { padding: 32px 28px; }
-    .greeting { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
-    .desc { font-size: 14px; line-height: 1.6; color: #475569; margin-bottom: 24px; }
-    .otp-box { background: #f0fdf4; border: 2px dashed #22c55e; border-radius: 14px; padding: 20px; text-align: center; margin-bottom: 24px; }
-    .otp-label { font-size: 12px; font-weight: 700; text-transform: uppercase; color: #15803d; letter-spacing: 1px; margin-bottom: 8px; }
-    .otp-code { font-family: 'SF Mono', Consolas, Monaco, monospace; font-size: 36px; font-weight: 800; color: #0f172a; letter-spacing: 8px; }
-    .notice { background: #fffbeb; border: 1px solid #fef3c7; border-radius: 10px; padding: 14px; font-size: 13px; color: #b45309; line-height: 1.5; margin-bottom: 24px; }
-    .footer { background: #f8fafc; padding: 20px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
+    .header { background: linear-gradient(135deg, #059669 0%, #0284c7 100%); padding: 30px 24px; text-align: center; color: #ffffff; }
+    .header h1 { margin: 0; font-size: 23px; font-weight: 800; letter-spacing: -0.4px; }
+    .header p { margin: 6px 0 0 0; font-size: 13.5px; opacity: 0.92; }
+    .content { padding: 30px 26px; }
+    .greeting { font-size: 16px; font-weight: 700; margin-bottom: 10px; color: #0f172a; }
+    .desc { font-size: 14px; line-height: 1.6; color: #475569; margin-bottom: 22px; }
+    .otp-box { background: #f0fdf4; border: 2px dashed #10b981; border-radius: 14px; padding: 20px; text-align: center; margin-bottom: 22px; }
+    .otp-label { font-size: 11.5px; font-weight: 700; text-transform: uppercase; color: #047857; letter-spacing: 1.1px; margin-bottom: 8px; }
+    .otp-code { font-family: 'SF Mono', Consolas, Monaco, monospace; font-size: 38px; font-weight: 800; color: #0f172a; letter-spacing: 9px; }
+    .meta-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; font-size: 12.5px; color: #475569; line-height: 1.65; margin-bottom: 20px; }
+    .notice { background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 14px; font-size: 12.5px; color: #92400e; line-height: 1.55; margin-bottom: 20px; }
+    .footer { background: #f8fafc; padding: 18px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="header">
       <h1>🛡️ SafeSolo Security</h1>
-      <p>Bảo Vệ Sự Sống & An Toàn Cá Nhân Độc Lập</p>
+      <p>Xác Thực Đăng Nhập Gmail An Toàn 2 Lớp</p>
     </div>
     <div class="content">
       <div class="greeting">Xin chào ${recipientName},</div>
       <div class="desc">
-        Hệ thống nhận được yêu cầu đăng nhập vào ứng dụng <strong>SafeSolo</strong> bằng tài khoản Gmail này. Vui lòng sử dụng mã xác thực OTP 6 chữ số dưới đây để tiếp tục:
+        Hệ thống vừa nhận được yêu cầu đăng nhập vào tài khoản <strong>SafeSolo</strong> bằng địa chỉ Gmail này. Hãy nhập mã OTP 6 chữ số bên dưới vào ứng dụng:
       </div>
       <div class="otp-box">
-        <div class="otp-label">MÃ XÁC THỰC ĐĂNG NHẬP (OTP)</div>
+        <div class="otp-label">MÃ XÁC THỰC ĐĂNG NHẬP (DÙNG 1 LẦN)</div>
         <div class="otp-code">${otpCode}</div>
       </div>
-      <div class="notice">
-        ⏱️ <strong>Lưu ý:</strong> Mã này có hiệu lực trong vòng <strong>10 phút</strong>. Tuyệt đối không chia sẻ mã này cho bất kỳ ai để bảo vệ thông tin vị trí và hồ sơ y tế khẩn cấp của bạn.
+      <div class="meta-box">
+        📱 <strong>Thiết bị yêu cầu:</strong> ${deviceName}<br>
+        🌐 <strong>Địa chỉ IP:</strong> ${ipAddress}<br>
+        🕒 <strong>Thời gian:</strong> ${requestedAt} (GMT+7)
       </div>
-      <div class="desc" style="margin-bottom: 0;">
-        Nếu bạn không thực hiện yêu cầu này, có thể ai đó đã nhập nhầm địa chỉ email của bạn. Bạn có thể bỏ qua thư này an toàn.
+      <div class="notice">
+        ⏱️ <strong>Hiệu lực 5 phút & tối đa 5 lần nhập sai.</strong><br>
+        🔒 SafeSolo <strong>KHÔNG BAO GIỜ</strong> gọi điện hay nhắn tin yêu cầu bạn cung cấp mã OTP này. Tuyệt đối không chia sẻ cho bất kỳ ai để bảo vệ vị trí GPS và hồ sơ y tế khẩn cấp của bạn.
+      </div>
+      <div class="desc" style="margin-bottom: 0; font-size: 13px;">
+        Nếu bạn không thực hiện yêu cầu này, bạn có thể yên tâm bỏ qua email — không ai có thể đăng nhập nếu thiếu mã OTP này.
       </div>
     </div>
     <div class="footer">
-      © 2026 SafeSolo Inc. Nền tảng điều phối cứu hộ 115 & Giám sát an toàn công nghệ cao.
+      © 2026 SafeSolo Security · Bảo Vệ An Toàn Cá Nhân Độc Lập
     </div>
   </div>
 </body>
@@ -144,7 +165,79 @@ class EmailService {
       to: email,
       subject,
       html,
-      text: `[SafeSolo] Mã OTP đăng nhập của bạn là: ${otpCode}. Hiệu lực 10 phút. Tuyệt đối không chia sẻ mã này.`,
+      text: `[SafeSolo] Mã OTP đăng nhập của bạn là: ${otpCode} (hiệu lực 5 phút, thiết bị: ${deviceName}). Tuyệt đối không chia sẻ mã này.`,
+    });
+  }
+
+  /**
+   * Template email: Cảnh báo bảo mật khi phát hiện đăng nhập từ thiết bị mới
+   */
+  async sendNewDeviceLoginAlertEmail(email, recipientName = 'Người dùng SafeSolo', meta = {}) {
+    if (!email) return { success: false, error: 'Missing email' };
+    const deviceName = meta.deviceName || 'Thiết bị không xác định';
+    const ipAddress = meta.ipAddress || 'Không xác định';
+    const authMethod = meta.authMethod || 'GMAIL_OTP';
+    const loginTime = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const methodLabel =
+      authMethod === 'GMAIL_OTP'
+        ? 'Xác thực Gmail OTP'
+        : authMethod === 'GOOGLE_OAUTH'
+          ? 'Google OAuth'
+          : authMethod === 'TRUSTED_BIOMETRIC'
+            ? 'Mở khóa sinh trắc học thiết bị tin cậy'
+            : 'Mật khẩu tài khoản';
+
+    const subject = `🔐 [SafeSolo] Thông báo đăng nhập từ thiết bị mới: ${deviceName}`;
+    const html = `
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Cảnh báo đăng nhập thiết bị mới SafeSolo</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b; }
+    .container { max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; }
+    .header { background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); padding: 26px 24px; text-align: center; color: #ffffff; }
+    .content { padding: 28px 24px; }
+    .info-card { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; margin: 18px 0; font-size: 13.5px; line-height: 1.7; }
+    .warn { background: #fef2f2; border: 1px solid #fecaca; border-radius: 10px; padding: 14px; font-size: 13px; color: #991b1b; line-height: 1.55; }
+    .footer { background: #f8fafc; padding: 16px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h2 style="margin: 0;">🔐 Cảnh Báo Đăng Nhập Thiết Bị Mới</h2>
+      <p style="margin: 6px 0 0; font-size: 13px; color: #cbd5e1;">Hệ thống giám sát bảo vệ tài khoản SafeSolo</p>
+    </div>
+    <div class="content">
+      <p style="font-size: 14.5px; margin-top: 0;">Xin chào <strong>${recipientName}</strong>,</p>
+      <p style="font-size: 14px; color: #475569; line-height: 1.6;">
+        Tài khoản SafeSolo của bạn vừa được đăng nhập thành công trên một thiết bị mới:
+      </p>
+      <div class="info-card">
+        📱 <strong>Thiết bị:</strong> ${deviceName}<br>
+        🔑 <strong>Phương thức:</strong> ${methodLabel}<br>
+        🌐 <strong>Địa chỉ IP:</strong> ${ipAddress}<br>
+        🕒 <strong>Thời điểm:</strong> ${loginTime} (GMT+7)
+      </div>
+      <div class="warn">
+        ⚠️ <strong>Không phải bạn?</strong> Hãy mở ngay ứng dụng SafeSolo → <strong>Cài đặt → Bảo mật → Thiết bị</strong> và bấm <strong>"Đăng xuất khỏi tất cả thiết bị khác"</strong>, đồng thời đặt lại mật khẩu của bạn.
+      </div>
+    </div>
+    <div class="footer">
+      © 2026 SafeSolo Security · Thông báo bảo mật tự động
+    </div>
+  </div>
+</body>
+</html>
+    `;
+
+    return this.sendMail({
+      to: email,
+      subject,
+      html,
+      text: `[SafeSolo] Phát hiện đăng nhập mới từ ${deviceName} (${methodLabel}, IP ${ipAddress}) lúc ${loginTime}. Nếu không phải bạn, hãy thu hồi phiên đăng nhập trong mục Bảo mật ngay.`,
     });
   }
 
@@ -215,35 +308,59 @@ class EmailService {
   /**
    * Template email: Cảnh báo Cấp Cứu SOS Khẩn Cấp gửi Người Bảo Hộ & Gia Đình
    */
-  async sendSosEmergencyAlertEmail(firstArg = {}, locationArg = {}, contactsArg = []) {
-    let to, victimName, victimPhone, lat, lng, approxAddress, heartRate, battery, triggerSource, medicalProfile;
+  async sendSosEmergencyAlertEmail(firstArg = {}, locationArg = {}, contactsArg = [], optionsArg = {}) {
+    let to;
+    let victimName;
+    let victimPhone;
+    let lat = null;
+    let lng = null;
+    let approxAddress;
+    let heartRate;
+    let battery;
+    let triggerSource;
+    let medicalProfile;
+    let trackingUrl = '';
+    let isSelfBackupOnly = false;
 
-    if (firstArg && (firstArg.fullName || firstArg._id || Array.isArray(contactsArg) || locationArg.lat !== undefined)) {
-      // Gọi dạng: sendSosEmergencyAlertEmail(user, location, contacts)
+    if (firstArg && (firstArg.fullName || firstArg._id || Array.isArray(contactsArg) || locationArg?.lat !== undefined)) {
+      // Gọi dạng: sendSosEmergencyAlertEmail(user, location, contacts, options)
       const user = firstArg;
       victimName = user.fullName || 'Người dùng SafeSolo';
       victimPhone = user.phoneNumber || '';
-      lat = locationArg?.lat || 10.762622;
-      lng = locationArg?.lng || 106.682276;
-      approxAddress = locationArg?.address || user.approxAddress || 'Đang xác định tọa độ GPS';
-      triggerSource = 'SOS_BUTTON';
-      medicalProfile = {
-        bloodType: user.bloodType || 'O+',
-        allergies: user.allergies || user.medicalNotes || 'Chưa ghi nhận dị ứng thuốc',
-        conditions: user.conditions || 'Khỏe mạnh',
+      if (Number.isFinite(Number(locationArg?.lat)) && Number.isFinite(Number(locationArg?.lng))) {
+        lat = Number(locationArg.lat);
+        lng = Number(locationArg.lng);
+      }
+      approxAddress = locationArg?.address || user.approxAddress || (lat != null ? 'Theo tọa độ GPS trực tiếp' : 'Chưa định vị được GPS (cần gọi xác minh)');
+      triggerSource = optionsArg?.triggerSource || 'SOS_BUTTON';
+      trackingUrl = optionsArg?.trackingUrl || '';
+      heartRate = optionsArg?.heartRate;
+      battery = optionsArg?.battery;
+      medicalProfile = optionsArg?.medicalProfile || {
+        bloodType: user.bloodType || 'Chưa cập nhật',
+        allergies: user.allergies || user.medicalNotes || 'Chưa ghi nhận',
+        conditions: user.conditions || 'Chưa ghi nhận',
+        medications: user.medications || 'Chưa ghi nhận',
       };
 
       const contactList = Array.isArray(contactsArg) && contactsArg.length > 0
         ? contactsArg
         : (user.emergencyContacts || []);
-      const contactEmails = contactList.map(c => c.email).filter(Boolean);
+      const victimEmailLower = String(user.email || '').trim().toLowerCase();
+      const contactEmails = [...new Set(
+        contactList
+          .map((c) => String(c?.email || '').trim().toLowerCase())
+          .filter((e) => e && e.includes('@') && e !== victimEmailLower),
+      )];
 
       if (contactEmails.length > 0) {
         to = contactEmails;
-      } else if (user.email) {
-        to = user.email;
+      } else if (victimEmailLower) {
+        to = victimEmailLower;
+        isSelfBackupOnly = true;
       } else {
         to = process.env.GMAIL_USER;
+        isSelfBackupOnly = true;
       }
     } else {
       // Gọi dạng: sendSosEmergencyAlertEmail({ to, victimName, ... })
@@ -251,22 +368,43 @@ class EmailService {
       to = opts.to || process.env.GMAIL_USER;
       victimName = opts.victimName || 'Người dùng SafeSolo';
       victimPhone = opts.victimPhone || '';
-      lat = opts.lat || 10.762622;
-      lng = opts.lng || 106.682276;
-      approxAddress = opts.approxAddress || 'Đang xác định tọa độ';
+      if (Number.isFinite(Number(opts.lat)) && Number.isFinite(Number(opts.lng))) {
+        lat = Number(opts.lat);
+        lng = Number(opts.lng);
+      }
+      approxAddress = opts.approxAddress || (lat != null ? 'Theo tọa độ GPS trực tiếp' : 'Chưa định vị được GPS');
       heartRate = opts.heartRate;
       battery = opts.battery;
       triggerSource = opts.triggerSource || 'SOS_BUTTON';
+      trackingUrl = opts.trackingUrl || '';
       medicalProfile = opts.medicalProfile;
+      isSelfBackupOnly = Boolean(opts.isSelfBackupOnly);
     }
 
-    const mapUrl = `https://www.google.com/maps?q=${lat},${lng}`;
-    const subject = `🚨 [KHẨN CẤP] CẢNH BÁO SOS: ${victimName.toUpperCase()} ĐANG CẦN TRỢ GIÚP GẤP!`;
-    const triggerText = triggerSource === 'DURESS_PIN' ? 'Mã bí mật Duress PIN (Bị đe dọa/Cưỡng bức)' : triggerSource === 'DEAD_MAN_TIMEOUT' ? 'Hết hạn Dead-Man Timer không phản hồi' : 'Bấm nút SOS Khẩn Cấp';
+    const hasRealGps = lat != null && lng != null;
+    const mapUrl = hasRealGps ? `https://www.google.com/maps?q=${lat},${lng}` : '';
+    const backupTag = isSelfBackupOnly ? ' [Bản sao lưu - Chưa có email người bảo hộ]' : '';
+    const subject = `🚨 [KHẨN CẤP] CẢNH BÁO SOS: ${victimName.toUpperCase()} ĐANG CẦN TRỢ GIÚP GẤP!${backupTag}`;
+    const triggerLabels = {
+      DURESS_PIN: 'Mã bí mật Duress PIN (Bị đe dọa/Cưỡng bức)',
+      DURESS_SILENT_SOS: 'Mã bí mật Duress PIN (Bị đe dọa/Cưỡng bức)',
+      DEADMAN_EXPIRED: 'Hết hạn Dead-Man Timer không phản hồi',
+      DEAD_MAN_TIMEOUT: 'Hết hạn Dead-Man Timer không phản hồi',
+      WATCH_FALL_4PHASE: 'Phát hiện té ngã 4 pha trên Samsung Galaxy Watch 5',
+      FALL_DETECTED: 'Phát hiện té ngã khẩn cấp',
+      SOFT_COLLAPSE_DETECTED: 'Phát hiện gục mềm / nghi ngờ đột quỵ trên Watch 5',
+      STROKE_BEFAST_EMERGENCY: 'Cảnh báo Đột quỵ BE-FAST (Giờ Vàng 4.5h)',
+      STROKE_GOLDEN_HOUR_EMERGENCY: 'Cảnh báo Đột quỵ BE-FAST (Giờ Vàng 4.5h)',
+      RESTING_HR_ANOMALY: 'Cảnh báo nhịp tim nghỉ bất thường trên Watch 5',
+      WATCH_HARDWARE_SOS: 'Kích hoạt nút SOS trực tiếp trên Galaxy Watch 5',
+      SAFETY_TIMER_OVERDUE: 'Hết thời gian hẹn giờ an toàn không điểm danh',
+    };
+    const triggerText = triggerLabels[triggerSource] || 'Kích hoạt nút SOS Khẩn Cấp';
 
-    const bloodType = medicalProfile?.bloodType || 'O+';
-    const allergies = medicalProfile?.allergies || 'Chưa ghi nhận dị ứng thuốc';
-    const conditions = medicalProfile?.conditions || 'Chưa ghi nhận bệnh mạn tính';
+    const bloodType = medicalProfile?.bloodType || 'Chưa cập nhật';
+    const allergies = medicalProfile?.allergies || 'Chưa ghi nhận';
+    const conditions = medicalProfile?.conditions || 'Chưa ghi nhận';
+    const medications = medicalProfile?.medications || 'Chưa ghi nhận';
 
     const html = `
 <!DOCTYPE html>
@@ -291,6 +429,7 @@ class EmailService {
     .med-box { background: #1e293b; border-radius: 12px; padding: 16px; margin-bottom: 20px; border-left: 4px solid #38bdf8; }
     .med-title { color: #38bdf8; font-size: 12px; font-weight: bold; text-transform: uppercase; margin-bottom: 8px; }
     .btn-action { display: block; background: #dc2626; color: #ffffff; text-align: center; padding: 14px 20px; border-radius: 10px; font-weight: 700; text-decoration: none; margin-bottom: 12px; font-size: 14px; }
+    .btn-track { display: block; background: #0284c7; color: #ffffff; text-align: center; padding: 12px 20px; border-radius: 10px; font-weight: 700; text-decoration: none; margin-bottom: 12px; font-size: 13.5px; }
     .footer { background: #0b1120; padding: 16px; text-align: center; font-size: 11px; color: #64748b; border-top: 1px solid #1e293b; }
   </style>
 </head>
@@ -314,7 +453,7 @@ class EmailService {
         </div>
         <div class="meta-row">
           <div class="meta-cell">🌐 Tọa độ GPS:</div>
-          <div class="meta-val">${lat.toFixed(6)}, ${lng.toFixed(6)}</div>
+          <div class="meta-val">${hasRealGps ? `${lat.toFixed(6)}, ${lng.toFixed(6)}` : 'Chưa lấy được tọa độ GPS'}</div>
         </div>
         <div class="meta-row">
           <div class="meta-cell">⏱️ Thời gian phát lệnh:</div>
@@ -325,14 +464,16 @@ class EmailService {
         ${victimPhone ? `<div class="meta-row"><div class="meta-cell">📞 Số điện thoại nạn nhân:</div><div class="meta-val"><a href="tel:${victimPhone}" style="color: #38bdf8;">${victimPhone}</a></div></div>` : ''}
       </div>
 
-      <a href="${mapUrl}" class="btn-action">🗺️ MỞ BẢN ĐỒ GOOGLE MAPS XEM VỊ TRÍ NẠN NHÂN</a>
+      ${hasRealGps ? `<a href="${mapUrl}" class="btn-action">🗺️ MỞ BẢN ĐỒ GOOGLE MAPS XEM VỊ TRÍ NẠN NHÂN</a>` : ''}
+      ${trackingUrl ? `<a href="${trackingUrl}" class="btn-track">🛰️ THEO DÕI TRỰC TIẾP & XÁC NHẬN ĐANG TỚI (SAFESOLO TRACK)</a>` : ''}
 
       <div class="med-box">
-        <div class="med-title">📋 HỒ SƠ Y TẾ KHẨN CẤP (SAFETAG GOLD RECORD)</div>
+        <div class="med-title">📋 HỒ SƠ Y TẾ KHẨN CẤP (SAFETAG RECORD)</div>
         <div style="font-size: 12.5px; color: #cbd5e1; line-height: 1.6;">
           • <strong>Nhóm máu:</strong> <span style="color: #f59e0b; font-weight: bold;">${bloodType}</span><br>
           • <strong>Dị ứng thuốc/thức ăn:</strong> <span style="color: #ef4444;">${allergies}</span><br>
-          • <strong>Bệnh nền/Tiền sử:</strong> ${conditions}
+          • <strong>Bệnh nền/Tiền sử:</strong> ${conditions}<br>
+          • <strong>Thuốc đang sử dụng:</strong> ${medications}
         </div>
       </div>
 
@@ -348,11 +489,58 @@ class EmailService {
 </html>
     `;
 
-    return this.sendMail({
+    const res = await this.sendMail({
       to,
       subject,
       html,
-      text: `[KHẨN CẤP] Nạn nhân ${victimName} vừa phát tín hiệu SOS! Vị trí: ${approxAddress} (${mapUrl}). Nhóm máu: ${bloodType}. Vui lòng kiểm tra ngay!`,
+      text: `[KHẨN CẤP] Nạn nhân ${victimName} vừa phát tín hiệu SOS (${triggerText})! Vị trí: ${approxAddress}${hasRealGps ? ` (${mapUrl})` : ''}${trackingUrl ? ` | Theo dõi: ${trackingUrl}` : ''}. Nhóm máu: ${bloodType}. Dị ứng: ${allergies}.`,
+    });
+    return {
+      ...res,
+      recipients: Array.isArray(to) ? to : [to],
+      isSelfBackupOnly,
+    };
+  }
+
+  /**
+   * Template email: Thông báo Hủy báo động nhầm / Nạn nhân đã an toàn
+   */
+  async sendSosCancelledEmail({ to, victimName, isFalseAlarm = true, resolvedBy = '', notes = '' }) {
+    const recipients = (Array.isArray(to) ? to : [to])
+      .map((e) => String(e || '').trim().toLowerCase())
+      .filter((e) => e && e.includes('@'));
+    if (!recipients.length) {
+      return { success: false, skipped: true, reason: 'No guardian email recipients' };
+    }
+    const cleanVictim = victimName || 'Người thân SafeSolo';
+    const title = isFalseAlarm
+      ? `✅ [ĐÃ HỦY BÁO ĐỘNG NHẦM] ${cleanVictim} xác nhận an toàn`
+      : `✅ [ĐÃ KẾT THÚC SỰ CỐ] ${cleanVictim} hiện đã an toàn`;
+    const detail = isFalseAlarm
+      ? `${cleanVictim} vừa xác nhận tín hiệu SOS trước đó là báo động nhầm và hiện hoàn toàn bình an.`
+      : `Sự cố khẩn cấp của ${cleanVictim} đã được xử lý và đóng lại an toàn.`;
+    const html = `
+<!DOCTYPE html>
+<html lang="vi">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background:#0b0f19; color:#f1f5f9; padding:20px;">
+  <div style="max-width:580px; margin:0 auto; background:#0f172a; border-radius:16px; border:2px solid #10b981; overflow:hidden;">
+    <div style="background:linear-gradient(135deg,#059669,#047857); padding:24px; text-align:center; color:#fff;">
+      <h2 style="margin:0;">${title}</h2>
+    </div>
+    <div style="padding:24px; font-size:14px; line-height:1.6; color:#e2e8f0;">
+      <p>${detail}</p>
+      ${resolvedBy ? `<p><strong>Người xác nhận:</strong> ${resolvedBy}</p>` : ''}
+      ${notes ? `<p><strong>Ghi chú:</strong> ${notes}</p>` : ''}
+      <p style="color:#94a3b8; font-size:12px;">Thời gian: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</p>
+    </div>
+  </div>
+</body>
+</html>`;
+    return this.sendMail({
+      to: recipients,
+      subject: title,
+      html,
+      text: `${title}. ${detail}${notes ? ` Ghi chú: ${notes}` : ''}`,
     });
   }
 

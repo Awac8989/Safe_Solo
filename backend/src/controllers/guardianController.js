@@ -208,6 +208,42 @@ class GuardianController {
       next(error);
     }
   }
+
+  async createInviteLink(req, res, next) {
+    try {
+      const result = await guardianService.createGuardianInviteLink(req.user.id, req.body || {});
+      res.status(201).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getPublicInvite(req, res, next) {
+    try {
+      const result = await guardianService.getPublicGuardianInvite(req.params.inviteCode);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async acceptPublicInvite(req, res, next) {
+    try {
+      const result = await guardianService.acceptPublicGuardianInvite(req.params.inviteCode, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async sendSoftPulse(req, res, next) {
+    try {
+      const result = await guardianService.sendSoftPulse(req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 module.exports = new GuardianController();

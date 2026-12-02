@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
@@ -154,7 +156,10 @@ class BleMeshRelayService extends ChangeNotifier {
   static final BleMeshRelayService instance = BleMeshRelayService._();
 
   static const String _storageKey = 'safesolo_ble_mesh_packets_vault';
-  static const String meshServiceUuid = '0000FEAA-0000-1000-8000-00805F9B34FB';
+  static const String meshServiceUuid = '0000FE9F-0000-1000-8000-00805F9B34FB';
+  static const String _meshServiceUuidShort = 'fe9f';
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.example.safesolo/watch_native');
 
   bool _isMeshActive = false;
   bool _isScanning = false;
@@ -252,10 +257,59 @@ class BleMeshRelayService extends ChangeNotifier {
     await _persistVault();
     notifyListeners();
 
+    if (!kIsWeb && Platform.isAndroid) {
+      unawaited(
+        _nativeChannel.invokeMethod<dynamic>('startBleMeshBroadcast', {
+          'victimId': victimId,
+          'lat': packet.lat,
+          'lng': packet.lng,
+          'heartRate': heartRate ?? 76,
+          'spO2': spO2 ?? 98,
+          'ttl': packet.ttl,
+          'incidentCode': 1,
+          'fullPayloadJson': jsonEncode(packet.toJson()),
+        }).catchError((_) => null),
+      );
+    }
+
     // Khởi chạy quét tìm nốt lân cận để tiếp sức
     await startMeshDiscovery();
 
     return packet;
+  }
+
+  /// Giải mã khung BLE Advertisement 16-byte phát từ BleMeshGattManager (UUID 0xFE9F)
+  static BleMeshRescuePacket? decodeCompactBeacon(
+    List<int> bytes, {
+    String sourceNodeName = 'BLE Hardware Peer',
+  }) {
+    if (bytes.length < 16) return null;
+    final data = ByteData.sublistView(Uint8List.fromList(bytes));
+    final victimHash = data.getInt32(0, Endian.little);
+    final lat = data.getInt32(4, Endian.little) / 100000.0;
+    final lng = data.getInt32(8, Endian.little) / 100000.0;
+    final hr = data.getUint8(12);
+    final spo2 = data.getUint8(13);
+    final ttl = data.getUint8(14);
+    final incidentCode = data.getUint8(15);
+
+    const codeMap = {1: 'BLE_MESH_SOS', 2: 'BLE_FALL_DETECTED', 3: 'BLE_CARDIAC_CPR', 4: 'BLE_DURESS'};
+    return BleMeshRescuePacket(
+      packetId: 'BLE_${victimHash.toRadixString(16)}_${lat.toStringAsFixed(4)}_${lng.toStringAsFixed(4)}',
+      victimId: 'ble_${victimHash.toRadixString(16)}',
+      victimName: sourceNodeName,
+      incidentType: codeMap[incidentCode] ?? 'BLE_MESH_SOS',
+      timestamp: DateTime.now(),
+      lat: lat,
+      lng: lng,
+      pdrFloor: 'BLE Beacon Hop',
+      heartRate: hr > 0 ? hr : null,
+      spO2: spo2 > 0 ? spo2 : null,
+      ttl: ttl.clamp(1, 15),
+      hopCount: 0,
+      relayNodeChain: [sourceNodeName],
+      status: BleMeshPacketStatus.broadcasting,
+    );
   }
 
   // ===========================================================================
@@ -299,13 +353,29 @@ class BleMeshRelayService extends ChangeNotifier {
             deviceName: name,
             rssi: r.rssi,
             lastSeen: DateTime.now(),
-            hasInternetUplink: true, // Nốt người đi đường thường có 4G khi lên mặt đất
+            hasInternetUplink: true,
           );
 
           if (existingIdx >= 0) {
             _discoveredPeers[existingIdx] = peer;
           } else {
             _discoveredPeers.add(peer);
+          }
+
+          // Kiểm tra ServiceData UUID 0xFE9F thật từ máy SafeSolo khác phát offline
+          for (final entry in r.advertisementData.serviceData.entries) {
+            if (entry.key.str.toLowerCase().contains(_meshServiceUuidShort) && entry.value.length >= 16) {
+              final decoded = decodeCompactBeacon(entry.value, sourceNodeName: name);
+              if (decoded != null) {
+                unawaited(
+                  receiveIncomingMeshPacket(
+                    decoded,
+                    relayingPeerName: 'BLE-HW:$name (${r.rssi}dBm)',
+                    autoUploadIfOnline: true,
+                  ),
+                );
+              }
+            }
           }
         }
         notifyListeners();
@@ -330,6 +400,9 @@ class BleMeshRelayService extends ChangeNotifier {
     _isMeshActive = false;
     await _scanSub?.cancel();
     _scanSub = null;
+    if (!kIsWeb && Platform.isAndroid) {
+      unawaited(_nativeChannel.invokeMethod<dynamic>('stopBleMeshBroadcast').catchError((_) => null));
+    }
     try {
       if (!kIsWeb) {
         await FlutterBluePlus.stopScan();
@@ -400,8 +473,9 @@ class BleMeshRelayService extends ChangeNotifier {
         'forwardedAt': DateTime.now().toIso8601String(),
       };
 
-      // Đẩy qua API Hộp đen / Cứu hộ khẩn cấp
-      await api.postRaw('/api/emergency/evidence/upload', {
+      // Đẩy qua API Hộp đen / Cứu hộ khẩn cấp (dự phòng hàng đợi OfflineSyncEngine)
+      await api.postWithOfflineFallback('/emergencies/evidence/upload', {
+        'userId': packet.victimId,
         'triggerSource': 'BLE_MESH_RELAY',
         'photoBase64': null,
         'audioBase64': null,

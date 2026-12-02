@@ -5,8 +5,16 @@ const auth = require('../middleware/auth');
 
 const router = express.Router();
 
-// All routes require authentication
+// Public zero-login Guardian Invite Portal routes (Nhóm 15A)
+router.get('/invite/:inviteCode', guardianController.getPublicInvite);
+router.post('/invite/:inviteCode/accept', guardianController.acceptPublicInvite);
+
+// All subsequent routes require authentication
 router.use(auth);
+
+// Viral Invite Link & 1-Second Soft Pulse (Nhóm 15A)
+router.post('/invite-link', guardianController.createInviteLink);
+router.post('/soft-pulse', guardianController.sendSoftPulse);
 
 // Omnichannel alert engine routes
 router.get('/omnichannel/status', guardianController.getOmnichannelStatus);

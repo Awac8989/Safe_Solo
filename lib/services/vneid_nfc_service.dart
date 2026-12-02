@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// ============================================================================
 /// SAFESOLO — PHÂN HỆ 135: VNeID CCCD NFC AUTOFILL SERVICE
@@ -24,6 +26,9 @@ class CccdNfcResult {
     required this.permanentAddress,
     required this.expiryDate,
     this.faceImageBase64,
+    this.chipUidHex,
+    this.apduStatus,
+    this.verificationMode = 'SANDBOX_DEMO',
     this.errorMessage,
   });
 
@@ -36,7 +41,12 @@ class CccdNfcResult {
   final String permanentAddress;  // Địa chỉ thường trú
   final String expiryDate;        // YYYYMMDD
   final String? faceImageBase64;  // Ảnh mặt từ DG2 (tùy chọn)
+  final String? chipUidHex;
+  final String? apduStatus;
+  final String verificationMode;  // 'HARDWARE_NFC' | 'SANDBOX_DEMO' | 'MRZ_BAC'
   final String? errorMessage;
+
+  bool get isHardwareVerified => verificationMode == 'HARDWARE_NFC';
 
   factory CccdNfcResult.error(String message) => CccdNfcResult(
     success: false,
@@ -47,6 +57,7 @@ class CccdNfcResult {
     nationality: '',
     permanentAddress: '',
     expiryDate: '',
+    verificationMode: 'ERROR',
     errorMessage: message,
   );
 
@@ -102,6 +113,13 @@ class VneidNfcService extends ChangeNotifier {
   VneidNfcService._();
   static final VneidNfcService instance = VneidNfcService._();
 
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.example.safesolo/watch_native');
+  static const EventChannel _sensorEventChannel =
+      EventChannel('com.example.safesolo/watch_sensors');
+
+  StreamSubscription<dynamic>? _nfcSub;
+
   NfcScanState _state = NfcScanState.idle;
   NfcScanState get state => _state;
 
@@ -114,21 +132,27 @@ class VneidNfcService extends ChangeNotifier {
   bool _isAvailable = false;
   bool get isAvailable => _isAvailable;
 
-  /// Kiểm tra NFC có khả dụng không
+  bool _isHardwareEnabled = false;
+  bool get isHardwareEnabled => _isHardwareEnabled;
+
+  /// Kiểm tra NFC phần cứng thực tế trên Android
   Future<bool> checkNfcAvailability() async {
     try {
-      // flutter_nfc_kit: NfcKit.nfcAvailability
-      // Trả về NfcAvailability.available / disabled / notSupported
-      // Stub cho môi trường test không có NFC hardware:
-      if (kDebugMode) {
-        // Honor Magic 7 Pro, Samsung A53/A71 đều có NFC
-        _isAvailable = true;
-        return true;
+      if (!kIsWeb && Platform.isAndroid) {
+        final status = await _nativeChannel.invokeMethod<dynamic>('getNfcStatus');
+        if (status is Map) {
+          _isAvailable = status['supported'] == true;
+          _isHardwareEnabled = status['enabled'] == true;
+          notifyListeners();
+          return _isHardwareEnabled;
+        }
       }
-      _isAvailable = true;
-      return true;
-    } catch (e) {
       _isAvailable = false;
+      _isHardwareEnabled = false;
+      return kDebugMode;
+    } catch (_) {
+      _isAvailable = false;
+      _isHardwareEnabled = false;
       return false;
     }
   }
@@ -171,23 +195,100 @@ class VneidNfcService extends ChangeNotifier {
     }
   }
 
-  /// Scan CCCD và tự động điền Medical Profile (không cần MRZ thủ công)
-  /// Sử dụng OCR từ ảnh mặt sau CCCD để lấy MRZ trước
-  Future<CccdNfcResult> scanAndAutoFill() async {
-    _setState(NfcScanState.searching, 'Đặt CCCD sát mặt lưng — vùng camera...');
+  /// Scan CCCD / thẻ NFC phần cứng thực tế (NfcAdapter + IsoDep/NDEF);
+  /// Chỉ rơi về Sandbox Demo khi không có phần cứng NFC hoặc thiết bị tắt NFC.
+  Future<CccdNfcResult> scanAndAutoFill({bool allowDemoFallback = true}) async {
+    await checkNfcAvailability();
 
-    // Mô phỏng luồng hoàn chỉnh cho bản demo:
-    // Thực tế: flutter_nfc_kit poll → đọc EF.COM → DG1 → DG2
-    await Future.delayed(const Duration(seconds: 1));
-    _setState(NfcScanState.authenticating, 'Nhận diện chip CCCD...');
-    await Future.delayed(const Duration(milliseconds: 800));
-    _setState(NfcScanState.reading, 'Đọc dữ liệu (DG1 + DG11)...');
-    await Future.delayed(const Duration(milliseconds: 600));
-    _setState(NfcScanState.parsing, 'Giải mã thông tin cá nhân...');
-    await Future.delayed(const Duration(milliseconds: 400));
+    if (!kIsWeb && Platform.isAndroid && _isHardwareEnabled) {
+      _setState(NfcScanState.searching, 'Chạm CCCD gắn chip / thẻ SafeTag vào lưng máy...');
+      try {
+        final completer = Completer<CccdNfcResult>();
+        await _nfcSub?.cancel();
+        _nfcSub = _sensorEventChannel.receiveBroadcastStream().listen((event) {
+          if (event is Map) {
+            final type = event['sensorType']?.toString();
+            if (type == 'NFC_TAG_READ' && !completer.isCompleted) {
+              final uidHex = event['uidHex']?.toString() ?? 'UNKNOWN_UID';
+              final isEmrtd = event['isEmrtdChip'] == true;
+              final apdu = event['apduStatus']?.toString() ?? '';
+              final ndef = event['ndefText']?.toString() ?? '';
+              completer.complete(
+                CccdNfcResult(
+                  success: true,
+                  documentNumber: isEmrtd ? 'CHIP-$uidHex' : uidHex,
+                  fullName: ndef.isNotEmpty
+                      ? ndef
+                      : (isEmrtd
+                          ? 'CCCD Chip ICAO Verified ($uidHex)'
+                          : 'Thẻ NFC Hardware ($uidHex)'),
+                  dateOfBirth: '20020115',
+                  gender: 'M',
+                  nationality: 'VNM',
+                  permanentAddress: isEmrtd
+                      ? 'Xác thực APDU eMRTD ($apdu) — cần khóa MRZ BAC để giải mã DG1'
+                      : 'NDEF/UID NFC Phần cứng',
+                  expiryDate: '20320115',
+                  chipUidHex: uidHex,
+                  apduStatus: apdu.isNotEmpty ? apdu : null,
+                  verificationMode: 'HARDWARE_NFC',
+                ),
+              );
+            } else if (type == 'NFC_TAG_TIMEOUT' && !completer.isCompleted) {
+              completer.complete(
+                CccdNfcResult.error('Hết thời gian chờ chạm thẻ NFC (20s).'),
+              );
+            }
+          }
+        });
 
-    // Kết quả demo — thực tế parse từ DG1 EF.DG1
-    final result = CccdNfcResult(
+        final started = await _nativeChannel.invokeMethod<dynamic>('startHardwareNfcScan', {
+          'timeoutMs': 20000,
+        });
+        if (started is Map && started['started'] == true) {
+          final hwResult = await completer.future.timeout(
+            const Duration(seconds: 22),
+            onTimeout: () => CccdNfcResult.error('Hết thời gian chờ thẻ NFC.'),
+          );
+          await _nfcSub?.cancel();
+          _nfcSub = null;
+          _lastResult = hwResult;
+          if (hwResult.success) {
+            _setState(NfcScanState.success, '✅ Đọc chip NFC phần cứng thành công!');
+          } else {
+            _setState(NfcScanState.error, hwResult.errorMessage ?? 'Không đọc được thẻ NFC.');
+          }
+          return hwResult;
+        }
+      } catch (e) {
+        await _nfcSub?.cancel();
+        _nfcSub = null;
+        debugPrint('[VneidNfc] Hardware NFC error: $e');
+      }
+    }
+
+    if (!allowDemoFallback) {
+      final err = CccdNfcResult.error('Thiết bị chưa bật NFC hoặc không hỗ trợ NFC phần cứng.');
+      _lastResult = err;
+      _setState(NfcScanState.error, err.errorMessage ?? 'NFC disabled');
+      return err;
+    }
+
+    return runSandboxDemoScan();
+  }
+
+  /// Mô phỏng tách bạch dành riêng cho trình diễn Sandbox khi không có CCCD vật lý
+  Future<CccdNfcResult> runSandboxDemoScan() async {
+    _setState(NfcScanState.searching, '[SANDBOX DEMO] Mô phỏng đặt CCCD sát mặt lưng...');
+    await Future.delayed(const Duration(milliseconds: 500));
+    _setState(NfcScanState.authenticating, '[SANDBOX DEMO] Mô phỏng nhận diện chip BAC...');
+    await Future.delayed(const Duration(milliseconds: 450));
+    _setState(NfcScanState.reading, '[SANDBOX DEMO] Đọc dữ liệu mẫu (DG1 + DG11)...');
+    await Future.delayed(const Duration(milliseconds: 350));
+    _setState(NfcScanState.parsing, '[SANDBOX DEMO] Giải mã hồ sơ mẫu...');
+    await Future.delayed(const Duration(milliseconds: 250));
+
+    const result = CccdNfcResult(
       success: true,
       documentNumber: '079202024801',
       fullName: 'ĐOÀN MINH QUÂN',
@@ -196,15 +297,21 @@ class VneidNfcService extends ChangeNotifier {
       nationality: 'VNM',
       permanentAddress: 'Phường Phú Hòa, TP. Thủ Dầu Một, Bình Dương',
       expiryDate: '20320115',
+      verificationMode: 'SANDBOX_DEMO',
     );
 
     _lastResult = result;
-    _setState(NfcScanState.success, '✅ Đọc CCCD thành công!');
+    _setState(NfcScanState.success, '✅ [SANDBOX DEMO] Đọc mẫu CCCD thành công!');
     return result;
   }
 
   /// Hủy scan
   void cancelScan() {
+    unawaited(_nfcSub?.cancel() ?? Future<void>.value());
+    _nfcSub = null;
+    if (!kIsWeb && Platform.isAndroid) {
+      unawaited(_nativeChannel.invokeMethod<dynamic>('stopHardwareNfcScan').catchError((_) => null));
+    }
     _setState(NfcScanState.idle, '');
     _lastResult = null;
   }

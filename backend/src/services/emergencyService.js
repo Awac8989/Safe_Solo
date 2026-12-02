@@ -2,6 +2,10 @@ const User = require('../models/User');
 const RescueIncident = require('../models/RescueIncident');
 const EmergencyMemo = require('../models/EmergencyMemo');
 const EmergencyEvidence = require('../models/EmergencyEvidence');
+const VolunteerResponse = require('../models/VolunteerResponse');
+const WatchDeviceBinding = require('../models/WatchDeviceBinding');
+const LiveJourney = require('../models/LiveJourney');
+const journeyService = require('./journeyService');
 const radarService = require('./radarService');
 const chatService = require('./chatService');
 const systemLogService = require('./systemLogService');
@@ -41,18 +45,46 @@ class EmergencyService {
     const user = await User.findById(userId);
     ensure(user, 'User not found', 404);
 
-    return radarService.broadcastSOS(
-      userId,
-      'silent_sos',
-      user.lastKnownLocation?.lat ?? 10.7769,
-      user.lastKnownLocation?.lng ?? 106.7009,
-      {
-        severity: 3,
-        source: 'SILENT_SOS',
-        batteryLevel: user.batteryLevel,
-        approxAddress: decryptUserSensitivePayload(user).approxAddress,
-      },
-    );
+    const lat = Number.isFinite(Number(user.lastKnownLocation?.lat))
+      ? Number(user.lastKnownLocation.lat)
+      : null;
+    const lng = Number.isFinite(Number(user.lastKnownLocation?.lng))
+      ? Number(user.lastKnownLocation.lng)
+      : null;
+
+    let broadcastResult = null;
+    if (lat != null && lng != null) {
+      broadcastResult = await radarService.broadcastSOS(
+        userId,
+        'DURESS_SILENT_SOS',
+        lat,
+        lng,
+        {
+          severity: 1,
+          severityLevel: 'P0_SILENT',
+          source: 'SILENT_SOS',
+          batteryLevel: user.batteryLevel,
+          approxAddress: decryptUserSensitivePayload(user).approxAddress,
+          skipOmnichannelSos: true,
+        },
+      );
+    }
+
+    const { triggerSosForUser } = require('./sosService');
+    await triggerSosForUser(null, user, {
+      incidentId: broadcastResult?.incident?.id || broadcastResult?.incident?._id || null,
+      shareToken: broadcastResult?.incident?.shareToken || null,
+      incidentType: 'DURESS_SILENT_SOS',
+      triggerSource: 'DURESS_PIN',
+      source: 'SILENT_SOS',
+      severityLevel: 'P0_SILENT',
+      covert: true,
+      location: lat != null && lng != null ? { lat, lng } : null,
+      skipRadarBroadcast: Boolean(broadcastResult),
+      forceAllowWhileSos: true,
+    });
+
+    return broadcastResult || { ok: true, covert: true };
   }
 
   async notifyGuardians(userLike, escalationLevel) {
@@ -241,21 +273,35 @@ class EmergencyService {
     }));
   }
 
-  async resolveIncidentFromAdmin(incidentId, notes = '') {
+  async resolveIncidentFromAdmin(incidentId, notes = '', options = {}) {
     const incident = await RescueIncident.findById(incidentId);
     ensure(incident, 'Incident not found', 404);
-    incident.status = 'RESOLVED';
+    const isFalseAlarm = Boolean(options.isFalseAlarm);
+    incident.status = isFalseAlarm ? 'CANCELLED_FALSE_ALARM' : 'RESOLVED';
     incident.resolvedAt = new Date();
     await incident.save();
 
     await systemLogService.createLog({
       incidentId,
-      actionType: 'ADMIN_RESOLVED_INCIDENT',
-      description: notes || 'Incident resolved by admin',
-      metadata: { notes },
+      actionType: isFalseAlarm ? 'ADMIN_CANCELLED_FALSE_ALARM' : 'ADMIN_RESOLVED_INCIDENT',
+      description: notes || (isFalseAlarm ? 'False alarm cancelled by admin' : 'Incident resolved by admin'),
+      metadata: { notes, isFalseAlarm },
     });
 
+    const responses = await VolunteerResponse.find({ incidentId }).lean();
+    const volunteerIds = responses.map((r) => r.volunteerId).filter(Boolean);
+
     await chatService.closeChatRoom(incidentId).catch(() => null);
+    const { dispatchSosCancelledNotifications } = require('./sosService');
+    await dispatchSosCancelledNotifications(null, {
+      userId: incident.victimId,
+      incidentId: String(incident._id),
+      isFalseAlarm,
+      resolvedByName: options.supervisorName || 'Trung tâm điều phối TOC',
+      notes,
+      volunteerIds,
+    }).catch(() => null);
+
     return {
       ...incident.toObject(),
       id: incident._id,
@@ -263,6 +309,7 @@ class EmergencyService {
   }
 
   async saveEmergencyEvidence(userId, payload) {
+    const crypto = require('crypto');
     const user = await User.findById(userId);
     ensure(user, 'User not found', 404);
 
@@ -272,18 +319,41 @@ class EmergencyService {
       incidentId = active ? active._id : null;
     }
 
+    const capturedAt = new Date().toISOString();
+    const triggerSource = payload.triggerSource || 'SOS_BUTTON';
+    const prevRecord = await EmergencyEvidence.findOne(
+      incidentId ? { incidentId } : { userId }
+    ).sort({ createdAt: -1 }).lean();
+    const prevHash = prevRecord?.evidenceHash || '0'.repeat(64);
+    const sequenceNumber = (prevRecord?.sequenceNumber || 0) + 1;
+
+    const photoDigest = payload.photoBase64
+      ? crypto.createHash('sha256').update(String(payload.photoBase64)).digest('hex')
+      : 'NO_PHOTO';
+    const audioDigest = payload.audioBase64
+      ? crypto.createHash('sha256').update(String(payload.audioBase64)).digest('hex')
+      : 'NO_AUDIO';
+    const chainInput = `${prevHash}|${sequenceNumber}|${userId}|${incidentId || 'NO_INC'}|${triggerSource}|${capturedAt}|${photoDigest}|${audioDigest}`;
+    const evidenceHash = crypto.createHash('sha256').update(chainInput).digest('hex');
+
     const evidence = await EmergencyEvidence.create({
       userId,
       incidentId,
-      triggerSource: payload.triggerSource || 'SOS_BUTTON',
+      triggerSource,
       photoBase64: payload.photoBase64 || null,
       audioBase64: payload.audioBase64 || null,
       lat: payload.lat != null ? Number(payload.lat) : (user.lastKnownLocation?.lat || null),
       lng: payload.lng != null ? Number(payload.lng) : (user.lastKnownLocation?.lng || null),
+      sequenceNumber,
+      prevHash,
+      evidenceHash,
       metadata: {
+        ...(payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}),
         approxAddress: decryptUserSensitivePayload(user).approxAddress,
         batteryLevel: user.batteryLevel,
-        capturedAt: new Date().toISOString(),
+        capturedAt,
+        photoDigest,
+        audioDigest,
       },
     });
 
@@ -294,6 +364,9 @@ class EmergencyService {
         incidentId,
         userId,
         triggerSource: evidence.triggerSource,
+        evidenceHash,
+        prevHash,
+        sequenceNumber,
         hasPhoto: Boolean(evidence.photoBase64),
         hasAudio: Boolean(evidence.audioBase64),
         createdAt: toIso(evidence.createdAt),
@@ -304,6 +377,9 @@ class EmergencyService {
       id: evidence._id,
       incidentId,
       triggerSource: evidence.triggerSource,
+      sequenceNumber,
+      prevHash,
+      evidenceHash,
       hasPhoto: Boolean(evidence.photoBase64),
       hasAudio: Boolean(evidence.audioBase64),
       createdAt: toIso(evidence.createdAt),
@@ -7792,6 +7868,185 @@ class EmergencyService {
         `CHỐNG CHỈ ĐỊNH MÙ LÒA: CẤM TÌ ĐÈ ÉP MẮT VÀ CẤM RÚT DỊ VẬT HOẶC TRA THUỐC MỠ: Khóa cấm tuyệt đối ấn gạc hoặc chườm ép lên mắt hở làm phụt thể pha lê ra ngoài gây teo nhãn cầu mù vĩnh viễn (${directPressureOrCompressToEyeProhibited ? "ĐÃ KHÓA AN TOÀN TRÁNH PHỤT THỂ PHA LÊ" : "CỰC KỲ NGUY HIỂM"}), khóa cấm rút dị vật đang cắm và cấm tra thuốc mỡ gây viêm mủ nội nhãn (${removingImpaledObjectOrTopicalOintmentProhibited ? "ĐÃ KHÓA AN TOÀN TRÁNH NHIỄM TRÙNG NỘI NHÃN" : "NGUY CƠ MÚC BỎ NHÃN CẦU"}).`,
         `VI PHẪU NHÃN KHOA KHÂU PHỤC HỒI NHÃN CẦU CỬA SỔ VÀNG 12-24 GIỜ: Kíp Bác sĩ Vi phẫu Mắt chuẩn bị kính hiển vi phẫu thuật khâu bảo tồn nhãn cầu và tiêm kháng sinh nội nhãn (${ophthalmicMicrosurgeryCenterAlerted ? "PHÒNG MỔ VI PHẪU MẮT SẴN SÀNG" : "CHỜ ĐIỀU PHỐI"}); chuyển viện BV Mắt TP.HCM / BV Chợ Rẫy.`,
       ],
+    };
+  }
+
+  /**
+   * Public Zero-Login Family & 115 Live Tracking Resolver (SOS RescueIncident + LiveJourney)
+   */
+  async getPublicEmergencyTracking(shareToken) {
+    const token = String(shareToken || '').trim();
+    ensure(token, 'Tracking token is required', 400);
+
+    const incident = await RescueIncident.findOne({
+      $or: [{ shareToken: token }, { _id: token }],
+    }).lean();
+
+    if (incident) {
+      const victim = await User.findById(incident.victimId).lean();
+      const closedStatuses = ['RESOLVED_SAFE', 'CANCELLED_FALSE_ALARM', 'RECONCILED_TIMEOUT', 'RESOLVED', 'HANDED_OVER_115'];
+      const isLocked = closedStatuses.includes(incident.status);
+      const maskedPhone = victim?.phoneNumber
+        ? String(victim.phoneNumber).replace(/(\d{3})\d{4}(\d+)/, '$1****$2')
+        : null;
+
+      if (isLocked) {
+        return {
+          kind: 'SOS_INCIDENT',
+          id: incident._id,
+          shareToken: incident.shareToken || token,
+          status: incident.status,
+          isLocked: true,
+          victimName: victim?.fullName || 'Người dùng SafeSolo',
+          incidentType: incident.incidentType,
+          severityLevel: incident.severityLevel,
+          guardianAckStatus: incident.guardianAckStatus || 'PENDING',
+          guardianResponses: incident.guardianResponses || [],
+          closedAt: toIso(incident.resolvedAt || incident.updatedAt),
+          summary: 'Ca khẩn cấp đã được xử lý và đóng an toàn. Tọa độ chi tiết đã được khóa bảo mật.',
+        };
+      }
+
+      const [watchBinding, heroResp] = await Promise.all([
+        WatchDeviceBinding.findOne({ pairedUserId: String(incident.victimId), paired: true }).lean(),
+        incident.assignedVolunteerId
+          ? VolunteerResponse.findOne({
+              incidentId: incident._id,
+              volunteerId: incident.assignedVolunteerId,
+            }).lean()
+          : null,
+      ]);
+      const heroUser = incident.assignedVolunteerId
+        ? await User.findById(incident.assignedVolunteerId).lean()
+        : null;
+
+      return {
+        kind: 'SOS_INCIDENT',
+        id: incident._id,
+        shareToken: incident.shareToken || token,
+        status: incident.status,
+        isLocked: false,
+        victimName: victim?.fullName || 'Người dùng SafeSolo',
+        phoneMasked: maskedPhone,
+        incidentType: incident.incidentType,
+        severityLevel: incident.severityLevel || 'P1_CRITICAL',
+        location: {
+          lat: incident.exactLat,
+          lng: incident.exactLng,
+          approxAddress: incident.approxAddress || 'Đang xác định địa chỉ gần nhất...',
+        },
+        vitals: watchBinding?.latestVitals || {
+          heartRate: victim?.heartRate ?? null,
+          spO2: victim?.spO2 ?? null,
+          battery: incident.batteryLevel ?? victim?.batteryLevel ?? null,
+        },
+        hero: heroUser
+          ? {
+              name: heroUser.fullName || 'Hiệp sĩ SafeSolo',
+              phone: heroUser.phoneNumber || null,
+              distanceMeters: heroResp?.distanceMeters ?? null,
+              etaSeconds: heroResp?.etaSeconds ?? null,
+              status: heroResp?.status || 'EN_ROUTE',
+            }
+          : null,
+        guardianAckStatus: incident.guardianAckStatus || 'PENDING',
+        guardianEscalationStep: incident.guardianEscalationStep || 1,
+        guardianResponses: incident.guardianResponses || [],
+        createdAt: toIso(incident.createdAt),
+        updatedAt: toIso(incident.updatedAt),
+      };
+    }
+
+    const journey = await LiveJourney.findOne({ shareToken: token }).lean();
+    if (journey) {
+      const publicJourney = await journeyService.getPublicTracking(token);
+      const isLocked = journey.status !== 'IN_TRANSIT';
+      return {
+        kind: 'LIVE_JOURNEY',
+        ...publicJourney,
+        shareToken: token,
+        isLocked,
+        guardianAckStatus: 'ACK_SAFE',
+        guardianResponses: [],
+      };
+    }
+
+    throw new AppError('Không tìm thấy liên kết theo dõi hợp lệ', 404);
+  }
+
+  /**
+   * Guardian 1-Tap Closed-Loop ACK (Public /track/:token & Telegram Inline Callback)
+   */
+  async recordGuardianAck(shareTokenOrId, payload = {}) {
+    const key = String(shareTokenOrId || '').trim();
+    ensure(key, 'Tracking token or incidentId is required', 400);
+
+    const incident = await RescueIncident.findOne({
+      $or: [{ shareToken: key }, { _id: key }],
+    });
+    ensure(incident, 'Không tìm thấy sự cố SOS tương ứng để xác nhận', 404);
+
+    const allowedStatuses = ['ACK_SAFE', 'ACK_EN_ROUTE', 'ACK_NEED_115'];
+    const ackStatus = allowedStatuses.includes(payload.ackStatus)
+      ? payload.ackStatus
+      : 'ACK_EN_ROUTE';
+    const guardianName = String(payload.guardianName || 'Người thân khẩn cấp').trim().slice(0, 80);
+    const guardianPhone = payload.guardianPhone ? String(payload.guardianPhone).trim().slice(0, 24) : null;
+    const channel = String(payload.channel || 'PUBLIC_TRACK').trim().slice(0, 32);
+    const note = String(payload.note || '').trim().slice(0, 240);
+
+    incident.guardianAckStatus = ackStatus;
+    if (ackStatus === 'ACK_NEED_115') {
+      incident.severityLevel = 'P1_CRITICAL';
+      incident.severity = 1;
+    }
+    incident.guardianResponses.push({
+      guardianName,
+      guardianPhone,
+      channel,
+      ackStatus,
+      note,
+      respondedAt: new Date(),
+    });
+    incident.auditTrail.push({
+      action: 'GUARDIAN_ACK_RECEIVED',
+      actorId: guardianPhone || guardianName,
+      timestamp: new Date(),
+      metadata: { ackStatus, channel, guardianName, note },
+    });
+    await incident.save();
+
+    const alertEvent = await createAlertEvent({
+      userId: incident.victimId,
+      level: ackStatus === 'ACK_NEED_115' ? 'CRITICAL' : 'INFO',
+      status: `GUARDIAN_${ackStatus}`,
+      source: channel,
+      title: ackStatus === 'ACK_NEED_115'
+        ? 'Người thân yêu cầu 115 ứng cứu gấp!'
+        : `Người thân xác nhận (${ackStatus})`,
+      message: `${guardianName}: ${note || ackStatus}`,
+      metadata: { incidentId: incident._id, shareToken: incident.shareToken, ackStatus },
+    }).catch(() => null);
+
+    const io = getIo();
+    if (io) {
+      io.emit('sos:guardian_ack', {
+        incidentId: incident._id,
+        shareToken: incident.shareToken,
+        guardianAckStatus: incident.guardianAckStatus,
+        guardianResponses: incident.guardianResponses,
+        latestResponse: incident.guardianResponses[incident.guardianResponses.length - 1],
+      });
+      if (alertEvent) {
+        io.emit('ALERT_EVENT', alertEvent);
+      }
+    }
+
+    return {
+      incidentId: incident._id,
+      shareToken: incident.shareToken,
+      guardianAckStatus: incident.guardianAckStatus,
+      guardianResponses: incident.guardianResponses,
     };
   }
 }

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../views/circle/circle_page.dart';
 import '../../views/heroes/heroes_page.dart';
 import '../../views/home/home_page.dart';
 import '../../views/messenger/messenger_page.dart';
 import '../../views/settings/settings_page.dart';
+import '../providers/app_provider.dart';
 import 'custom_bottom_nav.dart';
 
 class MainNavigation extends StatefulWidget {
@@ -43,6 +45,17 @@ class _MainNavigationState extends State<MainNavigation> {
 
   @override
   Widget build(BuildContext context) {
+    final requestedIdx = context.select<AppProvider, int?>((p) => p.requestedTabIndex);
+    if (requestedIdx != null && requestedIdx >= 0 && requestedIdx < BottomTab.values.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final consumed = context.read<AppProvider>().consumeRequestedTabIndex();
+        if (consumed != null && consumed >= 0 && consumed < BottomTab.values.length) {
+          _changeTab(BottomTab.values[consumed]);
+        }
+      });
+    }
+
     return Scaffold(
       extendBody: false,
       body: PageView(

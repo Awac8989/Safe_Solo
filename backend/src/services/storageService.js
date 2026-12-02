@@ -1,0 +1,286 @@
+const fs = require('fs');
+const path = require('path');
+const {
+  BlobServiceClient,
+  StorageSharedKeyCredential,
+} = require('@azure/storage-blob');
+
+const MIME_BY_EXT = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.pdf': 'application/pdf',
+};
+
+let cachedClient = null;
+let cachedKey = '';
+let ensuredContainerKey = '';
+let containerIsPrivate = false;
+
+function getAzureConfig() {
+  const connectionString = (process.env.AZURE_STORAGE_CONNECTION_STRING || '').trim();
+  const accountName = (process.env.AZURE_STORAGE_ACCOUNT_NAME || '').trim();
+  const accountKey = (process.env.AZURE_STORAGE_ACCOUNT_KEY || '').trim();
+  const containerName = (process.env.AZURE_STORAGE_CONTAINER || 'uploads').trim() || 'uploads';
+  const publicBaseUrl = (process.env.AZURE_STORAGE_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  const proxyModeRaw = (process.env.AZURE_STORAGE_PROXY_UPLOADS || 'auto').trim().toLowerCase();
+
+  const hasConnString = connectionString.length > 0;
+  const hasSharedKey = accountName.length > 0 && accountKey.length > 0;
+
+  return {
+    enabled: hasConnString || hasSharedKey,
+    connectionString,
+    accountName,
+    accountKey,
+    containerName,
+    publicBaseUrl,
+    proxyModeRaw,
+  };
+}
+
+function getBlobServiceClient(config) {
+  const cacheKey = `${config.connectionString}|${config.accountName}|${config.accountKey}`;
+  if (!cachedClient || cachedKey !== cacheKey) {
+    if (config.connectionString) {
+      cachedClient = BlobServiceClient.fromConnectionString(config.connectionString);
+    } else {
+      const credential = new StorageSharedKeyCredential(config.accountName, config.accountKey);
+      cachedClient = new BlobServiceClient(
+        `https://${config.accountName}.blob.core.windows.net`,
+        credential,
+      );
+    }
+    cachedKey = cacheKey;
+  }
+  return cachedClient;
+}
+
+async function getContainerClient(config) {
+  const serviceClient = getBlobServiceClient(config);
+  const containerClient = serviceClient.getContainerClient(config.containerName);
+  const ensureKey = `${cachedKey}|${config.containerName}`;
+
+  if (ensuredContainerKey !== ensureKey) {
+    try {
+      await containerClient.createIfNotExists({ access: 'blob' });
+      containerIsPrivate = false;
+    } catch (err) {
+      const code = String(err?.code || err?.details?.errorCode || err?.message || '');
+      if (
+        code.includes('PublicAccessNotPermitted') ||
+        code.includes('ContainerDisabled') ||
+        err?.statusCode === 409 ||
+        err?.statusCode === 403
+      ) {
+        await containerClient.createIfNotExists();
+        containerIsPrivate = true;
+      } else {
+        throw err;
+      }
+    }
+    ensuredContainerKey = ensureKey;
+  }
+
+  return { containerClient, serviceClient };
+}
+
+function isAzureBlobEnabled() {
+  return getAzureConfig().enabled;
+}
+
+function inferContentType(filePathOrName, fallbackMime) {
+  if (fallbackMime && typeof fallbackMime === 'string') {
+    return fallbackMime;
+  }
+  const ext = path.extname(String(filePathOrName || '')).toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+function buildBlobName(subdir, filename) {
+  const cleanName = path.basename(String(filename || 'file'));
+  const cleanSubdir = String(subdir || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  return [cleanSubdir, cleanName].filter(Boolean).join('/');
+}
+
+function resolveReturnedUrl(config, blockBlobClient, blobName) {
+  const normalizedBlob = String(blobName).replace(/^\/+/, '');
+  const forceProxy =
+    config.proxyModeRaw === 'true' ||
+    (config.proxyModeRaw === 'auto' && containerIsPrivate && !config.publicBaseUrl);
+
+  if (forceProxy) {
+    return `/uploads/${normalizedBlob}`;
+  }
+  if (config.publicBaseUrl) {
+    return `${config.publicBaseUrl}/${normalizedBlob}`;
+  }
+  return blockBlobClient.url;
+}
+
+/**
+ * Upload a multer file to Azure Blob Storage when configured.
+ * Falls back cleanly to local `/uploads/...` when Azure Storage is not configured.
+ */
+async function persistUploadedFile(file, subdir = '') {
+  if (!file) return null;
+
+  const cleanSubdir = String(subdir || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const cleanFilename = path.basename(String(file.filename || file.originalname || 'upload'));
+  const localUrl = cleanSubdir ? `/uploads/${cleanSubdir}/${cleanFilename}` : `/uploads/${cleanFilename}`;
+
+  const config = getAzureConfig();
+  if (!config.enabled) {
+    return localUrl;
+  }
+
+  const blobName = buildBlobName(cleanSubdir, cleanFilename);
+  const { containerClient } = await getContainerClient(config);
+  const blockBlobClient = containerClient.getBlockBlobClient(blobName);
+  const body = file.buffer
+    ? file.buffer
+    : await fs.promises.readFile(file.path);
+
+  await blockBlobClient.uploadData(body, {
+    blobHTTPHeaders: {
+      blobContentType: inferContentType(cleanFilename, file.mimetype),
+      blobCacheControl: 'public, max-age=31536000, immutable',
+    },
+  });
+
+  if (file.path && process.env.AZURE_STORAGE_KEEP_LOCAL !== 'true') {
+    fs.promises.unlink(file.path).catch(() => { });
+  }
+
+  return resolveReturnedUrl(config, blockBlobClient, blobName);
+}
+
+/**
+ * Upload an arbitrary local file path directly to Azure Blob Storage (used by migration scripts).
+ */
+async function uploadLocalFileToBlob(localFilePath, relativeBlobName, contentType = null) {
+  const config = getAzureConfig();
+  if (!config.enabled) {
+    throw new Error('AZURE_STORAGE_CONNECTION_STRING or AZURE_STORAGE_ACCOUNT_NAME/KEY is not configured.');
+  }
+
+  const blobName = String(relativeBlobName || path.basename(localFilePath))
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '');
+  const { containerClient } = await getContainerClient(config);
+  const blockBlobClient = containerClient.getBlockBlobClient(blobName);
+  const body = await fs.promises.readFile(localFilePath);
+
+  await blockBlobClient.uploadData(body, {
+    blobHTTPHeaders: {
+      blobContentType: inferContentType(localFilePath, contentType),
+      blobCacheControl: 'public, max-age=31536000, immutable',
+    },
+  });
+
+  return resolveReturnedUrl(config, blockBlobClient, blobName);
+}
+
+/**
+ * Upload a backup archive buffer/file into a dedicated Azure Blob container (default: backups).
+ */
+async function uploadBackupToBlob(localFilePath, blobName, containerOverride = 'backups') {
+  const config = getAzureConfig();
+  if (!config.enabled) {
+    throw new Error('Azure Storage is not configured.');
+  }
+  const serviceClient = getBlobServiceClient(config);
+  const containerClient = serviceClient.getContainerClient(containerOverride);
+  await containerClient.createIfNotExists();
+  const blockBlobClient = containerClient.getBlockBlobClient(blobName);
+  await blockBlobClient.uploadFile(localFilePath, {
+    blobHTTPHeaders: {
+      blobContentType: 'application/gzip',
+    },
+  });
+  return blockBlobClient.url;
+}
+
+/**
+ * Express fallback middleware for GET /uploads/*: serves from Azure Blob if missing on local disk.
+ */
+function createUploadProxyMiddleware() {
+  return async (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return next();
+    }
+    const config = getAzureConfig();
+    if (!config.enabled) {
+      return next();
+    }
+
+    const relPath = String(req.path || '').replace(/^\/+/, '');
+    if (!relPath || relPath.includes('..')) {
+      return next();
+    }
+
+    try {
+      const serviceClient = getBlobServiceClient(config);
+      const containerClient = serviceClient.getContainerClient(config.containerName);
+      const blobClient = containerClient.getBlobClient(relPath);
+      const exists = await blobClient.exists();
+      if (!exists) {
+        return next();
+      }
+
+      const props = await blobClient.getProperties();
+      res.setHeader('Content-Type', props.contentType || inferContentType(relPath));
+      res.setHeader('Cache-Control', props.cacheControl || 'public, max-age=31536000, immutable');
+      if (props.contentLength != null) {
+        res.setHeader('Content-Length', String(props.contentLength));
+      }
+      if (req.method === 'HEAD') {
+        return res.status(200).end();
+      }
+
+      const downloadRes = await blobClient.download(0);
+      if (downloadRes.readableStreamBody) {
+        downloadRes.readableStreamBody.on('error', () => {
+          if (!res.headersSent) res.status(500).end();
+        });
+        return downloadRes.readableStreamBody.pipe(res);
+      }
+      return next();
+    } catch (_err) {
+      return next();
+    }
+  };
+}
+
+function getStorageSummary() {
+  const config = getAzureConfig();
+  if (!config.enabled) {
+    return { mode: 'local', path: '/uploads' };
+  }
+  const accountMatch = config.connectionString.match(/AccountName=([^;]+)/i);
+  const resolvedAccount = config.accountName || (accountMatch ? accountMatch[1] : 'azure-blob');
+  return {
+    mode: 'azure-blob',
+    accountName: resolvedAccount,
+    container: config.containerName,
+    publicBaseUrl:
+      config.publicBaseUrl || `https://${resolvedAccount}.blob.core.windows.net/${config.containerName}`,
+  };
+}
+
+module.exports = {
+  isAzureBlobEnabled,
+  getAzureConfig,
+  getStorageSummary,
+  persistUploadedFile,
+  uploadLocalFileToBlob,
+  uploadBackupToBlob,
+  createUploadProxyMiddleware,
+};

@@ -1,6 +1,24 @@
 const mciTriageService = require('../services/mciTriageService');
 
 class MciTriageController {
+  async listMci(_req, res, next) {
+    try {
+      const items = await mciTriageService.listMciIncidents();
+      res.json({ success: true, data: items });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getMci(req, res, next) {
+    try {
+      const item = await mciTriageService.getMciIncidentById(req.params.id);
+      res.json({ success: true, data: item });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async declareMci(req, res, next) {
     try {
       const mci = await mciTriageService.declareMassCasualtyIncident(req.body);

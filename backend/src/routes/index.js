@@ -31,6 +31,16 @@ const {
   respondFamilyPing,
   listCheckInMoments,
   listUserNotifications,
+  getSafetyReadiness,
+  applyPersonaPreset,
+  completeSosDrill,
+  getFavoriteRoutes,
+  saveFavoriteRoutes,
+  getWeeklyDigest,
+  sendWeeklyDigestTelegram,
+  getUserMedications,
+  saveUserMedications,
+  markUserMedicationTaken,
 } = require('../controllers/userController');
 const {
   listEmergencies,
@@ -60,6 +70,10 @@ const mciRoutes = require('./mciRoutes');
 const dataIntegrityRoutes = require('./dataIntegrityRoutes');
 const ambulancePreAlertRoutes = require('./ambulancePreAlertRoutes');
 const momentRoutes = require('./momentRoutes');
+const vaultRoutes = require('./vaultRoutes');
+const safetyTimerRoutes = require('./safetyTimerRoutes');
+const soloCareAiRoutes = require('./soloCareAiRoutes');
+const friendRoutes = require('./friendRoutes');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 
 const apiRouter = express.Router();
@@ -87,6 +101,10 @@ apiRouter.use('/mci', mciRoutes);
 apiRouter.use('/system/integrity', dataIntegrityRoutes);
 apiRouter.use('/prealert', ambulancePreAlertRoutes);
 apiRouter.use('/moments', momentRoutes);
+apiRouter.use('/vault', vaultRoutes);
+apiRouter.use('/safety-timers', safetyTimerRoutes);
+apiRouter.use('/ai/solocare', soloCareAiRoutes);
+apiRouter.use('/friends', friendRoutes);
 
 // Legacy/Admin Routes (SQLite)
 apiRouter.post('/users/register', registerUser);
@@ -119,6 +137,16 @@ apiRouter.post('/users/:id/family-ping', sendFamilyPing);
 apiRouter.post('/users/:id/family-ping/respond', respondFamilyPing);
 apiRouter.get('/users/:id/checkin/moments', listCheckInMoments);
 apiRouter.get('/users/:id/notifications', listUserNotifications);
+apiRouter.get('/users/:id/safety-readiness', getSafetyReadiness);
+apiRouter.post('/users/:id/apply-persona', applyPersonaPreset);
+apiRouter.post('/users/:id/complete-drill', completeSosDrill);
+apiRouter.get('/users/:id/favorite-routes', getFavoriteRoutes);
+apiRouter.put('/users/:id/favorite-routes', saveFavoriteRoutes);
+apiRouter.get('/users/:id/weekly-digest', getWeeklyDigest);
+apiRouter.post('/users/:id/weekly-digest/send-telegram', sendWeeklyDigestTelegram);
+apiRouter.get('/users/:id/medications', getUserMedications);
+apiRouter.put('/users/:id/medications', saveUserMedications);
+apiRouter.post('/users/:id/medications/:medId/take', markUserMedicationTaken);
 
 const requireLegacyAdmin = [requireAdminAuth, requireAdminRole('superadmin', 'dispatcher')];
 apiRouter.get('/admin/emergencies', ...requireLegacyAdmin, listEmergencies);

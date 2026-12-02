@@ -5,8 +5,10 @@ const auth = require('../middleware/auth');
 
 const router = express.Router();
 
-// Public inbound SMS gateway webhook
+// Public inbound SMS gateway webhook & Zero-login Family/115 Tracking Portal
 router.post('/sms-inbound-relay', emergencyController.smsInboundRelay);
+router.get('/track/:shareToken', emergencyController.getPublicTracking);
+router.post('/track/:shareToken/ack', emergencyController.submitGuardianAck);
 router.post('/:id/news2-triage', emergencyController.applyNews2Triage);
 router.post('/:id/mci-declare', emergencyController.declareMci);
 router.post('/:id/start-triage', emergencyController.applyStartTriage);

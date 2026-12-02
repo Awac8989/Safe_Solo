@@ -1,0 +1,16 @@
+node_modules
+.env
+.env.*
+!.env.example
+!.env.production.example
+npm-debug.log*
+*.log
+coverage
+uploads/*
+!uploads/.gitkeep
+!uploads/kyc/.gitkeep
+!uploads/voices/.gitkeep
+data/*.db
+data/*.json
+*.pem
+*.key

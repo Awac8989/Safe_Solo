@@ -7,9 +7,19 @@ const VALID_API_KEYS = new Set([
   'ios-app-key-xyz'
 ]);
 
+const PUBLIC_QR_NFC_PATHS = [
+  '/webhook',
+  '/safetags/public',
+  '/emergencies/track/',
+  '/emergency/track/',
+  '/journeys/track/',
+  '/guardians/invite/',
+];
+
 const requireApiKey = (req, res, next) => {
-  // Allow Webhooks without API Key but rely on other mechanisms (e.g. Telegram hash verification)
-  if (req.path.includes('/webhook')) {
+  // Cho phép Webhook và các đường dẫn quét mã QR/NFC công khai không bắt buộc header x-api-key
+  const reqPath = String(req.path || '');
+  if (PUBLIC_QR_NFC_PATHS.some((prefix) => reqPath.includes(prefix))) {
     return next();
   }
 

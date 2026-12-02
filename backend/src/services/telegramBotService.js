@@ -208,48 +208,126 @@ class TelegramBotService {
   }
 
   /**
-   * Phát lệnh cảnh báo SOS khẩn cấp tới cộng đồng Hiệp sĩ / Kênh điều phối trung tâm
+   * Phát lệnh cảnh báo SOS khẩn cấp tới từng Người bảo hộ đã liên kết Telegram & kênh TOC (nếu có)
    */
-  async broadcastSosAlert({ incidentId, victimName, phone, location, medicalNotes, emergencyLogId }) {
+  async broadcastSosAlert({
+    incidentId,
+    victimName,
+    phone,
+    location,
+    medicalNotes,
+    emergencyLogId,
+    trackingUrl,
+    guardianChatIds = [],
+  }) {
     this.reloadConfig();
-    const targetChat = process.env.TELEGRAM_CHAT_ID;
-    if (!targetChat) return { ok: false, error: 'TELEGRAM_CHAT_ID is not configured' };
+    const targets = new Set(
+      (Array.isArray(guardianChatIds) ? guardianChatIds : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean),
+    );
+    if (process.env.TELEGRAM_CHAT_ID) {
+      targets.add(String(process.env.TELEGRAM_CHAT_ID).trim());
+    }
+    if (!targets.size) {
+      return { ok: false, skipped: true, error: 'Chưa có người bảo hộ hoặc nhóm TOC nào liên kết Telegram' };
+    }
 
-    const lat = location?.lat || 10.7765;
-    const lng = location?.lng || 106.7009;
-    const mapUrl = `https://www.google.com/maps?q=${lat},${lng}`;
+    const hasRealGps =
+      Number.isFinite(Number(location?.lat)) && Number.isFinite(Number(location?.lng));
+    const lat = hasRealGps ? Number(location.lat) : null;
+    const lng = hasRealGps ? Number(location.lng) : null;
+    const mapUrl = hasRealGps ? `https://www.google.com/maps?q=${lat},${lng}` : '';
+    const targetRef = incidentId || emergencyLogId || 'INC_SOS_LIVE';
 
     const text = [
-      `🚨🚨 <b>[SAFESOLO TOC] CẢNH BÁO CẤP CỨU NGOẠI VIỆN KHẨN CẤP!</b> 🚨🚨`,
+      `🚨🚨 <b>[SAFESOLO TOC] CẢNH BÁO CẤP CỨU KHẨN CẤP!</b> 🚨🚨`,
       ``,
       `👤 <b>Nạn nhân:</b> ${victimName || 'Người dùng SafeSolo'}`,
-      `📞 <b>Liên hệ:</b> <code>${phone || 'N/A'}</code>`,
-      `🏥 <b>Ghi chú Y tế SafeTag:</b> ${medicalNotes || 'Chưa cập nhật dị ứng/bệnh nền'}`,
-      `📍 <b>Hiện trường:</b> <a href="${mapUrl}">Tọa độ GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})</a>`,
+      `📞 <b>Liên hệ:</b> <code>${phone || 'Chưa cập nhật'}</code>`,
+      `🏥 <b>Hồ sơ Y tế SafeTag:</b> ${medicalNotes || 'Chưa cập nhật dị ứng/bệnh nền'}`,
+      hasRealGps
+        ? `📍 <b>Hiện trường:</b> <a href="${mapUrl}">Tọa độ GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})</a>`
+        : `📍 <b>Hiện trường:</b> Chưa định vị được GPS (cần gọi xác minh)`,
+      ...(trackingUrl ? [`🔗 <b>Link Theo Dõi Trực Tiếp:</b> <a href="${trackingUrl}">${trackingUrl}</a>`] : []),
       `⏱️ <b>Thời điểm:</b> ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
-      `🆔 <b>Mã sự cố:</b> <code>${incidentId || emergencyLogId || 'INC_SOS_LIVE'}</code>`,
+      `🆔 <b>Mã sự cố:</b> <code>${targetRef}</code>`,
       ``,
-      `<i>⚡ Hiệp sĩ gần hiện trường nhất vui lòng bấm nút bên dưới để nhận ca hoặc mở tủ máy sốc tim AED lân cận!</i>`,
+      `<i>⚡ Người bảo hộ hoặc Hiệp sĩ vui lòng bấm xác nhận bên dưới!</i>`,
     ].join('\n');
+
+    const linkRow = [];
+    if (hasRealGps) linkRow.push({ text: '📍 Mở Google Maps Chỉ Đường', url: mapUrl });
+    if (trackingUrl && /^https?:\/\//i.test(trackingUrl) && !trackingUrl.includes('localhost')) {
+      linkRow.push({ text: '🛰️ Theo Dõi Real-Time', url: trackingUrl });
+    }
 
     const inlineKeyboard = {
       inline_keyboard: [
         [
-          { text: '🚨 NHẬN CA CỨU NẠN', callback_data: `accept_incident:${incidentId || emergencyLogId}` },
-          { text: '⚡ MỞ TỦ SỐC TIM AED', callback_data: `open_aed:${incidentId || emergencyLogId}` },
+          { text: '🚨 NHẬN CA CỨU NẠN', callback_data: `accept_incident:${targetRef}` },
+          { text: '📞 Tôi Đang Tới', callback_data: `guardian_ack:${targetRef}:ACK_EN_ROUTE` },
         ],
         [
-          { text: '📍 Mở Google Maps Chỉ Đường', url: mapUrl },
-        ]
-      ]
+          { text: '🆘 Nhờ 115 Ứng Cứu Ngay', callback_data: `guardian_ack:${targetRef}:ACK_NEED_115` },
+        ],
+        ...(linkRow.length ? [linkRow] : []),
+      ],
     };
 
-    return await this.sendMessage({
-      chatId: targetChat,
-      text,
-      parse_mode: 'HTML',
-      reply_markup: inlineKeyboard,
-    });
+    const settled = await Promise.allSettled(
+      [...targets].map((chatId) =>
+        this.sendMessage({
+          chatId,
+          text,
+          parse_mode: 'HTML',
+          reply_markup: inlineKeyboard,
+        }),
+      ),
+    );
+    const deliveredCount = settled.filter(
+      (r) => r.status === 'fulfilled' && r.value && r.value.ok !== false && r.value.channel !== 'telegram-mock',
+    ).length;
+    return {
+      ok: deliveredCount > 0,
+      deliveredCount,
+      targetCount: targets.size,
+    };
+  }
+
+  /**
+   * Gửi thông báo hủy báo động nhầm / đã an toàn tới các chat Telegram đã cảnh báo
+   */
+  async sendSosCancelledNotice({ guardianChatIds = [], victimName, isFalseAlarm = true, incidentId = '' }) {
+    this.reloadConfig();
+    const targets = new Set(
+      (Array.isArray(guardianChatIds) ? guardianChatIds : [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean),
+    );
+    if (process.env.TELEGRAM_CHAT_ID) {
+      targets.add(String(process.env.TELEGRAM_CHAT_ID).trim());
+    }
+    if (!targets.size) return { ok: false, skipped: true };
+
+    const headline = isFalseAlarm
+      ? `✅ <b>[HỦY BÁO ĐỘNG NHẦM]</b> ${victimName || 'Người thân'} đã xác nhận AN TOÀN.`
+      : `✅ <b>[ĐÃ KẾT THÚC SỰ CỐ]</b> ${victimName || 'Người thân'} hiện đã an toàn.`;
+    const text = [
+      headline,
+      incidentId ? `🆔 Mã sự cố: <code>${incidentId}</code>` : '',
+      `⏱️ Thời gian: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const settled = await Promise.allSettled(
+      [...targets].map((chatId) => this.sendMessage({ chatId, text, parse_mode: 'HTML' })),
+    );
+    const deliveredCount = settled.filter(
+      (r) => r.status === 'fulfilled' && r.value && r.value.ok !== false && r.value.channel !== 'telegram-mock',
+    ).length;
+    return { ok: deliveredCount > 0, deliveredCount };
   }
 
   /**
@@ -753,6 +831,34 @@ class TelegramBotService {
         });
       }
       return { ok: true, action: 'aed_unlocked' };
+    }
+
+    // 5b. Guardian 1-Tap ACK action
+    if (data.startsWith('guardian_ack:')) {
+      const parts = data.split(':');
+      const targetIdOrToken = parts[1];
+      const ackStatus = parts[2] || 'ACK_EN_ROUTE';
+      const emergencyService = require('./emergencyService');
+      const guardianName = cbQuery.from?.first_name
+        ? `${cbQuery.from.first_name}${cbQuery.from.last_name ? ' ' + cbQuery.from.last_name : ''}`
+        : `Telegram Guardian (${fromId})`;
+      try {
+        await emergencyService.recordGuardianAck(targetIdOrToken, {
+          ackStatus,
+          guardianName,
+          channel: 'TELEGRAM_INLINE',
+          note: `Phản hồi 1-chạm từ Telegram (${ackStatus})`,
+        });
+      } catch (_) {}
+
+      await this._callTelegramApi('answerCallbackQuery', {
+        callback_query_id: id,
+        text: ackStatus === 'ACK_NEED_115'
+          ? '🚨 Đã báo TOC ưu tiên hỗ trợ 115 khẩn cấp!'
+          : '✅ Đã ghi nhận bạn đang xử lý / tới hiện trường!',
+        show_alert: false,
+      });
+      return { ok: true, action: 'guardian_ack', ackStatus };
     }
 
     // 6. Donate Blood action

@@ -30,9 +30,10 @@ import kotlin.math.acos
 import kotlin.math.sqrt
 
 /**
- * Independent lightweight Foreground Sensor Service for Galaxy Watch 5.
- * Keeps BioActive PPG + Off-Body + 3-Phase IMU Fall Fusion active when the watch screen sleeps
- * or returns to Samsung's default watch face, syncing snapshots to SafeSoloTileService & Phone via BT.
+ * Independent 24/7 Multi-Sensor Foreground Service for Samsung Galaxy Watch 5 (SM-R900).
+ * Keeps real Accel + Gyro + Barometer + RotationVector + BioActive PPG + Off-Body + StepDetector
+ * running even when the Watch screen sleeps, executing 4-Phase Fall Fusion (Hard Fall + Soft
+ * Stroke Collapse), Smart Walk Auto-Cancel, and Resting HR Anomaly detection.
  */
 class WatchSensorForegroundService : Service(), SensorEventListener {
     companion object {
@@ -45,33 +46,70 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
     private var sensorManager: SensorManager? = null
     private var accelSensor: Sensor? = null
+    private var gyroSensor: Sensor? = null
+    private var pressureSensor: Sensor? = null
+    private var rotationSensor: Sensor? = null
     private var hrSensor: Sensor? = null
+    private var heartBeatSensor: Sensor? = null
     private var offbodySensor: Sensor? = null
     private var stepCounterSensor: Sensor? = null
+    private var stepDetectorSensor: Sensor? = null
+    private var skinTempSensor: Sensor? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val gWaveformBuffer = ArrayDeque<Double>()
+    private val baroAltBuffer = ArrayDeque<Pair<Long, Double>>()
+    private val orientWindow = ArrayDeque<Triple<Long, Double, Double>>()
+    private val rotMatrix = FloatArray(9)
+    private val orientAngles = FloatArray(3)
+
     private var lastAccelEmitMs = 0L
+    private var lastGyroEmitMs = 0L
+    private var lastBaroEmitMs = 0L
+    private var lastOrientEmitMs = 0L
     private var lastSyncMs = 0L
     private var lastTileUpdateMs = 0L
 
     private var lastHr = 76
+    private var baselineHrBeforeImpact = 76
+    private var lastHeartBeatMs = 0L
     private var lastSteps = 0
     private var isOffWrist = false
     private var latestSvmG = 1.0
+    private var latestGyroDegPerSec = 0.0
+    private var peakGyroWindowDegPerSec = 0.0
+    private var peakGyroAtMs = 0L
+    private var latestPressureHpa = 0.0
+    private var latestBaroAltM = 0.0
+    private var latestBaroDeltaM = 0.0
+    private var latestPitchDeg = 0.0
+    private var latestRollDeg = 0.0
+    private var preImpactPitchDeg = 0.0
+    private var preImpactRollDeg = 0.0
+    private var freeFallSeenAtMs = 0L
+    private var latestSkinTempC = 0.0
 
-    // Native 3-Phase Fusion when Watch screen is off
+    // Native 4-Phase Multi-Sensor Fall Fusion state
     private var fusionPhase = "IDLE_MONITORING"
+    private var pendingFallType = "HARD_FALL"
     private var impactAtMs = 0L
     private var peakSvmG = 1.0
+    private var peakGyroDeg = 0.0
+    private var impactBaroDropM = 0.0
+    private var orientationDeltaDeg = 0.0
     private var stillMotionSamples = 0
     private var activeMotionSamples = 0
+    private var recoveryStepsInCountdown = 0
     private var lastCountdownTriggerMs = 0L
+
+    // Resting HR Anomaly Guard state
+    private var abnormalHrStartMs = 0L
+    private var lastAbnormalHrAlertMs = 0L
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification("Bảo vệ Watch 5 · Sẵn sàng"))
+        startForeground(NOTIF_ID, buildNotification("Bảo vệ Watch 5 · Cảm biến 4 pha hoạt động"))
         registerWatchSensors()
     }
 
@@ -89,17 +127,45 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
         sensorManager = sm
         accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        gyroSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        pressureSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        rotationSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         hrSensor = sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)
+        heartBeatSensor = sm.getDefaultSensor(Sensor.TYPE_HEART_BEAT)
         stepCounterSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        stepDetectorSensor = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             offbodySensor = sm.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT)
         }
+        // Auto-probe Samsung Watch 5 Skin Temperature vendor sensor (if exposed by ROM)
+        for (s in sm.getSensorList(Sensor.TYPE_ALL)) {
+            val n = s.name.lowercase()
+            val st = s.stringType.lowercase()
+            if (n.contains("skin_temp") || n.contains("skin temp") || st.contains("skin_temp") ||
+                s.type == Sensor.TYPE_AMBIENT_TEMPERATURE
+            ) {
+                skinTempSensor = s
+                break
+            }
+        }
 
         accelSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        pressureSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        rotationSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         hrSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        heartBeatSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         stepCounterSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        stepDetectorSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         offbodySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        Log.i(TAG, "WatchSensorForegroundService sensors registered (accel=${accelSensor != null}, hr=${hrSensor != null}, offbody=${offbodySensor != null})")
+        skinTempSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+
+        Log.i(
+            TAG,
+            "WatchSensorFGS registered: accel=${accelSensor != null}, gyro=${gyroSensor != null}, " +
+                "baro=${pressureSensor != null}, rot=${rotationSensor != null}, hr=${hrSensor != null}, " +
+                "hb=${heartBeatSensor != null}, offbody=${offbodySensor != null}, skinTemp=${skinTempSensor != null}"
+        )
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -115,12 +181,23 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 val safeSvm = if (svm > 0.001) svm else 0.001
                 val tiltDeg = acos((abs(az) / safeSvm).coerceIn(0.0, 1.0)) * (180.0 / Math.PI)
 
+                if (svm < 0.60) {
+                    freeFallSeenAtMs = now
+                }
+                if (!isOffWrist && abs(svm - 1.0) in 0.14..1.4) {
+                    // Normal conscious wrist activity -> refresh Time Last Known Well (TLKW)
+                    WatchNativeBridgeBus.saveVitalsSnapshot(
+                        context = applicationContext,
+                        lastActiveMovementMs = now
+                    )
+                }
+
                 if (gWaveformBuffer.size >= 32) gWaveformBuffer.removeFirst()
                 gWaveformBuffer.addLast((svm * 100.0).toInt() / 100.0)
 
-                evaluateNative3PhaseFusion(now, svm, tiltDeg)
+                evaluateNative4PhaseFusion(now, svm, tiltDeg)
 
-                if (now - lastAccelEmitMs >= 150) {
+                if (svm >= 2.1 || now - lastAccelEmitMs >= 120) {
                     lastAccelEmitMs = now
                     WatchNativeBridgeBus.emitToFlutter(
                         mapOf(
@@ -135,12 +212,125 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     )
                 }
             }
+            Sensor.TYPE_GYROSCOPE -> {
+                val gx = event.values[0].toDouble()
+                val gy = event.values[1].toDouble()
+                val gz = event.values[2].toDouble()
+                val omegaDeg = sqrt(gx * gx + gy * gy + gz * gz) * (180.0 / Math.PI)
+                latestGyroDegPerSec = omegaDeg
+                if (omegaDeg > peakGyroWindowDegPerSec || (now - peakGyroAtMs > 1800L)) {
+                    peakGyroWindowDegPerSec = omegaDeg
+                    peakGyroAtMs = now
+                }
+                if (omegaDeg >= 140.0 || now - lastGyroEmitMs >= 150) {
+                    lastGyroEmitMs = now
+                    WatchNativeBridgeBus.emitToFlutter(
+                        mapOf(
+                            "sensorType" to "GYROSCOPE",
+                            "gxRad" to gx,
+                            "gyRad" to gy,
+                            "gzRad" to gz,
+                            "omegaDegPerSec" to omegaDeg,
+                            "timestamp" to now
+                        )
+                    )
+                }
+            }
+            Sensor.TYPE_PRESSURE -> {
+                val hpa = event.values[0].toDouble()
+                if (hpa in 300.0..1200.0) {
+                    latestPressureHpa = hpa
+                    val altM = SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hpa.toFloat()).toDouble()
+                    latestBaroAltM = altM
+                    baroAltBuffer.addLast(Pair(now, altM))
+                    while (baroAltBuffer.isNotEmpty() && now - baroAltBuffer.first().first > 2500L) {
+                        baroAltBuffer.removeFirst()
+                    }
+                    val maxAlt = baroAltBuffer.maxOfOrNull { it.second } ?: altM
+                    latestBaroDeltaM = altM - maxAlt // Negative when falling downward
+                    if (now - lastBaroEmitMs >= 350) {
+                        lastBaroEmitMs = now
+                        WatchNativeBridgeBus.saveVitalsSnapshot(
+                            context = applicationContext,
+                            pressureHpa = hpa,
+                            baroAltitudeDeltaM = latestBaroDeltaM
+                        )
+                        WatchNativeBridgeBus.emitToFlutter(
+                            mapOf(
+                                "sensorType" to "BAROMETER",
+                                "pressureHpa" to hpa,
+                                "altitudeMeters" to altM,
+                                "altitudeDeltaM" to latestBaroDeltaM,
+                                "timestamp" to now
+                            )
+                        )
+                    }
+                }
+            }
+            Sensor.TYPE_ROTATION_VECTOR -> {
+                try {
+                    SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+                    SensorManager.getOrientation(rotMatrix, orientAngles)
+                    val pitch = Math.toDegrees(orientAngles[1].toDouble())
+                    val roll = Math.toDegrees(orientAngles[2].toDouble())
+                    if (fusionPhase == "IDLE_MONITORING") {
+                        orientWindow.addLast(Triple(now, pitch, roll))
+                        while (orientWindow.size > 1 && now - orientWindow.first().first > 2500L) {
+                            orientWindow.removeFirst()
+                        }
+                        preImpactPitchDeg = orientWindow.first().second
+                        preImpactRollDeg = orientWindow.first().third
+                    }
+                    latestPitchDeg = pitch
+                    latestRollDeg = roll
+                    if (now - lastOrientEmitMs >= 140) {
+                        lastOrientEmitMs = now
+                        WatchNativeBridgeBus.saveVitalsSnapshot(
+                            context = applicationContext,
+                            pitchDeg = pitch,
+                            rollDeg = roll
+                        )
+                        WatchNativeBridgeBus.emitToFlutter(
+                            mapOf(
+                                "sensorType" to "ORIENTATION",
+                                "pitchDeg" to pitch,
+                                "rollDeg" to roll,
+                                "yawDeg" to Math.toDegrees(orientAngles[0].toDouble()),
+                                "timestamp" to now
+                            )
+                        )
+                    }
+                } catch (_: Exception) {}
+            }
             Sensor.TYPE_HEART_RATE -> {
                 val bpm = event.values[0].toInt()
-                if (bpm in 35..220 && !isOffWrist) {
+                if (bpm in 30..230 && !isOffWrist) {
+                    if (fusionPhase == "IDLE_MONITORING") {
+                        baselineHrBeforeImpact = bpm
+                    }
                     lastHr = bpm
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, heartRate = bpm)
+                    evaluateRestingHrAnomaly(now, bpm)
                     maybeSyncStateAndTile(now)
+                }
+            }
+            Sensor.TYPE_HEART_BEAT -> {
+                val conf = if (event.values.isNotEmpty()) event.values[0] else 0f
+                if (conf > 0.3f && !isOffWrist) {
+                    if (lastHeartBeatMs > 0L) {
+                        val ibiMs = now - lastHeartBeatMs
+                        if (ibiMs in 300L..1800L) {
+                            WatchNativeBridgeBus.emitToFlutter(
+                                mapOf(
+                                    "sensorType" to "HEART_BEAT",
+                                    "ibiMs" to ibiMs.toInt(),
+                                    "confidence" to conf.toDouble(),
+                                    "timestamp" to now
+                                )
+                            )
+                        }
+                    }
+                    lastHeartBeatMs = now
                 }
             }
             Sensor.TYPE_STEP_COUNTER -> {
@@ -150,6 +340,24 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, steps = st)
                 }
             }
+            Sensor.TYPE_STEP_DETECTOR -> {
+                WatchNativeBridgeBus.saveVitalsSnapshot(
+                    context = applicationContext,
+                    lastActiveMovementMs = now
+                )
+                if (fusionPhase == "PPG_AND_COUNTDOWN") {
+                    recoveryStepsInCountdown++
+                    if (recoveryStepsInCountdown >= 5) {
+                        fusionPhase = "CANCELLED_RECOVERY_WALK"
+                        recoveryStepsInCountdown = 0
+                        WatchNativeBridgeBus.saveVitalsSnapshot(
+                            context = applicationContext,
+                            fusionPhase = fusionPhase
+                        )
+                        Log.i(TAG, "4-Phase Fusion AUTO-CANCELLED: wearer stood up and walked >= 5 steps")
+                    }
+                }
+            }
             else -> {
                 if (offbodySensor != null && event.sensor == offbodySensor) {
                     isOffWrist = (event.values[0] == 0f)
@@ -157,9 +365,22 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     if (isOffWrist && fusionPhase != "IDLE_MONITORING") {
                         fusionPhase = "REJECTED_OFF_WRIST"
                         impactAtMs = 0L
-                        Log.i(TAG, "3-Phase Fusion REJECTED: off-body == true (watch on table)")
+                        Log.i(TAG, "4-Phase Fusion REJECTED: off-body == true (watch on table)")
                     }
                     maybeSyncStateAndTile(now)
+                } else if (skinTempSensor != null && event.sensor == skinTempSensor) {
+                    val temp = event.values[0].toDouble()
+                    if (temp in 24.0..44.0 && !isOffWrist) {
+                        latestSkinTempC = temp
+                        WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, skinTempC = temp)
+                        WatchNativeBridgeBus.emitToFlutter(
+                            mapOf(
+                                "sensorType" to "SKIN_TEMP",
+                                "tempC" to ((temp * 10).toInt() / 10.0),
+                                "timestamp" to now
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -167,38 +388,83 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    private fun evaluateNative3PhaseFusion(nowMs: Long, svm: Double, tiltDeg: Double) {
-        if (isOffWrist) return
+    private fun getThresholdsForProfile(): Triple<Double, Double, Long> {
+        return when (WatchNativeBridgeBus.getFallSensitivity(applicationContext)) {
+            "ELDERLY_HIGH" -> Triple(2.2, 145.0, 3000L)
+            "SPORT_STRICT" -> Triple(3.2, 220.0, 5000L)
+            else -> Triple(2.6, 180.0, 4000L)
+        }
+    }
 
-        if (fusionPhase == "IDLE_MONITORING" || fusionPhase == "REJECTED_OFF_WRIST" || fusionPhase == "REJECTED_POST_IMPACT_MOTION") {
-            if (svm >= 2.5 && (nowMs - lastCountdownTriggerMs > 20_000L)) {
+    private fun evaluateNative4PhaseFusion(nowMs: Long, svm: Double, tiltDeg: Double) {
+        if (isOffWrist) return
+        val (impactG, gyroThreshold, stillnessMs) = getThresholdsForProfile()
+
+        if (fusionPhase == "IDLE_MONITORING" ||
+            fusionPhase == "REJECTED_OFF_WRIST" ||
+            fusionPhase == "REJECTED_POST_IMPACT_MOTION" ||
+            fusionPhase == "CANCELLED_RECOVERY_WALK"
+        ) {
+            if (nowMs - lastCountdownTriggerMs <= 20_000L) return
+
+            val recentGyroPeak = if (nowMs - peakGyroAtMs <= 1800L) peakGyroWindowDegPerSec else latestGyroDegPerSec
+            val deltaOrient = maxOf(
+                abs(latestPitchDeg - preImpactPitchDeg),
+                abs(latestRollDeg - preImpactRollDeg)
+            )
+            val hadFreeFall = (nowMs - freeFallSeenAtMs) in 50L..900L
+            val hasBaroDrop = pressureSensor != null && latestBaroDeltaM <= -0.40
+
+            // Branch A: Hard Fall (Impact + Gyro rotation or Free-Fall or Baro drop)
+            val isHardFallCandidate = svm >= impactG &&
+                (recentGyroPeak >= gyroThreshold || hadFreeFall || hasBaroDrop || deltaOrient >= 55.0)
+            // Branch B: Soft Slump / Stroke Collapse (Moderate bump + sharp orientation flip)
+            val isSoftSlumpCandidate = svm in 1.6..impactG && deltaOrient >= 60.0 && tiltDeg >= 58.0
+
+            if (isHardFallCandidate || isSoftSlumpCandidate) {
+                pendingFallType = if (isHardFallCandidate) "HARD_FALL" else "SOFT_SLUMP_STROKE_SUSPECT"
                 fusionPhase = "STILLNESS_OFFBODY_CHECK"
                 impactAtMs = nowMs
                 peakSvmG = svm
+                peakGyroDeg = recentGyroPeak
+                impactBaroDropM = latestBaroDeltaM
+                orientationDeltaDeg = deltaOrient
                 stillMotionSamples = 0
                 activeMotionSamples = 0
+                recoveryStepsInCountdown = 0
                 WatchNativeBridgeBus.saveVitalsSnapshot(
                     context = applicationContext,
                     svmG = svm,
+                    gyroPeakDegPerSec = peakGyroDeg,
+                    baroAltitudeDeltaM = impactBaroDropM,
                     fusionPhase = fusionPhase
                 )
-                Log.i(TAG, "3-Phase Fusion Phase 1 impact: peak=${"%.2f".format(svm)}g")
+                Log.i(
+                    TAG,
+                    "4-Phase Fusion Phase 1 ($pendingFallType): peak=${"%.2f".format(svm)}g, " +
+                        "gyro=${"%.0f".format(peakGyroDeg)}deg/s, baroΔ=${"%.2f".format(impactBaroDropM)}m"
+                )
             }
             return
         }
 
         if (fusionPhase == "STILLNESS_OFFBODY_CHECK") {
             if (svm > peakSvmG) peakSvmG = svm
+            if (latestGyroDegPerSec > peakGyroDeg) peakGyroDeg = latestGyroDegPerSec
+            if (latestBaroDeltaM < impactBaroDropM) impactBaroDropM = latestBaroDeltaM
+
             val elapsed = nowMs - impactAtMs
+            val requiredWindow = if (pendingFallType == "SOFT_SLUMP_STROKE_SUSPECT") 12_000L else stillnessMs
+
             if (elapsed >= 1000L) {
                 val dev = abs(svm - 1.0)
-                if (dev < 0.45) {
+                if (dev < 0.42 && latestGyroDegPerSec < 45.0) {
                     stillMotionSamples++
                 } else {
                     activeMotionSamples++
                 }
             }
-            if (elapsed >= 4000L) {
+            if (elapsed >= requiredWindow) {
                 if (isOffWrist) {
                     fusionPhase = "REJECTED_OFF_WRIST"
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
@@ -206,62 +472,141 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 }
                 val total = stillMotionSamples + activeMotionSamples
                 val stillRatio = if (total > 0) stillMotionSamples.toDouble() / total else 1.0
-                if (stillRatio < 0.6) {
+                if (stillRatio < 0.65) {
                     fusionPhase = "REJECTED_POST_IMPACT_MOTION"
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
-                    Log.i(TAG, "3-Phase Fusion Phase 2 REJECTED: user kept moving (ratio=${"%.2f".format(stillRatio)})")
-                } else {
-                    fusionPhase = "PPG_AND_COUNTDOWN"
-                    lastCountdownTriggerMs = nowMs
-                    WatchNativeBridgeBus.saveVitalsSnapshot(
-                        context = applicationContext,
-                        svmG = peakSvmG,
-                        fusionPhase = fusionPhase
-                    )
-                    vibrateWatch()
-                    dispatchBackgroundFallPacket(peakSvmG, tiltDeg)
-                    // Reset back to IDLE after 16s so background monitoring can catch future events
-                    handler.postDelayed({
+                    Log.i(TAG, "4-Phase Fusion REJECTED: post-impact motion (stillRatio=${"%.2f".format(stillRatio)})")
+                    return
+                }
+
+                // Soft slump additionally requires HR anomaly or sustained immobility
+                if (pendingFallType == "SOFT_SLUMP_STROKE_SUSPECT") {
+                    val hrDelta = abs(lastHr - baselineHrBeforeImpact)
+                    val hrAbnormal = lastHr < 48 || lastHr > 120 || hrDelta >= 20
+                    if (!hrAbnormal && stillRatio < 0.85) {
+                        fusionPhase = "REJECTED_POST_IMPACT_MOTION"
+                        WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
+                        return
+                    }
+                }
+
+                fusionPhase = "PPG_AND_COUNTDOWN"
+                lastCountdownTriggerMs = nowMs
+                recoveryStepsInCountdown = 0
+                WatchNativeBridgeBus.saveVitalsSnapshot(
+                    context = applicationContext,
+                    svmG = peakSvmG,
+                    gyroPeakDegPerSec = peakGyroDeg,
+                    baroAltitudeDeltaM = impactBaroDropM,
+                    fusionPhase = fusionPhase
+                )
+                vibrateAlertPattern()
+                dispatchBackgroundFallPacket(peakSvmG, tiltDeg, pendingFallType)
+                handler.postDelayed({
+                    if (fusionPhase == "PPG_AND_COUNTDOWN") {
                         fusionPhase = "IDLE_MONITORING"
                         WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
-                    }, 16_000L)
-                }
+                    }
+                }, 16_000L)
             }
         }
     }
 
-    private fun dispatchBackgroundFallPacket(peakG: Double, tiltDeg: Double) {
+    private fun evaluateRestingHrAnomaly(nowMs: Long, bpm: Int) {
+        val isWristStill = abs(latestSvmG - 1.0) < 0.14 && latestGyroDegPerSec < 20.0
+        val isAbnormal = bpm >= 122 || bpm <= 44
+        if (isWristStill && isAbnormal) {
+            if (abnormalHrStartMs == 0L) {
+                abnormalHrStartMs = nowMs
+            } else if (nowMs - abnormalHrStartMs >= 60_000L && nowMs - lastAbnormalHrAlertMs >= 300_000L) {
+                lastAbnormalHrAlertMs = nowMs
+                abnormalHrStartMs = 0L
+                vibrateAlertPattern()
+                val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
+                val packet = JSONObject().apply {
+                    put("protocol", "SAFESOLO_WATCH_V1")
+                    put("messageId", "bg_hr_${System.currentTimeMillis()}")
+                    put("timestamp", java.time.Instant.now().toString())
+                    put("sender", "watch")
+                    put("type", "emergency")
+                    put("action", "RESTING_HR_ANOMALY")
+                    put("payload", JSONObject().apply {
+                        put("deviceId", snap.optString("deviceId", "watch_galaxy_5"))
+                        put("userId", snap.optString("pairedUserId", ""))
+                        put("heartRate", bpm)
+                        put("spO2", snap.optInt("spO2", 98))
+                        put("isOffWrist", isOffWrist)
+                        put("alert", "Nhịp tim khi nghỉ bất thường ($bpm BPM kéo dài >60s trên Galaxy Watch 5)")
+                    })
+                }
+                sendPacketWithCloudFallback(packet.toString())
+            }
+        } else {
+            abnormalHrStartMs = 0L
+        }
+    }
+
+    private fun dispatchBackgroundFallPacket(peakG: Double, tiltDeg: Double, fallType: String) {
         val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
+        val action = if (fallType == "SOFT_SLUMP_STROKE_SUSPECT") "SOFT_COLLAPSE_DETECTED" else "FALL_DETECTED"
         val packet = JSONObject().apply {
-            put("protocol", "SSWP/1.0")
+            put("protocol", "SAFESOLO_WATCH_V1")
             put("messageId", "bg_fall_${System.currentTimeMillis()}")
             put("timestamp", java.time.Instant.now().toString())
             put("sender", "watch")
-            put("type", "EMERGENCY")
-            put("action", "FALL_DETECTED")
+            put("type", "emergency")
+            put("action", action)
             put("payload", JSONObject().apply {
                 put("deviceId", snap.optString("deviceId", "watch_galaxy_5"))
                 put("userId", snap.optString("pairedUserId", ""))
+                put("fallType", fallType)
                 put("svmG", (peakG * 100).toInt() / 100.0)
+                put("gyroPeakDegPerSec", (peakGyroDeg * 10).toInt() / 10.0)
+                put("baroAltitudeDeltaM", (impactBaroDropM * 100).toInt() / 100.0)
+                put("orientationDeltaDeg", (orientationDeltaDeg * 10).toInt() / 10.0)
                 put("tiltAngle", (tiltDeg * 10).toInt() / 10.0)
                 put("heartRate", lastHr)
                 put("spO2", snap.optInt("spO2", 98))
                 put("isOffWrist", isOffWrist)
                 put("fusionPhase", "PPG_AND_COUNTDOWN")
                 put("gForceWaveform", JSONArray(gWaveformBuffer.toList()))
-                put("alert", "Fusion 3 pha phát hiện té ngã (${"%.2f".format(peakG)}g) khi màn hình Watch đang tắt!")
+                put(
+                    "alert",
+                    if (fallType == "SOFT_SLUMP_STROKE_SUSPECT")
+                        "Phát hiện khuỵu ngã bất động nghi đột quỵ (${"%.2f".format(peakG)}g, HR=$lastHr BPM)"
+                    else
+                        "Fusion 4 pha phát hiện té ngã (${"%.2f".format(peakG)}g · Gyro ${"%.0f".format(peakGyroDeg)}°/s · Baro ${"%.2f".format(impactBaroDropM)}m)"
+                )
             })
         }
-        WearDataLayerHelper.sendPacket(applicationContext, WearDataLayerHelper.PATH_PACKET, packet.toString())
+        sendPacketWithCloudFallback(packet.toString())
+
+        EmergencyAlarmHelper.showEmergencyFullScreenNotification(
+            context = applicationContext,
+            title = if (fallType == "SOFT_SLUMP_STROKE_SUSPECT") "🚨 PHÁT HIỆN GỤC MỀM / NGHI ĐỘT QUỴ" else "🚨 PHÁT HIỆN TÉ NGÃ 4 PHA",
+            body = "Đang đếm ngược xác nhận an toàn (${"%.2f".format(peakG)}g · HR=$lastHr BPM)",
+            wearAction = action,
+            payloadJson = packet.toString()
+        )
 
         val wakeIntent = Intent(applicationContext, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra("safesolo_wear_action", "FALL_DETECTED")
+            putExtra("safesolo_wear_action", action)
             putExtra("safesolo_wear_packet", packet.toString())
         }
         try {
             startActivity(wakeIntent)
         } catch (_: Exception) {}
+    }
+
+    private fun sendPacketWithCloudFallback(packetJson: String) {
+        WearDataLayerHelper.sendPacket(applicationContext, WearDataLayerHelper.PATH_PACKET, packetJson) { res ->
+            val sent = (res["sent"] as? Boolean) == true
+            if (!sent) {
+                Log.w(TAG, "Bluetooth WearDataLayer unreachable (${res["reason"]}) -> Watch Direct Cloud HTTP fallback")
+                WatchDirectCloudRelay.enqueueAndFlush(applicationContext, packetJson)
+            }
+        }
     }
 
     private fun maybeSyncStateAndTile(nowMs: Long) {
@@ -287,19 +632,25 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 svmG = latestSvmG,
                 fusionPhase = fusionPhase
             )
+            WatchDirectCloudRelay.flushPending(applicationContext)
         }
     }
 
-    private fun vibrateWatch() {
+    private fun vibrateAlertPattern() {
         try {
+            val pattern = longArrayOf(0, 350, 150, 350, 150, 500)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vm?.defaultVibrator?.vibrate(VibrationEffect.createOneShot(650, VibrationEffect.DEFAULT_AMPLITUDE))
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
             } else {
                 @Suppress("DEPRECATION")
                 val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                @Suppress("DEPRECATION")
-                v?.vibrate(VibrationEffect.createOneShot(650, VibrationEffect.DEFAULT_AMPLITUDE))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v?.vibrate(650)
+                }
             }
         } catch (_: Exception) {}
     }
@@ -326,7 +677,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("SafeSolo Watch Shield")
+            .setContentTitle("SafeSolo Watch 5 Shield")
             .setContentText(text)
             .setContentIntent(pi)
             .setOngoing(true)

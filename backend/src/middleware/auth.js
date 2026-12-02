@@ -3,6 +3,10 @@ const jwt = require('jsonwebtoken');
 const { sanitizeUser } = require('../lib/utils');
 const User = require('../models/User');
 
+function isDevHeaderAuthEnabled() {
+  return process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_USER_HEADER === 'true';
+}
+
 module.exports = async function auth(req, res, next) {
   try {
     const header = req.headers.authorization || '';
@@ -10,7 +14,7 @@ module.exports = async function auth(req, res, next) {
 
     if (!token) {
       const fallbackUserId = req.headers['x-user-id'];
-      if (fallbackUserId) {
+      if (fallbackUserId && isDevHeaderAuthEnabled()) {
         const mongoUser = await User.findById(fallbackUserId);
         if (mongoUser && mongoUser.isActive !== false) {
           req.user = sanitizeUser(mongoUser);
@@ -18,16 +22,9 @@ module.exports = async function auth(req, res, next) {
         }
       }
 
-      if (req.headers['x-api-key']) {
-        const firstUser = await User.findOne({ isActive: { $ne: false } }).sort({ createdAt: 1 });
-        if (firstUser) {
-          req.user = sanitizeUser(firstUser);
-          return next();
-        }
-      }
-
       return res.status(401).json({
         success: false,
+        code: 'USER_JWT_REQUIRED',
         error: 'Not authorized to access this resource',
       });
     }
@@ -46,7 +43,7 @@ module.exports = async function auth(req, res, next) {
     next();
   } catch (_error) {
     const fallbackUserId = req.headers['x-user-id'];
-    if (fallbackUserId) {
+    if (fallbackUserId && isDevHeaderAuthEnabled()) {
       try {
         const mongoUser = await User.findById(fallbackUserId);
         if (mongoUser && mongoUser.isActive !== false) {
@@ -58,6 +55,7 @@ module.exports = async function auth(req, res, next) {
 
     return res.status(401).json({
       success: false,
+      code: 'USER_JWT_REQUIRED',
       error: 'Not authorized to access this resource',
     });
   }

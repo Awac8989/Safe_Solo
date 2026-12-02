@@ -26,9 +26,13 @@ class WatchAction {
 
   // Emergency & Accidents
   static const String fallDetected = 'FALL_DETECTED';
+  static const String softCollapseDetected = 'SOFT_COLLAPSE_DETECTED';
   static const String accidentCrash = 'ACCIDENT_CRASH';
   static const String freeFallImpact = 'FREE_FALL_IMPACT';
   static const String cardiacDistress = 'CARDIAC_DISTRESS';
+  static const String restingHrAnomaly = 'RESTING_HR_ANOMALY';
+  static const String strokeBefastResult = 'STROKE_BEFAST_RESULT';
+  static const String strokeGoldenHourEmergency = 'STROKE_GOLDEN_HOUR_EMERGENCY';
   static const String hypoxiaRisk = 'HYPOXIA_RISK';
   static const String hardwareSos = 'HARDWARE_SOS';
   static const String criticalSpo2 = 'CRITICAL_SPO2';
@@ -41,17 +45,23 @@ class WatchAction {
   static const String timerSync = 'TIMER_SYNC';
   static const String pinConfigSync = 'PIN_CONFIG_SYNC';
   static const String medicalProfileSync = 'MEDICAL_PROFILE_SYNC';
+  static const String medicationSync = 'MEDICATION_SYNC';
+  static const String fallSensitivitySync = 'FALL_SENSITIVITY_SYNC';
 
   // Commands & ACKs with Web Admin TOC
   static const String tocDispatchAck = 'TOC_DISPATCH_ACK';
   static const String watchCommandAck = 'WATCH_COMMAND_ACK';
   static const String routeDeviationCheck = 'ROUTE_DEVIATION_CHECK';
   static const String journeyCheckSafe = 'JOURNEY_CHECK_SAFE';
+  static const String cprSync = 'CPR_SYNC';
 
-  // Commands from Watch
+  // Commands & Health Reports from Watch
   static const String findPhonePing = 'FIND_PHONE_PING';
   static const String precisionMeasureStart = 'PRECISION_MEASURE_START';
   static const String precisionMeasureResult = 'PRECISION_MEASURE_RESULT';
+  static const String hrvCheckupResult = 'HRV_CHECKUP_RESULT';
+  static const String medicationTaken = 'MEDICATION_TAKEN';
+  static const String sensorInventorySync = 'SENSOR_INVENTORY_SYNC';
 
   // Pairing
   static const String pairRequest = 'PAIR_REQUEST';

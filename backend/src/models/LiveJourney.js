@@ -35,7 +35,16 @@ const LiveJourneySchema = new mongoose.Schema(
 
     // Chế độ Lộ trình An toàn Đêm khuya & Hộ tống Ảo (Nighttime Safe Route & Ghost Companion)
     safeRouteScore: { type: Number, default: 85 },
-    travelMode: { type: String, enum: ['WALKING', 'MOTORBIKE', 'BICYCLE'], default: 'WALKING' },
+    travelMode: { type: String, enum: ['WALKING', 'MOTORBIKE', 'BICYCLE', 'CAR_TAXI'], default: 'WALKING' },
+    rideInfo: {
+      licensePlate: { type: String, default: '' },
+      transportProvider: { type: String, default: '' },
+      driverOrCompanionName: { type: String, default: '' },
+      vehicleColor: { type: String, default: '' },
+      note: { type: String, default: '' },
+    },
+    escalatedIncidentId: { type: String, default: null },
+    escalatedShareToken: { type: String, default: null },
     ghostCompanionActive: { type: Boolean, default: true },
     deviationAlertTriggered: { type: Boolean, default: false },
     lastAnomalyDetectedAt: { type: Date, default: null },

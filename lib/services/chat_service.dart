@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../core/constants.dart';
+import 'watch_sync_manager.dart';
 
 class ChatService {
   static final ChatService _instance = ChatService._internal();
@@ -12,15 +13,53 @@ class ChatService {
 
   io.Socket? _socket;
   String? _token;
+  String? _userId;
   String? get token => _token;
+  String? get userId => _userId;
+  bool get isConnected => _socket?.connected == true;
   final _client = http.Client();
 
   final List<Function(Map<String, dynamic>)> _messageListeners = [];
   final List<Function(Map<String, dynamic>)> _momentListeners = [];
+  final List<Function(String, Map<String, dynamic>)> _momentUpdateListeners = [];
   final List<Function(String, Map<String, dynamic>)> _radarListeners = [];
+  final List<Function(String, Map<String, dynamic>)> _callListeners = [];
+  final List<Function(String, Map<String, dynamic>)> _socialListeners = [];
+
+  void addSocialListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    if (!_socialListeners.contains(listener)) {
+      _socialListeners.add(listener);
+    }
+  }
+
+  void removeSocialListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    _socialListeners.remove(listener);
+  }
+
+  void addCallListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    if (!_callListeners.contains(listener)) {
+      _callListeners.add(listener);
+    }
+  }
+
+  void removeCallListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    _callListeners.remove(listener);
+  }
+
+  void addMomentUpdateListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    if (!_momentUpdateListeners.contains(listener)) {
+      _momentUpdateListeners.add(listener);
+    }
+  }
+
+  void removeMomentUpdateListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    _momentUpdateListeners.remove(listener);
+  }
 
   void addRadarListener(Function(String eventName, Map<String, dynamic> payload) listener) {
-    _radarListeners.add(listener);
+    if (!_radarListeners.contains(listener)) {
+      _radarListeners.add(listener);
+    }
   }
 
   void removeRadarListener(Function(String eventName, Map<String, dynamic> payload) listener) {
@@ -28,7 +67,9 @@ class ChatService {
   }
 
   void addMomentListener(Function(Map<String, dynamic>) listener) {
-    _momentListeners.add(listener);
+    if (!_momentListeners.contains(listener)) {
+      _momentListeners.add(listener);
+    }
   }
 
   void removeMomentListener(Function(Map<String, dynamic>) listener) {
@@ -36,7 +77,9 @@ class ChatService {
   }
 
   void addMessageListener(Function(Map<String, dynamic>) listener) {
-    _messageListeners.add(listener);
+    if (!_messageListeners.contains(listener)) {
+      _messageListeners.add(listener);
+    }
   }
 
   void removeMessageListener(Function(Map<String, dynamic>) listener) {
@@ -51,21 +94,66 @@ class ChatService {
     return base;
   }
 
-  void connect(String token) {
-    if (_socket != null && _socket!.connected) return;
-    _token = token;
+  Map<String, String> _buildHeaders({
+    String? token,
+    String? userId,
+    bool jsonContent = true,
+  }) {
+    final effectiveToken = (token != null && token.isNotEmpty) ? token : _token;
+    final effectiveUserId = (userId != null && userId.isNotEmpty) ? userId : _userId;
+    return {
+      if (jsonContent) 'Content-Type': 'application/json',
+      'x-api-key': 'android-app-key-abc',
+      if (effectiveToken != null && effectiveToken.isNotEmpty)
+        'Authorization': 'Bearer $effectiveToken',
+      if (effectiveUserId != null && effectiveUserId.isNotEmpty)
+        'x-user-id': effectiveUserId,
+    };
+  }
+
+  void connect(String token, {String? userId}) {
+    connectSession(token: token, userId: userId ?? _userId);
+  }
+
+  void connectSession({String? token, String? userId}) {
+    if (WatchSyncManager.kIsTesting) return;
+    final cleanToken = (token ?? '').trim();
+    final cleanUserId = (userId ?? '').trim();
+    if (cleanToken.isEmpty && cleanUserId.isEmpty) return;
+
+    final sameCredentials =
+        _socket != null &&
+        _socket!.connected &&
+        (_token ?? '') == cleanToken &&
+        (_userId ?? '') == cleanUserId;
+    if (sameCredentials) return;
+
+    if (_socket != null) {
+      _socket?.disconnect();
+      _socket?.dispose();
+      _socket = null;
+    }
+
+    _token = cleanToken.isNotEmpty ? cleanToken : null;
+    _userId = cleanUserId.isNotEmpty ? cleanUserId : null;
+
+    final authMap = <String, dynamic>{
+      'apiKey': 'android-app-key-abc',
+      if (_token != null) 'token': _token,
+      if (_userId != null) 'userId': _userId,
+    };
 
     _socket = io.io(
       _socketUrl,
       io.OptionBuilder()
           .setTransports(['websocket'])
           .disableAutoConnect()
-          .setAuth({'token': token})
+          .setAuth(authMap)
           .build(),
     );
 
     _socket!.onConnect((_) {
-      debugPrint('ChatService connected to socket');
+      debugPrint('ChatService connected to socket (userId=$_userId)');
     });
 
     _socket!.onDisconnect((_) {
@@ -73,25 +161,87 @@ class ChatService {
     });
 
     _socket!.on('new_message', (data) {
-      for (final listener in _messageListeners) {
-        listener(data);
+      if (data is Map) {
+        final payload = Map<String, dynamic>.from(data);
+        for (final listener in List.of(_messageListeners)) {
+          listener(payload);
+        }
       }
     });
 
     _socket!.on('new_moment', (data) {
-      for (final listener in _momentListeners) {
-        listener(data);
+      if (data is Map) {
+        final payload = Map<String, dynamic>.from(data);
+        for (final listener in List.of(_momentListeners)) {
+          listener(payload);
+        }
       }
     });
+
+    for (final momentEv in const ['moment:reacted', 'moment:replied', 'moment:need_checkin_alert']) {
+      _socket!.on(momentEv, (data) {
+        if (data is Map) {
+          final payload = Map<String, dynamic>.from(data);
+          for (final listener in List.of(_momentUpdateListeners)) {
+            listener(momentEv, payload);
+          }
+        }
+      });
+    }
 
     _socket!.on('message_sent', (data) {
-      for (final listener in _messageListeners) {
-        listener(data);
+      if (data is Map) {
+        final payload = Map<String, dynamic>.from(data);
+        for (final listener in List.of(_messageListeners)) {
+          listener(payload);
+        }
       }
     });
 
+    // SafeCall 2-Way Voice & Video Call Events
+    const callEvents = [
+      'call:incoming',
+      'call:ringing',
+      'call:accepted',
+      'call:rejected',
+      'call:ended',
+      'call:busy',
+      'call:audio_chunk',
+      'call:video_frame',
+      'call:toggle_video',
+      'call:sos_alert',
+    ];
+    for (final event in callEvents) {
+      _socket!.on(event, (data) {
+        final payload = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+        for (final listener in List.of(_callListeners)) {
+          listener(event, payload);
+        }
+      });
+    }
+
+    // Real Friend Requests & 1-Tap Safety Ping Events (Nhóm 19)
+    const socialEvents = [
+      'friend:request_received',
+      'friend:request_accepted',
+      'family:ping_received',
+      'family:ping_responded',
+    ];
+    for (final event in socialEvents) {
+      _socket!.on(event, (data) {
+        final payload = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+        for (final listener in List.of(_socialListeners)) {
+          listener(event, payload);
+        }
+      });
+    }
+
     // Real-time Business Logic Events
-    final radarEvents = [
+    const radarEvents = [
+      'GUARDIAN_SOS_ALERT',
+      'GUARDIAN_SOS_CANCELLED',
+      'EMERGENCY_SOS',
+      'PROXIMITY_BEACON_TRIGGERED',
       'HERO_DISPATCH_REQUEST',
       'HERO_MISSION_CANCELLED_TIMEOUT',
       'HERO_REASSIGNED',
@@ -104,13 +254,14 @@ class ChatService {
       'FIRST_AID_RECORDED',
       'INCIDENT_HANDED_OVER',
       'HERO_ARRIVED',
-      'DEVICE_SIGNAL_UPDATE'
+      'DEVICE_SIGNAL_UPDATE',
     ];
 
     for (final event in radarEvents) {
       _socket!.on(event, (data) {
-        for (final listener in _radarListeners) {
-          listener(event, data ?? {});
+        final payload = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+        for (final listener in List.of(_radarListeners)) {
+          listener(event, payload);
         }
       });
     }
@@ -123,6 +274,13 @@ class ChatService {
     _socket?.dispose();
     _socket = null;
     _token = null;
+    _userId = null;
+  }
+
+  void emitRaw(String event, dynamic payload) {
+    if (_socket != null && _socket!.connected) {
+      _socket!.emit(event, payload);
+    }
   }
 
   void joinRoom(String roomId) {
@@ -137,31 +295,205 @@ class ChatService {
     }
   }
 
-  void sendMessageSocket(String roomId, String messageType, String content) {
+  void joinIncidentRoom(String incidentId) {
+    final clean = incidentId.trim();
+    if (clean.isNotEmpty && _socket != null && _socket!.connected) {
+      _socket!.emit('incident:join', clean);
+    }
+  }
+
+  void leaveIncidentRoom(String incidentId) {
+    final clean = incidentId.trim();
+    if (clean.isNotEmpty && _socket != null && _socket!.connected) {
+      _socket!.emit('incident:leave', clean);
+    }
+  }
+
+  void sendMessageSocket(
+    String roomId,
+    String messageType,
+    String content, {
+    Map<String, dynamic>? metadata,
+  }) {
     if (_socket != null && _socket!.connected) {
       _socket!.emit('send_message', {
         'roomId': roomId,
         'messageType': messageType,
         'content': content,
+        if (metadata != null) 'metadata': metadata,
       });
     }
   }
 
-  Future<List<Map<String, dynamic>>> getMessages(String roomId, String token) async {
+  Future<List<Map<String, dynamic>>> getInbox({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/inbox');
+    final response = await _client.get(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true) {
+        return List<Map<String, dynamic>>.from(
+          (data['data']['rooms'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+      }
+    }
+    throw Exception('Failed to load inbox: ${response.statusCode}');
+  }
+
+  Future<List<Map<String, dynamic>>> getContacts({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/contacts');
+    final response = await _client.get(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true) {
+        return List<Map<String, dynamic>>.from(
+          (data['data']['contacts'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+      }
+    }
+    throw Exception('Failed to load contacts: ${response.statusCode}');
+  }
+
+  Future<Map<String, dynamic>> getOrCreateDirectRoom({
+    String? token,
+    String? userId,
+    String? targetUserId,
+    String? targetPhone,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/direct-room');
+    final response = await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({
+        if (targetUserId != null && targetUserId.isNotEmpty) 'targetUserId': targetUserId,
+        if (targetPhone != null && targetPhone.isNotEmpty) 'targetPhone': targetPhone,
+      }),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['room'] is Map) {
+        return Map<String, dynamic>.from(data['data']['room'] as Map);
+      }
+    }
+    throw Exception('Failed to open direct room: ${response.body}');
+  }
+
+  Future<Map<String, dynamic>> getOrCreateFamilyRoom({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/family-room');
+    final response = await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['room'] is Map) {
+        return Map<String, dynamic>.from(data['data']['room'] as Map);
+      }
+    }
+    throw Exception('Failed to open family room: ${response.body}');
+  }
+
+  Future<List<Map<String, dynamic>>> getMessages(
+    String roomId,
+    String? token, {
+    String? userId,
+  }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/messages');
     final response = await _client.get(
       uri,
-      headers: {
-        'Authorization': 'Bearer $token',
-      },
+      headers: _buildHeaders(token: token, userId: userId),
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
       final data = jsonDecode(response.body);
       if (data['success'] == true) {
-        return List<Map<String, dynamic>>.from(data['data']['messages'] ?? []);
+        return List<Map<String, dynamic>>.from(
+          (data['data']['messages'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)),
+        );
       }
     }
     throw Exception('Failed to get messages: ${response.body}');
+  }
+
+  Future<Map<String, dynamic>> sendMessage({
+    required String roomId,
+    required String messageType,
+    String content = '',
+    Map<String, dynamic>? metadata,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/messages');
+    final response = await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({
+        'messageType': messageType,
+        'content': content,
+        if (metadata != null) 'metadata': metadata,
+      }),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['message'] is Map) {
+        return Map<String, dynamic>.from(data['data']['message'] as Map);
+      }
+    }
+    throw Exception('Failed to send message: ${response.body}');
+  }
+
+  Future<Map<String, dynamic>> uploadImage({
+    required String roomId,
+    required String filePath,
+    String? caption,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/upload-image');
+    final request = http.MultipartRequest('POST', uri)
+      ..headers.addAll(_buildHeaders(token: token, userId: userId, jsonContent: false))
+      ..files.add(await http.MultipartFile.fromPath('image', filePath));
+    if (caption != null && caption.trim().isNotEmpty) {
+      request.fields['caption'] = caption.trim();
+    }
+    final streamed = await request.send();
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['message'] is Map) {
+        return Map<String, dynamic>.from(data['data']['message'] as Map);
+      }
+    }
+    throw Exception('Failed to upload image: ${response.body}');
+  }
+
+  Future<Map<String, dynamic>> uploadVoice({
+    required String roomId,
+    required String filePath,
+    int? durationSeconds,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/upload-voice');
+    final request = http.MultipartRequest('POST', uri)
+      ..headers.addAll(_buildHeaders(token: token, userId: userId, jsonContent: false))
+      ..files.add(await http.MultipartFile.fromPath('voice', filePath));
+    if (durationSeconds != null) {
+      request.fields['durationSeconds'] = '$durationSeconds';
+    }
+    final streamed = await request.send();
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['message'] is Map) {
+        return Map<String, dynamic>.from(data['data']['message'] as Map);
+      }
+    }
+    throw Exception('Failed to upload voice: ${response.body}');
   }
 }

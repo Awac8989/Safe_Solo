@@ -15,6 +15,7 @@ import '../../services/wear_os_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../../services/ble_watch_service.dart';
 import '../../services/real_watch_task_engine.dart';
+import 'widgets/watch5_real_health_cards.dart';
 
 /// ============================================================================
 /// SAFESOLO - QUẢN LÝ ĐỒNG HỒ THÔNG MINH
@@ -1039,6 +1040,10 @@ class _SmartwatchConnectionPageState extends State<SmartwatchConnectionPage>
                     ),
                     const SizedBox(height: 10),
                     _buildBiometricGrid(),
+                    const SizedBox(height: 16),
+                    const Watch5HrvAndSleepShieldCard(),
+                    const SizedBox(height: 16),
+                    const Watch5SensorDiagnosticsCard(),
                     const SizedBox(height: 24),
                     _buildSosTriggerButton(strings),
                     const SizedBox(height: 24),
@@ -1065,6 +1070,8 @@ class _SmartwatchConnectionPageState extends State<SmartwatchConnectionPage>
                     ),
                     const SizedBox(height: 10),
                     _buildMotionSensorCard(),
+                    const SizedBox(height: 16),
+                    const Watch5FallSensitivityAnd4PhaseCard(),
                     const SizedBox(height: 16),
                     // Nút thử nghiệm tính năng báo ngã
                     SizedBox(

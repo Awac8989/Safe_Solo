@@ -8,7 +8,17 @@ const MessageSchema = new mongoose.Schema(
     senderId: { type: String, default: null, index: true },
     messageType: {
       type: String,
-      enum: ['TEXT', 'AUDIO', 'SYSTEM', 'LOCATION', 'VOICE_NOTE'],
+      enum: [
+        'TEXT',
+        'AUDIO',
+        'SYSTEM',
+        'LOCATION',
+        'VOICE_NOTE',
+        'IMAGE',
+        'MOMENT_REPLY',
+        'CALL_LOG',
+        'SAFETY_CARD',
+      ],
       required: true,
     },
     content: { type: String, default: '' },

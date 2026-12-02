@@ -67,6 +67,12 @@ class JourneyService {
       });
     }
 
+    const rawRide = payload.rideInfo || {};
+    const validTravelModes = new Set(['WALKING', 'MOTORBIKE', 'BICYCLE', 'CAR_TAXI']);
+    const travelMode = validTravelModes.has(String(payload.travelMode || '').toUpperCase())
+      ? String(payload.travelMode).toUpperCase()
+      : (rawRide.licensePlate ? 'CAR_TAXI' : 'WALKING');
+
     const journey = await LiveJourney.create({
       userId,
       destinationLabel: payload.destinationLabel || 'Điểm đến an toàn',
@@ -76,6 +82,14 @@ class JourneyService {
       startedAt: now,
       expectedArrivalAt,
       status: 'IN_TRANSIT',
+      travelMode,
+      rideInfo: {
+        licensePlate: String(rawRide.licensePlate || payload.licensePlate || '').trim(),
+        transportProvider: String(rawRide.transportProvider || payload.transportProvider || '').trim(),
+        driverOrCompanionName: String(rawRide.driverOrCompanionName || payload.driverOrCompanionName || '').trim(),
+        vehicleColor: String(rawRide.vehicleColor || payload.vehicleColor || '').trim(),
+        note: String(rawRide.note || payload.rideNote || '').trim(),
+      },
       currentLat: payload.startLat != null ? Number(payload.startLat) : null,
       currentLng: payload.startLng != null ? Number(payload.startLng) : null,
       batteryLevel: payload.batteryLevel != null ? Number(payload.batteryLevel) : null,
@@ -303,29 +317,127 @@ class JourneyService {
     const firstName = user ? (user.name || user.fullName || 'Người dùng SafeSolo').split(' ').pop() : 'Bạn bè';
 
     const now = Date.now();
-    const remainingSeconds = Math.max(0, Math.round((journey.expectedArrivalAt.getTime() - now) / 1000));
+    const isClosed = journey.status === 'ARRIVED_SAFE' || journey.status === 'CANCELLED';
+    const remainingSeconds = isClosed
+      ? 0
+      : Math.max(0, Math.round((journey.expectedArrivalAt.getTime() - now) / 1000));
 
     return {
       journeyId: journey._id,
       shareToken: journey.shareToken,
       userName: firstName,
       destinationLabel: journey.destinationLabel,
-      destinationLat: journey.destinationLat,
-      destinationLng: journey.destinationLng,
+      destinationLat: isClosed ? null : journey.destinationLat,
+      destinationLng: isClosed ? null : journey.destinationLng,
       startedAt: toIso(journey.startedAt),
       expectedArrivalAt: toIso(journey.expectedArrivalAt),
       durationMinutes: journey.durationMinutes,
       status: journey.status,
+      isLocked: isClosed,
+      privacyNotice: isClosed
+        ? 'Người đi đã về tới nơi an toàn — Tọa độ GPS đã tự động khóa ẩn để bảo vệ quyền riêng tư.'
+        : null,
+      travelMode: journey.travelMode || 'WALKING',
+      safeRouteScore: Number(journey.safeRouteScore ?? 85),
+      deviationAlertTriggered: Boolean(journey.deviationAlertTriggered),
+      anomalyReason: journey.anomalyReason || '',
+      rideInfo: journey.rideInfo || {
+        licensePlate: '',
+        transportProvider: '',
+        driverOrCompanionName: '',
+        vehicleColor: '',
+        note: '',
+      },
+      escalatedIncidentId: journey.escalatedIncidentId || null,
+      escalatedShareToken: journey.escalatedShareToken || null,
       remainingSeconds,
-      currentLat: journey.currentLat,
-      currentLng: journey.currentLng,
+      currentLat: isClosed ? null : journey.currentLat,
+      currentLng: isClosed ? null : journey.currentLng,
       batteryLevel: journey.batteryLevel,
       lastPingAt: toIso(journey.lastPingAt),
-      waypoints: (journey.waypoints || []).map((wp) => ({
-        lat: wp.lat,
-        lng: wp.lng,
-        timestamp: toIso(wp.timestamp),
-      })),
+      waypoints: isClosed
+        ? []
+        : (journey.waypoints || []).map((wp) => ({
+            lat: wp.lat,
+            lng: wp.lng,
+            timestamp: toIso(wp.timestamp),
+          })),
+    };
+  }
+
+  /**
+   * Nhóm 12B: Người thân đang theo dõi /journey/:shareToken kích hoạt SOS hộ khi quá giờ / mất liên lạc
+   */
+  async guardianEscalateJourney(shareToken, payload = {}) {
+    const journey = await LiveJourney.findOne({ shareToken });
+    ensure(journey, 'Hành trình không tồn tại hoặc đã hết hiệu lực', 404);
+
+    if (journey.status === 'ARRIVED_SAFE' || journey.status === 'CANCELLED') {
+      throw new AppError('Chuyến đi đã kết thúc an toàn — không thể kích hoạt SOS hộ.', 409);
+    }
+
+    const guardianName = String(payload.guardianName || 'Người thân theo dõi hành trình').trim();
+    const reason = String(payload.reason || 'Quá giờ ETA hoặc mất liên lạc trên chuyến đi đêm').trim();
+
+    if (journey.escalatedIncidentId && journey.escalatedShareToken) {
+      return {
+        alreadyEscalated: true,
+        journeyId: journey._id,
+        incidentId: journey.escalatedIncidentId,
+        sosShareToken: journey.escalatedShareToken,
+        publicTrackPath: `/track/${journey.escalatedShareToken}`,
+      };
+    }
+
+    const user = await User.findById(journey.userId).lean();
+    const lat = journey.currentLat ?? user?.lastKnownLocation?.lat ?? 10.7769;
+    const lng = journey.currentLng ?? user?.lastKnownLocation?.lng ?? 106.7009;
+    const plateText = journey.rideInfo?.licensePlate
+      ? ` · Xe ${journey.rideInfo.transportProvider || ''} ${journey.rideInfo.licensePlate}`.trim()
+      : '';
+
+    const radarService = require('./radarService');
+    const created = await radarService.broadcastSOS(
+      String(journey.userId),
+      'JOURNEY_OVERDUE',
+      lat,
+      lng,
+      {
+        severity: 3,
+        severityLevel: 'P1_CRITICAL',
+        source: 'GUARDIAN_JOURNEY_ESCALATION',
+        approxAddress: `${journey.destinationLabel}${plateText} (Người thân ${guardianName} báo khẩn: ${reason})`,
+        batteryLevel: journey.batteryLevel ?? user?.batteryLevel ?? null,
+        isBuddyDispatchRequired: true,
+      },
+    );
+
+    journey.status = 'OVERDUE_ALARM';
+    journey.deviationAlertTriggered = true;
+    journey.anomalyReason = `Người thân (${guardianName}) đã kích hoạt SOS hộ: ${reason}`;
+    journey.lastAnomalyDetectedAt = new Date();
+    journey.escalatedIncidentId = created.incident.id;
+    journey.escalatedShareToken = created.incident.shareToken;
+    await journey.save();
+
+    try {
+      const io = getIo();
+      io?.emit('journey:guardian_escalated', {
+        journeyId: journey._id,
+        shareToken: journey.shareToken,
+        incidentId: created.incident.id,
+        sosShareToken: created.incident.shareToken,
+        guardianName,
+        reason,
+      });
+    } catch (_) {}
+
+    return {
+      alreadyEscalated: false,
+      journeyId: journey._id,
+      incidentId: created.incident.id,
+      sosShareToken: created.incident.shareToken,
+      publicTrackPath: `/track/${created.incident.shareToken}`,
     };
   }
 
@@ -343,6 +455,10 @@ class JourneyService {
       expectedArrivalAt: toIso(journey.expectedArrivalAt),
       status: journey.status,
       shareToken: journey.shareToken,
+      travelMode: journey.travelMode || 'WALKING',
+      rideInfo: journey.rideInfo || null,
+      escalatedIncidentId: journey.escalatedIncidentId || null,
+      escalatedShareToken: journey.escalatedShareToken || null,
       currentLat: journey.currentLat,
       currentLng: journey.currentLng,
       batteryLevel: journey.batteryLevel,
@@ -610,6 +726,50 @@ class JourneyService {
       status: journey.status,
       arrivedAt: journey.lastPingAt,
       message: 'Đã xác nhận về đến điểm an toàn thành công! Toàn bộ báo động giám sát hành trình đã được giải tỏa.',
+    };
+  }
+
+  /**
+   * Nhóm 13C: Chia sẻ nhanh hành trình Safe Ride kèm biển số & link /journey/:shareToken qua Telegram Bot
+   */
+  async shareJourneyViaTelegram(journeyId, userId, payload = {}) {
+    const journey = await LiveJourney.findOne({ _id: journeyId, userId });
+    ensure(journey, 'Không tìm thấy hành trình đang hoạt động', 404);
+
+    const user = await User.findById(userId).lean();
+    const webBase = String(payload.publicWebBaseUrl || process.env.PUBLIC_WEB_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const publicUrl = `${webBase}/journey/${journey.shareToken}`;
+    const plate = journey.rideInfo?.licensePlate ? ` | Biển số: ${journey.rideInfo.licensePlate}` : '';
+    const provider = journey.rideInfo?.transportProvider ? ` (${journey.rideInfo.transportProvider})` : '';
+    const driver = journey.rideInfo?.driverOrCompanionName ? `\n• Tài xế / Bạn đồng hành: ${journey.rideInfo.driverOrCompanionName}` : '';
+
+    const message =
+      `🚕 HỘ TỐNG CHUYẾN ĐI AN TOÀN — SAFESOLO\n` +
+      `• Người đi: ${user?.fullName || 'Người thân SafeSolo'}\n` +
+      `• Điểm đến: ${journey.destinationLabel}${provider}${plate}${driver}\n` +
+      `• Dự kiến đến lúc: ${new Date(journey.expectedArrivalAt).toLocaleTimeString('vi-VN')}\n` +
+      `• Theo dõi trực tiếp (Miễn đăng nhập): ${publicUrl}\n` +
+      `Link sẽ tự khóa tọa độ GPS ngay khi về đến nơi an toàn.`;
+
+    let telegramSent = false;
+    try {
+      const telegramBotService = require('./telegramBotService');
+      if (user?.telegramChatId && typeof telegramBotService.sendMessage === 'function') {
+        const res = await telegramBotService.sendMessage({ chatId: user.telegramChatId, text: message });
+        telegramSent = Boolean(res && res.ok !== false && res.channel !== 'telegram-mock');
+      } else if (process.env.TELEGRAM_CHAT_ID && typeof telegramBotService.sendMessage === 'function') {
+        const res = await telegramBotService.sendMessage({ chatId: process.env.TELEGRAM_CHAT_ID, text: message });
+        telegramSent = Boolean(res && res.ok !== false && res.channel !== 'telegram-mock');
+      }
+    } catch (_) {}
+
+    return {
+      journeyId: journey._id,
+      shareToken: journey.shareToken,
+      publicUrl,
+      telegramSent,
+      message,
+      sharedAt: new Date().toISOString(),
     };
   }
 }

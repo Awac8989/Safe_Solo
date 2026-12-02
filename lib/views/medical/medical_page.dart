@@ -1,12 +1,19 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
+import '../../services/api_service.dart';
+import '../../services/notification_service.dart';
+import '../../services/solo_health_guardian_service.dart';
 import '../../services/vneid_nfc_service.dart';
+import '../../services/watch_sync_manager.dart';
+import '../../services/widget_service.dart';
 import 'drug_shield_page.dart';
 import 'vneid_nfc_scan_page.dart';
 
@@ -43,10 +50,14 @@ class _MedicalPageState extends State<MedicalPage> {
   late final TextEditingController _insuranceProviderController;
   late final TextEditingController _insuranceNumberController;
 
+  List<Map<String, dynamic>> _dailyMeds = [];
+  bool _loadingMeds = false;
+
   @override
   void initState() {
     super.initState();
-    final medical = context.read<AppProvider>().medical;
+    final provider = context.read<AppProvider>();
+    final medical = provider.medical;
     _fullNameController = TextEditingController(text: medical.fullName);
     _birthYearController = TextEditingController(text: medical.birthYear);
     _citizenIdController = TextEditingController(text: medical.citizenId);
@@ -66,6 +77,152 @@ class _MedicalPageState extends State<MedicalPage> {
     _insuranceNumberController = TextEditingController(
       text: medical.insuranceNumber,
     );
+    final userId = provider.user?.id;
+    if (userId != null && userId.isNotEmpty && !WatchSyncManager.kIsTesting) {
+      _loadDailyMeds(userId);
+    }
+  }
+
+  String _medCacheKey(String userId) => 'safesolo_daily_meds_cache_$userId';
+
+  Future<void> _cacheAndScheduleMeds(String userId, List<Map<String, dynamic>> list) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_medCacheKey(userId), jsonEncode(list));
+    } catch (_) {}
+    if (!WatchSyncManager.kIsTesting) {
+      await NotificationService.instance.scheduleDailyMedicationReminders(list);
+      SoloHealthGuardianService.instance.setMedicationsFromJsonList(list);
+      WatchSyncManager.instance.emitMedicationSync(list);
+    }
+  }
+
+  Future<void> _loadDailyMeds(String userId) async {
+    setState(() => _loadingMeds = true);
+    // Đọc đệm cục bộ trước để hiển thị được cả khi mất mạng
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cachedRaw = prefs.getString(_medCacheKey(userId));
+      if (cachedRaw != null && cachedRaw.isNotEmpty) {
+        final decoded = jsonDecode(cachedRaw);
+        if (decoded is List) {
+          final cachedList = decoded
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          if (mounted && cachedList.isNotEmpty) {
+            setState(() => _dailyMeds = cachedList);
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final res = await ApiService.instance.getDailyMedications(userId);
+      final list = (res['medications'] as List? ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      await _cacheAndScheduleMeds(userId, list);
+      if (mounted) {
+        setState(() {
+          _dailyMeds = list;
+          _loadingMeds = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingMeds = false);
+    }
+  }
+
+  Future<void> _saveDailyMedsList(List<Map<String, dynamic>> nextList) async {
+    final userId = context.read<AppProvider>().user?.id ?? '';
+    setState(() => _dailyMeds = nextList);
+    if (userId.isNotEmpty) {
+      await _cacheAndScheduleMeds(userId, nextList);
+    }
+    if (userId.isEmpty || WatchSyncManager.kIsTesting) return;
+    try {
+      final res = await ApiService.instance.saveDailyMedications(
+        userId: userId,
+        medications: nextList,
+      );
+      final saved = (res['medications'] as List? ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      await _cacheAndScheduleMeds(userId, saved);
+      if (mounted) {
+        setState(() => _dailyMeds = saved);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Đã lưu & đặt chuông nhắc hằng ngày cho ${saved.length} lịch thuốc (kể cả khi đóng app).'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã lưu lịch thuốc & đặt chuông cục bộ (sẽ đồng bộ máy chủ khi có mạng).'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _markMedTaken(Map<String, dynamic> med) async {
+    final provider = context.read<AppProvider>();
+    final userId = provider.user?.id ?? '';
+    final medId = med['id']?.toString() ?? '';
+    if (medId.isEmpty) return;
+
+    if (userId.isNotEmpty && !WatchSyncManager.kIsTesting) {
+      try {
+        final res = await ApiService.instance.markMedicationTaken(
+          userId: userId,
+          medId: medId,
+        );
+        final updated = (res['medications'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        if (mounted) {
+          setState(() => _dailyMeds = updated);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '✓ Đã xác nhận uống ${med['name']} & tự động gia hạn đồng hồ điểm danh!',
+              ),
+            ),
+          );
+        }
+        await provider.refreshUser();
+        return;
+      } catch (_) {
+        // Fallback local update
+      }
+    }
+
+    setState(() {
+      _dailyMeds = _dailyMeds.map((item) {
+        if (item['id'] == medId) {
+          return {...item, 'takenToday': true, 'lastTakenAt': DateTime.now().toIso8601String()};
+        }
+        return item;
+      }).toList();
+    });
+  }
+
+  Future<void> _showAddMedDialog() async {
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => const _AddMedicationDialog(),
+    );
+
+    if (result != null && mounted) {
+      await _saveDailyMedsList([..._dailyMeds, result]);
+    }
   }
 
   @override
@@ -445,6 +602,8 @@ class _MedicalPageState extends State<MedicalPage> {
                 ],
               ),
               const SizedBox(height: 18),
+              _buildDailyMedicationsCard(context, strings),
+              const SizedBox(height: 18),
               _SectionTitle(strings.text('Thông tin cá nhân', 'Personal information')),
               const SizedBox(height: 10),
               AppCard(
@@ -722,18 +881,173 @@ class _MedicalPageState extends State<MedicalPage> {
       insuranceNumber: _insuranceNumberController.text.trim(),
     );
 
-    await context.read<AppProvider>().setMedical(medical);
+    final provider = context.read<AppProvider>();
+    bool syncedCloud = true;
+    try {
+      await provider.setMedical(medical);
+    } catch (_) {
+      syncedCloud = false;
+    }
+
+    final primaryContact = provider.user?.emergencyContacts.isNotEmpty == true
+        ? provider.user!.emergencyContacts.first
+        : null;
+    await WidgetService.updateMedicalWidget(
+      userName: medical.fullName.isNotEmpty ? medical.fullName : (provider.user?.name ?? 'SafeSolo'),
+      bloodType: medical.bloodType,
+      allergies: medical.allergies,
+      conditions: medical.conditions,
+      guardianName: primaryContact?.name ?? '',
+      guardianPhone: medical.emergencyPhone.isNotEmpty
+          ? medical.emergencyPhone
+          : (primaryContact?.phone ?? ''),
+    );
+
     if (!mounted) {
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          _strings().text('Đã lưu thông tin y tế.', 'Medical information saved.'),
+          syncedCloud
+              ? _strings().text('Đã lưu thông tin y tế & đồng bộ Widget màn hình khóa.', 'Medical info saved & synced to widget.')
+              : _strings().text('Đã lưu cục bộ (mất kết nối máy chủ).', 'Saved locally (offline).'),
         ),
       ),
     );
     Navigator.pop(context);
+  }
+
+  Widget _buildDailyMedicationsCard(BuildContext context, AppStrings strings) {
+    return AppCard(
+      key: const Key('medical_daily_meds_card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.medication_rounded, color: Color(0xFFF59E0B), size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.text('Lịch Uống Thuốc Hằng Ngày', 'Daily Medication Tracker'),
+                      style: AppTextStyles.title.copyWith(fontSize: 16),
+                    ),
+                    Text(
+                      strings.text(
+                        'Bấm "Đã uống" tự động ghi nhận điểm danh an toàn',
+                        'Tapping "Taken" automatically extends your safety check-in',
+                      ),
+                      style: AppTextStyles.caption,
+                    ),
+                  ],
+                ),
+              ),
+              TextButton.icon(
+                key: const Key('medical_add_med_btn'),
+                onPressed: _showAddMedDialog,
+                icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+                label: const Text('Thêm'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_loadingMeds)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          else if (_dailyMeds.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.cardSoft,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Text(
+                strings.text(
+                  'Chưa có thuốc nào trong lịch hằng ngày. Nhấn "+ Thêm" để cài đặt nhắc uống thuốc thật.',
+                  'No daily medications scheduled yet. Tap "+ Add" to configure real reminders.',
+                ),
+                style: AppTextStyles.caption,
+              ),
+            )
+          else
+            for (final med in _dailyMeds) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: med['takenToday'] == true
+                      ? const Color(0xFFECFDF5)
+                      : AppColors.cardSoft,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: med['takenToday'] == true
+                        ? const Color(0xFF10B981).withValues(alpha: 0.4)
+                        : AppColors.border,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            med['name']?.toString() ?? 'Thuốc',
+                            style: AppTextStyles.bodyStrong,
+                          ),
+                          Text(
+                            '${med['dosage']?.toString().isNotEmpty == true ? '${med['dosage']} · ' : ''}Giờ: ${med['timeHHmm']?.toString() ?? ((med['times'] is List && (med['times'] as List).isNotEmpty) ? (med['times'] as List).join(', ') : '08:00')}',
+                            style: AppTextStyles.caption,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (med['takenToday'] == true)
+                      const Chip(
+                        label: Text(
+                          '✓ Đã uống',
+                          style: TextStyle(fontSize: 11.5, color: Color(0xFF059669), fontWeight: FontWeight.w700),
+                        ),
+                        backgroundColor: Color(0xFFD1FAE5),
+                        visualDensity: VisualDensity.compact,
+                      )
+                    else
+                      ElevatedButton(
+                        onPressed: () => _markMedTaken(med),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF10B981),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('✓ Đã uống', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.textMuted),
+                      tooltip: 'Xóa thuốc',
+                      onPressed: () {
+                        final id = med['id']?.toString();
+                        _saveDailyMedsList(_dailyMeds.where((m) => m['id'] != id).toList());
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+        ],
+      ),
+    );
   }
 
   Future<void> _showQrCode() async {
@@ -783,6 +1097,118 @@ class _MedicalPageState extends State<MedicalPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AddMedicationDialog extends StatefulWidget {
+  const _AddMedicationDialog();
+
+  @override
+  State<_AddMedicationDialog> createState() => _AddMedicationDialogState();
+}
+
+class _AddMedicationDialogState extends State<_AddMedicationDialog> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _dosageCtrl = TextEditingController();
+  final TextEditingController _timeCtrl = TextEditingController(text: '08:00');
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _dosageCtrl.dispose();
+    _timeCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Thêm thuốc uống hằng ngày'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              key: const Key('add_med_name_field'),
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Tên thuốc *',
+                hintText: 'VD: Amlodipine, Metformin...',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const Key('add_med_dosage_field'),
+              controller: _dosageCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Liều lượng',
+                hintText: 'VD: 5mg · 1 viên sau ăn sáng',
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('add_med_time_field'),
+                    controller: _timeCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Giờ nhắc (HH:mm)',
+                      hintText: '08:00',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Chọn giờ nhắc',
+                  icon: const Icon(Icons.access_time_rounded),
+                  onPressed: () async {
+                    final parts = _timeCtrl.text.trim().split(':');
+                    final initHour = parts.length == 2 ? (int.tryParse(parts[0]) ?? 8) : 8;
+                    final initMin = parts.length == 2 ? (int.tryParse(parts[1]) ?? 0) : 0;
+                    final picked = await showTimePicker(
+                      context: context,
+                      initialTime: TimeOfDay(
+                        hour: initHour.clamp(0, 23),
+                        minute: initMin.clamp(0, 59),
+                      ),
+                    );
+                    if (picked != null && mounted) {
+                      setState(() {
+                        _timeCtrl.text =
+                            '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+                      });
+                    }
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        ElevatedButton(
+          key: const Key('add_med_save_btn'),
+          onPressed: () {
+            final name = _nameCtrl.text.trim();
+            if (name.isEmpty) return;
+            Navigator.pop(context, {
+              'id': 'med-${DateTime.now().millisecondsSinceEpoch}',
+              'name': name,
+              'dosage': _dosageCtrl.text.trim(),
+              'timeHHmm': _timeCtrl.text.trim().isEmpty ? '08:00' : _timeCtrl.text.trim(),
+              'notes': '',
+              'takenToday': false,
+            });
+          },
+          child: const Text('Lưu thuốc'),
+        ),
+      ],
     );
   }
 }

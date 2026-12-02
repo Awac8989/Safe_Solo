@@ -153,9 +153,37 @@ class _CircleOrbitVisualizerState extends State<CircleOrbitVisualizer>
             ),
             // Center Node: User (Bạn)
             _buildCenterNode(userName, isNight),
-            // Satellites: Orbit Members
+            // Satellites: Orbit Members (or clean empty-state prompt)
             if (members.isNotEmpty)
-              ..._buildSatellites(members, isNight),
+              ..._buildSatellites(members, isNight)
+            else
+              Positioned(
+                bottom: 34,
+                child: Container(
+                  key: const Key('orbit_empty_hint'),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: isNight
+                        ? Colors.white.withValues(alpha: 0.1)
+                        : Colors.white.withValues(alpha: 0.9),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: isNight ? Colors.white24 : AppColors.border,
+                    ),
+                  ),
+                  child: Text(
+                    strings.text(
+                      'Chưa có Người Bảo Hộ · Thêm tại tab Mạng lưới',
+                      'No Guardians yet · Add in Network tab',
+                    ),
+                    style: AppTextStyles.caption.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: isNight ? Colors.white70 : AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
             // Legend at bottom
             Positioned(
               bottom: 8,

@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
-import { fetchAdminUsers, pingUserCheckin, escalateUserGuardian, type AdminUser } from "@/lib/api";
+import { fetchAdminUsers, pingUserCheckin, escalateUserGuardian, resetUserStrikesApi, type AdminUser } from "@/lib/api";
 import { exportWorkbook } from "@/lib/excel";
 
 export const Route = createFileRoute("/users")({
@@ -54,6 +54,15 @@ function UsersPage() {
     mutationFn: (userId: string) => escalateUserGuardian(userId),
     onSuccess: (res) => {
       setActionNotice(res.data.message || "Đã kích hoạt báo động khẩn cấp tới danh sách Guardian!");
+      setTimeout(() => setActionNotice(null), 3500);
+      void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+    },
+  });
+
+  const resetStrikesMutation = useMutation({
+    mutationFn: (userId: string) => resetUserStrikesApi(userId),
+    onSuccess: (res) => {
+      setActionNotice(`Đã gỡ cờ Anti-Prank & khôi phục tín nhiệm cho ${res.data.fullName}.`);
       setTimeout(() => setActionNotice(null), 3500);
       void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
     },
@@ -301,6 +310,33 @@ function UsersPage() {
                       </div>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* Anti-Prank Strike & Trust Governance Panel */}
+              {(selected.falseAlarmStrikes ?? 0) > 0 && (
+                <div
+                  data-testid="user-prank-strike-panel"
+                  className="mx-4 mt-4 rounded-xl border border-orange-500/40 bg-orange-950/20 p-3.5 flex items-center justify-between gap-3"
+                >
+                  <div className="space-y-0.5 text-xs">
+                    <div className="font-bold text-orange-300">
+                      Cảnh báo Anti-Prank: {selected.falseAlarmStrikes} Strike
+                      {selected.isPrankWatchlisted ? " · PRANK WATCHLIST (7 ngày)" : ""}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Chỉ áp dụng cho phá rối cố ý đã xác minh TOC · Không khóa quyền gọi cấp cứu 115.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="user-reset-strikes-btn"
+                    disabled={resetStrikesMutation.isPending}
+                    onClick={() => resetStrikesMutation.mutate(selected.id)}
+                    className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-60 cursor-pointer"
+                  >
+                    Gỡ cờ Strike
+                  </button>
                 </div>
               )}
 

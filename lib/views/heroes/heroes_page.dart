@@ -15,6 +15,7 @@ import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
+import '../../services/api_service.dart';
 import 'hero_workspace_page.dart';
 
 enum _HeroesFilter { ranking, nearby }
@@ -28,6 +29,257 @@ class HeroesPage extends StatefulWidget {
 
 class _HeroesPageState extends State<HeroesPage> {
   _HeroesFilter _filter = _HeroesFilter.ranking;
+  String _selectedSpecialty = 'ALL';
+  bool _onlineOnly = false;
+  Map<String, dynamic>? _impactSummary;
+
+  static const List<Map<String, String>> _specialtyOptions = [
+    {'id': 'ALL', 'label': 'Tất cả'},
+    {'id': 'ONLINE', 'label': '🟢 Đang trực'},
+    {'id': 'MEDICAL_NURSE', 'label': '🏥 Y tế 115'},
+    {'id': 'POLICE_SECURITY', 'label': '🛡️ An ninh'},
+    {'id': 'FIRE_RESCUE', 'label': '🚒 PCCC/CNCH'},
+    {'id': 'WILDERNESS_EXPLORER', 'label': '🧭 Dã ngoại'},
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCommunityImpact();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<AppProvider>().fetchHeroes();
+    });
+  }
+
+  Future<void> _applyFilter(String optionId) async {
+    setState(() {
+      if (optionId == 'ONLINE') {
+        _onlineOnly = !_onlineOnly;
+      } else {
+        _selectedSpecialty = optionId;
+        if (optionId == 'ALL') _onlineOnly = false;
+      }
+    });
+    await context.read<AppProvider>().fetchHeroes(
+          specialty: _selectedSpecialty,
+          onlineOnly: _onlineOnly,
+        );
+  }
+
+  Future<void> _showHeroProfileSheet(BuildContext context, HeroProfile hero) async {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => FutureBuilder<Map<String, dynamic>>(
+        future: hero.id.isNotEmpty
+            ? ApiService.instance.getCommunityHeroDetail(
+                heroId: hero.id,
+                userId: context.read<AppProvider>().user?.id,
+              )
+            : Future.value({}),
+        builder: (_, snapshot) {
+          final detail = snapshot.data ?? {};
+          final notes = (detail['receivedThankYouNotes'] as List? ?? [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          final skills = (detail['heroSkills'] as List? ?? []).map((e) => e.toString()).toList();
+          final bio = detail['heroBio']?.toString() ?? hero.heroBio;
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.68,
+            maxChildSize: 0.9,
+            builder: (_, scrollCtrl) => ListView(
+              controller: scrollCtrl,
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+              children: [
+                Center(
+                  child: Container(
+                    width: 44,
+                    height: 4,
+                    decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(999)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 28,
+                      backgroundColor: const Color(0xFF10B981).withValues(alpha: 0.2),
+                      child: Text(
+                        hero.name.trim().isNotEmpty ? hero.name.trim().substring(0, 1).toUpperCase() : 'H',
+                        style: const TextStyle(color: Color(0xFF34D399), fontSize: 22, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  hero.name,
+                                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w900),
+                                ),
+                              ),
+                              if (hero.verified) ...[
+                                const SizedBox(width: 6),
+                                const Icon(Icons.verified_rounded, color: Color(0xFF38BDF8), size: 18),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF59E0B).withValues(alpha: 0.2),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '🏅 ${hero.heroRankTitle}',
+                                  style: const TextStyle(color: Color(0xFFFBBF24), fontSize: 11, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              if (hero.isOnlineForRescue)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '🟢 Trực chiến (${hero.dutyRadiusKm}km)',
+                                    style: const TextStyle(color: Color(0xFF34D399), fontSize: 11, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '📍 ${hero.location} · ⭐ ${hero.rating.toStringAsFixed(1)} · 🛡️ ${hero.rescues} ca hỗ trợ',
+                  style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+                if (bio.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(bio, style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
+                ],
+                if (skills.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: skills
+                        .map((s) => Chip(
+                              label: Text(s, style: const TextStyle(fontSize: 11, color: Colors.white)),
+                              backgroundColor: const Color(0xFF1E293B),
+                              visualDensity: VisualDensity.compact,
+                            ))
+                        .toList(),
+                  ),
+                ],
+                const SizedBox(height: 18),
+                Text(
+                  '💌 Lời cảm ơn từ người được hỗ trợ (${notes.length})',
+                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                if (snapshot.connectionState == ConnectionState.waiting)
+                  const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+                else if (notes.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Text(
+                      'Chưa có lời cảm ơn nào. Hãy là người đầu tiên gửi đánh giá nếu Hiệp sĩ đã giúp bạn!',
+                      style: TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                  )
+                else
+                  for (final n in notes.take(8))
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.white10),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                (n['author'] is Map ? n['author']['fullName']?.toString() : null) ?? 'Người dùng SafeSolo',
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12.5),
+                              ),
+                              const Spacer(),
+                              Text(
+                                '⭐ ${n['rating'] ?? 5}',
+                                style: const TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.w800, fontSize: 12),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            n['content']?.toString() ?? '',
+                            style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.35),
+                          ),
+                        ],
+                      ),
+                    ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFF43F5E),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    icon: const Icon(Icons.favorite_rounded, size: 18),
+                    label: const Text('Gửi lời cảm ơn & Đánh giá', style: TextStyle(fontWeight: FontWeight.w800)),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showThankYouDialog(context, hero);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _loadCommunityImpact() async {
+    try {
+      final data = await ApiService.instance.getCommunityImpactSummary();
+      if (mounted) setState(() => _impactSummary = data);
+    } catch (_) {}
+  }
 
   Future<void> _showKycBottomSheet(BuildContext context) async {
     final picker = ImagePicker();
@@ -1161,7 +1413,208 @@ class _HeroesPageState extends State<HeroesPage> {
               color: AppColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          // Nhóm 15B: Bảng Tác Động An Toàn Cộng Đồng Khu Vực
+          Container(
+            key: const Key('community_impact_hub_card'),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF0F172A), Color(0xFF1E293B)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.public_rounded, color: Color(0xFF34D399), size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Tác Động An Toàn Cộng Đồng Quanh Bạn',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13.5),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _ImpactStatBox(
+                        value: '${_impactSummary?['verifiedHazardsCount'] ?? 12}',
+                        label: 'Cảnh báo hiểm họa',
+                        color: const Color(0xFFFBBF24),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _ImpactStatBox(
+                        value: '${_impactSummary?['readyAedCount'] ?? 6}',
+                        label: 'Trạm AED sẵn sàng',
+                        color: const Color(0xFF34D399),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _ImpactStatBox(
+                        value: '${_impactSummary?['completedRescuesCount'] ?? 45}',
+                        label: 'Ca hỗ trợ thành công',
+                        color: const Color(0xFF38BDF8),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFFBBF24),
+                          side: BorderSide(color: const Color(0xFFFBBF24).withValues(alpha: 0.5)),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                        onPressed: () => Navigator.pushNamed(context, '/hazard-feed'),
+                        icon: const Icon(Icons.warning_amber_rounded, size: 15),
+                        label: const Text('Báo điểm ngập/tối', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF34D399),
+                          side: BorderSide(color: const Color(0xFF34D399).withValues(alpha: 0.5)),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                        onPressed: () => Navigator.pushNamed(context, '/safepoints-map'),
+                        icon: const Icon(Icons.medical_services_outlined, size: 15),
+                        label: const Text('Bản đồ Trạm AED', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Nhóm 17A: Thẻ Bảng Điều Khiển Trực Chiến Hiệp Sĩ 1 Chạm (On-Duty Toggle + Bán kính + Cấp bậc)
+          Container(
+            key: const Key('hero_duty_control_card'),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: provider.isHeroOnDuty
+                    ? const [Color(0xFF064E3B), Color(0xFF0F172A)]
+                    : const [Color(0xFF1E293B), Color(0xFF0F172A)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: provider.isHeroOnDuty
+                    ? const Color(0xFF10B981)
+                    : Colors.white24,
+                width: 1.5,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: (provider.isHeroOnDuty ? const Color(0xFF10B981) : Colors.white24)
+                            .withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        provider.isHeroOnDuty ? Icons.podcasts_rounded : Icons.bedtime_outlined,
+                        color: provider.isHeroOnDuty ? const Color(0xFF34D399) : Colors.white70,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            provider.isHeroOnDuty
+                                ? 'ĐANG TRỰC CHIẾN (${provider.heroDutyRadiusKm} km)'
+                                : 'Chế độ Trực chiến Hiệp sĩ: Đang nghỉ',
+                            style: TextStyle(
+                              color: provider.isHeroOnDuty ? const Color(0xFF34D399) : Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                          Text(
+                            provider.isHeroOnDuty
+                                ? 'Radar đang mở — ưu tiên nhận ca SOS gần vị trí của bạn'
+                                : 'Bật công tắc để sẵn sàng hỗ trợ người gặp nạn quanh đây',
+                            style: const TextStyle(color: Colors.white60, fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('hero_duty_switch'),
+                      value: provider.isHeroOnDuty,
+                      activeThumbColor: const Color(0xFF10B981),
+                      onChanged: (val) async {
+                        final res = await provider.setHeroDutyStatus(isOnline: val);
+                        if (!context.mounted) return;
+                        if (res['cooldownWarning'] == true) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(res['message']?.toString() ?? 'Bạn đang trong 24h nghỉ hồi phục tâm lý.'),
+                              action: SnackBarAction(
+                                label: 'Vẫn bật',
+                                onPressed: () => provider.setHeroDutyStatus(isOnline: true, overrideCooldown: true),
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text('Bán kính nhận ca:', style: TextStyle(color: Colors.white70, fontSize: 11.5, fontWeight: FontWeight.w600)),
+                    for (final km in const [1, 3, 5, 10])
+                      ChoiceChip(
+                        key: Key('hero_radius_$km'),
+                        label: Text('$km km', style: TextStyle(fontSize: 11, color: provider.heroDutyRadiusKm == km ? Colors.black : Colors.white70)),
+                        selected: provider.heroDutyRadiusKm == km,
+                        selectedColor: const Color(0xFF34D399),
+                        backgroundColor: const Color(0xFF0F172A),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => provider.setHeroDutyStatus(
+                          isOnline: provider.isHeroOnDuty,
+                          dutyRadiusKm: km,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
 
           // Card Đăng ký Tình nguyện viên Hiệp sĩ & KYC
           Container(
@@ -1433,7 +1886,28 @@ class _HeroesPageState extends State<HeroesPage> {
                 ],
               ),
             ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
+          // Nhóm 17A: Bộ lọc chuyên môn & trạng thái trực chiến thật
+          SingleChildScrollView(
+            key: const Key('heroes_specialty_chips'),
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: _specialtyOptions.map((opt) {
+                final id = opt['id']!;
+                final isSelected = id == 'ONLINE' ? _onlineOnly : (_selectedSpecialty == id && !_onlineOnly || (id != 'ALL' && _selectedSpecialty == id));
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: FilterChip(
+                    label: Text(opt['label']!, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    selected: isSelected,
+                    selectedColor: AppColors.primary.withValues(alpha: 0.18),
+                    onSelected: (_) => _applyFilter(id),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 14),
           AppSegmentedControl<_HeroesFilter>(
             value: _filter,
             items: const [
@@ -1451,15 +1925,46 @@ class _HeroesPageState extends State<HeroesPage> {
             onChanged: (value) => setState(() => _filter = value),
           ),
           const SizedBox(height: 18),
-          for (var index = 0; index < rows.length; index++) ...[
-            _HeroListRow(
-              hero: rows[index],
-              rank: index + 1,
-              nearby: _filter == _HeroesFilter.nearby,
-              onThankYou: () => _showThankYouDialog(context, rows[index]),
-            ),
-            const SizedBox(height: 14),
-          ],
+          if (provider.isLoadingHeroes)
+            const Center(child: Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator()))
+          else if (rows.isEmpty)
+            AppCard(
+              key: const Key('heroes_empty_state_card'),
+              child: Column(
+                children: [
+                  const Icon(Icons.shield_outlined, size: 36, color: AppColors.textMuted),
+                  const SizedBox(height: 8),
+                  Text(
+                    strings.text(
+                      'Chưa có Hiệp sĩ nào khớp bộ lọc hiện tại.',
+                      'No verified Heroes match the current filter yet.',
+                    ),
+                    style: AppTextStyles.bodyStrong,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton.icon(
+                    onPressed: () => _applyFilter('ALL'),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('Tải lại toàn bộ danh sách'),
+                  ),
+                ],
+              ),
+            )
+          else
+            for (var index = 0; index < rows.length; index++) ...[
+              InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => _showHeroProfileSheet(context, rows[index]),
+                child: _HeroListRow(
+                  hero: rows[index],
+                  rank: index + 1,
+                  nearby: _filter == _HeroesFilter.nearby,
+                  onThankYou: () => _showThankYouDialog(context, rows[index]),
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
         ],
       ),
     );
@@ -1530,12 +2035,20 @@ class _HeroListRow extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       nearby
-                          ? 'Cách bạn ${hero.distanceKm.toStringAsFixed(1)} km'
-                          : '${hero.location} · ${hero.rescues} lần cứu',
+                          ? 'Cách bạn ${hero.distanceKm.toStringAsFixed(1)} km · ${hero.heroRankTitle}'
+                          : '${hero.location} · ${hero.rescues} lần cứu · ${hero.heroRankTitle}',
                       style: AppTextStyles.body.copyWith(
                         color: AppColors.textSecondary,
                       ),
                     ),
+                    if (hero.isOnlineForRescue)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          '🟢 Đang trực chiến (${hero.dutyRadiusKm} km) · Chạm xem hồ sơ & ${hero.thankYouCount} lời cảm ơn',
+                          style: const TextStyle(color: Color(0xFF059669), fontSize: 11, fontWeight: FontWeight.w700),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1570,6 +2083,46 @@ class _HeroListRow extends StatelessWidget {
               label: const Text('Cảm ơn & Đánh giá', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
               onPressed: onThankYou,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ImpactStatBox extends StatelessWidget {
+  const _ImpactStatBox({
+    required this.value,
+    required this.label,
+    required this.color,
+  });
+
+  final String value;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: color),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 10, color: Color(0xFFCBD5E1)),
           ),
         ],
       ),

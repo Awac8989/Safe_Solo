@@ -111,7 +111,7 @@ void main() {
       expect(provider.isMorningCheckinDone, true);
     });
 
-    testWidgets('renders CircleOrbitVisualizer with satellites and center node', (tester) async {
+    testWidgets('renders CircleOrbitVisualizer with real emergency contacts or honest empty state', (tester) async {
       final provider = AppProvider();
 
       await tester.pumpWidget(
@@ -129,14 +129,33 @@ void main() {
 
       expect(find.text('QUỸ ĐẠO BÌNH AN (THE ORBIT)'), findsOneWidget);
       expect(find.text('Trực tiếp'), findsOneWidget);
-      expect(find.text('Ở nhà'), findsOneWidget);
-      expect(find.text('Đi đường'), findsOneWidget);
-      expect(find.text('Ngủ'), findsOneWidget);
-      expect(find.text('Mẹ Lan'), findsOneWidget);
-      expect(find.text('Linh'), findsOneWidget);
+      expect(find.byKey(const Key('orbit_empty_hint')), findsOneWidget);
+      // Must NOT show fabricated fake members by default
+      expect(find.text('Mẹ Lan'), findsNothing);
+      expect(find.text('Linh'), findsNothing);
+
+      // Add a real emergency contact -> appears dynamically on orbit
+      provider.setUserForTest(
+        User(
+          id: 'u-orbit-real',
+          name: 'Minh An',
+          email: 'minhan@safesolo.app',
+          phoneNumber: '0901234567',
+          timerIntervalMinutes: 720,
+          currentStatus: 'SAFE',
+          quietHoursStart: '22:00',
+          quietHoursEnd: '07:00',
+          falseAlertGraceMinutes: 15,
+          emergencyContacts: const [
+            EmergencyContact(name: 'Chị Hà', phone: '0912345678', relation: 'Chị gái'),
+          ],
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Chị Hà'), findsOneWidget);
     });
 
-    testWidgets('renders LiveSafetyCockpitCard with in-transit journey details', (tester) async {
+    testWidgets('renders LiveSafetyCockpitCard only when an active real journey exists', (tester) async {
       final provider = AppProvider();
 
       await tester.pumpWidget(
@@ -151,10 +170,19 @@ void main() {
       );
 
       await tester.pump();
+      // Honest default: no fake journey running
+      expect(find.text('BUỒNG LÁI HỘ TỐNG ẢO'), findsNothing);
+
+      // Start a real live journey -> cockpit appears
+      await provider.startLiveJourney(
+        destination: 'Nhà riêng Quận 1',
+        durationMinutes: 25,
+      );
+      await tester.pump();
 
       expect(find.text('BUỒNG LÁI HỘ TỐNG ẢO'), findsOneWidget);
       expect(find.text('ĐANG DI CHUYỂN'), findsOneWidget);
-      expect(find.text('42 dB'), findsOneWidget);
+      expect(find.text('Nhà riêng Quận 1'), findsOneWidget);
       expect(find.text('Bộ đàm nhanh'), findsOneWidget);
       expect(find.text('Cùng ngắm nhìn'), findsOneWidget);
     });
@@ -188,7 +216,17 @@ void main() {
 
     testWidgets('renders BiometricResonanceSheet with heartbeat and quick nudge', (tester) async {
       final provider = AppProvider();
-      final member = provider.orbitMembers.first;
+      final member = CircleOrbitMember(
+        id: 'orbit-real-1',
+        name: 'Chị Hà',
+        relation: 'Chị gái',
+        status: OrbitSafetyStatus.home,
+        batteryLevel: 85,
+        isCharging: false,
+        heartRateBpm: 72,
+        locationLabel: 'Đã kết nối bảo hộ',
+        lastActive: DateTime.now(),
+      );
 
       await tester.pumpWidget(
         ChangeNotifierProvider.value(
@@ -203,17 +241,21 @@ void main() {
 
       await tester.pump();
 
-      expect(find.text('Mẹ Lan'), findsOneWidget);
+      expect(find.text('Chị Hà'), findsOneWidget);
       expect(find.text('BPM'), findsOneWidget);
       expect(find.text('Chạm giữ để đồng điệu nhịp tim'), findsOneWidget);
       expect(find.text('Gõ cửa hỏi thăm'), findsOneWidget);
       expect(find.text('Nhắn tin'), findsOneWidget);
     });
 
-    testWidgets('renders full CirclePage integrating all next-gen features', (tester) async {
+    testWidgets('renders full CirclePage integrating real data-driven next-gen features', (tester) async {
       final provider = AppProvider();
+      await provider.startLiveJourney(
+        destination: 'Ký túc xá Bách Khoa',
+        durationMinutes: 20,
+      );
 
-      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      await tester.binding.setSurfaceSize(const Size(430, 2200));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       await tester.pumpWidget(
@@ -227,7 +269,7 @@ void main() {
 
       await tester.pump();
 
-      expect(find.text('Alive Circle'), findsOneWidget);
+      expect(find.text('Khoảnh khắc'), findsOneWidget);
       expect(find.text('QUỸ ĐẠO BÌNH AN (THE ORBIT)'), findsOneWidget);
       expect(find.text('BUỒNG LÁI HỘ TỐNG ẢO'), findsOneWidget);
       expect(find.text('BƯU THIẾP BÌNH AN 24H (AI CAPSULE)'), findsOneWidget);

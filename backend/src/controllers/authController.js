@@ -30,7 +30,29 @@ class AuthController {
 
   async verifyOTP(req, res, next) {
     try {
-      const result = await authService.verifyOTP(req.body.email, req.body.otp);
+      const result = await authService.verifyOTP(req.body.email, req.body.otp, {
+        deviceId: req.body.deviceId || null,
+        deviceName: req.body.deviceName || req.headers['user-agent'] || 'SafeSolo Mobile',
+        ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || '',
+        trustDevice: Boolean(req.body.trustDevice),
+      });
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async trustedLogin(req, res, next) {
+    try {
+      const result = await authService.trustedDeviceLogin({
+        email: req.body.email,
+        deviceId: req.body.deviceId,
+        trustedDeviceToken: req.body.trustedDeviceToken,
+        deviceName: req.body.deviceName || req.headers['user-agent'] || 'SafeSolo Mobile',
+        ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || '',
+      });
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -39,7 +61,11 @@ class AuthController {
 
   async googleAuth(req, res, next) {
     try {
-      const result = await authService.googleAuth(req.body);
+      const result = await authService.googleAuth({
+        ...req.body,
+        ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || '',
+      });
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -60,6 +86,13 @@ class AuthController {
       const result = await authService.telegramVerifyOtp(
         req.body.identifier || req.body.chatId || req.body.phone || req.body.email,
         req.body.otp,
+        {
+          deviceId: req.body.deviceId || null,
+          deviceName: req.body.deviceName || req.headers['user-agent'] || 'SafeSolo Mobile',
+          ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+          userAgent: req.headers['user-agent'] || '',
+          trustDevice: Boolean(req.body.trustDevice),
+        },
       );
       res.status(200).json({ success: true, data: result });
     } catch (error) {
@@ -79,7 +112,10 @@ class AuthController {
 
   async gmailSendOtp(req, res, next) {
     try {
-      const result = await authService.gmailSendOtp(req.body.email);
+      const result = await authService.gmailSendOtp(req.body.email, {
+        deviceName: req.body.deviceName || req.headers['user-agent'] || 'SafeSolo Mobile',
+        ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+      });
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -136,7 +172,9 @@ class AuthController {
       const result = await authService.loginWithPassword({
         identifier: req.body.identifier || req.body.email || req.body.phone,
         password: req.body.password,
+        deviceId: req.body.deviceId || null,
         deviceName: req.body.deviceName || req.headers['user-agent'] || 'SafeSolo Client',
+        trustDevice: Boolean(req.body.trustDevice),
         ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
         userAgent: req.headers['user-agent'] || '',
       });
@@ -210,7 +248,11 @@ class AuthController {
           },
         });
       }
-      const result = await authService.revokeOtherSessions(userId, req.body.currentSessionId);
+      const result = await authService.revokeOtherSessions(
+        userId,
+        req.body.currentSessionId,
+        req.body.currentDeviceId || null,
+      );
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);

@@ -1,0 +1,178 @@
+# ==============================================================================
+# SafeSolo 24/7 Production Stack for Microsoft Azure VM (Student & Production)
+# Chay:
+#   - Dung MongoDB Atlas (khuyen nghi cho Standard_B1s 1GB RAM mien phi):
+#       docker compose -f azure/docker-compose.azure.yml --env-file azure/.env.azure up -d --build
+#   - Dung MongoDB container cuc bo tren Azure VM (phu hop B2s / 2GB-4GB RAM):
+#       docker compose -f azure/docker-compose.azure.yml --env-file azure/.env.azure --profile local-mongo up -d --build
+# ==============================================================================
+
+services:
+  # 1. Optional Local MongoDB 7 (bat bang --profile local-mongo)
+  mongo:
+    image: mongo:7.0
+    container_name: safesolo-mongo
+    profiles: ["local-mongo"]
+    restart: always
+    command: ["--replSet", "rs0", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+    environment:
+      MONGO_INITDB_DATABASE: ${MONGODB_DB_NAME:-Safesolo}
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - safesolo-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  mongo-setup:
+    image: mongo:7.0
+    container_name: safesolo-mongo-setup
+    profiles: ["local-mongo"]
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - safesolo-net
+    restart: "no"
+    entrypoint: >
+      bash -c "
+        sleep 4;
+        mongosh --host mongo:27017 --eval '
+          try {
+            rs.status();
+          } catch(e) {
+            rs.initiate({
+              _id: \"rs0\",
+              members: [{ _id: 0, host: \"mongo:27017\" }]
+            });
+          }'
+      "
+
+  # 2. Redis Cache & Dead-man / Dispatch Queue
+  redis:
+    image: redis:7-alpine
+    container_name: safesolo-redis
+    restart: always
+    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction
+    volumes:
+      - redis_data:/data
+    networks:
+      - safesolo-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 3. SafeSolo Backend (Express + Socket.IO + Workers + Telegram Bot + Azure Blob)
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: ${BACKEND_IMAGE:-safesolo-backend:latest}
+    container_name: safesolo-backend
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - path: ./.env.azure
+        required: false
+    environment:
+      - NODE_ENV=production
+      - PORT=4000
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+    volumes:
+      - uploads_data:/app/uploads
+    networks:
+      - safesolo-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4000/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "15m"
+        max-file: "5"
+
+  # 4. SafeSolo Web Admin Dispatch Portal (Nginx Static SPA)
+  web-admin:
+    build:
+      context: ../web-admin
+      dockerfile: Dockerfile
+      args:
+        VITE_BACKEND_URL: ${VITE_BACKEND_URL:-/api}
+        VITE_MAPTILER_API_KEY: ${VITE_MAPTILER_API_KEY:-}
+        VITE_MAPTILER_STYLE: ${VITE_MAPTILER_STYLE:-streets-v2}
+        VITE_BUILD_TARGET: azure-spa
+    image: ${WEB_ADMIN_IMAGE:-safesolo-web-admin:latest}
+    container_name: safesolo-web-admin
+    restart: always
+    depends_on:
+      - backend
+    networks:
+      - safesolo-net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 5. Caddy Reverse Proxy + Automatic Let's Encrypt HTTPS & WSS
+  caddy:
+    image: caddy:2-alpine
+    container_name: safesolo-caddy
+    restart: always
+    depends_on:
+      - backend
+      - web-admin
+    environment:
+      - SAFESOLO_SITE_ADDRESS=${SAFESOLO_SITE_ADDRESS:-:80}
+      - ACME_EMAIL=${ACME_EMAIL:-admin@safesolo.vn}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - safesolo-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mongo_data:
+  redis_data:
+  uploads_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  safesolo-net:
+    driver: bridge

@@ -34,14 +34,20 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val METHOD_CHANNEL = "com.example.safesolo/watch_native"
     private val EVENT_CHANNEL = "com.example.safesolo/watch_sensors"
+    private val AUTH_METHOD_CHANNEL = "com.example.safesolo/auth_native"
 
     private var sensorManager: SensorManager? = null
     private var heartRateSensor: Sensor? = null
+    private var heartBeatSensor: Sensor? = null
     private var stepCounterSensor: Sensor? = null
     private var stepDetectorSensor: Sensor? = null
     private var spo2Sensor: Sensor? = null
     private var offbodySensor: Sensor? = null
     private var accelerometerSensor: Sensor? = null
+    private var gyroscopeSensor: Sensor? = null
+    private var pressureSensor: Sensor? = null
+    private var rotationVectorSensor: Sensor? = null
+    private var skinTempSensor: Sensor? = null
 
     private var sensorEventListener: SensorEventListener? = null
     private var eventSink: EventChannel.EventSink? = null
@@ -50,13 +56,38 @@ class MainActivity : FlutterActivity() {
     private var batteryReceiver: BroadcastReceiver? = null
     private var isOffWrist = false
     private var lastAccelEmitMs = 0L
+    private var lastGyroEmitMs = 0L
+    private var lastBaroEmitMs = 0L
+    private var lastOrientEmitMs = 0L
+    private var lastHeartBeatMs = 0L
+    private val rotMatrix = FloatArray(9)
+    private val orientAngles = FloatArray(3)
+
+    private var pendingSmsPermissionResult: MethodChannel.Result? = null
+    private var pendingCallPermissionResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Không giữ sáng màn hình vĩnh viễn (tiết kiệm pin); chỉ bật khi có SOS thật qua setEmergencyLockScreenMode
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         initSensors()
         handleWearLaunchIntent(intent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (requestCode == 1002) {
+            pendingSmsPermissionResult?.success(granted)
+            pendingSmsPermissionResult = null
+        } else if (requestCode == 1003) {
+            pendingCallPermissionResult?.success(granted)
+            pendingCallPermissionResult = null
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -123,8 +154,55 @@ class MainActivity : FlutterActivity() {
             null
         }
 
-        // 5. Real 3-axis Accelerometer for 3-Phase Sensor Fusion (IMU + Off-body + PPG)
+        // 5. Real 3-axis Accelerometer, Gyroscope, Barometer, RotationVector, HeartBeat & SkinTemp
         accelerometerSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        gyroscopeSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        pressureSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        rotationVectorSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        heartBeatSensor = sm.getDefaultSensor(Sensor.TYPE_HEART_BEAT)
+        for (s in allSensors) {
+            val name = s.name.lowercase()
+            val stringType = s.stringType.lowercase()
+            if (name.contains("skin_temp") || name.contains("skin temp") ||
+                stringType.contains("skin_temp") || s.type == Sensor.TYPE_AMBIENT_TEMPERATURE
+            ) {
+                skinTempSensor = s
+                break
+            }
+        }
+    }
+
+    private fun buildHardwareSensorInventory(): Map<String, Any> {
+        val sm = sensorManager
+        val allCount = sm?.getSensorList(Sensor.TYPE_ALL)?.size ?: 0
+        fun entry(key: String, label: String, s: Sensor?): Map<String, Any> = mapOf(
+            "key" to key,
+            "label" to label,
+            "available" to (s != null),
+            "name" to (s?.name ?: "Không khả dụng / ROM hạn chế"),
+            "vendor" to (s?.vendor ?: ""),
+            "type" to (s?.type ?: -1),
+            "maxRange" to (s?.maximumRange?.toDouble() ?: 0.0),
+            "minDelayUs" to (s?.minDelay ?: 0)
+        )
+        return mapOf(
+            "deviceModel" to (Build.MODEL ?: "Unknown"),
+            "manufacturer" to (Build.MANUFACTURER ?: "Unknown"),
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "totalSensorsOnDevice" to allCount,
+            "sensors" to listOf(
+                entry("accelerometer", "Gia tốc kế 3 trục (MEMS)", accelerometerSensor),
+                entry("gyroscope", "Con quay hồi chuyển 3 trục", gyroscopeSensor),
+                entry("barometer", "Áp kế khí áp (Barometer)", pressureSensor),
+                entry("rotationVector", "Cảm biến góc xoay (Pitch/Roll)", rotationVectorSensor),
+                entry("heartRate", "Nhịp tim BioActive PPG", heartRateSensor),
+                entry("heartBeat", "Nhịp đập Beat-to-Beat (IBI)", heartBeatSensor),
+                entry("offBody", "Nhận diện tháo tay (Off-Body)", offbodySensor),
+                entry("stepCounter", "Đếm bước chân phần cứng", stepCounterSensor),
+                entry("spo2", "Oxy máu SpO2 (Vendor)", spo2Sensor),
+                entry("skinTemp", "Nhiệt độ da hồng ngoại", skinTempSensor)
+            )
+        )
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -177,8 +255,9 @@ class MainActivity : FlutterActivity() {
                         if (EmergencySmsHelper.hasSmsPermission(this)) {
                             result.success(true)
                         } else {
+                            pendingSmsPermissionResult?.success(false)
+                            pendingSmsPermissionResult = result
                             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.SEND_SMS), 1002)
-                            result.success(false)
                         }
                     }
                     "sendDirectSms" -> {
@@ -206,6 +285,10 @@ class MainActivity : FlutterActivity() {
                         WearDataLayerHelper.getConnectedNodes(this) { nodes ->
                             mainHandler.post { result.success(nodes) }
                         }
+                    }
+                    "isWearOsDevice" -> {
+                        val isWatch = packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
+                        result.success(isWatch)
                     }
                     "syncWatchSnapshotToTile" -> {
                         val heartRate = call.argument<Int>("heartRate")
@@ -279,16 +362,297 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "startFieldCameraStream" -> {
+                        val facing = call.argument<String>("facing") ?: "back"
                         if (!FieldCameraStreamer.hasCameraPermission(this)) {
                             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1003)
                             result.success(mapOf("started" to false, "code" to "PERMISSION_REQUESTED"))
                         } else {
-                            result.success(FieldCameraStreamer.start(this))
+                            result.success(FieldCameraStreamer.start(this, facing))
+                        }
+                    }
+                    "switchFieldCamera" -> {
+                        if (!FieldCameraStreamer.hasCameraPermission(this)) {
+                            result.success(mapOf("started" to false, "code" to "PERMISSION_DENIED"))
+                        } else {
+                            result.success(FieldCameraStreamer.switchCamera(this))
                         }
                     }
                     "stopFieldCameraStream" -> {
                         FieldCameraStreamer.stop()
                         result.success(true)
+                    }
+                    "startVoiceCallEngine" -> {
+                        val speakerOn = call.argument<Boolean>("speakerOn") ?: false
+                        if (!NativeVoiceCallEngine.hasRecordPermission(this)) {
+                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1004)
+                            result.success(mapOf("started" to false, "code" to "PERMISSION_REQUESTED"))
+                        } else {
+                            result.success(NativeVoiceCallEngine.start(this, speakerOn))
+                        }
+                    }
+                    "stopVoiceCallEngine" -> {
+                        NativeVoiceCallEngine.stop(this)
+                        result.success(true)
+                    }
+                    "writeRemoteCallAudio" -> {
+                        val pcmBase64 = call.argument<String>("pcmBase64") ?: ""
+                        result.success(NativeVoiceCallEngine.writeRemotePcmBase64(pcmBase64))
+                    }
+                    "setCallMute" -> {
+                        val muted = call.argument<Boolean>("muted") ?: false
+                        NativeVoiceCallEngine.setMuted(muted)
+                        result.success(true)
+                    }
+                    "setCallSpeaker" -> {
+                        val speakerOn = call.argument<Boolean>("speakerOn") ?: false
+                        NativeVoiceCallEngine.setSpeaker(this, speakerOn)
+                        result.success(true)
+                    }
+                    "startQrScanner" -> {
+                        val torch = call.argument<Boolean>("torch") ?: false
+                        if (!NativeQrScanner.hasCameraPermission(this)) {
+                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1005)
+                            result.success(mapOf("started" to false, "code" to "PERMISSION_REQUESTED"))
+                        } else {
+                            result.success(NativeQrScanner.start(this, torch))
+                        }
+                    }
+                    "stopQrScanner" -> {
+                        NativeQrScanner.stop()
+                        result.success(true)
+                    }
+                    "setQrTorch" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        result.success(NativeQrScanner.setTorch(enabled))
+                    }
+                    "decodeQrFromImage" -> {
+                        val filePath = call.argument<String>("filePath") ?: ""
+                        result.success(NativeQrScanner.decodeFromImagePath(filePath))
+                    }
+                    "captureBlackboxFrame" -> {
+                        FieldCameraStreamer.captureSingleJpegBase64(this) { frameB64 ->
+                            mainHandler.post { result.success(frameB64) }
+                        }
+                    }
+                    "syncWearServerConfig" -> {
+                        val url = call.argument<String>("backendBaseUrl") ?: ""
+                        val key = call.argument<String>("apiKey") ?: "android-app-key-abc"
+                        if (url.isNotBlank()) {
+                            WatchNativeBridgeBus.saveServerConfig(applicationContext, url, key)
+                            WearDataLayerHelper.syncServerConfigDataItem(applicationContext, url, key)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    }
+                    "startBleMeshBroadcast" -> {
+                        val victimId = call.argument<String>("victimId") ?: "safesolo_user"
+                        val lat = call.argument<Double>("lat") ?: 10.7769
+                        val lng = call.argument<Double>("lng") ?: 106.7009
+                        val hr = call.argument<Int>("heartRate") ?: 76
+                        val spo2 = call.argument<Int>("spO2") ?: 98
+                        val ttl = call.argument<Int>("ttl") ?: 5
+                        val incidentCode = call.argument<Int>("incidentCode") ?: 1
+                        val fullJson = call.argument<String>("fullPayloadJson") ?: "{}"
+                        val res = BleMeshGattManager.startBroadcast(
+                            this, victimId, lat, lng, hr, spo2, ttl, incidentCode, fullJson
+                        )
+                        result.success(res)
+                    }
+                    "stopBleMeshBroadcast" -> {
+                        BleMeshGattManager.stopBroadcast(this)
+                        result.success(true)
+                    }
+                    "getNfcStatus" -> {
+                        result.success(NfcHardwareReader.getStatus(this))
+                    }
+                    "startHardwareNfcScan" -> {
+                        val timeoutMs = (call.argument<Number>("timeoutMs"))?.toLong() ?: 20000L
+                        result.success(NfcHardwareReader.startReader(this, timeoutMs))
+                    }
+                    "stopHardwareNfcScan" -> {
+                        NfcHardwareReader.stopReader(this)
+                        result.success(true)
+                    }
+                    "getWatchHardwareSensorInventory" -> {
+                        result.success(buildHardwareSensorInventory())
+                    }
+                    "recordWatchVoiceSample" -> {
+                        val durationMs = (call.argument<Number>("durationMs"))?.toInt() ?: 4000
+                        if (!WatchVoiceCheckHelper.hasRecordPermission(this)) {
+                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1006)
+                            result.success(mapOf("success" to false, "error" to "PERMISSION_REQUESTED", "hasVoice" to false))
+                        } else {
+                            WatchVoiceCheckHelper.recordAndAnalyze(this, durationMs) { payload ->
+                                mainHandler.post { result.success(payload) }
+                            }
+                        }
+                    }
+                    "setWatchFallSensitivity" -> {
+                        val profile = call.argument<String>("profile") ?: "STANDARD"
+                        WatchNativeBridgeBus.saveFallSensitivity(applicationContext, profile)
+                        result.success(true)
+                    }
+                    "syncWatchMedications" -> {
+                        val json = call.argument<String>("medicationsJson") ?: "[]"
+                        WatchNativeBridgeBus.saveMedicationsJson(applicationContext, json)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUTH_METHOD_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getDeviceIdentity" -> {
+                        val model = Build.MODEL ?: "Android"
+                        val manufacturer = Build.MANUFACTURER ?: ""
+                        val isWatch = packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
+                        val isSmR900 = model.contains("SM-R900", ignoreCase = true) ||
+                            model.contains("Watch5", ignoreCase = true)
+                        val hardwareDeviceId = buildStableHardwareDeviceId(model, isWatch, isSmR900)
+                        val displayName = listOf(manufacturer, model)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .joinToString(" ")
+                        result.success(
+                            mapOf(
+                                "deviceId" to hardwareDeviceId,
+                                "deviceName" to (displayName.ifEmpty { "Thiết bị Android SafeSolo" }),
+                                "biometricAvailable" to NativeBiometricAuth.canUseBiometric(this)
+                            )
+                        )
+                    }
+                    "authenticateBiometric" -> {
+                        val title = call.argument<String>("title") ?: "Mở khóa SafeSolo"
+                        val subtitle = call.argument<String>("subtitle")
+                            ?: "Dùng vân tay hoặc khuôn mặt để đăng nhập nhanh an toàn"
+                        NativeBiometricAuth.authenticate(this, title, subtitle) { payload ->
+                            result.success(payload)
+                        }
+                    }
+                    "openGmailApp" -> {
+                        result.success(NativeBiometricAuth.openGmailApp(this))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // Nhóm 22C: Native Emergency Alarm, Torch Strobe, Bilingual TTS, Ringtone, Lockscreen Wake & Direct Call
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.safesolo/alarm_native")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startSiren" -> {
+                        val maxVol = call.argument<Boolean>("maxAlarmVolume") ?: true
+                        result.success(EmergencyAlarmHelper.startSiren(this, maxVol))
+                    }
+                    "stopSiren" -> {
+                        EmergencyAlarmHelper.stopSiren(this)
+                        result.success(true)
+                    }
+                    "startStrobe" -> {
+                        result.success(EmergencyAlarmHelper.startTorchStrobe(this))
+                    }
+                    "stopStrobe" -> {
+                        EmergencyAlarmHelper.stopTorchStrobe(this)
+                        result.success(true)
+                    }
+                    "startBystanderBroadcast" -> {
+                        val vi = call.argument<String>("messageVi")
+                        val en = call.argument<String>("messageEn")
+                        result.success(EmergencyAlarmHelper.startBystanderBroadcast(this, vi, en))
+                    }
+                    "stopBystanderBroadcast" -> {
+                        EmergencyAlarmHelper.stopBystanderBroadcast()
+                        result.success(true)
+                    }
+                    "startRingtone" -> {
+                        result.success(EmergencyAlarmHelper.startIncomingCallRingtone(this))
+                    }
+                    "stopRingtone" -> {
+                        EmergencyAlarmHelper.stopIncomingCallRingtone(this)
+                        result.success(true)
+                    }
+                    "setEmergencyLockScreenMode" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            try {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                    setShowWhenLocked(enabled)
+                                    setTurnScreenOn(enabled)
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    if (enabled) {
+                                        window.addFlags(
+                                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                                                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                                        )
+                                    } else {
+                                        window.clearFlags(
+                                            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                                                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                                        )
+                                    }
+                                }
+                                if (enabled) {
+                                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                } else {
+                                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        result.success(true)
+                    }
+                    "showEmergencyFullScreenNotification" -> {
+                        val title = call.argument<String>("title") ?: "🚨 CẢNH BÁO KHẨN CẤP SAFESOLO"
+                        val body = call.argument<String>("body") ?: "Có tín hiệu SOS khẩn cấp cần hỗ trợ ngay!"
+                        val action = call.argument<String>("action") ?: "GUARDIAN_SOS_ALERT"
+                        val payloadJson = call.argument<String>("payloadJson") ?: "{}"
+                        EmergencyAlarmHelper.showEmergencyFullScreenNotification(this, title, body, action, payloadJson)
+                        result.success(true)
+                    }
+                    "hasCallPermission" -> {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.CALL_PHONE
+                        ) == PackageManager.PERMISSION_GRANTED
+                        result.success(granted)
+                    }
+                    "requestCallPermission" -> {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.CALL_PHONE
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            result.success(true)
+                        } else {
+                            pendingCallPermissionResult?.success(false)
+                            pendingCallPermissionResult = result
+                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CALL_PHONE), 1003)
+                        }
+                    }
+                    "placeDirectCall" -> {
+                        val phone = (call.argument<String>("phoneNumber") ?: "").replace(Regex("[^0-9+*#]"), "")
+                        val directIfAllowed = call.argument<Boolean>("directIfAllowed") ?: false
+                        if (phone.isEmpty()) {
+                            result.success(mapOf("started" to false, "mode" to "NONE"))
+                        } else {
+                            val canDirect = directIfAllowed && ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.CALL_PHONE
+                            ) == PackageManager.PERMISSION_GRANTED
+                            val intentAction = if (canDirect) Intent.ACTION_CALL else Intent.ACTION_DIAL
+                            val dialIntent = Intent(intentAction, android.net.Uri.parse("tel:$phone")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            try {
+                                startActivity(dialIntent)
+                                result.success(mapOf("started" to true, "mode" to if (canDirect) "DIRECT_CALL" else "DIALER"))
+                            } catch (e: Exception) {
+                                result.success(mapOf("started" to false, "mode" to "ERROR", "error" to (e.message ?: "")))
+                            }
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -445,8 +809,7 @@ class MainActivity : FlutterActivity() {
                         val svmG = sqrt(axG * axG + ayG * ayG + azG * azG)
                         val safeSvm = if (svmG > 0.001) svmG else 0.001
                         val tiltDeg = acos((abs(azG) / safeSvm).coerceIn(0.0, 1.0)) * (180.0 / Math.PI)
-                        // Emit immediately on high-G impact spikes (>= 2.2g) or throttle normal stream to ~12Hz
-                        if (svmG >= 2.2 || (now - lastAccelEmitMs >= 80)) {
+                        if (svmG >= 2.1 || (now - lastAccelEmitMs >= 80)) {
                             lastAccelEmitMs = now
                             sendEvent(mapOf(
                                 "sensorType" to "ACCELEROMETER",
@@ -457,6 +820,79 @@ class MainActivity : FlutterActivity() {
                                 "tiltAngle" to tiltDeg,
                                 "timestamp" to now
                             ))
+                        }
+                    }
+                    Sensor.TYPE_GYROSCOPE -> {
+                        val gx = event.values[0].toDouble()
+                        val gy = event.values[1].toDouble()
+                        val gz = event.values[2].toDouble()
+                        val omegaDeg = sqrt(gx * gx + gy * gy + gz * gz) * (180.0 / Math.PI)
+                        if (omegaDeg >= 140.0 || (now - lastGyroEmitMs >= 100)) {
+                            lastGyroEmitMs = now
+                            sendEvent(mapOf(
+                                "sensorType" to "GYROSCOPE",
+                                "gxRad" to gx,
+                                "gyRad" to gy,
+                                "gzRad" to gz,
+                                "omegaDegPerSec" to omegaDeg,
+                                "timestamp" to now
+                            ))
+                        }
+                    }
+                    Sensor.TYPE_PRESSURE -> {
+                        val hpa = event.values[0].toDouble()
+                        if (hpa in 300.0..1200.0 && (now - lastBaroEmitMs >= 250)) {
+                            lastBaroEmitMs = now
+                            val altM = SensorManager.getAltitude(
+                                SensorManager.PRESSURE_STANDARD_ATMOSPHERE,
+                                hpa.toFloat()
+                            ).toDouble()
+                            WatchNativeBridgeBus.saveVitalsSnapshot(
+                                context = applicationContext,
+                                pressureHpa = hpa
+                            )
+                            sendEvent(mapOf(
+                                "sensorType" to "BAROMETER",
+                                "pressureHpa" to hpa,
+                                "altitudeMeters" to altM,
+                                "timestamp" to now
+                            ))
+                        }
+                    }
+                    Sensor.TYPE_ROTATION_VECTOR -> {
+                        if (now - lastOrientEmitMs >= 100) {
+                            lastOrientEmitMs = now
+                            try {
+                                SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+                                SensorManager.getOrientation(rotMatrix, orientAngles)
+                                val yaw = Math.toDegrees(orientAngles[0].toDouble())
+                                val pitch = Math.toDegrees(orientAngles[1].toDouble())
+                                val roll = Math.toDegrees(orientAngles[2].toDouble())
+                                sendEvent(mapOf(
+                                    "sensorType" to "ORIENTATION",
+                                    "pitchDeg" to pitch,
+                                    "rollDeg" to roll,
+                                    "yawDeg" to yaw,
+                                    "timestamp" to now
+                                ))
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    Sensor.TYPE_HEART_BEAT -> {
+                        val conf = if (event.values.isNotEmpty()) event.values[0] else 0f
+                        if (conf > 0.3f && !isOffWrist) {
+                            if (lastHeartBeatMs > 0L) {
+                                val ibiMs = now - lastHeartBeatMs
+                                if (ibiMs in 300L..1800L) {
+                                    sendEvent(mapOf(
+                                        "sensorType" to "HEART_BEAT",
+                                        "ibiMs" to ibiMs.toInt(),
+                                        "confidence" to conf.toDouble(),
+                                        "timestamp" to now
+                                    ))
+                                }
+                            }
+                            lastHeartBeatMs = now
                         }
                     }
                     else -> {
@@ -479,6 +915,16 @@ class MainActivity : FlutterActivity() {
                                 "isOffWrist" to isOffWrist,
                                 "timestamp" to now
                             ))
+                        } else if (skinTempSensor != null && event.sensor == skinTempSensor) {
+                            val temp = event.values[0].toDouble()
+                            if (temp in 24.0..44.0 && !isOffWrist) {
+                                WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, skinTempC = temp)
+                                sendEvent(mapOf(
+                                    "sensorType" to "SKIN_TEMP",
+                                    "tempC" to ((temp * 10).toInt() / 10.0),
+                                    "timestamp" to now
+                                ))
+                            }
                         }
                     }
                 }
@@ -523,6 +969,21 @@ class MainActivity : FlutterActivity() {
         accelerometerSensor?.let {
             sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_UI)
         }
+        gyroscopeSensor?.let {
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        pressureSensor?.let {
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        rotationVectorSensor?.let {
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        heartBeatSensor?.let {
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        skinTempSensor?.let {
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
     }
 
     private fun stopSensorListening() {
@@ -545,8 +1006,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        NfcHardwareReader.stopReader(this)
+        NativeQrScanner.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        EmergencyAlarmHelper.stopSiren(this)
+        EmergencyAlarmHelper.stopTorchStrobe(this)
+        EmergencyAlarmHelper.stopBystanderBroadcast()
+        EmergencyAlarmHelper.stopIncomingCallRingtone(this)
+        BleMeshGattManager.stopBroadcast(this)
+        NfcHardwareReader.stopReader(this)
+        NativeQrScanner.stop()
         FieldCameraStreamer.stop()
+        NativeVoiceCallEngine.stop(this)
         stopSensorListening()
         super.onDestroy()
     }

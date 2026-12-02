@@ -1,0 +1,5 @@
+numpy>=1.26
+scikit-learn>=1.5
+torch>=2.5
+flatbuffers>=24.3
+tflite>=2.18.0

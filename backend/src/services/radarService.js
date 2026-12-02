@@ -30,6 +30,10 @@ function mapIncident(doc) {
     severity: row.severity,
     severityLevel: row.severityLevel || 'P1_CRITICAL',
     source: row.source,
+    shareToken: row.shareToken || null,
+    guardianAckStatus: row.guardianAckStatus || 'PENDING',
+    guardianEscalationStep: row.guardianEscalationStep || 1,
+    guardianResponses: row.guardianResponses || [],
     exactLat: row.exactLat,
     exactLng: row.exactLng,
     fuzzedLat: row.fuzzedLat,
@@ -103,18 +107,13 @@ function mapMemo(doc) {
 
 class RadarService {
   async getGuardiansForVictim(victimDoc) {
-    const sensitive = decryptUserSensitivePayload(victimDoc);
-    const phones = [
-      ...new Set(
-        (sensitive.emergencyContacts || [])
-          .map((item) => String(item?.phone || '').trim())
-          .filter(Boolean),
-      ),
-    ];
-    if (!phones.length) {
+    const { resolveGuardiansForUser } = require('./guardianResolverService');
+    const resolved = await resolveGuardiansForUser(victimDoc?._id || victimDoc?.id);
+    const ids = resolved.map((g) => g.userId).filter(Boolean);
+    if (!ids.length) {
       return [];
     }
-    return User.find({ phoneNumber: { $in: phones }, isActive: { $ne: false } }).lean();
+    return User.find({ _id: { $in: ids }, isActive: { $ne: false } }).lean();
   }
 
   async getIncidentDetailsForBroadcast(incidentId) {
@@ -135,6 +134,8 @@ class RadarService {
     const victim = await User.findById(victimId);
     ensure(victim, 'Victim not found', 404);
 
+    const { resolveRealMedicalSnapshot } = require('./guardianResolverService');
+    const realMed = await resolveRealMedicalSnapshot(victimId, victim);
     const { fuzzedLat, fuzzedLng } = fuzzCoordinates(exactLat, exactLng);
     const victimSensitive = decryptUserSensitivePayload(victim);
 
@@ -159,6 +160,7 @@ class RadarService {
       victimId,
       status: initialStatus,
       incidentType,
+      ...(options.shareToken ? { shareToken: String(options.shareToken) } : {}),
       severity: Number(options.severity || 2),
       severityLevel:
         options.severityLevel ||
@@ -210,10 +212,10 @@ class RadarService {
         mobilityRecommendation: options.mobilityRecommendation || (initialRadius > 1.0 ? 'MOTORBIKE' : 'WALKING_FAST'),
       },
       medicalSnapshot: {
-        bloodType: victimSensitive.bloodType || 'UNKNOWN',
-        allergies: victimSensitive.allergies || [],
-        chronicConditions: victimSensitive.chronicConditions || [],
-        emergencyNotes: victim.medicalNotes || options.medicalNotes || '',
+        bloodType: realMed.bloodType || 'Chưa cập nhật',
+        allergies: realMed.allergies && realMed.allergies !== 'Chưa ghi nhận' ? realMed.allergies.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        chronicConditions: realMed.conditions && realMed.conditions !== 'Chưa ghi nhận' ? realMed.conditions.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        emergencyNotes: realMed.notes || victim.medicalNotes || options.medicalNotes || '',
       },
       auditTrail: [
         {
@@ -350,15 +352,29 @@ class RadarService {
       }),
     );
 
-    // 3. Tự động kích hoạt Báo động Đa Kênh (SMS/Telegram/Zalo/Email/Voice) tới Người Thân trong nền
-    setImmediate(async () => {
-      try {
-        const { triggerSosForUser } = require('./sosService');
-        await triggerSosForUser(io, victim);
-      } catch (_sosErr) {
-        // non-blocking background omnichannel notification
-      }
-    });
+    // 3. Tự động kích hoạt Báo động Đa Kênh (Guardian App Socket + Chat 1-1 + Gmail + Telegram) tới Người Thân thật
+    if (!options.skipOmnichannelSos) {
+      setImmediate(async () => {
+        try {
+          const { triggerSosForUser } = require('./sosService');
+          await triggerSosForUser(io, victim, {
+            incidentId: incident._id,
+            shareToken: incident.shareToken,
+            incidentType,
+            triggerSource: incidentType,
+            source: options.source || 'RADAR_SOS',
+            severityLevel: options.severityLevel || 'P1_CRITICAL',
+            covert: options.source === 'SILENT_SOS' || String(incidentType).toUpperCase().includes('DURESS'),
+            location: Number.isFinite(Number(exactLat)) && Number.isFinite(Number(exactLng))
+              ? { lat: Number(exactLat), lng: Number(exactLng), address: incident.approxAddress }
+              : null,
+            skipRadarBroadcast: true,
+          });
+        } catch (_sosErr) {
+          // non-blocking background omnichannel notification
+        }
+      });
+    }
 
     await createAlertEvent({
       userId: victimId,
@@ -400,17 +416,34 @@ class RadarService {
     const latDelta = radiusKm / 111.0;
     const lngDelta = radiusKm / (111.0 * Math.cos(lat * (Math.PI / 180)));
 
+    const nowCheck = new Date();
     const users = await User.find({
       _id: { $ne: excludeUserId, $nin: Array.from(busyVolunteerIds) },
       isActive: { $ne: false },
       isKycVerified: true,
+      isOnlineForRescue: { $ne: false },
+      $or: [
+        { heroCooldownUntil: null },
+        { heroCooldownUntil: { $exists: false } },
+        { heroCooldownUntil: { $lte: nowCheck } },
+      ],
       lastKnownLocation: { $ne: null },
       'lastKnownLocation.lat': { $gte: lat - latDelta, $lte: lat + latDelta },
       'lastKnownLocation.lng': { $gte: lng - lngDelta, $lte: lng + lngDelta },
     }).lean();
 
     const now = new Date();
-    const tierHierarchy = { NONE: 0, TIER_1_BLS: 1, TIER_2_PHTLS: 2, TIER_3_MEDIC: 3 };
+    const tierHierarchy = {
+      NONE: 0,
+      TIER_1_BLS: 1,
+      TIER_BLS_FIRST_AID: 1,
+      TIER_2_PHTLS: 2,
+      TIER_POLICE_SECURITY: 2,
+      TIER_FIRE_RESCUE: 2,
+      TIER_WILDERNESS_EXPLORER: 2,
+      TIER_3_MEDIC: 3,
+      TIER_PARAMEDIC_MEDIC: 3,
+    };
 
     return users
       .map((item) => {
@@ -751,26 +784,31 @@ class RadarService {
     // Bắn socket thông báo cho Nạn nhân và Người nhà biết Hiệp sĩ đã nhận ca kèm Gói Tác Chiến
     try {
       const io = getIo();
-      io.to(`incident:${incidentId}`).emit('HERO_ACCEPTED', {
+      const acceptedPayload = {
         incidentId,
         volunteer: sanitizeUser(volunteer),
         response: mapResponse(response),
         tacticalMissionPacket,
-      });
-      io.to(incident.victimId).emit('HERO_ACCEPTED', {
-        incidentId,
-        volunteer: sanitizeUser(volunteer),
-        response: mapResponse(response),
-      });
+      };
+      io.to(`incident:${incidentId}`).emit('HERO_ACCEPTED', acceptedPayload);
+      io.to(`user:${incident.victimId}`).emit('HERO_ACCEPTED', acceptedPayload);
+      io.to(incident.victimId).emit('HERO_ACCEPTED', acceptedPayload);
+      const { resolveGuardiansForUser } = require('./guardianResolverService');
+      const gList = await resolveGuardiansForUser(incident.victimId).catch(() => []);
+      for (const g of gList) {
+        if (g.userId) io.to(`user:${g.userId}`).emit('HERO_ACCEPTED', acceptedPayload);
+      }
 
       if (isBuddyJoin) {
-        io.to(`incident:${incidentId}`).emit('BUDDY_PAIRED', {
+        const buddyPayload = {
           incidentId,
           assignedVolunteerId: incident.assignedVolunteerId,
           buddyVolunteerId: volunteerId,
           rendezvousPoint: incident.rendezvousPoint,
           message: 'Hai hiệp sĩ đã hình thành cặp đôi cứu hộ an toàn. Hãy hội quân tại điểm tập kết trước khi tiến vào!',
-        });
+        };
+        io.to(`incident:${incidentId}`).emit('BUDDY_PAIRED', buddyPayload);
+        io.to(`user:${incident.victimId}`).emit('BUDDY_PAIRED', buddyPayload);
       }
     } catch (_err) {
       // socket optional
@@ -842,7 +880,7 @@ class RadarService {
 
     try {
       const io = getIo();
-      io.to(`incident:${incidentId}`).emit('HERO_LOCATION_UPDATE', {
+      const locPayload = {
         incidentId,
         volunteerId,
         lat,
@@ -850,7 +888,15 @@ class RadarService {
         speedKmh,
         distanceRemainingMeters: distanceMeters,
         status: incident.status,
-      });
+      };
+      io.to(`incident:${incidentId}`).emit('HERO_LOCATION_UPDATE', locPayload);
+      if (incident.victimId) {
+        io.to(`user:${incident.victimId}`).emit('HERO_LOCATION_UPDATE', locPayload);
+        if (incident.status === 'ON_SCENE') {
+          io.to(`incident:${incidentId}`).emit('HERO_ARRIVED', { incidentId, volunteerId });
+          io.to(`user:${incident.victimId}`).emit('HERO_ARRIVED', { incidentId, volunteerId });
+        }
+      }
     } catch (_err) {
       // socket optional
     }
@@ -1004,10 +1050,13 @@ class RadarService {
     }
 
     try {
-      getIo().to(`incident:${incidentId}`).emit('HERO_ARRIVED', {
-        incidentId,
-        volunteerId,
-      });
+      const io = getIo();
+      const arrivedPayload = { incidentId, volunteerId };
+      io.to(`incident:${incidentId}`).emit('HERO_ARRIVED', arrivedPayload);
+      if (incident?.victimId) {
+        io.to(`user:${incident.victimId}`).emit('HERO_ARRIVED', arrivedPayload);
+        io.to(incident.victimId).emit('HERO_ARRIVED', arrivedPayload);
+      }
     } catch (_err) {
       // socket optional
     }
@@ -1108,7 +1157,7 @@ class RadarService {
     };
   }
 
-  async resolveIncident(incidentId, requesterId) {
+  async resolveIncident(incidentId, requesterId, options = {}) {
     const incident = await RescueIncident.findById(incidentId);
     ensure(incident, 'Incident not found', 404);
     ensure(
@@ -1125,42 +1174,52 @@ class RadarService {
     ].includes(incident.status);
     ensure(!isAlreadyClosed, 'Incident is already resolved', 409);
 
-    incident.status = 'RESOLVED_SAFE';
+    const isFalseAlarm = Boolean(options.isFalseAlarm);
+    incident.status = isFalseAlarm ? 'CANCELLED_FALSE_ALARM' : 'RESOLVED_SAFE';
     incident.resolvedAt = new Date();
     incident.auditTrail.push({
-      action: 'INCIDENT_RESOLVED_BY_VICTIM',
+      action: isFalseAlarm ? 'INCIDENT_CANCELLED_FALSE_ALARM' : 'INCIDENT_RESOLVED_BY_VICTIM',
       actorId: requesterId,
       timestamp: new Date(),
-      metadata: {},
+      metadata: { isFalseAlarm, notes: options.notes || '' },
     });
     await incident.save();
 
-    const arrivedResponses = await VolunteerResponse.find({
-      incidentId,
-      status: { $in: ['ARRIVED', 'ON_SCENE', 'COMPLETED', 'EN_ROUTE'] },
-    }).lean();
+    const allResponses = await VolunteerResponse.find({ incidentId }).lean();
+    const volunteerIds = allResponses.map((r) => r.volunteerId).filter(Boolean);
+    const arrivedResponses = allResponses.filter((r) =>
+      ['ARRIVED', 'ON_SCENE', 'COMPLETED', 'EN_ROUTE'].includes(r.status),
+    );
     for (const response of arrivedResponses) {
-      // eslint-disable-next-line no-await-in-loop
-      await trustService.calculateAndUpdateTrustScore(response.volunteerId, 15);
+      if (!isFalseAlarm) {
+        // eslint-disable-next-line no-await-in-loop
+        await trustService.calculateAndUpdateTrustScore(response.volunteerId, 15);
+      }
       // eslint-disable-next-line no-await-in-loop
       await VolunteerResponse.updateOne(
         { _id: response._id },
-        { $set: { status: 'COMPLETED' } },
+        { $set: { status: isFalseAlarm ? 'CANCELLED' : 'COMPLETED' } },
       );
     }
 
-    await chatService.closeChatRoom(incidentId);
+    await chatService.closeChatRoom(incidentId).catch(() => null);
     await systemLogService.createLog({
       incidentId,
-      actionType: 'INCIDENT_RESOLVED',
-      description: `Incident ${incidentId} resolved by victim`,
+      actionType: isFalseAlarm ? 'INCIDENT_CANCELLED_FALSE_ALARM' : 'INCIDENT_RESOLVED',
+      description: isFalseAlarm
+        ? `Incident ${incidentId} cancelled as false alarm by victim`
+        : `Incident ${incidentId} resolved by victim`,
     });
 
-    try {
-      getIo().emit('RADAR_INCIDENT_RESOLVED', { incidentId });
-    } catch (_error) {
-      // socket optional
-    }
+    // Đặt lại User.currentStatus = 'SAFE', đóng EmergencyLog và báo an toàn tới toàn bộ Người bảo hộ + Hiệp sĩ
+    const { dispatchSosCancelledNotifications } = require('./sosService');
+    await dispatchSosCancelledNotifications(null, {
+      userId: incident.victimId,
+      incidentId: String(incident._id),
+      isFalseAlarm,
+      notes: options.notes || '',
+      volunteerIds,
+    }).catch(() => null);
 
     return this.getIncidentDetailsForBroadcast(incidentId);
   }

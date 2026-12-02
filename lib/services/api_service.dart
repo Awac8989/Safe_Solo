@@ -9,6 +9,7 @@ import '../models/automation_settings_model.dart';
 import '../models/health_report_model.dart';
 import '../models/interaction_event_model.dart';
 import '../core/constants.dart';
+import 'offline_sync_engine.dart';
 import '../models/medical_profile_model.dart';
 import '../models/security_settings_model.dart';
 import '../models/user_model.dart';
@@ -24,12 +25,21 @@ class _ApiKeyClient extends http.BaseClient {
     if (!request.headers.containsKey('x-api-key')) {
       request.headers['x-api-key'] = 'android-app-key-abc';
     }
+    final tok = ApiService._sessionJwtToken;
+    if (tok != null && tok.isNotEmpty && !request.headers.containsKey('Authorization')) {
+      request.headers['Authorization'] = 'Bearer $tok';
+    }
     return _inner.send(request);
   }
 }
 
 class ApiService {
   static final ApiService instance = ApiService();
+  static String? _sessionJwtToken;
+  static void setAuthToken(String? token) {
+    _sessionJwtToken = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
+  }
+
   final _client = _ApiKeyClient(http.Client());
   static const _timeout = Duration(seconds: 12);
 
@@ -840,6 +850,8 @@ class ApiService {
     double? startLat,
     double? startLng,
     int? batteryLevel,
+    String? travelMode,
+    Map<String, dynamic>? rideInfo,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/journeys/start');
     final response = await _safeRequest(
@@ -857,6 +869,8 @@ class ApiService {
           'startLat': startLat,
           'startLng': startLng,
           'batteryLevel': batteryLevel,
+          if (travelMode != null && travelMode.isNotEmpty) 'travelMode': travelMode,
+          if (rideInfo != null && rideInfo.isNotEmpty) 'rideInfo': rideInfo,
         }),
       ),
     );
@@ -1006,6 +1020,7 @@ class ApiService {
     String? triggerSource,
     double? lat,
     double? lng,
+    Map<String, dynamic>? metadata,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/evidence/upload');
     try {
@@ -1023,16 +1038,46 @@ class ApiService {
             'triggerSource': triggerSource ?? 'SOS',
             'lat': lat,
             'lng': lng,
+            if (metadata != null) 'metadata': metadata,
           }),
         ),
       );
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
-      return {'success': false, 'error': response.body};
+      return {'success': false, 'statusCode': response.statusCode, 'error': response.body};
     } catch (e) {
-      return {'success': false, 'error': e.toString()};
+      return {'success': false, 'networkError': true, 'error': e.toString()};
     }
+  }
+
+  Future<Map<String, dynamic>> registerAuthAccount({
+    required String fullName,
+    required String phoneNumber,
+    required String email,
+    required String password,
+    required String emergencyName,
+    required String emergencyPhone,
+    int timerIntervalMinutes = 720,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/register');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        body: jsonEncode({
+          'fullName': fullName.trim(),
+          'phoneNumber': phoneNumber.trim(),
+          'email': email.trim().toLowerCase(),
+          'password': password,
+          'emergencyName': emergencyName.trim(),
+          'emergencyPhone': emergencyPhone.trim(),
+          'timerIntervalMinutes': timerIntervalMinutes,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
   Future<Map<String, dynamic>> sendTelegramOtp({required String identifier}) async {
@@ -1051,26 +1096,41 @@ class ApiService {
   Future<Map<String, dynamic>> verifyTelegramOtp({
     required String identifier,
     required String otp,
+    String? deviceId,
+    String? deviceName,
+    bool trustDevice = true,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/telegram/verify-otp');
     final response = await _safeRequest(
       _client.post(
         uri,
         headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'identifier': identifier, 'otp': otp}),
+        body: jsonEncode({
+          'identifier': identifier,
+          'otp': otp,
+          if (deviceId != null) 'deviceId': deviceId,
+          if (deviceName != null) 'deviceName': deviceName,
+          'trustDevice': trustDevice,
+        }),
       ),
     );
     _throwIfFailed(response);
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
-  Future<Map<String, dynamic>> sendGmailOtp({required String email}) async {
+  Future<Map<String, dynamic>> sendGmailOtp({
+    required String email,
+    String? deviceName,
+  }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/gmail/send-otp');
     final response = await _safeRequest(
       _client.post(
         uri,
         headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'email': email}),
+        body: jsonEncode({
+          'email': email,
+          if (deviceName != null) 'deviceName': deviceName,
+        }),
       ),
     );
     _throwIfFailed(response);
@@ -1080,13 +1140,45 @@ class ApiService {
   Future<Map<String, dynamic>> verifyGmailOtp({
     required String email,
     required String otp,
+    String? deviceId,
+    String? deviceName,
+    bool trustDevice = true,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/verify-otp');
     final response = await _safeRequest(
       _client.post(
         uri,
         headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'email': email, 'otp': otp}),
+        body: jsonEncode({
+          'email': email,
+          'otp': otp,
+          if (deviceId != null) 'deviceId': deviceId,
+          if (deviceName != null) 'deviceName': deviceName,
+          'trustDevice': trustDevice,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> trustedDeviceLogin({
+    required String email,
+    required String deviceId,
+    required String trustedDeviceToken,
+    String? deviceName,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/trusted-login');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        body: jsonEncode({
+          'email': email,
+          'deviceId': deviceId,
+          'trustedDeviceToken': trustedDeviceToken,
+          if (deviceName != null) 'deviceName': deviceName,
+        }),
       ),
     );
     _throwIfFailed(response);
@@ -1094,10 +1186,10 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> loginWithGoogle({
-    required String email,
-    String? name,
-    String? avatar,
-    String? googleId,
+    required String idToken,
+    String? deviceId,
+    String? deviceName,
+    bool trustDevice = true,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/google');
     final response = await _safeRequest(
@@ -1105,10 +1197,10 @@ class ApiService {
         uri,
         headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
         body: jsonEncode({
-          'email': email,
-          'name': name ?? email.split('@').first,
-          'avatar': avatar,
-          'googleId': googleId,
+          'idToken': idToken,
+          if (deviceId != null) 'deviceId': deviceId,
+          if (deviceName != null) 'deviceName': deviceName,
+          'trustDevice': trustDevice,
         }),
       ),
     );
@@ -1119,7 +1211,9 @@ class ApiService {
   Future<Map<String, dynamic>> loginWithPassword({
     required String identifier,
     required String password,
+    String? deviceId,
     String? deviceName,
+    bool trustDevice = false,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/login-password');
     final response = await _safeRequest(
@@ -1129,7 +1223,32 @@ class ApiService {
         body: jsonEncode({
           'identifier': identifier,
           'password': password,
+          if (deviceId != null) 'deviceId': deviceId,
           'deviceName': deviceName ?? 'Android Device',
+          'trustDevice': trustDevice,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> updateAuthProfile({
+    String? fullName,
+    String? phoneNumber,
+    List<Map<String, dynamic>>? emergencyContacts,
+    int? timerIntervalMinutes,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/profile');
+    final response = await _safeRequest(
+      _client.put(
+        uri,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          if (fullName != null && fullName.trim().isNotEmpty) 'fullName': fullName.trim(),
+          if (phoneNumber != null) 'phoneNumber': phoneNumber.trim(),
+          if (emergencyContacts != null) 'emergencyContacts': emergencyContacts,
+          if (timerIntervalMinutes != null) 'timerIntervalMinutes': timerIntervalMinutes,
         }),
       ),
     );
@@ -1202,6 +1321,7 @@ class ApiService {
 
   Future<Map<String, dynamic>> revokeOtherSessions({
     required String currentSessionId,
+    String? currentDeviceId,
     String? userId,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/sessions/revoke-others');
@@ -1211,6 +1331,7 @@ class ApiService {
         headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
         body: jsonEncode({
           'currentSessionId': currentSessionId,
+          if (currentDeviceId != null) 'currentDeviceId': currentDeviceId,
           if (userId != null) 'userId': userId,
         }),
       ),
@@ -1297,50 +1418,123 @@ class ApiService {
   }
 
   Future<void> postRaw(String endpoint, Map<String, dynamic> body) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}$endpoint');
+    final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
+    final uid = body['userId']?.toString();
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+        },
         body: jsonEncode(body),
       ),
     );
     _throwIfFailed(response);
+  }
+
+  Future<Map<String, dynamic>> postWithOfflineFallback(
+    String endpoint,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      await postRaw(endpoint, body);
+      return {'success': true, 'queuedOffline': false};
+    } on SocketException catch (e) {
+      await OfflineSyncEngine.instance.enqueueRequest(
+        endpoint: endpoint,
+        method: 'POST',
+        body: body,
+      );
+      return {'success': true, 'queuedOffline': true, 'error': e.message};
+    } on TimeoutException catch (e) {
+      await OfflineSyncEngine.instance.enqueueRequest(
+        endpoint: endpoint,
+        method: 'POST',
+        body: body,
+      );
+      return {'success': true, 'queuedOffline': true, 'error': e.toString()};
+    } on http.ClientException catch (e) {
+      await OfflineSyncEngine.instance.enqueueRequest(
+        endpoint: endpoint,
+        method: 'POST',
+        body: body,
+      );
+      return {'success': true, 'queuedOffline': true, 'error': e.message};
+    }
   }
 
   Future<void> putRaw(String endpoint, Map<String, dynamic> body) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}$endpoint');
+    final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
+    final uid = body['userId']?.toString();
     final response = await _safeRequest(
       _client.put(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+        },
         body: jsonEncode(body),
       ),
     );
     _throwIfFailed(response);
   }
 
-  Future<void> uploadMoment({
+  Future<Map<String, dynamic>> uploadMoment({
     required String userId,
     required String caption,
     String? mood,
+    String? locationTag,
+    String visibility = 'ALL_GUARDIANS',
+    String momentType = 'NORMAL_SAFE',
+    int? batteryLevel,
+    int? heartRateBpm,
+    String? approxArea,
+    double? lat,
+    double? lng,
+    bool verifiedLiveCamera = false,
     required String filePath,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/v1/moments');
     final request = http.MultipartRequest('POST', uri)
       ..headers['x-api-key'] = 'android-app-key-abc'
+      ..headers['x-user-id'] = userId
       ..fields['userId'] = userId
       ..fields['caption'] = caption
       ..fields['mood'] = mood ?? 'calm'
+      ..fields['locationTag'] = locationTag ?? ''
+      ..fields['visibility'] = visibility
+      ..fields['momentType'] = momentType
+      ..fields['verifiedLiveCamera'] = verifiedLiveCamera ? 'true' : 'false'
       ..files.add(await http.MultipartFile.fromPath('photo', filePath));
-      
+    if (batteryLevel != null) request.fields['batteryLevel'] = '$batteryLevel';
+    if (heartRateBpm != null) request.fields['heartRateBpm'] = '$heartRateBpm';
+    if (approxArea != null && approxArea.isNotEmpty) request.fields['approxArea'] = approxArea;
+    if (lat != null) request.fields['lat'] = '$lat';
+    if (lng != null) request.fields['lng'] = '$lng';
+
     final streamedResponse = await request.send();
     final response = await http.Response.fromStream(streamedResponse);
     _throwIfFailed(response);
+    final decoded = jsonDecode(response.body);
+    return decoded is Map<String, dynamic> ? decoded : {};
   }
 
-  Future<List<dynamic>> getMoments() async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/v1/moments');
+  Future<List<dynamic>> getMoments({String? authorId, int limit = 30}) async {
+    final res = await getMomentsWithMeta(authorId: authorId, limit: limit);
+    return (res['moments'] as List<dynamic>? ?? []);
+  }
+
+  Future<Map<String, dynamic>> getMomentsWithMeta({String? authorId, int limit = 30}) async {
+    final params = <String, String>{
+      'limit': '$limit',
+      if (authorId != null && authorId.isNotEmpty) 'authorId': authorId,
+    };
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/v1/moments').replace(queryParameters: params);
     final response = await _safeRequest(
       _client.get(
         uri,
@@ -1348,7 +1542,66 @@ class ApiService {
       ),
     );
     _throwIfFailed(response);
-    return jsonDecode(response.body) as List<dynamic>;
+    final list = jsonDecode(response.body) as List<dynamic>;
+    final streak = int.tryParse(response.headers['x-locket-streak-days'] ?? '0') ?? 0;
+    return {'moments': list, 'streakDays': streak};
+  }
+
+  Future<Map<String, dynamic>> reactToMoment({
+    required String momentId,
+    required String userId,
+    required String emoji,
+    String? userName,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/v1/moments/$momentId/react');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          'userId': userId,
+          'emoji': emoji,
+          if (userName != null && userName.isNotEmpty) 'userName': userName,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> replyToMoment({
+    required String momentId,
+    required String userId,
+    required String message,
+    String? userName,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/v1/moments/$momentId/reply');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          'userId': userId,
+          'message': message,
+          if (userName != null && userName.isNotEmpty) 'userName': userName,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<void> deleteMoment({
+    required String momentId,
+    required String userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/v1/moments/$momentId?userId=$userId');
+    final response = await _safeRequest(
+      _client.delete(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
   }
 
   /// Lấy thông tin trạng thái 4 kênh cứu hộ Omnichannel (Telegram, Zalo ZNS, SMS, Voice Call)
@@ -2002,6 +2255,95 @@ class ApiService {
 
   // ==================== PHÂN HỆ 24: CẤP CỨU THẢM HỌA & START TRIAGE ====================
 
+  Future<List<Map<String, dynamic>>> listMciIncidents() async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/mci');
+    final response = await _safeRequest(
+      _client.get(uri, headers: {'x-api-key': 'android-app-key-abc'}),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final list = json['data'] as List<dynamic>? ?? const [];
+    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  /// Nhóm 10: Lưu Két Break-Glass (Mã cửa tạm / Thú cưng / Van gas) mã hóa AES-256 lên Backend
+  Future<Map<String, dynamic>> saveVaultBreakGlass({
+    required String userId,
+    required Map<String, dynamic> content,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/vault');
+    final response = await _safeRequest(
+      _client.put(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          'x-user-id': userId,
+        },
+        body: jsonEncode({'content': content}),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>?> getVaultBreakGlass({required String userId}) async {
+    try {
+      final uri = Uri.parse('${AppConstants.backendBaseUrl}/vault');
+      final response = await _safeRequest(
+        _client.get(
+          uri,
+          headers: {
+            'x-api-key': 'android-app-key-abc',
+            'x-user-id': userId,
+          },
+        ),
+      );
+      if (response.statusCode != 200) return null;
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body['data'] as Map<String, dynamic>?;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Nhóm 11: Nộp Biên bản Hậu Cứu Hộ 60s (Khóa bảo trì AED + PEP 72h + Hồi phục tâm lý Hiệp sĩ)
+  Future<Map<String, dynamic>> submitPostRescueDebrief({
+    required String incidentId,
+    required String heroId,
+    required bool aedUsed,
+    String? safePointAssetId,
+    required bool biohazardExposure,
+    String exposureDetails = '',
+    required int stressLevel,
+    String debriefNotes = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/heroshield/post-rescue-debrief');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          'x-user-id': heroId,
+        },
+        body: jsonEncode({
+          'incidentId': incidentId,
+          'heroId': heroId,
+          'aedUsed': aedUsed,
+          if (safePointAssetId != null && safePointAssetId.isNotEmpty)
+            'safePointAssetId': safePointAssetId,
+          'biohazardExposure': biohazardExposure,
+          'exposureDetails': exposureDetails,
+          'stressLevel': stressLevel,
+          'debriefNotes': debriefNotes,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
   /// Tuyên bố Tình trạng Cấp cứu Thảm họa Đa nạn nhân (MCI)
   Future<Map<String, dynamic>> declareMassCasualtyIncident({
     required String title,
@@ -2078,19 +2420,95 @@ class ApiService {
     return json['data'] as Map<String, dynamic>? ?? {};
   }
 
-  /// Giải tỏa sự cố khẩn cấp
-  Future<Map<String, dynamic>> resolveIncident(String incidentId, String userId) async {
+  /// Giải tỏa sự cố khẩn cấp (hoặc hủy báo động nhầm)
+  Future<Map<String, dynamic>> resolveIncident(
+    String incidentId,
+    String userId, {
+    bool isFalseAlarm = false,
+    String notes = '',
+  }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/resolve');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'userId': userId}),
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'userId': userId,
+          'isFalseAlarm': isFalseAlarm,
+          if (notes.isNotEmpty) 'notes': notes,
+        }),
       ),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     return json['data'] as Map<String, dynamic>? ?? json;
+  }
+
+  /// Kích hoạt báo động bí mật Duress PIN (POST /api/emergencies/silent-sos)
+  Future<Map<String, dynamic>> triggerSilentSos(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/silent-sos');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({'userId': userId}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json;
+  }
+
+  /// Người bảo hộ xác nhận đã nhận SOS & đang hỗ trợ (POST /api/emergencies/track/:shareToken/ack)
+  Future<Map<String, dynamic>> postPublicGuardianAck({
+    required String shareToken,
+    required String guardianName,
+    String guardianPhone = '',
+    String status = 'ACK_EN_ROUTE',
+    String note = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/track/$shareToken/ack');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'guardianName': guardianName,
+          'guardianPhone': guardianPhone,
+          'status': status,
+          'note': note,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? json;
+  }
+
+  /// Tra cứu tủ sốc tim AED thật gần nhất từ Backend (trả về null nếu không có tủ đăng ký gần đó)
+  Future<Map<String, dynamic>?> getNearbyRealAed(double lat, double lng) async {
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.backendBaseUrl}/safepoints/optimal-aed?victimLat=$lat&victimLng=$lng&heroLat=$lat&heroLng=$lng',
+      );
+      final response = await _safeRequest(
+        _client.get(uri),
+      );
+      if (response.statusCode != 200) return null;
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final data = decoded['data'];
+        if (data is Map<String, dynamic>) {
+          final aed = data['aed'] ?? data['bestAed'] ?? data['safePoint'] ?? data;
+          if (aed is Map && (aed['lat'] != null || aed['latitude'] != null || aed['location'] != null)) {
+            return Map<String, dynamic>.from(aed);
+          }
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Lấy thông tin chi tiết sự cố cứu hộ
@@ -2150,1420 +2568,443 @@ class ApiService {
     return json['data'] as Map<String, dynamic>? ?? json;
   }
 
-  // ==================== PHÂN HỆ 25: CẤP CỨU RẮN CẮN ĐỘC (SNAKEBITE TRIAGE) ====================
+  // ==================== NHÓM 13, 14 & 15: TỐI ƯU QUY TRÌNH & TĂNG TRƯỞNG ====================
 
-  /// Ghi nhận phác đồ cấp cứu rắn cắn độc & Băng ép bất động PIT
-  Future<Map<String, dynamic>> recordSnakebiteCare({
-    required String incidentId,
-    String biteLocation = 'Chi dưới',
-    String snakeFamily = 'ELAPIDAE_NEUROTOXIC',
-    bool pressureImmobilizationApplied = true,
-    Map<String, dynamic>? systemicSymptoms,
+  Map<String, String> _userHeaders(String userId) => {
+    'Content-Type': 'application/json',
+    'x-api-key': 'android-app-key-abc',
+    'x-user-id': userId,
+  };
+
+  Future<Map<String, dynamic>> getSafetyReadiness(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/safety-readiness');
+    final response = await _safeRequest(
+      _client.get(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> applyPersonaPreset({
+    required String userId,
+    required String personaType,
   }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/snakebite-care');
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/apply-persona');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        headers: _userHeaders(userId),
+        body: jsonEncode({'personaType': personaType}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> completeSosDrill({
+    required String userId,
+    int stepsCompleted = 3,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/complete-drill');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'stepsCompleted': stepsCompleted}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<List<Map<String, dynamic>>> getFavoriteRoutes(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/favorite-routes');
+    final response = await _safeRequest(
+      _client.get(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final list = json['data'] as List<dynamic>? ?? [];
+    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> saveFavoriteRoutes({
+    required String userId,
+    required List<Map<String, dynamic>> routes,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/favorite-routes');
+    final response = await _safeRequest(
+      _client.put(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'routes': routes}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final list = json['data'] as List<dynamic>? ?? [];
+    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<Map<String, dynamic>> shareJourneyViaTelegram({
+    required String journeyId,
+    required String userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/journeys/$journeyId/share-telegram');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'publicWebBaseUrl': AppConstants.publicWebBaseUrl}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> getWeeklyDigest(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/weekly-digest');
+    final response = await _safeRequest(
+      _client.get(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> sendWeeklyDigestTelegram(String userId, {String? customMessage}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/weekly-digest/send-telegram');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({if (customMessage != null) 'customMessage': customMessage}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> createGuardianInviteLink({
+    required String userId,
+    String relationHint = 'Người thân',
+    String customNote = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/guardians/invite-link');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
         body: jsonEncode({
-          'biteLocation': biteLocation,
-          'snakeFamily': snakeFamily,
-          'pressureImmobilizationApplied': pressureImmobilizationApplied,
-          'systemicSymptoms': systemicSymptoms ?? {},
+          'relationHint': relationHint,
+          'customNote': customNote,
+          'publicWebBaseUrl': AppConstants.publicWebBaseUrl,
         }),
       ),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    return (json['data'] as Map<String, dynamic>?) ?? {};
   }
 
-  /// Định vị bệnh viện có sẵn Huyết thanh kháng nọc rắn đặc hiệu
-  Future<Map<String, dynamic>> locateAntivenomHospital({
-    double lat = 10.7769,
-    double lng = 106.7009,
-    String antivenomType = 'POLYVALENT',
+  Future<Map<String, dynamic>> sendGuardianSoftPulse({
+    required String userId,
+    required String message,
   }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/antivenom/locate');
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/guardians/soft-pulse');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng, 'antivenomType': antivenomType}),
+        headers: _userHeaders(userId),
+        body: jsonEncode({'message': message}),
       ),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    return (json['data'] as Map<String, dynamic>?) ?? {};
   }
 
-  // ==================== PHÂN HỆ 26: SƠ CỨU BỎNG NHIỆT & CÔNG THỨC PARKLAND ====================
+  Future<Map<String, dynamic>> getCommunityImpactSummary() async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/impact-summary');
+    final response = await _safeRequest(
+      _client.get(uri, headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'}),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
 
-  /// Ghi nhận phân loại bỏng, tưới nước 20p & Bù dịch Parkland
-  Future<Map<String, dynamic>> recordBurnCare({
-    required String incidentId,
-    String burnEtiology = 'THERMAL_FLAME',
-    num tbsaPercentage = 25,
-    String burnDegree = 'SECOND_DEGREE_PARTIAL',
-    bool waterIrrigation20MinApplied = true,
-    num patientWeightKg = 60,
-    bool inhalationInjurySuspected = false,
+  // ==================== NHÓM 16: HẸN GIỜ AN TOÀN NGẮN HẠN & UỐNG THUỐC THẬT ====================
+
+  Future<Map<String, dynamic>?> getActiveSafetyTimer(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/safety-timers/active');
+    final response = await _safeRequest(
+      _client.get(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final data = json['data'];
+    return data is Map<String, dynamic> ? data : null;
+  }
+
+  Future<Map<String, dynamic>> startSafetyTimer({
+    required String userId,
+    required String contextType,
+    required String contextNote,
+    required int durationMinutes,
+    String? addressLabel,
+    double? lat,
+    double? lng,
   }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/burn-care');
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/safety-timers/start');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        headers: _userHeaders(userId),
         body: jsonEncode({
-          'burnEtiology': burnEtiology,
-          'tbsaPercentage': tbsaPercentage,
-          'burnDegree': burnDegree,
-          'waterIrrigation20MinApplied': waterIrrigation20MinApplied,
-          'patientWeightKg': patientWeightKg,
-          'inhalationInjurySuspected': inhalationInjurySuspected,
+          'contextType': contextType,
+          'contextNote': contextNote,
+          'durationMinutes': durationMinutes,
+          if (addressLabel != null) 'addressLabel': addressLabel,
+          if (lat != null) 'lat': lat,
+          if (lng != null) 'lng': lng,
         }),
       ),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    return (json['data'] as Map<String, dynamic>?) ?? {};
   }
 
-  /// Định vị Trung tâm Cấp cứu Bỏng gần nhất
-  Future<Map<String, dynamic>> locateBurnCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
+  Future<Map<String, dynamic>> extendSafetyTimer({
+    required String userId,
+    required String sessionId,
+    int minutes = 15,
   }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/burn-center/locate');
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/safety-timers/$sessionId/extend');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
+        headers: _userHeaders(userId),
+        body: jsonEncode({'minutes': minutes}),
       ),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    return (json['data'] as Map<String, dynamic>?) ?? {};
   }
 
-  // ==================== PHÂN HỆ 27: HỘI CHỨNG VÙI LẤP & SẬP ĐỔ CÔNG TRÌNH ====================
-
-  /// Quản lý giải phóng vùi lấp & Chống ngừng tim tái tưới máu (Crush Syndrome)
-  Future<Map<String, dynamic>> manageCrushSyndrome({
-    required String incidentId,
-    String trappedStructure = 'Dầm bê tông sập đổ',
-    String trappedMuscleGroup = 'BILATERAL_LOWER_EXTREMITIES',
-    int compressionDurationMinutes = 150,
-    bool ivHydrationPreExtricationStarted = true,
-    bool provisionalTourniquetAppliedBeforeLifting = false,
+  Future<Map<String, dynamic>> checkinSafeTimer({
+    required String userId,
+    required String sessionId,
+    String pin = '',
   }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/crush-care');
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/safety-timers/$sessionId/checkin-safe');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        headers: _userHeaders(userId),
+        body: jsonEncode({'pin': pin}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> escalateSafetyTimer({
+    required String userId,
+    required String sessionId,
+    String reason = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/safety-timers/$sessionId/escalate-now');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'reason': reason}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> getDailyMedications(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/medications');
+    final response = await _safeRequest(
+      _client.get(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> saveDailyMedications({
+    required String userId,
+    required List<Map<String, dynamic>> medications,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/medications');
+    final response = await _safeRequest(
+      _client.put(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'medications': medications}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> markMedicationTaken({
+    required String userId,
+    required String medId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/medications/$medId/take');
+    final response = await _safeRequest(
+      _client.post(uri, headers: _userHeaders(userId), body: jsonEncode({})),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> getPeaceOfMindIndex(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/guardians/senior/peace-of-mind/$userId');
+    final response = await _safeRequest(
+      _client.get(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  // ==================== NHÓM 17: HIỆP SĨ 2.0 & SOLOCARE AI 2.0 ====================
+
+  Future<List<Map<String, dynamic>>> listCommunityHeroes({
+    String? userId,
+    String specialty = 'ALL',
+    bool onlineOnly = false,
+    double? lat,
+    double? lng,
+  }) async {
+    final params = <String, String>{
+      'specialty': specialty,
+      if (onlineOnly) 'onlineOnly': 'true',
+      if (lat != null) 'lat': '$lat',
+      if (lng != null) 'lng': '$lng',
+    };
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/heroes').replace(queryParameters: params);
+    final headers = (userId != null && userId.isNotEmpty)
+        ? _userHeaders(userId)
+        : {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'};
+    final response = await _safeRequest(_client.get(uri, headers: headers));
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> getCommunityHeroDetail({
+    required String heroId,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/heroes/$heroId');
+    final headers = (userId != null && userId.isNotEmpty)
+        ? _userHeaders(userId)
+        : {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'};
+    final response = await _safeRequest(_client.get(uri, headers: headers));
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> updateHeroDutyStatus({
+    required String userId,
+    required bool isOnlineForRescue,
+    int dutyRadiusKm = 3,
+    String? heroBio,
+    double? lat,
+    double? lng,
+    bool overrideCooldown = false,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/heroes/duty-status');
+    final response = await _safeRequest(
+      _client.patch(
+        uri,
+        headers: _userHeaders(userId),
         body: jsonEncode({
-          'trappedStructure': trappedStructure,
-          'trappedMuscleGroup': trappedMuscleGroup,
-          'compressionDurationMinutes': compressionDurationMinutes,
-          'ivHydrationPreExtricationStarted': ivHydrationPreExtricationStarted,
-          'provisionalTourniquetAppliedBeforeLifting': provisionalTourniquetAppliedBeforeLifting,
+          'isOnlineForRescue': isOnlineForRescue,
+          'dutyRadiusKm': dutyRadiusKm,
+          if (heroBio != null) 'heroBio': heroBio,
+          if (lat != null) 'lat': lat,
+          if (lng != null) 'lng': lng,
+          'overrideCooldown': overrideCooldown,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> getSoloCareSuggestions({
+    required String userId,
+    String? mood,
+  }) async {
+    final params = <String, String>{
+      'hour': '${DateTime.now().hour}',
+      if (mood != null && mood.isNotEmpty) 'mood': mood,
+    };
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/suggestions').replace(queryParameters: params);
+    final response = await _safeRequest(_client.get(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> sendSoloCareChat({
+    required String userId,
+    required String message,
+    required String mode,
+    String? imageBase64,
+    String imageMimeType = 'image/jpeg',
+    Map<String, dynamic>? medicalContext,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/chat');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          'message': message,
+          'mode': mode,
+          if (imageBase64 != null && imageBase64.isNotEmpty) 'imageBase64': imageBase64,
+          'imageMimeType': imageMimeType,
+          if (medicalContext != null) 'medicalContext': medicalContext,
         }),
       ),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    return (json['data'] as Map<String, dynamic>?) ?? {};
   }
 
-  // ==================== PHÂN HỆ 28: CHẤN THƯƠNG NGỰC HỞ & TRÀN KHÍ MÀNG PHỔI ÁP LỰC ====================
-
-  /// Cấp cứu vết thương ngực hở, Băng dán ngực van 1 chiều & Chọc kim giải áp
-  Future<Map<String, dynamic>> recordChestTrauma({
-    required String incidentId,
-    bool hasSuckingChestWound = false,
-    bool ventedChestSealApplied = false,
-    bool chestSealBurped = false,
-    bool tensionPneumothoraxSuspected = false,
-    bool needleDecompressionPerformed = false,
-    String needleInsertionSite = '2ND_ICS_MIDCLAVICULAR',
-    String needleGauge = '14G',
-    bool airHissDecompressionConfirmed = false,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/chest-trauma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'hasSuckingChestWound': hasSuckingChestWound,
-          'ventedChestSealApplied': ventedChestSealApplied,
-          'chestSealBurped': chestSealBurped,
-          'tensionPneumothoraxSuspected': tensionPneumothoraxSuspected,
-          'needleDecompressionPerformed': needleDecompressionPerformed,
-          'needleInsertionSite': needleInsertionSite,
-          'needleGauge': needleGauge,
-          'airHissDecompressionConfirmed': airHissDecompressionConfirmed,
-        }),
-      ),
-    );
+  Future<List<Map<String, dynamic>>> getSoloCareHistory(String userId, {int limit = 40}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/history?limit=$limit');
+    final response = await _safeRequest(_client.get(uri, headers: _userHeaders(userId)));
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    return (json['data'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
-  // ==================== PHÂN HỆ 29: BẤT ĐỘNG CỘT SỐNG CỔ (SMR) & SỐC THẦN KINH ====================
-
-  /// Bất động cột sống cổ theo Canadian C-Spine & Phân loại sốc thần kinh vs mất máu
-  Future<Map<String, dynamic>> recordSpinalTrauma({
-    required String incidentId,
-    bool mechanismHighRisk = false,
-    int patientAge = 35,
-    bool extremityParesthesia = false,
-    bool cervicalCollarApplied = false,
-    String cervicalCollarSize = 'REGULAR',
-    bool manualInLineStabilizationMaintained = true,
-    bool logRollTechniqueUsed = true,
-    bool vacuumMattressSecured = false,
-    num systolicBp = 110,
-    num heartRateBpm = 80,
-    String skinCondition = 'WARM_DRY_PINK',
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/spinal-trauma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'mechanismHighRisk': mechanismHighRisk,
-          'patientAge': patientAge,
-          'extremityParesthesia': extremityParesthesia,
-          'cervicalCollarApplied': cervicalCollarApplied,
-          'cervicalCollarSize': cervicalCollarSize,
-          'manualInLineStabilizationMaintained': manualInLineStabilizationMaintained,
-          'logRollTechniqueUsed': logRollTechniqueUsed,
-          'vacuumMattressSecured': vacuumMattressSecured,
-          'systolicBp': systolicBp,
-          'heartRateBpm': heartRateBpm,
-          'skinCondition': skinCondition,
-        }),
-      ),
-    );
+  Future<void> clearSoloCareHistory(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/history');
+    final response = await _safeRequest(_client.delete(uri, headers: _userHeaders(userId)));
     _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 30: HẠ ĐƯỜNG HUYẾT NẶNG & HÔN MÊ TIỂU ĐƯỜNG ====================
-
-  /// Cấp cứu hạ đường huyết nặng, Quy tắc 15-15 & Phác đồ tiêm bắp Glucagon khẩn cấp
-  Future<Map<String, dynamic>> recordDiabeticEmergency({
-    required String incidentId,
-    num bloodGlucoseMmolL = 5.5,
-    bool isConscious = true,
-    bool swallowReflexIntact = true,
-    bool ruleOf15Applied = false,
-    bool glucagonOrIvDextroseAdministered = false,
-    String medicationType = 'NONE',
-    num? postTreatmentGlucoseMmolL,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/diabetic-emergency');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'bloodGlucoseMmolL': bloodGlucoseMmolL,
-          'isConscious': isConscious,
-          'swallowReflexIntact': swallowReflexIntact,
-          'ruleOf15Applied': ruleOf15Applied,
-          'glucagonOrIvDextroseAdministered': glucagonOrIvDextroseAdministered,
-          'medicationType': medicationType,
-          if (postTreatmentGlucoseMmolL != null) 'postTreatmentGlucoseMmolL': postTreatmentGlucoseMmolL,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 31: HÓC DỊ VẬT ĐƯỜNG THỞ TRẺ EM (FBAO) ====================
-
-  /// Cấp cứu hóc dị vật đường thở trẻ em (AHA/ERC Pediatric Choking & FBAO)
-  Future<Map<String, dynamic>> recordPediatricChoking({
-    required String incidentId,
-    num patientAgeMonths = 24,
-    bool isUnconscious = false,
-    bool backBlowsAndChestThrustsApplied = false,
-    bool abdominalThrustsHeimlichApplied = false,
-    bool foreignBodyExpelled = false,
-    bool airwayClear = false,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/choking-fbao');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'patientAgeMonths': patientAgeMonths,
-          'isUnconscious': isUnconscious,
-          'backBlowsAndChestThrustsApplied': backBlowsAndChestThrustsApplied,
-          'abdominalThrustsHeimlichApplied': abdominalThrustsHeimlichApplied,
-          'foreignBodyExpelled': foreignBodyExpelled,
-          'airwayClear': airwayClear,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 32: ĐỘNG KINH & CO GIẬT LIÊN TỤC ====================
-
-  /// Cấp cứu động kinh cơn lớn & trạng thái co giật liên tục (ILAE Status Epilepticus)
-  Future<Map<String, dynamic>> recordSeizureCare({
-    required String incidentId,
-    num seizureDurationMinutes = 2,
-    bool headProtectedWithPadding = true,
-    bool recoveryPositionPlacedPostIctal = false,
-    bool midazolamOrDiazepamAdministered = false,
-    bool convulsionCeased = false,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/seizure-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'seizureDurationMinutes': seizureDurationMinutes,
-          'headProtectedWithPadding': headProtectedWithPadding,
-          'recoveryPositionPlacedPostIctal': recoveryPositionPlacedPostIctal,
-          'midazolamOrDiazepamAdministered': midazolamOrDiazepamAdministered,
-          'convulsionCeased': convulsionCeased,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 33: ĐIỆN GIẬT & AN TOÀN CAO THẾ ====================
-
-  /// Cấp cứu điện giật đô thị & an toàn hiện trường cao thế (Urban Electrical Injury & Step Potential)
-  Future<Map<String, dynamic>> recordElectricalCare({
-    required String incidentId,
-    String voltageCategory = 'LOW_VOLTAGE_HOUSEHOLD_220V',
-    bool scenePowerCutConfirmed = false,
-    bool safetyCordonMaintained10Meters = false,
-    bool stepPotentialHopExitUsed = false,
-    String cardiacRhythmAssessed = 'UNKNOWN',
-    bool aedShockDelivered = false,
-    bool deepTissueBurnSuspected = false,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/electrical-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'voltageCategory': voltageCategory,
-          'scenePowerCutConfirmed': scenePowerCutConfirmed,
-          'safetyCordonMaintained10Meters': safetyCordonMaintained10Meters,
-          'stepPotentialHopExitUsed': stepPotentialHopExitUsed,
-          'cardiacRhythmAssessed': cardiacRhythmAssessed,
-          'aedShockDelivered': aedShockDelivered,
-          'deepTissueBurnSuspected': deepTissueBurnSuspected,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 34: NGỘ ĐỘC KHÍ CO & KHÓI CHÁY CHUNG CƯ ====================
-
-  /// Cấp cứu ngộ độc khí CO & Khói cháy chung cư đô thị (CO/Cyanide Poisoning & HBOT)
-  Future<Map<String, dynamic>> recordCoSmokeCare({
-    required String incidentId,
-    String sourceCategory = 'BUILDING_FIRE_SMOKE',
-    bool sootInNarisOrOralCavity = false,
-    bool highFlowOxygen100Applied = true,
-    num oxygenFlowRateLpm = 15,
-    num? estimatedHbCoPercent,
-    bool isPregnant = false,
-    bool isUnconscious = false,
-    bool cyanideAntidoteAdministered = false,
-    String antidoteType = 'NONE',
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/co-smoke-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'sourceCategory': sourceCategory,
-          'sootInNarisOrOralCavity': sootInNarisOrOralCavity,
-          'highFlowOxygen100Applied': highFlowOxygen100Applied,
-          'oxygenFlowRateLpm': oxygenFlowRateLpm,
-          if (estimatedHbCoPercent != null) 'estimatedHbCoPercent': estimatedHbCoPercent,
-          'isPregnant': isPregnant,
-          'isUnconscious': isUnconscious,
-          'cyanideAntidoteAdministered': cyanideAntidoteAdministered,
-          'antidoteType': antidoteType,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 35: CHẤN THƯƠNG MẮT & BỎNG HÓA CHẤT MẮT ====================
-
-  /// Cấp cứu chấn thương mắt & bỏng hóa chất nhãn cầu ngoại viện (Ocular Trauma & Chemical Burns)
-  Future<Map<String, dynamic>> recordOcularTraumaCare({
-    required String incidentId,
-    String injuryCategory = 'CHEMICAL_ALKALI_BASE',
-    bool immediateIrrigationPerformed = false,
-    num irrigationDurationMinutes = 20,
-    num irrigationFluidVolumeMl = 1500,
-    num measuredConjunctivalPh = 7.2,
-    bool rigidEyeShieldApplied = false,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/ocular-trauma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'injuryCategory': injuryCategory,
-          'immediateIrrigationPerformed': immediateIrrigationPerformed,
-          'irrigationDurationMinutes': irrigationDurationMinutes,
-          'irrigationFluidVolumeMl': irrigationFluidVolumeMl,
-          'measuredConjunctivalPh': measuredConjunctivalPh,
-          'rigidEyeShieldApplied': rigidEyeShieldApplied,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 36: SƠ CỨU ĐỨT LÌA CHI & BẢO QUẢN VI PHẪU ====================
-
-  /// Sơ cứu bẫy đứt lìa chi & bảo quản phần chi đứt rời chuẩn vi phẫu (Traumatic Amputation & Replantation)
-  Future<Map<String, dynamic>> recordAmputationCare({
-    required String incidentId,
-    String amputationType = 'COMPLETE_AMPUTATION',
-    String anatomicalPart = 'DIGIT_FINGER_TOE',
-    bool stumpHemostasisApplied = true,
-    String hemostasisMethod = 'PRESSURE_DRESSING',
-    bool amputatedPartRetrieved = true,
-    bool threeTierPreservationApplied = true,
-    String ischemiaType = 'COLD_ISCHEMIA_2_TO_4C',
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/amputation-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'amputationType': amputationType,
-          'anatomicalPart': anatomicalPart,
-          'stumpHemostasisApplied': stumpHemostasisApplied,
-          'hemostasisMethod': hemostasisMethod,
-          'amputatedPartRetrieved': amputatedPartRetrieved,
-          'threeTierPreservationApplied': threeTierPreservationApplied,
-          'ischemiaType': ischemiaType,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 37: CHẤN THƯƠNG BỤNG & VỠ PHÌNH ĐM CHỦ BỤNG ====================
-
-  /// Cấp cứu vỡ phình ĐM chủ bụng & thoát vị tạng vùng bụng (Abdominal Trauma & Ruptured AAA)
-  Future<Map<String, dynamic>> recordAbdominalTraumaCare({
-    required String incidentId,
-    String traumaType = 'EVISCERATION_OPEN_BOWEL',
-    bool sterileMoistDressingApplied = true,
-    bool occlusiveMoistureBarrierApplied = true,
-    bool kneesFlexedPositionMaintained = true,
-    num actualSystolicBp = 85,
-    bool excessiveFluidAvoided = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/abdominal-trauma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'traumaType': traumaType,
-          'sterileMoistDressingApplied': sterileMoistDressingApplied,
-          'occlusiveMoistureBarrierApplied': occlusiveMoistureBarrierApplied,
-          'kneesFlexedPositionMaintained': kneesFlexedPositionMaintained,
-          'actualSystolicBp': actualSystolicBp,
-          'excessiveFluidAvoided': excessiveFluidAvoided,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 38: NGỘ ĐỘC THUỐC TRỪ SÂU PHOSPHO HỮU CƠ ====================
-
-  /// Cấp cứu ngộ độc thuốc trừ sâu phospho hữu cơ (Organophosphate Poisoning & Atropine/PAM)
-  Future<Map<String, dynamic>> recordToxicologyCare({
-    required String incidentId,
-    String toxinCategory = 'ORGANOPHOSPHATE_INSECTICIDE',
-    bool dermalDecontaminationPerformed = true,
-    bool clothingSafelyDisposedInBags = true,
-    bool pinpointPupilsObserved = true,
-    bool bronchorrheaSecretionsSuctioned = true,
-    num atropineAdministeredMg = 2,
-    bool atropinizationAchieved = true,
-    num pralidoximePamAdministeredGrams = 1,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/toxicology-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'toxinCategory': toxinCategory,
-          'dermalDecontaminationPerformed': dermalDecontaminationPerformed,
-          'clothingSafelyDisposedInBags': clothingSafelyDisposedInBags,
-          'pinpointPupilsObserved': pinpointPupilsObserved,
-          'bronchorrheaSecretionsSuctioned': bronchorrheaSecretionsSuctioned,
-          'atropineAdministeredMg': atropineAdministeredMg,
-          'atropinizationAchieved': atropinizationAchieved,
-          'pralidoximePamAdministeredGrams': pralidoximePamAdministeredGrams,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 39: VỠ KHUNG CHẬU & ĐAI KẸP CẦM MÁU ====================
-
-  /// Cấp cứu vỡ khung chậu nặng & đai kẹp cầm máu vùng chậu (Pelvic Ring Fracture & Binder)
-  Future<Map<String, dynamic>> recordPelvicTraumaCare({
-    required String incidentId,
-    String fracturePattern = 'OPEN_BOOK_UNSTABLE',
-    bool pelvicBinderApplied = true,
-    String pelvicBinderPlacementSite = 'GREATER_TROCHANTERS_SYMPHYSIS_PUBIS',
-    bool kneesAndFeetTiedTogether = true,
-    bool scoopStretcherUsed = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/pelvic-trauma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'fracturePattern': fracturePattern,
-          'pelvicBinderApplied': pelvicBinderApplied,
-          'pelvicBinderPlacementSite': pelvicBinderPlacementSite,
-          'kneesAndFeetTiedTogether': kneesAndFeetTiedTogether,
-          'scoopStretcherUsed': scoopStretcherUsed,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 40: CHẤN THƯƠNG SỌ NÃO & TỤT KẸT NÃO ====================
-
-  /// Cấp cứu chấn thương sọ não nặng & tụt kẹt não (Severe TBI & Cushing Herniation)
-  Future<Map<String, dynamic>> recordTbiCare({
-    required String incidentId,
-    num gcsScore = 7,
-    num systolicBloodPressure = 175,
-    num heartRateBpm = 48,
-    String respiratoryPattern = 'CHEYNE_STOKES',
-    num dilatedPupilDiameterMm = 5.5,
-    bool headElevated30Degrees = true,
-    bool controlledHyperventilationApplied = true,
-    bool hypotensionHypoxiaPrevented = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/tbi-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'gcsScore': gcsScore,
-          'systolicBloodPressure': systolicBloodPressure,
-          'heartRateBpm': heartRateBpm,
-          'respiratoryPattern': respiratoryPattern,
-          'dilatedPupilDiameterMm': dilatedPupilDiameterMm,
-          'headElevated30Degrees': headElevated30Degrees,
-          'controlledHyperventilationApplied': controlledHyperventilationApplied,
-          'hypotensionHypoxiaPrevented': hypotensionHypoxiaPrevented,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 41: SẢN PHỤ CHẤN THƯƠNG & NGỪNG TIM THAI PHỤ ====================
-
-  /// Cấp cứu sản phụ chấn thương & ngừng tim thai phụ (Maternal Cardiac Arrest & PMCD)
-  Future<Map<String, dynamic>> recordMaternalCare({
-    required String incidentId,
-    num gestationalAgeWeeks = 28,
-    bool manualLeftUterineDisplacementApplied = true,
-    num cardiacArrestDurationMinutes = 4,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/maternal-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'gestationalAgeWeeks': gestationalAgeWeeks,
-          'manualLeftUterineDisplacementApplied': manualLeftUterineDisplacementApplied,
-          'cardiacArrestDurationMinutes': cardiacArrestDurationMinutes,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 42: TAI BIẾN LẶN BIỂN & BỆNH GIẢM ÁP KHÍ NÉN ====================
-
-  /// Cấp cứu tai biến lặn biển & bệnh giảm áp khí nén (Decompression Sickness & Caisson)
-  Future<Map<String, dynamic>> recordDecompressionCare({
-    required String incidentId,
-    String exposureCategory = 'METRO_TUNNEL_CAISSON_WORKER',
-    String symptomType = 'TYPE_2_SPINAL_PARALYSIS_CHOKES',
-    bool highFlowOxygen100Applied = true,
-    num oxygenFlowRateLpm = 15,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/decompression-care');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'exposureCategory': exposureCategory,
-          'symptomType': symptomType,
-          'highFlowOxygen100Applied': highFlowOxygen100Applied,
-          'oxygenFlowRateLpm': oxygenFlowRateLpm,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 43: SỐC MẤT MÁU NẶNG & DCR / TXA CRASH-2 / MTP 1:1:1 ====================
-
-  /// Cấp cứu sốc mất máu nặng & hồi sức kiểm soát tổn thương
-  Future<Map<String, dynamic>> recordHemorrhagicShockCare({
-    required String incidentId,
-    String shockClass = 'CLASS_4_SEVERE_COLLAPSE',
-    num estimatedBloodLossMl = 2200,
-    num systolicBp = 65,
-    num heartRate = 145,
-    num injuryToTxaIntervalMinutes = 45,
-    bool crystalloidLimitedUnder1000Ml = true,
-    bool mtpProtocol111Activated = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/hemorrhagic-shock');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'shockClass': shockClass,
-          'estimatedBloodLossMl': estimatedBloodLossMl,
-          'systolicBp': systolicBp,
-          'heartRate': heartRate,
-          'injuryToTxaIntervalMinutes': injuryToTxaIntervalMinutes,
-          'crystalloidLimitedUnder1000Ml': crystalloidLimitedUnder1000Ml,
-          'mtpProtocol111Activated': mtpProtocol111Activated,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 44: HẠ THÂN NHIỆT SÂU & LÀM ẤM CHỦ ĐỘNG ====================
-
-  /// Cấp cứu hạ thân nhiệt sâu & kỹ thuật làm ấm tích cực chống Afterdrop
-  Future<Map<String, dynamic>> recordSevereHypothermiaCare({
-    required String incidentId,
-    num coreTemperatureCelsius = 27.5,
-    bool gentleHandlingMaintained = true,
-    bool activeExternalCoreRewarmingApplied = true,
-    bool activeInternalRewarmingApplied = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/hypothermia-rewarming');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'coreTemperatureCelsius': coreTemperatureCelsius,
-          'gentleHandlingMaintained': gentleHandlingMaintained,
-          'activeExternalCoreRewarmingApplied': activeExternalCoreRewarmingApplied,
-          'activeInternalRewarmingApplied': activeInternalRewarmingApplied,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 45: CƠN BÃO GIÁP TRẠNG & HÔN MÊ SUY GIÁP ====================
-
-  /// Cấp cứu cơn bão giáp trạng & hôn mê suy giáp
-  Future<Map<String, dynamic>> recordEndocrineCrisisCare({
-    required String incidentId,
-    String crisisType = 'THYROID_STORM',
-    num burchWartofskyScore = 60,
-    num coreTemperatureCelsius = 40.8,
-    num heartRateBpm = 160,
-    bool betaBlockerAdministered = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/endocrine-crisis');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'crisisType': crisisType,
-          'burchWartofskyScore': burchWartofskyScore,
-          'coreTemperatureCelsius': coreTemperatureCelsius,
-          'heartRateBpm': heartRateBpm,
-          'betaBlockerAdministered': betaBlockerAdministered,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 46: NGỘ ĐỘC KHÍ ĐỘC CÔNG NGHIỆP H2S & CLO ====================
-
-  /// Cấp cứu ngộ độc khí độc công nghiệp H2S & khí Clo
-  Future<Map<String, dynamic>> recordIndustrialGasCare({
-    required String incidentId,
-    String gasType = 'HYDROGEN_SULFIDE_H2S',
-    bool rescuerHasScba = true,
-    bool highFlowOxygen100Administered = true,
-    String antidoteAdministered = 'SODIUM_NITRITE_300MG',
-    bool upwindEvacuationMaintained = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/industrial-gas');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'gasType': gasType,
-          'rescuerHasScba': rescuerHasScba,
-          'highFlowOxygen100Administered': highFlowOxygen100Administered,
-          'antidoteAdministered': antidoteAdministered,
-          'upwindEvacuationMaintained': upwindEvacuationMaintained,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 47: SỐC TIM CẤP & PHÙ PHỔI CẤP HUYẾT ĐỘNG ====================
-
-  /// Cấp cứu sốc tim cấp & phù phổi cấp Killip IV
-  Future<Map<String, dynamic>> recordCardiogenicShockCare({
-    required String incidentId,
-    String killipClass = 'KILLIP_3_PULMONARY_EDEMA',
-    num systolicBp = 160,
-    bool cpapBiPapPositivePressureApplied = true,
-    num cpapPressureCmH2O = 10,
-    bool nitroglycerinAdministered = true,
-    bool pde5InhibitorOrRvInfarctionScreened = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/cardiogenic-shock');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'killipClass': killipClass,
-          'systolicBp': systolicBp,
-          'cpapBiPapPositivePressureApplied': cpapBiPapPositivePressureApplied,
-          'cpapPressureCmH2O': cpapPressureCmH2O,
-          'nitroglycerinAdministered': nitroglycerinAdministered,
-          'pde5InhibitorOrRvInfarctionScreened': pde5InhibitorOrRvInfarctionScreened,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 48: SỐC NHIỄM KHUẨN & GÓI GIỜ VÀNG SEPSIS ====================
-
-  /// Cấp cứu sốc nhiễm khuẩn & gói giờ vàng Surviving Sepsis Campaign
-  Future<Map<String, dynamic>> recordSepticShockCare({
-    required String incidentId,
-    num respiratoryRatePerMin = 28,
-    num systolicBp = 85,
-    num gcsScore = 13,
-    num crystalloidBolusMlPerKg = 30,
-    num patientWeightKg = 60,
-    num lactateMmolL = 4.2,
-    bool vasopressorNoradrenalineStarted = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/septic-shock');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'respiratoryRatePerMin': respiratoryRatePerMin,
-          'systolicBp': systolicBp,
-          'gcsScore': gcsScore,
-          'crystalloidBolusMlPerKg': crystalloidBolusMlPerKg,
-          'patientWeightKg': patientWeightKg,
-          'lactateMmolL': lactateMmolL,
-          'vasopressorNoradrenalineStarted': vasopressorNoradrenalineStarted,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 49: CHẤN THƯƠNG MẠCH MÁU GIÁP RANH & HỘI CHỨNG KHOANG ====================
-
-  /// Cấp cứu chấn thương mạch máu vùng giáp ranh & phòng ngừa hội chứng khoang
-  Future<Map<String, dynamic>> recordJunctionalVascularCare({
-    required String incidentId,
-    String injuryLocation = 'GROIN_FEMORAL',
-    bool hemostaticWoundPackingApplied = true,
-    bool junctionalTourniquetApplied = true,
-    num directPressureDurationMinutes = 3,
-    num ischemiaTimeMinutes = 45,
-    bool compartmentSyndromeSuspected = true,
-    bool passiveStretchPainPresent = true,
-    bool elevationProhibitedIfCompartment = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/junctional-vascular');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'injuryLocation': injuryLocation,
-          'hemostaticWoundPackingApplied': hemostaticWoundPackingApplied,
-          'junctionalTourniquetApplied': junctionalTourniquetApplied,
-          'directPressureDurationMinutes': directPressureDurationMinutes,
-          'ischemiaTimeMinutes': ischemiaTimeMinutes,
-          'compartmentSyndromeSuspected': compartmentSyndromeSuspected,
-          'passiveStretchPainPresent': passiveStretchPainPresent,
-          'elevationProhibitedIfCompartment': elevationProhibitedIfCompartment,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm can thiệp phẫu thuật mạch máu gần nhất
-  Future<Map<String, dynamic>> locateVascularInterventionCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/vascular-intervention-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 50: TĂNG THÂN NHIỆT ÁC TÍNH & HỘI CHỨNG SEROTONIN ====================
-
-  /// Cấp cứu tăng thân nhiệt ác tính và hội chứng serotonin ngoại viện
-  Future<Map<String, dynamic>> recordHyperthermiaSerotoninCare({
-    required String incidentId,
-    String syndromeType = 'SEROTONIN_SYNDROME',
-    bool hunterCriteriaClonusPresent = true,
-    bool leadPipeRigidityPresent = true,
-    num coreTemperatureCelsius = 41.2,
-    String antidoteAdministered = 'CYPROHEPTADINE_12MG',
-    bool physicalRestraintsProhibited = true,
-    bool activeExternalCoolingApplied = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/hyperthermia-serotonin');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'syndromeType': syndromeType,
-          'hunterCriteriaClonusPresent': hunterCriteriaClonusPresent,
-          'leadPipeRigidityPresent': leadPipeRigidityPresent,
-          'coreTemperatureCelsius': coreTemperatureCelsius,
-          'antidoteAdministered': antidoteAdministered,
-          'physicalRestraintsProhibited': physicalRestraintsProhibited,
-          'activeExternalCoolingApplied': activeExternalCoolingApplied,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm cấp phát thuốc giải độc Dantrolene & Chống độc gần nhất
-  Future<Map<String, dynamic>> locateDantroleneCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/dantrolene-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 51: HỒI SINH TIM PHỔI NGOÀI CƠ THỂ TIỀN VIỆN (ECPR) ====================
-
-  /// Giao thức hồi sinh tim phổi ngoài cơ thể ECPR tiền viện
-  Future<Map<String, dynamic>> recordEcprCare({
-    required String incidentId,
-    bool witnessedArrest = true,
-    bool bystanderCprStartedWithin5Min = true,
-    bool initialRhythmShockable = true,
-    int refractoryShocksCount = 3,
-    bool mechanicalCprDeviceActive = true,
-    num estimatedTimeToCannulationMinutes = 42,
-    bool ecprPreAlertAcknowledged = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/ecpr-arrest');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'witnessedArrest': witnessedArrest,
-          'bystanderCprStartedWithin5Min': bystanderCprStartedWithin5Min,
-          'initialRhythmShockable': initialRhythmShockable,
-          'refractoryShocksCount': refractoryShocksCount,
-          'mechanicalCprDeviceActive': mechanicalCprDeviceActive,
-          'estimatedTimeToCannulationMinutes': estimatedTimeToCannulationMinutes,
-          'ecprPreAlertAcknowledged': ecprPreAlertAcknowledged,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm tiếp nhận ECPR & ECMO khẩn cấp gần nhất
-  Future<Map<String, dynamic>> locateEcprCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/ecpr-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 52: CHẤN THƯƠNG CỘT SỐNG NGỰC - THẮT LƯNG & LIỆT TỦY ====================
-
-  /// Cấp cứu chấn thương cột sống ngực - thắt lưng & phân độ ASIA
-  Future<Map<String, dynamic>> recordThoracolumbarCare({
-    required String incidentId,
-    String asiaImpairmentScale = 'ASIA_A_COMPLETE',
-    bool logRoll4PersonTechniqueApplied = true,
-    bool vacuumMattressApplied = true,
-    bool rigidSpineBoardRemovedWithin30Min = true,
-    bool priapismOrSphincterLossDetected = false,
-    bool spinalShockWatchdogActive = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/thoracolumbar-trauma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'asiaImpairmentScale': asiaImpairmentScale,
-          'logRoll4PersonTechniqueApplied': logRoll4PersonTechniqueApplied,
-          'vacuumMattressApplied': vacuumMattressApplied,
-          'rigidSpineBoardRemovedWithin30Min': rigidSpineBoardRemovedWithin30Min,
-          'priapismOrSphincterLossDetected': priapismOrSphincterLossDetected,
-          'spinalShockWatchdogActive': spinalShockWatchdogActive,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm phẫu thuật cột sống & hồi sức tủy cấp gần nhất
-  Future<Map<String, dynamic>> locateSpineSurgeryCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/spine-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 53: PHÙ NÃO & PHÙ PHỔI ĐỘ CAO (HACE & HAPE) ====================
-
-  /// Cấp cứu phù não và phù phổi độ cao theo thang điểm Lake Louise
-  Future<Map<String, dynamic>> recordHighAltitudeCare({
-    required String incidentId,
-    num altitudeMeters = 3143,
-    num lakeLouiseScore = 5,
-    bool immediateDescentStarted = true,
-    num descentAltitudeMeters = 1000,
-    bool gamowHyperbaricBagApplied = true,
-    bool dexamethasoneAdministered = true,
-    bool nifedipineAdministered = true,
-    bool highFlowOxygenApplied = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/high-altitude');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'altitudeMeters': altitudeMeters,
-          'lakeLouiseScore': lakeLouiseScore,
-          'immediateDescentStarted': immediateDescentStarted,
-          'descentAltitudeMeters': descentAltitudeMeters,
-          'gamowHyperbaricBagApplied': gamowHyperbaricBagApplied,
-          'dexamethasoneAdministered': dexamethasoneAdministered,
-          'nifedipineAdministered': nifedipineAdministered,
-          'highFlowOxygenApplied': highFlowOxygenApplied,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm điều trị oxy cao áp & bệnh lý độ cao gần nhất
-  Future<Map<String, dynamic>> locateAltitudeCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/altitude-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 54: SƠ CỨU BỎNG LẠNH & KHÍ HÓA LỎNG ====================
-
-  /// Sơ cứu bỏng lạnh đô thị và tổn thương khí hóa lỏng nitơ/CO2
-  Future<Map<String, dynamic>> recordCryogenicFrostbiteCare({
-    required String incidentId,
-    String frostbiteDegree = 'GRADE_2_CLEAR_BLISTER',
-    num rapidRewarmingWaterTempCelsius = 38.5,
-    bool frictionRubbingStrictlyProhibited = true,
-    bool refreezingRiskPrevented = true,
-    bool thromboxaneInhibitorIbuprofenGiven = true,
-    bool aloeVeraSterileDressingApplied = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/cryogenic-frostbite');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'frostbiteDegree': frostbiteDegree,
-          'rapidRewarmingWaterTempCelsius': rapidRewarmingWaterTempCelsius,
-          'frictionRubbingStrictlyProhibited': frictionRubbingStrictlyProhibited,
-          'refreezingRiskPrevented': refreezingRiskPrevented,
-          'thromboxaneInhibitorIbuprofenGiven': thromboxaneInhibitorIbuprofenGiven,
-          'aloeVeraSterileDressingApplied': aloeVeraSterileDressingApplied,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm bỏng lạnh & vi phẫu tạo hình gần nhất
-  Future<Map<String, dynamic>> locateCryogenicCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/cryogenic-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 55: VIÊM CÂN MẠC HOẠI TỬ & SỐC ĐỘC TỐ LRINEC ====================
-
-  /// Đánh giá thang điểm LRINEC và xử trí viêm cân mạc hoại tử / TSS
-  Future<Map<String, dynamic>> recordNecrotizingFasciitisCare({
-    required String incidentId,
-    num lrinecScore = 6,
-    bool painOutOfProportion = true,
-    bool subcutaneousCrepitusPresent = false,
-    bool clindamycinToxinInhibitionGiven = true,
-    bool emergencySurgicalDebridementAlerted = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/necrotizing-fasciitis');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'lrinecScore': lrinecScore,
-          'painOutOfProportion': painOutOfProportion,
-          'subcutaneousCrepitusPresent': subcutaneousCrepitusPresent,
-          'clindamycinToxinInhibitionGiven': clindamycinToxinInhibitionGiven,
-          'emergencySurgicalDebridementAlerted': emergencySurgicalDebridementAlerted,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm phẫu thuật cắt lọc viêm cân mạc hoại tử gần nhất
-  Future<Map<String, dynamic>> locateNecrotizingCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/necrotizing-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 56: KHỐI MÁU TỤ HỐC MẮT & MỞ GÓC MẮT NGOÀI ====================
-
-  /// Cấp cứu khối máu tụ sau nhãn cầu và chuẩn bị mở góc mắt ngoài giải áp
-  Future<Map<String, dynamic>> recordRetrobulbarHematomaCare({
-    required String incidentId,
-    bool rockHardProptosis = true,
-    bool relativeAfferentPupillaryDefect = true,
-    num intraocularPressureMmHg = 45,
-    num ischemiaTimeMinutes = 35,
-    bool lateralCanthotomyCantholysisPrepared = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/retrobulbar-hematoma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'rockHardProptosis': rockHardProptosis,
-          'relativeAfferentPupillaryDefect': relativeAfferentPupillaryDefect,
-          'intraocularPressureMmHg': intraocularPressureMmHg,
-          'ischemiaTimeMinutes': ischemiaTimeMinutes,
-          'lateralCanthotomyCantholysisPrepared': lateralCanthotomyCantholysisPrepared,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm phẫu thuật cấp cứu mắt và giải áp hốc mắt gần nhất
-  Future<Map<String, dynamic>> locateOrbitalCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/orbital-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 57: NGỘ ĐỘC THUỐC TÊ & NHŨ DỊCH LIPID 20% ====================
-
-  /// Cấp cứu ngộ độc thuốc tê toàn thân LAST và giải độc bằng nhũ dịch lipid 20%
-  Future<Map<String, dynamic>> recordLastToxicityLipidCare({
-    required String incidentId,
-    String localAnestheticAgent = 'BUPIVACAINE',
-    bool perioralNumbnessMetallicTaste = true,
-    bool seizuresOrRefractoryArrhythmia = true,
-    bool lipidEmulsion20PercentBolusGiven = true,
-    num lipidInfusionRateMlKgMin = 0.25,
-    bool vasopressinAndCalciumBlockersProhibited = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/last-lipid-rescue');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'localAnestheticAgent': localAnestheticAgent,
-          'perioralNumbnessMetallicTaste': perioralNumbnessMetallicTaste,
-          'seizuresOrRefractoryArrhythmia': seizuresOrRefractoryArrhythmia,
-          'lipidEmulsion20PercentBolusGiven': lipidEmulsion20PercentBolusGiven,
-          'lipidInfusionRateMlKgMin': lipidInfusionRateMlKgMin,
-          'vasopressinAndCalciumBlockersProhibited': vasopressinAndCalciumBlockersProhibited,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm cấp cứu ngộ độc thuốc tê và có dự trữ Lipid 20% gần nhất
-  Future<Map<String, dynamic>> locateLipidRescueCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/lipid-rescue-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 58: THUYÊN TẮC PHỔI DIỆN RỘNG & TẮC MẠCH ỐI ====================
-
-  /// Cấp cứu thuyên tắc phổi diện rộng và tắc mạch ối (Massive PE & AFE)
-  Future<Map<String, dynamic>> recordMassivePulmonaryEmbolismCare({
-    required String incidentId,
-    num wellsScore = 6,
-    bool isAmnioticFluidEmbolism = false,
-    bool acuteRightHeartStrainSigns = true,
-    bool systemicThrombolysisIndicated = true,
-    bool cautiousFluidsUnder500Ml = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/massive-pulmonary-embolism');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'wellsScore': wellsScore,
-          'isAmnioticFluidEmbolism': isAmnioticFluidEmbolism,
-          'acuteRightHeartStrainSigns': acuteRightHeartStrainSigns,
-          'systemicThrombolysisIndicated': systemicThrombolysisIndicated,
-          'cautiousFluidsUnder500Ml': cautiousFluidsUnder500Ml,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm can thiệp thuyên tắc phổi & ECMO gần nhất
-  Future<Map<String, dynamic>> locatePulmonaryEmbolismCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/pulmonary-embolism-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 59: VỠ THỰC QUẢN BOERHAAVE & TRÀN KHÍ TRUNG THẤT ====================
-
-  /// Cấp cứu vỡ thực quản do áp lực Boerhaave và tràn khí trung thất
-  Future<Map<String, dynamic>> recordEsophagealRuptureCare({
-    required String incidentId,
-    bool macklerTriadPresent = true,
-    bool hammanSignCrunchPresent = false,
-    bool strictNpoProhibitedOralIntake = true,
-    bool blindNasogastricTubeProhibited = true,
-    bool broadSpectrumAntibioticsGiven = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/esophageal-rupture');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'macklerTriadPresent': macklerTriadPresent,
-          'hammanSignCrunchPresent': hammanSignCrunchPresent,
-          'strictNpoProhibitedOralIntake': strictNpoProhibitedOralIntake,
-          'blindNasogastricTubeProhibited': blindNasogastricTubeProhibited,
-          'broadSpectrumAntibioticsGiven': broadSpectrumAntibioticsGiven,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm phẫu thuật lồng ngực khâu vỡ thực quản gần nhất
-  Future<Map<String, dynamic>> locateEsophagealCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/esophageal-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  // ==================== PHÂN HỆ 60: VỠ BÀNG QUANG & ĐỨT NIỆU ĐẠO PHỨC TẠP ====================
-
-  /// Cấp cứu vỡ bàng quang và chấn thương đứt niệu đạo tầng sinh môn
-  Future<Map<String, dynamic>> recordBladderUrethralTraumaCare({
-    required String incidentId,
-    bool bloodAtUrethralMeatus = true,
-    bool butterflyPerinealHematoma = true,
-    bool blindFoleyCatheterizationStrictlyProhibited = true,
-    bool retrogradeUrethrographyIndicated = true,
-    bool suprapubicCystostomyPrepared = true,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/bladder-urethral-trauma');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'bloodAtUrethralMeatus': bloodAtUrethralMeatus,
-          'butterflyPerinealHematoma': butterflyPerinealHematoma,
-          'blindFoleyCatheterizationStrictlyProhibited': blindFoleyCatheterizationStrictlyProhibited,
-          'retrogradeUrethrographyIndicated': retrogradeUrethrographyIndicated,
-          'suprapubicCystostomyPrepared': suprapubicCystostomyPrepared,
-        }),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
-  }
-
-  /// Định vị trung tâm phẫu thuật cấp cứu tiết niệu gần nhất
-  Future<Map<String, dynamic>> locateUrologyCenter({
-    double lat = 10.7769,
-    double lng = 106.7009,
-  }) async {
-    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/urology-center/locate');
-    final response = await _safeRequest(
-      _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({'lat': lat, 'lng': lng}),
-      ),
-    );
-    _throwIfFailed(response);
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
   }
 }

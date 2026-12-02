@@ -111,6 +111,18 @@ class SafePointController {
       next(err);
     }
   }
+
+  async restockSafePoint(req, res, next) {
+    try {
+      const result = await safePointService.restockSafePointAsset(req.params.id, {
+        ...(req.body || {}),
+        actorName: req.adminUser?.name || req.body?.actorName,
+      });
+      res.json({ success: true, message: 'Đã xác nhận thay điện cực AED & khôi phục READY!', data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 module.exports = new SafePointController();

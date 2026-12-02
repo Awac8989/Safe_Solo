@@ -784,6 +784,137 @@ class HeroShieldService {
   }
 
   /**
+   * Nhóm 11: Biên bản Hậu Cứu Hộ 60s Khép Kín (Post-Rescue Debrief)
+   * 1. Tự khóa bảo trì tủ AED đã dùng điện cực (READY -> MAINTENANCE_REQUIRED)
+   * 2. Tự mở hồ sơ phơi nhiễm PEP 72h vàng nếu tiếp xúc máu/dịch thể
+   * 3. Tự kích hoạt nghỉ hồi phục tâm lý 24h (heroCooldownUntil) nếu stress >= 4 (không trừ Trust Score)
+   */
+  async submitPostRescueDebrief(payload = {}) {
+    const SafePointAsset = require('../models/SafePointAsset');
+    const SystemLog = require('../models/SystemLog');
+    const {
+      incidentId = 'INC_POST_RESCUE',
+      heroId,
+      aedUsed = false,
+      safePointAssetId = null,
+      biohazardExposure = false,
+      exposureDetails = '',
+      stressLevel = 2,
+      debriefNotes = '',
+    } = payload;
+
+    const now = new Date();
+    const numericStress = Math.max(1, Math.min(5, Number(stressLevel) || 2));
+    const actionsTaken = [];
+
+    let updatedSafePoint = null;
+    if (aedUsed) {
+      let asset = null;
+      if (safePointAssetId) {
+        asset = await SafePointAsset.findOne({
+          $or: [{ _id: safePointAssetId }, { serialNumber: safePointAssetId }],
+        });
+      }
+      if (!asset) {
+        asset = await SafePointAsset.findOne({ assetType: 'AED', status: 'READY' }).sort({ updatedAt: -1 });
+      }
+      if (asset) {
+        asset.status = 'MAINTENANCE_REQUIRED';
+        asset.maintenanceReason = `ĐÃ SỬ DỤNG ĐIỆN CỰC TRONG CA ${incidentId} — CẦN THAY PAD & KIỂM TRA PIN`;
+        asset.usageCount = Number(asset.usageCount || 0) + 1;
+        if (asset.iotCabinet) {
+          asset.iotCabinet.batteryPercent = Math.max(20, Number(asset.iotCabinet.batteryPercent || 95) - 25);
+        }
+        await asset.save();
+        updatedSafePoint = {
+          id: asset._id,
+          serialNumber: asset.serialNumber,
+          buildingName: asset.addressDetails?.buildingName || 'Trạm AED',
+          status: asset.status,
+          maintenanceReason: asset.maintenanceReason,
+          usageCount: asset.usageCount,
+        };
+        actionsTaken.push(`AED_${asset.serialNumber}_LOCKED_MAINTENANCE`);
+
+        try {
+          const { getIo } = require('../sockets/socketServer');
+          getIo().emit('safepoint:maintenance_required', updatedSafePoint);
+        } catch (_) {}
+      }
+    }
+
+    let pepClaim = null;
+    let pepDeadlineAt = null;
+    if (biohazardExposure) {
+      pepDeadlineAt = new Date(now.getTime() + 72 * 3600 * 1000).toISOString();
+      let policy = await HeroInsurancePolicy.findOne({ incidentId, volunteerId: heroId || 'HERO_RESCUER_001' });
+      if (!policy) {
+        policy = await this.issuePolicyOnDispatch(incidentId, heroId || 'HERO_RESCUER_001');
+      }
+      policy = await this.fileInsuranceClaim(policy._id, {
+        incidentId,
+        volunteerId: heroId || 'HERO_RESCUER_001',
+        claimType: 'BLOOD_EXPOSURE',
+        estimatedLossVND: 2500000,
+        hospitalReportUrl: 'Hồ sơ Khẩn PEP 72 Giờ Vàng (Tự khởi tạo từ Biên bản Hậu Cứu Hộ)',
+        doctorDiagnosis:
+          exposureDetails || `Phơi nhiễm máu/dịch thể tại hiện trường ca ${incidentId} — Hạn vàng PEP 72h: ${pepDeadlineAt}`,
+      });
+      pepClaim = {
+        policyId: policy._id,
+        policyNumber: policy.policyNumber,
+        claimStatus: policy.claimStatus,
+        pepWindowExpiresAt: pepDeadlineAt,
+      };
+      actionsTaken.push('PEP_72H_CLAIM_OPENED');
+    }
+
+    let cooldownUntil = null;
+    if (heroId) {
+      const heroUser = await User.findById(heroId);
+      if (heroUser) {
+        heroUser.lastDebriefStressScore = numericStress;
+        if (numericStress >= 4) {
+          const until = new Date(now.getTime() + 24 * 3600 * 1000);
+          heroUser.heroCooldownUntil = until;
+          heroUser.heroCooldownReason = `Hồi phục tâm lý sau ca cứu hộ (Stress ${numericStress}/5 · Bảo toàn Trust Score)`;
+          heroUser.isOnlineForRescue = false;
+          cooldownUntil = until.toISOString();
+          actionsTaken.push('HERO_24H_TRAUMA_COOLDOWN');
+        }
+        await heroUser.save();
+      }
+    }
+
+    await SystemLog.create({
+      actionType: 'POST_RESCUE_DEBRIEF_SUBMITTED',
+      metadata: {
+        incidentId,
+        heroId: heroId || null,
+        aedUsed: Boolean(aedUsed),
+        updatedSafePointId: updatedSafePoint?.id || null,
+        biohazardExposure: Boolean(biohazardExposure),
+        pepPolicyNumber: pepClaim?.policyNumber || null,
+        stressLevel: numericStress,
+        cooldownUntil,
+        debriefNotes,
+        actionsTaken,
+      },
+    }).catch(() => {});
+
+    return {
+      incidentId,
+      heroId: heroId || null,
+      submittedAt: now.toISOString(),
+      stressLevel: numericStress,
+      cooldownUntil,
+      updatedSafePoint,
+      pepClaim,
+      actionsTaken,
+    };
+  }
+
+  /**
    * Tự động kích hoạt hợp đồng bảo hiểm vi mô Good Samaritan khi Hiệp sĩ nhận ca
    */
   async issuePolicyOnDispatch(incidentId, volunteerId) {

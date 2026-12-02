@@ -18,6 +18,9 @@ const HazardReport = require('../models/HazardReport');
 const DisasterAlert = require('../models/DisasterAlert');
 const MedicalProfile = require('../models/MedicalProfile');
 const DeviceSignal = require('../models/DeviceSignal');
+const EmergencyEvidence = require('../models/EmergencyEvidence');
+const SafePointAsset = require('../models/SafePointAsset');
+const ShiftHandoverLog = require('../models/ShiftHandoverLog');
 const { mapUserDoc, toIso } = require('../lib/mongoCore');
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
 const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
@@ -28,7 +31,11 @@ function resolveUploadOrFallback(rawUrl, fallbackFn) {
   if (!rawUrl || typeof rawUrl !== 'string') {
     return fallbackFn();
   }
-  if (rawUrl.startsWith('data:')) {
+  if (
+    rawUrl.startsWith('data:') ||
+    rawUrl.startsWith('http://') ||
+    rawUrl.startsWith('https://')
+  ) {
     return rawUrl;
   }
   const uploadsIdx = rawUrl.indexOf('/uploads/');
@@ -368,6 +375,14 @@ function unifyUser(mongoUser) {
     trustScore: Number(mongoUser.trustScore || 4.8),
     rescuesCount: Number(mongoUser.rescuesCount || 0),
     isKycVerified: Boolean(mongoUser.isKycVerified),
+    falseAlarmStrikes: Number(mongoUser.falseAlarmStrikes || 0),
+    prankWatchlistUntil: mongoUser.prankWatchlistUntil || null,
+    isPrankWatchlisted: Boolean(
+      mongoUser.prankWatchlistUntil && new Date(mongoUser.prankWatchlistUntil).getTime() > Date.now(),
+    ),
+    heroCooldownUntil: mongoUser.heroCooldownUntil || null,
+    heroCooldownReason: mongoUser.heroCooldownReason || '',
+    lastDebriefStressScore: mongoUser.lastDebriefStressScore ?? null,
     createdAt: mongoUser.createdAt,
     updatedAt: mongoUser.updatedAt,
   };
@@ -743,6 +758,14 @@ function buildDispatchIncidentFromRescue(incident, user, mongoUsers = [], medMap
       phone: '02838554137',
       eta: '5 phút',
     },
+    shareToken: incident.shareToken || null,
+    guardianAckStatus: incident.guardianAckStatus || 'PENDING',
+    guardianEscalationStep: Number(incident.guardianEscalationStep || 1),
+    guardianResponsesCount: Array.isArray(incident.guardianResponses) ? incident.guardianResponses.length : 0,
+    victimFalseAlarmStrikes: Number(user?.falseAlarmStrikes || 0),
+    victimPrankWatchlisted: Boolean(
+      user?.prankWatchlistUntil && new Date(user.prankWatchlistUntil).getTime() > Date.now(),
+    ),
     source: 'mongo-rescue',
   };
 }
@@ -1013,6 +1036,8 @@ class AdminPortalService {
       supervisorName = 'Đoàn Minh Quân (Trưởng ca)',
       supervisorId = 'SUP-0137',
       tier = 2,
+      isIntentionalPrank = false,
+      userId: explicitUserId = null,
     } = payload;
 
     const timestamp = new Date().toISOString();
@@ -1022,11 +1047,65 @@ class AdminPortalService {
     let nextStatus = 'DISPATCHED';
     let tone = 'sos';
     let actionDescription = '';
+    let strikeSummary = null;
 
     if (action === 'CANCEL_FALSE_ALARM') {
       nextStatus = 'CANCELLED_FALSE_ALARM';
       tone = 'warning';
-      actionDescription = `Người giám sát [${supervisorName}] đã HỦY sự cố do Báo động giả: "${reason || 'Nạn nhân xác nhận an toàn'}"`;
+      actionDescription = isIntentionalPrank
+        ? `Người giám sát [${supervisorName}] đã HỦY sự cố & GHI NHẬN PHÁ RỐI CỐ Ý (+1 Strike): "${reason || 'Báo động giả cố ý'}"`
+        : `Người giám sát [${supervisorName}] đã HỦY sự cố do Báo động giả vô ý (0 Strike): "${reason || 'Nạn nhân bấm nhầm / rơi máy'}"`;
+
+      if (mongoose.connection.readyState === 1) {
+        let targetUserId = explicitUserId;
+        if (!targetUserId) {
+          const rInc = await RescueIncident.findById(incidentId).lean().catch(() => null);
+          if (rInc?.victimId) targetUserId = rInc.victimId;
+        }
+        if (!targetUserId) {
+          const eLog = await EmergencyLog.findById(incidentId).lean().catch(() => null);
+          if (eLog?.userId) targetUserId = eLog.userId;
+        }
+        if (targetUserId) {
+          const targetUser = await User.findById(targetUserId);
+          if (targetUser) {
+            if (isIntentionalPrank) {
+              targetUser.falseAlarmStrikes = Number(targetUser.falseAlarmStrikes || 0) + 1;
+              targetUser.strikeHistory = Array.isArray(targetUser.strikeHistory) ? targetUser.strikeHistory : [];
+              targetUser.strikeHistory.push({
+                incidentId: String(incidentId),
+                reason: reason || 'Báo động giả cố ý đã xác minh TOC',
+                actorName: supervisorName,
+                recordedAt: new Date(),
+              });
+              if (targetUser.falseAlarmStrikes >= 3) {
+                targetUser.prankWatchlistUntil = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+              }
+              await targetUser.save();
+              await SystemLog.create({
+                incidentId,
+                actionType: 'PRANK_STRIKE_RECORDED',
+                description: `Ghi nhận Strike #${targetUser.falseAlarmStrikes} cho ${targetUser.fullName} (Không chặn 115 thật).`,
+                metadata: {
+                  userId: String(targetUser._id),
+                  strikes: targetUser.falseAlarmStrikes,
+                  watchlisted: Boolean(targetUser.prankWatchlistUntil),
+                  actorName: supervisorName,
+                },
+              }).catch(() => { });
+            }
+            strikeSummary = {
+              userId: String(targetUser._id),
+              isIntentionalPrank: Boolean(isIntentionalPrank),
+              falseAlarmStrikes: Number(targetUser.falseAlarmStrikes || 0),
+              isPrankWatchlisted: Boolean(
+                targetUser.prankWatchlistUntil && new Date(targetUser.prankWatchlistUntil).getTime() > Date.now(),
+              ),
+              prankWatchlistUntil: targetUser.prankWatchlistUntil ? targetUser.prankWatchlistUntil.toISOString() : null,
+            };
+          }
+        }
+      }
     } else if (action === 'INSTANT_DISPATCH') {
       nextStatus = 'DISPATCHED';
       tone = 'sos';
@@ -1074,6 +1153,19 @@ class AdminPortalService {
       actionDescription,
     });
 
+    // Nhóm 22B: Nếu TOC bấm CANCEL_FALSE_ALARM -> đóng thật RescueIncident trong MongoDB, đưa User về SAFE và báo người thân + Hiệp sĩ
+    if (action === 'CANCEL_FALSE_ALARM' && mongoose.connection.readyState === 1) {
+      try {
+        const emergencyService = require('./emergencyService');
+        await emergencyService
+          .resolveIncidentFromAdmin(incidentId, reason || 'Hủy báo động nhầm từ TOC', {
+            isFalseAlarm: true,
+            supervisorName,
+          })
+          .catch(() => null);
+      } catch (_) {}
+    }
+
     if (mongoose.connection.readyState === 1) {
       try {
         await SystemLog.create({
@@ -1102,6 +1194,37 @@ class AdminPortalService {
       hash: auditHash,
       timestamp,
       actionDescription,
+      strikeSummary,
+    };
+  }
+
+  async resetUserStrikes(userId, adminUser = null) {
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new Error('Không tìm thấy người dùng để khôi phục tín nhiệm');
+    }
+    const previousStrikes = Number(user.falseAlarmStrikes || 0);
+    user.falseAlarmStrikes = 0;
+    user.prankWatchlistUntil = null;
+    await user.save();
+
+    await SystemLog.create({
+      actionType: 'ADMIN_PRANK_STRIKES_RESET',
+      metadata: {
+        userId: String(user._id),
+        userName: user.fullName,
+        previousStrikes,
+        actorName: adminUser?.name || 'Admin TOC',
+      },
+    }).catch(() => { });
+
+    return {
+      userId: String(user._id),
+      fullName: user.fullName,
+      previousStrikes,
+      falseAlarmStrikes: 0,
+      isPrankWatchlisted: false,
+      resetAt: new Date().toISOString(),
     };
   }
 
@@ -2014,6 +2137,67 @@ class AdminPortalService {
     // Truy vấn dữ liệu ca thực tế từ MongoDB nếu có
     const dbIncident = await RescueIncident.findById(incidentId).catch(() => null);
 
+    // Kiểm toán chuỗi bằng chứng pháp y SHA-256 (EmergencyEvidence Hash Chain)
+    const resolvedIncId = dbIncident?._id ? String(dbIncident._id) : String(incidentId || incident.id || '');
+    let rawEvidenceRows = resolvedIncId
+      ? await EmergencyEvidence.find({ incidentId: resolvedIncId })
+        .sort({ sequenceNumber: 1, createdAt: 1 })
+        .lean()
+      : [];
+    if (rawEvidenceRows.length === 0) {
+      const fallbackUserId = dbIncident?.victimId || incident.userId;
+      if (fallbackUserId) {
+        rawEvidenceRows = await EmergencyEvidence.find({ userId: String(fallbackUserId), incidentId: null })
+          .sort({ sequenceNumber: 1, createdAt: 1 })
+          .lean();
+      }
+    }
+
+    let expectedPrevHash = '0'.repeat(64);
+    let brokenAtSequence = null;
+    const evidenceItems = rawEvidenceRows.map((ev, idx) => {
+      const seq = ev.sequenceNumber || idx + 1;
+      const photoDigest = ev.photoBase64
+        ? crypto.createHash('sha256').update(String(ev.photoBase64)).digest('hex')
+        : 'NO_PHOTO';
+      const audioDigest = ev.audioBase64
+        ? crypto.createHash('sha256').update(String(ev.audioBase64)).digest('hex')
+        : 'NO_AUDIO';
+      const capturedAt = ev.metadata?.capturedAt || '';
+      const chainInput = `${expectedPrevHash}|${seq}|${ev.userId}|${ev.incidentId || 'NO_INC'}|${ev.triggerSource}|${capturedAt}|${photoDigest}|${audioDigest}`;
+      const recomputedHash = crypto.createHash('sha256').update(chainInput).digest('hex');
+
+      const hasChainFields = Boolean(ev.evidenceHash && ev.prevHash && capturedAt);
+      const hashValid = hasChainFields
+        ? ev.prevHash === expectedPrevHash && ev.evidenceHash === recomputedHash
+        : true;
+      if (!hashValid && brokenAtSequence === null) {
+        brokenAtSequence = seq;
+      }
+      if (ev.evidenceHash) {
+        expectedPrevHash = ev.evidenceHash;
+      }
+      return {
+        id: String(ev._id),
+        sequenceNumber: seq,
+        triggerSource: ev.triggerSource || 'SOS_BUTTON',
+        prevHash: ev.prevHash || '0'.repeat(64),
+        evidenceHash: ev.evidenceHash || recomputedHash,
+        hasPhoto: Boolean(ev.photoBase64),
+        hasAudio: Boolean(ev.audioBase64),
+        hashValid,
+        createdAt: toIso(ev.createdAt),
+      };
+    });
+    const validEvidenceCount = evidenceItems.filter((item) => item.hashValid).length;
+    const evidenceChain = {
+      verified: brokenAtSequence === null,
+      totalRecords: evidenceItems.length,
+      validRecords: validEvidenceCount,
+      brokenAtSequence,
+      items: evidenceItems,
+    };
+
     const timestamp = new Date().toISOString();
     const hashData = `${incident.id}:${incident.type}:${incident.name}:${timestamp}:SAFE_SOLO_LEGAL_EVIDENCE`;
     const legalHash = dbIncident?.handoffRecord?.qrVerificationHash || `0x${crypto.createHash('sha256').update(hashData).digest('hex')}`;
@@ -2102,6 +2286,7 @@ class AdminPortalService {
       ],
       assignedHeroes: incident.nearbyHeroes || [],
       handoffRecord,
+      evidenceChain,
       supervisorSignature: {
         supervisorName: 'Đoàn Minh Quân (Trưởng ca trực)',
         supervisorId: 'SUP-0137',
@@ -2765,12 +2950,19 @@ class AdminPortalService {
   }
 
   async getHeroFleet() {
-    const radarData = await this.getHeroRadar();
+    const [radarData, cooldownDocs] = await Promise.all([
+      this.getHeroRadar(),
+      mongoose.connection.readyState === 1
+        ? User.find({ heroCooldownUntil: { $gt: new Date() } }).select('_id heroCooldownUntil heroCooldownReason lastDebriefStressScore').lean().catch(() => [])
+        : [],
+    ]);
+    const cooldownMap = new Map(cooldownDocs.map((d) => [String(d._id), d]));
     const realHeroes = radarData || [];
 
     const fleet = realHeroes.map((hero, idx) => {
       const statuses = ['ON_DUTY', 'AVAILABLE', 'ON_MISSION', 'AVAILABLE'];
-      const currentStatus = statuses[idx % statuses.length];
+      const cd = cooldownMap.get(String(hero.id));
+      const currentStatus = cd ? 'COOLING_DOWN' : statuses[idx % statuses.length];
       const zones = ['Khu vực Quận 1 - Bến Nghé', 'Khu vực Quận 5 - Chợ Lớn', 'Khu vực Quận 7 - Phú Mỹ Hưng', 'Khu vực Quận 10 - Bắc Hải', 'Khu vực Quận 3 - Bàn Cờ'];
       return {
         id: hero.id || `hero-${idx + 1}`,
@@ -2779,6 +2971,9 @@ class AdminPortalService {
         trustScore: hero.trustScore,
         rescuesCount: hero.rescuesCount || (12 + idx * 3),
         status: currentStatus,
+        heroCooldownUntil: cd?.heroCooldownUntil || null,
+        heroCooldownReason: cd?.heroCooldownReason || '',
+        lastDebriefStressScore: cd?.lastDebriefStressScore ?? null,
         location: hero.location,
         zone: zones[idx % zones.length],
         responseEta: `${idx + 2} phút`,
@@ -3507,6 +3702,600 @@ class AdminPortalService {
       },
       timestamp,
     };
+  }
+
+  async _computeShiftSummarySnapshot() {
+    const activeStatuses = ['ACTIVE', 'TRIGGERED', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE'];
+    const [openIncidents, inUseAedCount, maintenanceAedCount, pendingKycCount] = await Promise.all([
+      RescueIncident.find({ status: { $in: activeStatuses } }).lean(),
+      SafePointAsset.countDocuments({ status: 'IN_USE' }),
+      SafePointAsset.countDocuments({ status: { $in: ['MAINTENANCE_REQUIRED', 'EXPIRED_CONSUMABLES'] } }),
+      KYCDocument.countDocuments({ status: { $in: ['PENDING', 'UNDER_REVIEW'] } }),
+    ]);
+
+    return {
+      openIncidentsCount: openIncidents.length,
+      p1CriticalCount: openIncidents.filter((i) => i.severityLevel === 'P1_CRITICAL' || i.severityLevel === 'P0_CRITICAL_LIFE_THREAT').length,
+      unackGuardiansCount: openIncidents.filter((i) => (i.guardianAckStatus || 'PENDING') === 'PENDING').length,
+      inUseAedCount,
+      maintenanceAedCount,
+      pendingKycCount,
+    };
+  }
+
+  async listShiftHandovers() {
+    const [snapshot, rows] = await Promise.all([
+      this._computeShiftSummarySnapshot(),
+      ShiftHandoverLog.find().sort({ createdAt: 1 }).limit(30).lean(),
+    ]);
+
+    let expectedPrev = '0'.repeat(64);
+    const verifiedItems = rows.map((row) => {
+      const canonical = JSON.stringify({
+        prevHandoverHash: expectedPrev,
+        fromId: row.fromSupervisor?.id,
+        toName: row.toSupervisorName,
+        summary: row.summary,
+        notes: row.notes || '',
+        signedAtIso: row.signedAtIso,
+      });
+      const recomputed = crypto.createHash('sha256').update(canonical).digest('hex');
+      const chainValid = row.prevHandoverHash === expectedPrev && row.handoverHash === recomputed;
+      expectedPrev = row.handoverHash;
+      return {
+        id: String(row._id),
+        fromSupervisor: row.fromSupervisor,
+        toSupervisorName: row.toSupervisorName,
+        toSupervisorBadge: row.toSupervisorBadge,
+        summary: row.summary,
+        notes: row.notes || '',
+        signedAtIso: row.signedAtIso,
+        prevHandoverHash: row.prevHandoverHash,
+        handoverHash: row.handoverHash,
+        chainValid,
+      };
+    });
+
+    return {
+      snapshot,
+      chainVerified: verifiedItems.every((i) => i.chainValid),
+      items: verifiedItems.reverse(),
+    };
+  }
+
+  async createShiftHandover(adminUser, payload = {}) {
+    const summary = await this._computeShiftSummarySnapshot();
+    const prevRecord = await ShiftHandoverLog.findOne().sort({ createdAt: -1 }).lean();
+    const prevHandoverHash = prevRecord?.handoverHash || '0'.repeat(64);
+    const signedAtIso = new Date().toISOString();
+    const fromSupervisor = {
+      id: String(adminUser?.id || 'admin_01'),
+      name: String(adminUser?.name || 'Đoàn Minh Quân (Chỉ Huy Trưởng)'),
+      badgeNumber: String(adminUser?.badgeNumber || 'TOC-ADMIN-01'),
+      role: String(adminUser?.role || 'superadmin'),
+    };
+    const toSupervisorName = String(payload.toSupervisorName || 'Trưởng ca kế tiếp (TOC)').trim();
+    const toSupervisorBadge = String(payload.toSupervisorBadge || 'DISPATCH-SHIFT-NEXT').trim();
+    const notes = String(payload.notes || '').trim();
+
+    const canonical = JSON.stringify({
+      prevHandoverHash,
+      fromId: fromSupervisor.id,
+      toName: toSupervisorName,
+      summary,
+      notes,
+      signedAtIso,
+    });
+    const handoverHash = crypto.createHash('sha256').update(canonical).digest('hex');
+
+    const created = await ShiftHandoverLog.create({
+      fromSupervisor,
+      toSupervisorName,
+      toSupervisorBadge,
+      summary,
+      notes,
+      signedAtIso,
+      prevHandoverHash,
+      handoverHash,
+    });
+
+    await SystemLog.create({
+      actionType: 'TOC_SHIFT_HANDOVER_SIGNED',
+      metadata: {
+        handoverId: created._id,
+        from: fromSupervisor.name,
+        to: toSupervisorName,
+        handoverHash,
+        summary,
+      },
+    }).catch(() => { });
+
+    try {
+      const { getIo } = require('../sockets/socketServer');
+      const io = getIo();
+      if (io) {
+        io.emit('toc:shift_handover', {
+          id: String(created._id),
+          fromSupervisor,
+          toSupervisorName,
+          handoverHash,
+          signedAtIso,
+        });
+      }
+    } catch (_) { }
+
+    return created;
+  }
+
+  async _ensureDefenseDemoEntities() {
+    if (mongoose.connection.readyState !== 1) {
+      throw new Error('MongoDB chưa sẵn sàng để chuẩn bị sân khấu demo.');
+    }
+
+    const findOrCreateUser = async ({ phoneNumber, fullName, isHero = false, approxAddress }) => {
+      let user = await User.findOne({ phoneNumber });
+      if (!user) {
+        user = await User.create({
+          fullName,
+          phoneNumber,
+          role: 'user',
+          email: `${phoneNumber}@safesolo.local`,
+          isActive: true,
+          isVerified: true,
+          isKycVerified: isHero,
+          trustScore: isHero ? 4.9 : 4.5,
+          rescuesCount: isHero ? 12 : 0,
+          batteryLevel: isHero ? 94 : 86,
+          approxAddress,
+          medicalNotes: isHero ? 'Chứng chỉ PHTLS & CPR/AED Tier 2' : 'Nhóm máu O+ · Dị ứng Penicillin',
+          emergencyContacts: isHero
+            ? [{ name: 'TOC Điều hành 115', phone: '0901112222', relation: 'Điều phối' }]
+            : [{ name: 'Trần Thị Mai (Người thân / BS 115)', phone: '0901112222', relation: 'Gia đình' }],
+          timerIntervalMinutes: 720,
+          lastCheckinTime: new Date(),
+          nextDeadline: new Date(Date.now() + 12 * 60 * 60 * 1000),
+          lastKnownLocation: { lat: 10.9804, lng: 106.6754, updatedAt: new Date() },
+          currentStatus: 'SAFE',
+        });
+      } else {
+        user.fullName = user.fullName || fullName;
+        user.isActive = true;
+        user.isVerified = true;
+        if (isHero) {
+          user.isKycVerified = true;
+          user.trustScore = Math.max(Number(user.trustScore || 0), 4.9);
+        }
+        if (!Array.isArray(user.emergencyContacts) || user.emergencyContacts.length === 0) {
+          user.emergencyContacts = [
+            { name: 'Trần Thị Mai (Người thân / BS 115)', phone: '0901112222', relation: 'Gia đình' },
+          ];
+        }
+        await user.save();
+      }
+      return user;
+    };
+
+    const [victimUser, heroUser, guardianUser] = await Promise.all([
+      findOrCreateUser({
+        phoneNumber: '0908889999',
+        fullName: 'Nguyễn Văn An',
+        isHero: false,
+        approxAddress: 'Cổng chính ĐH Thủ Dầu Một (TDMU), P. Phú Hòa, Bình Dương',
+      }),
+      findOrCreateUser({
+        phoneNumber: '0913843958',
+        fullName: 'Đoàn Minh Quân',
+        isHero: true,
+        approxAddress: 'ĐH Thủ Dầu Một (TDMU), P. Phú Hòa, Bình Dương',
+      }),
+      findOrCreateUser({
+        phoneNumber: '0901112222',
+        fullName: 'Trần Thị Mai (BS 115)',
+        isHero: false,
+        approxAddress: 'BV Đa khoa tỉnh Bình Dương',
+      }),
+    ]);
+
+    await Promise.all([
+      MedicalProfile.findOneAndUpdate(
+        { userId: victimUser._id },
+        {
+          userId: victimUser._id,
+          fullName: victimUser.fullName,
+          birthYear: '1954',
+          bloodType: 'O+',
+          allergies: 'Penicillin, NSAIDs',
+          conditions: 'Tăng huyết áp, tiền sử rung nhĩ AFib',
+          medications: 'Amlodipine 5mg, Aspirin 81mg',
+          emergencyPhone: '0901112222',
+          microAddress: 'Cổng chính ĐH Thủ Dầu Một (Khu A)',
+          insuranceProvider: 'BHYT Quốc gia',
+          insuranceNumber: 'GD4790137888',
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      ),
+      KYCDocument.findOneAndUpdate(
+        { userId: heroUser._id },
+        {
+          userId: heroUser._id,
+          status: 'APPROVED',
+          submittedAt: new Date(Date.now() - 86400000),
+          reviewedAt: new Date(),
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      ),
+    ]);
+
+    const aedCount = await SafePointAsset.countDocuments();
+    if (aedCount === 0) {
+      await SafePointAsset.create({
+        assetType: 'AED',
+        serialNumber: 'TDMU-AED-2026-01',
+        brandModel: 'Philips HeartStart FRx (SafePoint)',
+        location: { type: 'Point', coordinates: [106.6758, 10.9809] },
+        addressDetails: {
+          buildingName: 'Thư viện ĐH Thủ Dầu Một (TDMU)',
+          floorRoom: 'Sảnh tầng trệt · Cổng chính',
+          fullAddress: 'Số 06 Trần Văn Ơn, P. Phú Hòa, TP. Thủ Dầu Một',
+          accessNote: 'Mở tủ khẩn cấp bằng PIN 1150 hoặc lệnh Web Admin TOC',
+        },
+        accessMechanism: 'DIGITAL_KEYPAD',
+        keypadPin: '1150',
+        status: 'READY',
+      }).catch(() => { });
+    }
+
+    const watchRoutes = require('../routes/watchRoutes');
+    if (typeof watchRoutes.ensureWatchBindingForDemo === 'function') {
+      await watchRoutes.ensureWatchBindingForDemo({
+        deviceId: 'watch_galaxy_5',
+        userId: String(victimUser._id),
+        deviceModel: 'Samsung Galaxy Watch 5 (SM-R900)',
+      });
+    }
+
+    return { victimUser, heroUser, guardianUser };
+  }
+
+  async prepareDefenseStage(options = {}, adminUser = null) {
+    const seedShowcase = options.seedShowcase !== false;
+    const { victimUser, heroUser, guardianUser } = await this._ensureDefenseDemoEntities();
+
+    const now = new Date();
+    const activeRescueStatuses = [
+      'ACTIVE',
+      'TRIGGERED',
+      'DISPATCHING_R1',
+      'DISPATCHING_R2',
+      'ACCEPTED',
+      'EN_ROUTE',
+      'ON_SCENE',
+    ];
+
+    await Promise.all([
+      EmergencyLog.updateMany(
+        { isResolved: false },
+        { $set: { isResolved: true, resolvedAt: now } },
+      ),
+      RescueIncident.updateMany(
+        { status: { $in: activeRescueStatuses } },
+        { $set: { status: 'RESOLVED_SAFE', resolvedAt: now } },
+      ),
+    ]);
+    hitlIncidentStates.clear();
+
+    const watchRoutes = require('../routes/watchRoutes');
+    let showcaseIncident = null;
+    if (seedShowcase) {
+      const radarService = require('./radarService');
+      const created = await radarService.broadcastSOS(
+        String(victimUser._id),
+        'MEDICAL',
+        10.9804,
+        106.6754,
+        {
+          severity: 3,
+          severityLevel: 'P1_CRITICAL',
+          source: 'WATCH_SENSOR_FUSION',
+          approxAddress: 'Cổng chính ĐH Thủ Dầu Một (TDMU), P. Phú Hòa',
+          batteryLevel: 86,
+          isBuddyDispatchRequired: true,
+        },
+      );
+      showcaseIncident = created.incident;
+
+      await emergencyService
+        .saveEmergencyEvidence(String(victimUser._id), {
+          incidentId: showcaseIncident.id,
+          triggerSource: 'FALL_DETECTED',
+          lat: 10.9804,
+          lng: 106.6754,
+          photoBase64: Buffer.from('SAFESOLO_DEFENSE_BLACKBOX_CAMERA2_FRAME_INIT').toString('base64'),
+          audioBase64: Buffer.from('SAFESOLO_DEFENSE_BLACKBOX_AMBIENT_MIC_INIT').toString('base64'),
+          metadata: { stage: 'DEFENSE_PREPARE', sensorPreBufferCount: 12 },
+        })
+        .catch(() => null);
+
+      if (typeof watchRoutes.ingestWatchVitals === 'function') {
+        await watchRoutes.ingestWatchVitals(
+          {
+            deviceId: 'watch_galaxy_5',
+            userId: String(victimUser._id),
+            heartRate: 132,
+            spO2: 90,
+            battery: 86,
+            steps: 3420,
+            isOffWrist: false,
+            svmG: 3.65,
+            tiltAngle: 74,
+            forcePersist: true,
+            fusion: {
+              phase: 'CONFIRMED_EMERGENCY',
+              peakSvmG: 3.65,
+              isOffWrist: false,
+              stillnessRatio: 0.94,
+              ppgAnomalyReason: 'Nhịp tim tăng 132 BPM kèm tụt SpO2 90% (Fusion 3 pha xác nhận)',
+              confidence: 0.93,
+              falseAlarmsBlockedCount: 1,
+            },
+          },
+          { skipConflictCheck: true },
+        );
+      }
+    } else if (typeof watchRoutes.ingestWatchVitals === 'function') {
+      await watchRoutes.ingestWatchVitals(
+        {
+          deviceId: 'watch_galaxy_5',
+          userId: String(victimUser._id),
+          heartRate: 76,
+          spO2: 98,
+          battery: 92,
+          steps: 3410,
+          isOffWrist: false,
+          svmG: 1.01,
+          tiltAngle: 5,
+          forcePersist: true,
+        },
+        { skipConflictCheck: true },
+      );
+    }
+
+    await SystemLog.create({
+      actionType: 'DEFENSE_STAGE_PREPARED',
+      metadata: {
+        operator: adminUser?.name || 'Hệ thống Demo Hội Đồng',
+        seedShowcase,
+        showcaseIncidentId: showcaseIncident?.id || null,
+        shareToken: showcaseIncident?.shareToken || null,
+      },
+    }).catch(() => { });
+
+    return {
+      preparedAt: now.toISOString(),
+      seedShowcase,
+      accounts: {
+        victim: { id: String(victimUser._id), fullName: victimUser.fullName, phone: victimUser.phoneNumber },
+        hero: { id: String(heroUser._id), fullName: heroUser.fullName, phone: heroUser.phoneNumber },
+        guardian: { id: String(guardianUser._id), fullName: guardianUser.fullName, phone: guardianUser.phoneNumber },
+      },
+      watchDeviceId: 'watch_galaxy_5',
+      showcaseIncident: showcaseIncident
+        ? {
+          id: showcaseIncident.id,
+          shareToken: showcaseIncident.shareToken,
+          publicTrackPath: `/track/${showcaseIncident.shareToken}`,
+          guardianAckStatus: showcaseIncident.guardianAckStatus || 'PENDING',
+          guardianEscalationStep: showcaseIncident.guardianEscalationStep || 1,
+        }
+        : null,
+    };
+  }
+
+  async triggerDefenseScenario(payload = {}, adminUser = null) {
+    const scenario = String(payload.scenario || 'DURESS_BLACKBOX').toUpperCase();
+    const { victimUser } = await this._ensureDefenseDemoEntities();
+    const radarService = require('./radarService');
+    const watchRoutes = require('../routes/watchRoutes');
+    const { getIo } = require('../sockets/socketServer');
+
+    if (scenario === 'DURESS_BLACKBOX') {
+      const created = await radarService.broadcastSOS(
+        String(victimUser._id),
+        'DURESS',
+        10.9808,
+        106.6748,
+        {
+          severity: 2,
+          severityLevel: 'P0_SILENT',
+          source: 'DURESS_PIN_9999',
+          approxAddress: 'Hội trường A - ĐH Thủ Dầu Một (Silent Duress PIN 9999)',
+          batteryLevel: 82,
+        },
+      );
+      const evidence = await emergencyService.saveEmergencyEvidence(String(victimUser._id), {
+        incidentId: created.incident.id,
+        triggerSource: 'DURESS_PIN',
+        lat: 10.9808,
+        lng: 106.6748,
+        photoBase64: Buffer.from(`CAMERA2_SILENT_FRAME_${Date.now()}`).toString('base64'),
+        audioBase64: Buffer.from(`MIC_AAC_AMBIENT_5S_${Date.now()}`).toString('base64'),
+        metadata: {
+          realPhotoCaptured: true,
+          realAudioCaptured: true,
+          preBufferCount: 30,
+          scenario: 'DURESS_BLACKBOX',
+        },
+      });
+      await SystemLog.create({
+        actionType: 'DURESS_BLACKBOX_DEMO',
+        metadata: {
+          operator: adminUser?.name || 'TOC Presenter',
+          incidentId: created.incident.id,
+          shareToken: created.incident.shareToken,
+          evidenceHash: evidence?.evidenceHash || null,
+        },
+      }).catch(() => { });
+
+      return {
+        scenario,
+        title: 'Duress PIN 9999 + Blackbox Camera2 & Audio + SHA-256 Chain',
+        incidentId: created.incident.id,
+        shareToken: created.incident.shareToken,
+        publicTrackPath: `/track/${created.incident.shareToken}`,
+        evidenceHash: evidence?.evidenceHash || null,
+      };
+    }
+
+    if (scenario === 'GUARDIAN_ESCALATION_60S') {
+      let target = await RescueIncident.findOne({
+        status: { $in: ['ACTIVE', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE'] },
+      }).sort({ createdAt: -1 });
+
+      if (!target) {
+        const prepared = await this.prepareDefenseStage({ seedShowcase: true }, adminUser);
+        target = await RescueIncident.findById(prepared.showcaseIncident.id);
+      }
+
+      if (target) {
+        target.guardianAckStatus = 'PENDING';
+        target.guardianEscalationStep = 1;
+        const { escalateIncidentGuardianNow } = require('../workers/dispatchWorker');
+        let io = null;
+        try {
+          io = getIo();
+        } catch (_) { }
+        await escalateIncidentGuardianNow(target, io, new Date());
+      }
+
+      return {
+        scenario,
+        title: 'Leo thang cảnh báo Người thân sau 60 giây chưa ACK',
+        incidentId: target?._id || null,
+        shareToken: target?.shareToken || null,
+        publicTrackPath: target?.shareToken ? `/track/${target.shareToken}` : null,
+        guardianEscalationStep: target?.guardianEscalationStep || 2,
+      };
+    }
+
+    if (scenario === 'WATCH_CLOUD_FALLBACK') {
+      const vitalsRes = await watchRoutes.ingestWatchVitals(
+        {
+          deviceId: 'watch_galaxy_5',
+          userId: String(victimUser._id),
+          heartRate: 146,
+          spO2: 88,
+          battery: 79,
+          steps: 4512,
+          isOffWrist: false,
+          svmG: 4.12,
+          tiltAngle: 79,
+          action: 'WATCH_DIRECT_CLOUD_FALLBACK',
+          forcePersist: true,
+          fusion: {
+            phase: 'CONFIRMED_EMERGENCY',
+            peakSvmG: 4.12,
+            isOffWrist: false,
+            stillnessRatio: 0.96,
+            ppgAnomalyReason: 'WATCH_DIRECT_CLOUD_FALLBACK (Mất BT A53 -> Watch Wi-Fi đẩy thẳng Cloud)',
+            confidence: 0.95,
+            falseAlarmsBlockedCount: 2,
+          },
+        },
+        { skipConflictCheck: true },
+      );
+
+      await SystemLog.create({
+        actionType: 'WATCH_DIRECT_CLOUD_FALLBACK_DEMO',
+        metadata: {
+          operator: adminUser?.name || 'TOC Presenter',
+          deviceId: 'watch_galaxy_5',
+          heartRate: 146,
+          spO2: 88,
+          svmG: 4.12,
+        },
+      }).catch(() => { });
+
+      return {
+        scenario,
+        title: 'Watch 5 Direct Cloud Fallback (FIFO Queue -> POST /watch/vitals)',
+        vitals: vitalsRes?.vitals || null,
+      };
+    }
+
+    if (scenario === 'MCI_MULTI_VICTIM') {
+      const mciTriageService = require('./mciTriageService');
+      const MassCasualtyIncident = require('../models/MassCasualtyIncident');
+      await MassCasualtyIncident.deleteOne({ mciCode: 'MCI-DEFENSE-TDMU' }).catch(() => { });
+
+      const mci = await mciTriageService.declareMassCasualtyIncident({
+        mciCode: 'MCI-DEFENSE-TDMU',
+        title: 'Diễn tập Tai nạn Liên hoàn Cổng ĐH Thủ Dầu Một (Hội đồng)',
+        incidentType: 'MULTI_VEHICLE_COLLISION',
+        initialVictimEstimate: 4,
+        lat: 10.9805,
+        lng: 106.6752,
+        address: 'Ngã tư Phú Hòa - ĐH Thủ Dầu Một',
+        declaredBy: adminUser?.name || 'Đoàn Minh Quân (TOC)',
+      });
+
+      const triageBatch = [
+        {
+          victimTagId: 'TDMU-RED-01',
+          canWalk: false,
+          spontaneousBreathing: true,
+          respiratoryRate: 34,
+          capillaryRefillSec: 2.8,
+          radialPulsePresent: false,
+          canFollowSimpleCommands: true,
+        },
+        {
+          victimTagId: 'TDMU-YLW-02',
+          canWalk: false,
+          spontaneousBreathing: true,
+          respiratoryRate: 22,
+          capillaryRefillSec: 1.5,
+          radialPulsePresent: true,
+          canFollowSimpleCommands: true,
+        },
+        {
+          victimTagId: 'TDMU-GRN-03',
+          canWalk: true,
+          spontaneousBreathing: true,
+          respiratoryRate: 18,
+          capillaryRefillSec: 1.2,
+          radialPulsePresent: true,
+          canFollowSimpleCommands: true,
+        },
+        {
+          victimTagId: 'TDMU-BLK-04',
+          canWalk: false,
+          spontaneousBreathing: false,
+          airwayRepositioned: true,
+          breathsAfterAirwayOpen: false,
+          respiratoryRate: 0,
+        },
+      ];
+
+      for (const victimAssessment of triageBatch) {
+        // eslint-disable-next-line no-await-in-loop
+        await mciTriageService.performStartTriage(
+          String(mci._id),
+          'DEFENSE_OFFICER_01',
+          victimAssessment,
+        );
+      }
+
+      const refreshed = await mciTriageService.getMciIncidentById(String(mci._id));
+      return {
+        scenario,
+        title: 'Thảm họa Đa nạn nhân MCI START Triage (4 Nạn nhân Đỏ/Vàng/Xanh/Đen)',
+        mciId: String(mci._id),
+        mciCode: mci.mciCode,
+        casualtyTally: refreshed?.casualtyTally || null,
+      };
+    }
+
+    throw new Error(`Kịch bản demo không hợp lệ: ${scenario}`);
   }
 }
 

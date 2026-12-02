@@ -9,6 +9,7 @@ const { AppError } = require('../lib/errors');
 const { sanitizeUser } = require('../lib/utils');
 const { decryptMessagePayload, encryptMessagePayload } = require('../lib/sensitivePayloadCodec');
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
+const { resolveGuardiansForUser } = require('./guardianResolverService');
 
 class ChatService {
   async getAccessibleIncidentUserIds(victimId) {
@@ -16,21 +17,12 @@ class ChatService {
     if (!victim) {
       throw new AppError('Victim not found', 404);
     }
-    const sensitive = decryptUserSensitivePayload(victim);
-
-    const phones = new Set(
-      (sensitive.emergencyContacts || [])
-        .map((item) => String(item?.phone || '').trim())
-        .filter(Boolean),
-    );
-
-    const guardians = phones.size
-      ? await User.find({ phoneNumber: { $in: [...phones] } }).lean()
-      : [];
+    const guardians = await resolveGuardiansForUser(victimId);
+    const guardianIds = guardians.map((g) => g.userId).filter(Boolean);
 
     return {
       victim,
-      accessibleIds: [victimId, ...guardians.map((item) => item._id)],
+      accessibleIds: [...new Set([String(victimId), ...guardianIds])],
     };
   }
 
@@ -84,14 +76,15 @@ class ChatService {
   }
 
   async createChatRoom(incidentId, options = {}) {
-    let room = await ChatRoom.findOne({ incidentId });
+    let room = incidentId ? await ChatRoom.findOne({ incidentId }) : null;
     if (room) {
       return room;
     }
 
-    const incident =
-      (await RescueIncident.findById(incidentId).lean()) ||
-      (await EmergencyLog.findById(incidentId).lean());
+    const incident = incidentId
+      ? (await RescueIncident.findById(incidentId).lean()) ||
+        (await EmergencyLog.findById(incidentId).lean())
+      : null;
     const participantIds = Array.isArray(options.participantIds) ? [...new Set(options.participantIds)] : [];
     const incidentUserId = incident?.victimId || incident?.userId;
     if (incidentUserId && !participantIds.includes(incidentUserId)) {
@@ -101,12 +94,64 @@ class ChatService {
     room = await ChatRoom.create({
       roomType: options.roomType || 'INCIDENT',
       title: options.title || '',
-      incidentId,
+      incidentId: incidentId || null,
       participantIds,
       responderIds: Array.isArray(options.responderIds) ? [...new Set(options.responderIds)] : [],
       status: 'ACTIVE',
       metadata: options.metadata || null,
     });
+    return room;
+  }
+
+  async getOrCreateDirectRoom(userIdA, userIdB) {
+    const cleanA = String(userIdA || '').trim();
+    const cleanB = String(userIdB || '').trim();
+    if (!cleanA || !cleanB) {
+      throw new AppError('Both participants are required for a direct room', 400);
+    }
+    if (cleanA === cleanB) {
+      return this.getOrCreateFamilyRoom(cleanA);
+    }
+
+    let room = await ChatRoom.findOne({
+      roomType: 'DIRECT',
+      participantIds: { $all: [cleanA, cleanB], $size: 2 },
+    });
+
+    if (!room) {
+      const users = await User.find({ _id: { $in: [cleanA, cleanB] } }).lean();
+      const userMap = new Map(users.map((u) => [String(u._id), u]));
+      const nameA = userMap.get(cleanA)?.fullName || 'Người dùng';
+      const nameB = userMap.get(cleanB)?.fullName || 'Người thân';
+      room = await ChatRoom.create({
+        roomType: 'DIRECT',
+        title: `${nameA} & ${nameB}`,
+        incidentId: null,
+        participantIds: [cleanA, cleanB],
+        responderIds: [],
+        status: 'ACTIVE',
+      });
+    }
+    return room;
+  }
+
+  async getOrCreateFamilyRoom(userId) {
+    const cleanId = String(userId || '').trim();
+    let room = await ChatRoom.findOne({
+      roomType: 'GROUP',
+      participantIds: cleanId,
+      title: 'Gia đình',
+    });
+    if (!room) {
+      room = await ChatRoom.create({
+        roomType: 'GROUP',
+        title: 'Gia đình',
+        incidentId: null,
+        participantIds: [cleanId],
+        responderIds: [],
+        status: 'ACTIVE',
+      });
+    }
     return room;
   }
 
@@ -136,16 +181,54 @@ class ChatService {
     };
   }
 
+  formatPreviewText(message) {
+    if (!message) return 'Bắt đầu cuộc trò chuyện an toàn';
+    const type = String(message.messageType || 'TEXT').toUpperCase();
+    const content = String(message.content || '').trim();
+    const meta = message.metadata || {};
+    switch (type) {
+      case 'IMAGE':
+        return meta.caption ? `📷 ${meta.caption}` : '📷 Đã gửi một ảnh';
+      case 'AUDIO':
+      case 'VOICE_NOTE':
+        return '🎙️ Tin nhắn thoại';
+      case 'MOMENT_REPLY':
+        return content ? `📸 Trả lời Khoảnh khắc: ${content}` : '📸 Đã trả lời Khoảnh khắc';
+      case 'SAFETY_CARD':
+        if (meta.cardType === 'SAFE_CHECKIN') return '✅ Xác nhận Bình An';
+        if (meta.cardType === 'SAFETY_TIMER') return '⏱️ Đã chia sẻ Hẹn giờ An toàn';
+        return '📍 Đã chia sẻ vị trí & pin an toàn';
+      case 'CALL_LOG': {
+        const isVideo = String(meta.callType || '').toUpperCase() === 'VIDEO';
+        const status = String(meta.status || 'COMPLETED').toUpperCase();
+        const dur = Number(meta.durationSeconds || 0);
+        const mm = String(Math.floor(dur / 60)).padStart(2, '0');
+        const ss = String(dur % 60).padStart(2, '0');
+        if (status === 'MISSED') return isVideo ? '📵 Cuộc gọi video nhỡ' : '📵 Cuộc gọi thoại nhỡ';
+        if (status === 'REJECTED') return '📵 Cuộc gọi bị từ chối';
+        return `${isVideo ? '📹 Cuộc gọi video' : '📞 Cuộc gọi thoại'} · ${mm}:${ss}`;
+      }
+      case 'LOCATION':
+        return '📍 Đã chia sẻ vị trí';
+      default:
+        return content || 'Tin nhắn mới';
+    }
+  }
+
   async enrichMessage(message) {
     const sender = message.senderId ? await User.findById(message.senderId).lean() : null;
     const payload = message.toObject ? message.toObject() : message;
     const sensitive = decryptMessagePayload(payload);
+    const sanitized = sender ? sanitizeUser(sender) : null;
     return {
       ...payload,
       id: payload._id,
       content: sensitive.content,
       metadata: sensitive.metadata,
-      sender: sender ? sanitizeUser(sender) : null,
+      sender: sanitized,
+      senderName: sanitized?.fullName || (payload.senderId ? 'Người thân' : 'Hệ thống'),
+      senderPhone: sanitized?.phoneNumber || '',
+      senderAvatar: sanitized?.avatar || null,
     };
   }
 
@@ -154,6 +237,7 @@ class ChatService {
       await this.ensureRoomAccess(senderId, roomId);
     }
 
+    const now = new Date();
     const message = await Message.create({
       roomId,
       senderId: senderId || null,
@@ -162,14 +246,35 @@ class ChatService {
       metadata: null,
       encryptedPayload: encryptMessagePayload({
         roomId,
-        content,
+        content: content || '',
         metadata: metadata || null,
       }),
       encryptionVersion: 1,
-      createdAt: new Date(),
+      createdAt: now,
     });
 
+    await ChatRoom.updateOne({ _id: roomId }, { $set: { updatedAt: now } }).catch(() => {});
+
     return this.enrichMessage(message);
+  }
+
+  async broadcastMessage(io, roomId, enrichedMessage) {
+    if (!io || !roomId || !enrichedMessage) return;
+    try {
+      const room = await ChatRoom.findById(roomId).lean();
+      io.to(String(roomId)).emit('new_message', enrichedMessage);
+      const recipients = new Set([
+        ...(room?.participantIds || []),
+        ...(room?.responderIds || []),
+      ]);
+      for (const pid of recipients) {
+        if (pid) {
+          io.to(`user:${pid}`).emit('new_message', enrichedMessage);
+        }
+      }
+    } catch (err) {
+      console.error('[chatService.broadcastMessage] Error:', err.message);
+    }
   }
 
   async broadcastSystemMessage(roomId, text, metadata = null) {
@@ -184,12 +289,18 @@ class ChatService {
       : [];
     const senderMap = new Map(senders.map((item) => [item._id, sanitizeUser(item)]));
 
-    return messages.map((message) => ({
-      ...message,
-      id: message._id,
-      ...decryptMessagePayload(message),
-      sender: message.senderId ? senderMap.get(message.senderId) || null : null,
-    }));
+    return messages.map((message) => {
+      const sanitized = message.senderId ? senderMap.get(message.senderId) || null : null;
+      return {
+        ...message,
+        id: message._id,
+        ...decryptMessagePayload(message),
+        sender: sanitized,
+        senderName: sanitized?.fullName || (message.senderId ? 'Người thân' : 'Hệ thống'),
+        senderPhone: sanitized?.phoneNumber || '',
+        senderAvatar: sanitized?.avatar || null,
+      };
+    });
   }
 
   async closeChatRoom(incidentId) {
@@ -212,21 +323,168 @@ class ChatService {
     return room;
   }
 
-  async getInbox(userId) {
+  getOnlineUserIdSet(io) {
+    const online = new Set();
+    if (!io?.sockets?.adapter?.rooms) return online;
+    for (const [roomName, sockets] of io.sockets.adapter.rooms.entries()) {
+      if (typeof roomName === 'string' && roomName.startsWith('user:') && sockets && sockets.size > 0) {
+        online.add(roomName.slice(5));
+      }
+    }
+    return online;
+  }
+
+  async getChatContacts(userId, io = null) {
+    const FriendConnection = require('../models/FriendConnection');
+    const cleanUserId = String(userId || '').trim();
+    const currentUser = await User.findById(cleanUserId).lean().catch(() => null);
+    const sensitive = currentUser ? decryptUserSensitivePayload(currentUser) : { emergencyContacts: [] };
+    const emergencyPhones = new Set(
+      (sensitive.emergencyContacts || [])
+        .map((c) => String(c?.phone || '').replace(/\D/g, ''))
+        .filter(Boolean),
+    );
+    const onlineSet = this.getOnlineUserIdSet(io);
+
+    // Load real accepted FriendConnections first so accepted friends appear at the top!
+    const acceptedConns = await FriendConnection.find({
+      status: 'ACCEPTED',
+      $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
+    }).lean();
+    const friendMap = new Map();
+    for (const c of acceptedConns) {
+      const otherId = c.requesterId === cleanUserId ? c.recipientId : c.requesterId;
+      friendMap.set(String(otherId), c);
+    }
+
+    const candidateUsers = await User.find({ _id: { $ne: cleanUserId } })
+      .sort({ updatedAt: -1 })
+      .limit(30)
+      .lean();
+
+    const nowMs = Date.now();
+    const contacts = candidateUsers.map((u) => {
+      const id = String(u._id);
+      const phone = String(u.phoneNumber || '').trim();
+      const digits = phone.replace(/\D/g, '');
+      const friendConn = friendMap.get(id) || null;
+      const isFriend = Boolean(friendConn);
+      const relType = friendConn?.relationshipType || null;
+      const isFavorite = Boolean(
+        friendConn && Array.isArray(friendConn.favoriteByUsers) && friendConn.favoriteByUsers.includes(cleanUserId),
+      );
+      const isEmergencyContact = (digits && emergencyPhones.has(digits)) || relType === 'GUARDIAN_SOS';
+      const isHero = u.role === 'VOLUNTEER' || u.role === 'HERO' || u.role === 'hero' || u.isHero === true || u.isVolunteer === true;
+      const isSleeping = Boolean(u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > nowMs);
+      return {
+        id,
+        safeId: u.safeId || '',
+        fullName: u.fullName || u.email || phone || 'Người dùng SafeSolo',
+        phoneNumber: phone,
+        avatar: u.avatar || null,
+        role: u.role || 'USER',
+        relationshipType: relType,
+        roleLabel: relType === 'GUARDIAN_SOS'
+          ? '🛡️ Bảo hộ SOS'
+          : relType === 'NEIGHBOR'
+            ? '🏘️ Hàng xóm'
+            : isFriend
+              ? '🤝 Bạn thân'
+              : isEmergencyContact
+                ? 'Người thân khẩn cấp'
+                : isHero
+                  ? 'Hiệp sĩ SafeSolo'
+                  : 'Gợi ý SafeSolo',
+        isFriend,
+        isFavorite,
+        isEmergencyContact: Boolean(isEmergencyContact),
+        isOnline: onlineSet.has(id),
+        isSleeping,
+        sleepModeUntil: u.sleepModeUntil || null,
+        currentStatus: u.currentStatus || 'SAFE',
+      };
+    });
+
+    contacts.sort((a, b) => {
+      if (a.isFriend !== b.isFriend) return a.isFriend ? -1 : 1;
+      if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      if (a.isEmergencyContact !== b.isEmergencyContact) return a.isEmergencyContact ? -1 : 1;
+      return a.fullName.localeCompare(b.fullName, 'vi');
+    });
+
+    return contacts;
+  }
+
+  async getInbox(userId, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const onlineSet = this.getOnlineUserIdSet(io);
+
     const directRooms = await ChatRoom.find({
       roomType: { $in: ['DIRECT', 'GROUP'] },
-      participantIds: userId,
+      participantIds: cleanUserId,
     }).sort({ updatedAt: -1 }).lean();
 
-    const incidentInfo = await this.getAccessibleIncidentUserIds(userId).catch(() => null);
+    const incidentInfo = await this.getAccessibleIncidentUserIds(cleanUserId).catch(() => null);
     const incidentRooms = incidentInfo
       ? await ChatRoom.find({
           roomType: 'INCIDENT',
-          participantIds: { $in: [userId] },
+          participantIds: { $in: [cleanUserId] },
         }).sort({ updatedAt: -1 }).lean()
       : [];
 
-    return [...incidentRooms, ...directRooms];
+    const allRooms = [...incidentRooms, ...directRooms];
+    const peerIds = new Set();
+    for (const r of allRooms) {
+      for (const pid of r.participantIds || []) {
+        if (pid && pid !== cleanUserId) peerIds.add(pid);
+      }
+    }
+
+    const peerUsers = peerIds.size
+      ? await User.find({ _id: { $in: [...peerIds] } }).lean()
+      : [];
+    const peerMap = new Map(peerUsers.map((u) => [String(u._id), u]));
+
+    const enrichedRooms = await Promise.all(
+      allRooms.map(async (room) => {
+        const lastRaw = await Message.findOne({ roomId: room._id }).sort({ createdAt: -1 }).lean();
+        const lastDecoded = lastRaw
+          ? { ...lastRaw, ...decryptMessagePayload(lastRaw) }
+          : null;
+
+        const otherId = (room.participantIds || []).find((pid) => pid && pid !== cleanUserId) || null;
+        const peerDoc = otherId ? peerMap.get(String(otherId)) : null;
+        const peer = peerDoc
+          ? {
+              id: String(peerDoc._id),
+              fullName: peerDoc.fullName || peerDoc.phoneNumber || 'Người thân',
+              phoneNumber: peerDoc.phoneNumber || '',
+              avatar: peerDoc.avatar || null,
+              role: peerDoc.role || 'USER',
+              isOnline: onlineSet.has(String(peerDoc._id)),
+            }
+          : null;
+
+        const displayTitle =
+          room.roomType === 'DIRECT' && peer
+            ? peer.fullName
+            : room.title || (room.roomType === 'INCIDENT' ? 'Phòng Cứu Hộ SOS' : 'Gia đình');
+
+        return {
+          ...room,
+          id: room._id,
+          displayTitle,
+          peer,
+          lastMessagePreview: this.formatPreviewText(lastDecoded),
+          lastMessageType: lastDecoded?.messageType || null,
+          lastMessageAt: lastDecoded?.createdAt || room.updatedAt || room.createdAt,
+        };
+      }),
+    );
+
+    enrichedRooms.sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
+    return enrichedRooms;
   }
 
   buildVoiceUrl(filename) {

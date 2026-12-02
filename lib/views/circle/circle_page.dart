@@ -8,8 +8,8 @@ import '../../core/widgets/app_shell.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../core/widgets/voice_waveform.dart';
 import '../audio/walkie_talkie_dialog.dart';
-import 'widgets/safe_moments_carousel.dart';
-import 'widgets/moments_feed.dart';
+import '../../services/watch_sync_manager.dart';
+import 'widgets/locket_circle_section.dart';
 import 'widgets/night_shield_bar.dart';
 import 'widgets/circle_orbit_visualizer.dart';
 import 'widgets/live_safety_cockpit_card.dart';
@@ -190,34 +190,68 @@ class _CirclePageState extends State<CirclePage> {
         children: [
           Row(
             children: [
-              const Icon(
-                Icons.auto_awesome_outlined,
-                color: AppColors.primary,
-                size: 24,
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.primarySoft,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: const Icon(
+                  Icons.photo_camera_front_rounded,
+                  color: AppColors.primary,
+                  size: 22,
+                ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  strings.text('Alive Circle', 'Alive Circle'),
-                  style: AppTextStyles.h2.copyWith(fontSize: 26),
-                  overflow: TextOverflow.ellipsis,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.text('Khoảnh khắc', 'Moments'),
+                      style: AppTextStyles.h2.copyWith(fontSize: 25),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      strings.text(
+                        'Locket An Toàn · Chụp ảnh = Xác nhận bình an & nhắn tin 2 chiều',
+                        'Safe Locket · Snap a photo to verify safety & message loved ones',
+                      ),
+                      style: AppTextStyles.caption.copyWith(
+                        color: AppColors.textSecondary,
+                        fontSize: 11.5,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Material(
+                color: AppColors.primarySoft,
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  key: const Key('khoanh_khac_open_chat_btn'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => appProvider.requestOpenMessagesTab(),
+                  child: const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: Icon(
+                      Icons.chat_bubble_rounded,
+                      color: AppColors.primary,
+                      size: 20,
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            strings.text(
-              'Trạm điều khiển sinh mệnh & quỹ đạo an tâm gia đình.',
-              'Live biometric orbit and family peace-of-mind hub.',
-            ),
-            style: AppTextStyles.bodyLarge.copyWith(
-              color: AppColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          const LocketCircleSection(),
+          const SizedBox(height: 14),
           const NightShieldBar(),
-          if (appProvider.isNightShieldActive) ...[
+          if (appProvider.isNightShieldActive && WatchSyncManager.instance.isConnected) ...[
             const SizedBox(height: 10),
             const SleepApneaMonitorCard(),
           ],
@@ -232,10 +266,6 @@ class _CirclePageState extends State<CirclePage> {
             const AiSafetyCapsuleCard(),
             const SizedBox(height: 14),
           ],
-          const MomentsFeed(),
-          const SizedBox(height: 16),
-          const SafeMomentsCarousel(),
-          const SizedBox(height: 16),
           // Community Quick Action Cards
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,

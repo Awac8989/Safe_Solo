@@ -464,21 +464,21 @@
     <div class="slide">
       <div class="slide-header">
         <div class="badge">CHƯƠNG 5 • ĐÁNH GIÁ THỰC NGHIỆM</div>
-        <h2 class="slide-title">Kết Quả Kiểm Thử Thực Tế: 569/569 Test Cases (100% Pass)</h2>
-        <p class="slide-subtitle">Minh chứng thực nghiệm toàn diện trên 142 Phân hệ Lâm sàng, Thảm họa, An ninh Độc hành, Tự phục hồi CSDL & Phần cứng (Flutter, Wear OS, Backend & Web TOC)</p>
+        <h2 class="slide-title">Kết Quả Kiểm Thử Thực Tế: 279 Flutter + 14 E2E &amp; 569 Clinical Rules</h2>
+        <p class="slide-subtitle">Minh chứng thực nghiệm toàn diện trên thiết bị thật Galaxy A53, Galaxy A71, Galaxy Watch 5, Backend Node.js &amp; Web TOC</p>
       </div>
       <div class="grid-4" style="margin-bottom: 20px;">
         <div class="stat-box">
-          <div class="stat-number">100%</div>
-          <div class="stat-label">TỶ LỆ TEST PASS (569/569)</div>
+          <div class="stat-number">279/279</div>
+          <div class="stat-label">FLUTTER UNIT &amp; WIDGET PASS (0 FAIL)</div>
         </div>
         <div class="stat-box">
-          <div class="stat-number">0.01s</div>
-          <div class="stat-label">BYPASS 0-GIÂY MỞ WAR ROOM</div>
+          <div class="stat-number">14/14</div>
+          <div class="stat-label">E2E BACKEND/WEB SUITES (0 LỖI)</div>
         </div>
         <div class="stat-box">
-          <div class="stat-number">2.85s</div>
-          <div class="stat-label">5 KÊNH OMNICHANNEL ĐỒNG THỜI</div>
+          <div class="stat-number">569/569</div>
+          <div class="stat-label">MA TRẬN 142 PHÂN HỆ LÂM SÀNG</div>
         </div>
         <div class="stat-box">
           <div class="stat-number">36/36</div>
@@ -539,7 +539,46 @@
       </div>
     </div>
 
-    <!-- SLIDE 8: KẾT LUẬN & ĐÓNG GÓP -->
+    <!-- SLIDE 8: ĐỘT PHÁ PHẦN CỨNG THẬT, EDGE AI & PHÁP Y DỮ LIỆU (NHÓM 2-9) -->
+    <div class="slide">
+      <div class="slide-header">
+        <div class="badge">ĐỘT PHÁ KỸ THUẬT CHUYÊN SÂU • NHÓM 2 ĐẾN NHÓM 9</div>
+        <h2 class="slide-title">Phần Cứng Thật, Edge AI TFLite, Kháng Đứt Mạng &amp; Pháp Y SHA-256</h2>
+        <p class="slide-subtitle">Chuyển dịch hoàn toàn từ mô phỏng sang chạy thực chiến trên Android Native Kotlin, Wear OS, MongoDB &amp; Web TOC</p>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-title">🧠 Edge AI &amp; Cảm Biến Hợp Nhất 3 Pha</div>
+          <p class="card-text">
+            • <strong>TinyML TFLite Thật (2,176 bytes):</strong> Mạng nơ-ron FlatBuffer <code>TFL3</code> (<code>MLP 6→16→8→1</code>, Acc 99.83%, AUC 1.0) chạy native trên Galaxy A53 &amp; A71.<br>
+            • <strong>Fusion Chống Báo Giả Watch 5:</strong> Kết hợp <code>IMU ≥ 2.5G</code> → <code>Bất động + Off-Body == false</code> → <code>PPG HR/SpO2</code>, vẽ sóng trực tiếp trên Drawer Web TOC.<br>
+            • <strong>NFC &amp; BLE Mesh Phần Cứng:</strong> Đọc chip <code>NfcAdapter/IsoDep</code> &amp; quảng bá GATT Beacon 16-byte <code>0xFE9F</code>.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-title">📡 Kháng Đứt Mạng 4 Tầng (Zero-Drop)</div>
+          <p class="card-text">
+            • <strong>Tầng 1 (Wear OS Bluetooth):</strong> <code>MessageClient/DataClient</code> truyền gói tin &lt; 100ms từ Watch 5 sang điện thoại.<br>
+            • <strong>Tầng 2 (Watch Direct Cloud):</strong> <code>WatchDirectCloudRelay</code> giữ hàng đợi FIFO 20 gói &amp; đẩy thẳng HTTP khi mất Bluetooth.<br>
+            • <strong>Tầng 3 (Phone OfflineSyncEngine):</strong> Tự lưu hàng đợi cục bộ và tự động flush khi <code>connectivity_plus</code> có mạng lại.<br>
+            • <strong>Tầng 4 (Zero-Touch SMS &amp; BLE):</strong> Tự động gọi Android <code>SmsManager</code> không cần bấm Gửi khi Duress / ngất xỉu.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-title">🔐 Pháp Y SHA-256, /track &amp; MCI START</div>
+          <p class="card-text">
+            • <strong>Blackbox Thực Địa:</strong> Chụp khung hình <code>Camera2</code> im lặng + thu âm <code>AudioRecorder</code> + vòng đệm 30 mẫu cảm biến, khóa toàn vẹn bằng <strong>chuỗi băm SHA-256</strong>.<br>
+            • <strong>Cổng Công Khai <code>/track/:token</code>:</strong> Người thân không cần đăng nhập, bấm <strong>1-Tap Guardian ACK</strong>, leo thang sau 60s &amp; tự khóa GPS khi đóng ca.<br>
+            • <strong>Chỉ Huy Thảm Họa &amp; Bàn Giao Ca:</strong> Bảng phân loại <code>/mci</code> START Triage (Web ↔ Hiệp sĩ) + Ký số bàn giao ca TOC SHA-256 tại <code>/audit</code>.
+          </p>
+        </div>
+      </div>
+      <div class="speaker-notes">
+        💡 <strong>Điểm nhấn bảo vệ:</strong> "Mời Thầy/Cô dùng camera điện thoại quét trực tiếp mã QR /track trên màn hình Web Admin để trải nghiệm cổng theo dõi nạn nhân miễn đăng nhập và bấm xác nhận 1-chạm đồng bộ tức thì."
+      </div>
+    </div>
+
+    <!-- SLIDE 9: KẾT LUẬN & ĐÓNG GÓP -->
     <div class="slide">
       <div class="slide-header">
         <div class="badge">CHƯƠNG 6 • KẾT LUẬN & HƯỚNG PHÁT TRIỂN</div>
@@ -583,7 +622,7 @@
   <!-- FOOTER -->
   <div class="footer-bar">
     <div>
-      <span style="font-weight: 700; color: #FFF;">SafeSolo Defense Deck</span> • Slide <span id="currentSlideNum">1</span> / <span id="totalSlideNum">8</span>
+      <span style="font-weight: 700; color: #FFF;">SafeSolo Defense Deck</span> • Slide <span id="currentSlideNum">1</span> / <span id="totalSlideNum">9</span>
     </div>
     <div style="display: flex; gap: 12px; align-items: center;">
       <span style="font-size: 0.8rem; color: #64748B;">Sử dụng phím mũi tên [←] [→] để chuyển slide • [F11] Toàn màn hình</span>

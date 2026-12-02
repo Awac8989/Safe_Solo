@@ -188,10 +188,9 @@ void main() {
       expect(find.text('Nguyễn Văn Minh'), findsOneWidget);
       expect(find.textContaining('T+'), findsOneWidget);
 
-      // Check AED Proximity HUD Banner
-      expect(find.text('TỦ SỐC TIM AED GẦN NHẤT'), findsOneWidget);
-      expect(find.text('MÃ MỞ: 1150'), findsOneWidget);
-      expect(find.text('Chỉ đường'), findsOneWidget);
+      // Check AED HUD Banner (honest lookup instead of hardcoded fake code 1150)
+      expect(find.text('MÃ MỞ: 1150'), findsNothing);
+      expect(find.textContaining('AED'), findsOneWidget);
 
       // Drag sheet up to reveal all tactical tools
       await tester.drag(find.byType(ListView), const Offset(0, -300));

@@ -11,6 +11,8 @@ import '../../services/wear_os_service.dart';
 import '../../services/watch_hardware_sensor_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../../services/pedometer_service.dart';
+import '../../services/fall_fusion_engine.dart';
+import '../../services/solo_health_guardian_service.dart';
 import '../../services/stroke_defense_service.dart';
 
 /// 8 Màn hình chuẩn 1:1 bao gồm Safe Solo Stroke Shield (Đột quỵ 2 tay)
@@ -141,6 +143,8 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     WearOsService.instance.addListener(_onWearOsChanged);
     WatchSyncManager.instance.addListener(_onSyncChanged);
     StrokeDefenseService.instance.addListener(_onStrokeDefenseChanged);
+    SoloHealthGuardianService.instance.addListener(_onSoloHealthChanged);
+    FallFusionEngine.instance.addListener(_onSoloHealthChanged);
 
     // Kích hoạt nhận diện chạy trên môi trường đồng hồ thật
     WatchSyncManager.instance.setIsRunningOnWatch(true);
@@ -212,6 +216,31 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
       }
       _toastTimer?.cancel();
       _toastTimer = Timer(const Duration(seconds: 6), () {
+        if (mounted) setState(() => _showCheckinSuccessToast = false);
+      });
+    };
+
+    // Nhận lệnh đồng bộ nhịp ép tim CPR từ Bác sĩ 115 -> Rung cổ tay Watch 5 theo BPM
+    WatchSyncManager.instance.onCprSyncReceived = (payload) {
+      if (!mounted) return;
+      final active = payload['active'] != false;
+      final bpm = int.tryParse('${payload['bpm'] ?? 110}') ?? 110;
+      if (!active) {
+        setState(() => _showCheckinSuccessToast = false);
+        return;
+      }
+      setState(() {
+        _toastMessage = 'ÉP TIM CPR $bpm BPM · LÀM THEO NHỊP';
+        _showCheckinSuccessToast = true;
+      });
+      final intervalMs = (60000 / bpm.clamp(90, 130)).round();
+      for (int i = 0; i < 10; i++) {
+        Future.delayed(Duration(milliseconds: i * intervalMs), () {
+          if (mounted) HapticFeedback.heavyImpact();
+        });
+      }
+      _toastTimer?.cancel();
+      _toastTimer = Timer(const Duration(seconds: 8), () {
         if (mounted) setState(() => _showCheckinSuccessToast = false);
       });
     };
@@ -454,11 +483,32 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     }
   }
 
+  void _onSoloHealthChanged() {
+    if (!mounted) return;
+    final fusion = FallFusionEngine.instance;
+    if (fusion.phase == FallFusionPhase.cancelledByRecoveryWalk &&
+        _screen == WatchScreen.warning) {
+      setState(() {
+        _toastMessage = 'ĐÃ ĐỨNG DẬY ĐI LẠI · TỰ HỦY';
+        _showCheckinSuccessToast = true;
+      });
+      _nav(WatchScreen.watchface);
+      _toastTimer?.cancel();
+      _toastTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _showCheckinSuccessToast = false);
+      });
+      return;
+    }
+    setState(() {});
+  }
+
   @override
   void dispose() {
     WatchSyncManager.instance.removeListener(_onSyncChanged);
     WearOsService.instance.removeListener(_onWearOsChanged);
     StrokeDefenseService.instance.removeListener(_onStrokeDefenseChanged);
+    SoloHealthGuardianService.instance.removeListener(_onSoloHealthChanged);
+    FallFusionEngine.instance.removeListener(_onSoloHealthChanged);
     WearOsService.instance.stopMotionMonitoring();
     _pageController.dispose();
     _clockTimer?.cancel();
@@ -2077,9 +2127,22 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
             const SizedBox(height: 1),
 
             Text(
-              'Đang kích hoạt SOS tự động...',
-              style: TextStyle(fontSize: isNativeWatch ? (size <= 200 ? 7.0 : 8.5) : 10.0, color: const Color(0xFFCBD5E1)),
+              FallFusionEngine.instance.detectedFallType == DetectedFallType.softSlumpStrokeSuspect
+                  ? 'Nghi ngã khuỵu đột quỵ · Tự gọi SOS'
+                  : 'Fusion 4P: ${FallFusionEngine.instance.peakSvmG.toStringAsFixed(1)}G · ${FallFusionEngine.instance.peakGyroDegPerSec.toStringAsFixed(0)}°/s',
+              style: TextStyle(fontSize: isNativeWatch ? (size <= 200 ? 6.5 : 8.0) : 9.5, color: const Color(0xFFCBD5E1)),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
+            if (FallFusionEngine.instance.phase == FallFusionPhase.ppgAndCountdown)
+              Text(
+                'Đứng dậy đi 5 bước hoặc bấm Tôi ổn để hủy',
+                style: TextStyle(fontSize: isNativeWatch ? (size <= 200 ? 6.0 : 7.0) : 8.0, color: const Color(0xFF34D399)),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
 
             SizedBox(height: isNativeWatch ? 2 : 6),
 
@@ -2487,6 +2550,80 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
 
     final wearOs = WearOsService.instance;
     final hw = WatchHardwareSensorService.instance;
+    final health = SoloHealthGuardianService.instance;
+    final stroke = StrokeDefenseService.instance;
+
+    // Trường hợp 0: Đang chạy Đo chuẩn HRV · Stress · Sàng lọc Loạn nhịp 30 giây
+    if (health.isCheckupRunning) {
+      final remain = health.checkupSecondsRemaining;
+      final pct = ((30 - remain) / 30.0).clamp(0.0, 1.0);
+      return Padding(
+        padding: EdgeInsets.symmetric(horizontal: isNativeWatch ? 8 : 16),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              'ĐO HRV & LOẠN NHỊP (30S)',
+              style: TextStyle(
+                fontSize: isNativeWatch ? (size <= 200 ? 7.0 : 8.0) : 9.5,
+                color: const Color(0xFF38BDF8),
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: isNativeWatch ? (size <= 200 ? 50 : 60) : 72,
+              height: isNativeWatch ? (size <= 200 ? 50 : 60) : 72,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  CircularProgressIndicator(
+                    value: pct,
+                    strokeWidth: 4,
+                    backgroundColor: const Color(0xFF1E293B),
+                    valueColor: AlwaysStoppedAnimation(
+                      health.checkupMotionPaused ? const Color(0xFFF59E0B) : const Color(0xFF10B981),
+                    ),
+                  ),
+                  Text(
+                    '${remain}s',
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              health.checkupMotionPaused
+                  ? '⚠️ Giữ yên cổ tay để lọc nhiễu PPG!'
+                  : 'RMSSD: ${stroke.rmssdMs.toStringAsFixed(0)}ms · ${stroke.rrSampleCount} nhịp sạch',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: isNativeWatch ? 7.0 : 8.5,
+                color: health.checkupMotionPaused ? const Color(0xFFFBBF24) : const Color(0xFF94A3B8),
+              ),
+            ),
+            const SizedBox(height: 6),
+            GestureDetector(
+              onTap: () => health.cancelCheckup(),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  color: Colors.white12,
+                ),
+                child: const Text('HỦY ĐO', style: TextStyle(fontSize: 7.5, color: Color(0xFFF87171), fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     // Trường hợp 1: Đang trong quy trình đo lâm sàng chuẩn xác BioActive 10 giây
     if (wearOs.isPrecisionMeasuring) {
@@ -2802,41 +2939,191 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
                   const SizedBox(width: 4),
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: _triggerWakeUpPulseCheckin,
+                    onTap: () {
+                      HapticFeedback.mediumImpact();
+                      SoloHealthGuardianService.instance.start30sBioActiveCheckup(
+                        onCompleted: (rec) {
+                          if (!mounted) return;
+                          setState(() {
+                            _toastMessage =
+                                'HRV ${rec.hrvRmssdMs.toStringAsFixed(0)}ms · Stress ${rec.stressScore}';
+                            _showCheckinSuccessToast = true;
+                          });
+                          _toastTimer?.cancel();
+                          _toastTimer = Timer(const Duration(seconds: 4), () {
+                            if (mounted) setState(() => _showCheckinSuccessToast = false);
+                          });
+                        },
+                      );
+                    },
                     child: Container(
-                      padding: EdgeInsets.symmetric(horizontal: isNativeWatch ? (size <= 200 ? 5 : 8) : 10, vertical: isNativeWatch ? 2.0 : 3.5),
+                      padding: EdgeInsets.symmetric(horizontal: isNativeWatch ? (size <= 200 ? 5 : 7) : 9, vertical: isNativeWatch ? 2.0 : 3.5),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(10),
-                        color: const Color(0xFF38BDF8).withValues(alpha: 0.15),
-                        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.5)),
-                        boxShadow: const [BoxShadow(color: Color(0x3338BDF8), blurRadius: 6)],
+                        color: const Color(0xFF8B5CF6).withValues(alpha: 0.2),
+                        border: Border.all(color: const Color(0xFF8B5CF6).withValues(alpha: 0.6)),
                       ),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.wb_sunny_rounded, size: isNativeWatch ? (size <= 200 ? 8.0 : 10.0) : 11, color: const Color(0xFF38BDF8)),
-                            const SizedBox(width: 3),
-                            Text(
-                              'THỨC GIẤC',
-                              style: TextStyle(
-                                fontSize: isNativeWatch ? (size <= 200 ? 7.0 : 8.5) : 9.5,
-                                fontWeight: FontWeight.w800,
-                                color: const Color(0xFF38BDF8),
-                              ),
-                            ),
-                          ],
+                      child: Text(
+                        'HRV 30S',
+                        style: TextStyle(
+                          fontSize: isNativeWatch ? (size <= 200 ? 6.5 : 8.0) : 9.0,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFFC4B5FD),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _showWatchSensorLabModal(context, size),
+                    child: Container(
+                      padding: EdgeInsets.symmetric(horizontal: isNativeWatch ? (size <= 200 ? 5 : 7) : 9, vertical: isNativeWatch ? 2.0 : 3.5),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        color: const Color(0xFF38BDF8).withValues(alpha: 0.16),
+                        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.5)),
+                      ),
+                      child: Text(
+                        'CẢM BIẾN',
+                        style: TextStyle(
+                          fontSize: isNativeWatch ? (size <= 200 ? 6.5 : 8.0) : 9.0,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFF38BDF8),
                         ),
                       ),
                     ),
                   ),
                 ],
               ),
+              if (SoloHealthGuardianService.instance.dueMedication != null) ...[
+                const SizedBox(height: 4),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    final med = SoloHealthGuardianService.instance.dueMedication;
+                    if (med != null) {
+                      HapticFeedback.heavyImpact();
+                      SoloHealthGuardianService.instance.markMedicationTakenOnWrist(med.id);
+                      setState(() {
+                        _dashboardSeconds = _dashboardTotal;
+                        _toastMessage = 'ĐÃ UỐNG: ${med.name}';
+                        _showCheckinSuccessToast = true;
+                      });
+                      _toastTimer?.cancel();
+                      _toastTimer = Timer(const Duration(seconds: 3), () {
+                        if (mounted) setState(() => _showCheckinSuccessToast = false);
+                      });
+                    }
+                  },
+                  child: Container(
+                    width: isNativeWatch ? (size <= 200 ? 140.0 : 155.0) : 162.0,
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      color: const Color(0xFF059669).withValues(alpha: 0.2),
+                      border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.6)),
+                    ),
+                    child: Text(
+                      '💊 ${SoloHealthGuardianService.instance.dueMedication!.name} · ✅ Đã uống',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isNativeWatch ? 7.0 : 8.5,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF6EE7B7),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
       ),
+    );
+  }
+
+  void _showWatchSensorLabModal(BuildContext ctx, double size) {
+    HapticFeedback.selectionClick();
+    WatchHardwareSensorService.instance.fetchHardwareSensorInventory();
+    showDialog<void>(
+      context: ctx,
+      builder: (dialogCtx) {
+        final health = SoloHealthGuardianService.instance;
+        final fusion = FallFusionEngine.instance;
+        final stroke = StrokeDefenseService.instance;
+        final sensors = health.sensorList;
+        return Dialog(
+          backgroundColor: Colors.black,
+          insetPadding: EdgeInsets.zero,
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Text(
+                    'CẢM BIẾN WATCH 5 THẬT',
+                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: Color(0xFF38BDF8)),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'G:${fusion.currentSvmG.toStringAsFixed(2)} · Gyro:${fusion.currentGyroDegPerSec.toStringAsFixed(0)}°/s · Baro:${health.pressureHpa.toStringAsFixed(0)}hPa',
+                    style: const TextStyle(fontSize: 7.5, color: Color(0xFF6EE7B7), fontFamily: 'monospace'),
+                    textAlign: TextAlign.center,
+                  ),
+                  Text(
+                    'Pitch:${stroke.currentPitchDeg.toStringAsFixed(0)}° · Roll:${stroke.currentRollDeg.toStringAsFixed(0)}° · HRV:${stroke.rmssdMs.toStringAsFixed(0)}ms',
+                    style: const TextStyle(fontSize: 7.5, color: Color(0xFFCBD5E1), fontFamily: 'monospace'),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 4),
+                  Expanded(
+                    child: ListView(
+                      children: sensors.isEmpty
+                          ? const [
+                              Text(
+                                'Đang quét danh sách phần cứng SensorManager...',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 8, color: Colors.white70),
+                              ),
+                            ]
+                          : sensors.map((s) {
+                              final ok = s['available'] == true;
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 1.5),
+                                child: Text(
+                                  '${ok ? "✅" : "⛔"} ${s['label']}',
+                                  style: TextStyle(
+                                    fontSize: 7.8,
+                                    color: ok ? const Color(0xFF6EE7B7) : const Color(0xFF94A3B8),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              );
+                            }).toList(),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  GestureDetector(
+                    onTap: () => Navigator.pop(dialogCtx),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                      decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), color: Colors.white12),
+                      child: const Text('✕ Đóng', style: TextStyle(color: Colors.white70, fontSize: 8.5)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -3164,13 +3451,11 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
   }
 
   // ===========================================================================
-  // SCREEN 8: STROKE SHIELD - PHÁT HIỆN ĐỘT QUỴ ĐỐI XỨNG 2 TAY & MỐC GIỜ VÀNG
-  // (Safe Solo Watch: Kịch bản Buổi chiều của ông Tư & Cấp cứu Khung Giờ Vàng)
+  // SCREEN 8: STROKE SHIELD - SÀNG LỌC ĐỘT QUỴ THẬT 1 CỔ TAY (BE-FAST + BIOACTIVE)
   // ===========================================================================
   Widget _buildStrokeDefenseScreen(double size, {required bool isNativeWatch}) {
     final stroke = StrokeDefenseService.instance;
 
-    // Phân nhánh theo trạng thái của Quy trình xác thực đa lớp (Multi-tier Verification)
     switch (stroke.state) {
       case StrokeVerificationState.promptLevel1:
         return _buildStrokePromptLevel1Screen(size, stroke, isNativeWatch: isNativeWatch);
@@ -3178,6 +3463,8 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
         return _buildStrokePromptLevel2Screen(size, stroke, isNativeWatch: isNativeWatch);
       case StrokeVerificationState.pronatorDriftTest:
         return _buildPronatorDriftTestScreen(size, stroke, isNativeWatch: isNativeWatch);
+      case StrokeVerificationState.speechCheckTest:
+        return _buildSpeechCheckTestScreen(size, stroke, isNativeWatch: isNativeWatch);
       case StrokeVerificationState.emergencyActivated:
         return _buildStrokeEmergencyScreen(size, stroke, isNativeWatch: isNativeWatch);
       case StrokeVerificationState.safeResolved:
@@ -3187,12 +3474,13 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     }
   }
 
-  /// 1. GIAO DIỆN GIÁM SÁT THƯỜNG TRỰC ĐỐI XỨNG HAI TAY
+  /// 1. GIAO DIỆN GIÁM SÁT ĐỘT QUỴ THẬT 1 CỔ TAY TRÊN GALAXY WATCH 5
   Widget _buildStrokeMonitoringScreen(double size, StrokeDefenseService stroke, {required bool isNativeWatch}) {
     final scale = size / 384.0;
-    final bmai = stroke.bilateralAsymmetryScore;
-    final risk = stroke.compositeRiskScore;
-    final isHighRisk = risk >= 60.0;
+    final riskPct = (stroke.compositeRiskScore * 100).round();
+    final isHighRisk = riskPct >= 60;
+    final tlkw = stroke.lastNormalMovementAt;
+    final tlkwStr = '${tlkw.hour.toString().padLeft(2, '0')}:${tlkw.minute.toString().padLeft(2, '0')}';
 
     return Container(
       width: size,
@@ -3205,36 +3493,35 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Header
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.emergency_share_rounded, color: Color(0xFF60A5FA), size: 14),
+                  const Icon(Icons.health_and_safety_rounded, color: Color(0xFF60A5FA), size: 14),
                   const SizedBox(width: 4),
                   Text(
-                    'ĐỘT QUỴ 2 TAY',
+                    'ĐỘT QUỴ BE-FAST',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 10.5 * scale,
                       fontWeight: FontWeight.w800,
                       color: Colors.white,
-                      letterSpacing: 0.5,
+                      letterSpacing: 0.4,
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 2),
               Text(
-                'Vòng phụ: Kết nối (50Hz IMU)',
+                'Watch 5 Đơn Cổ Tay · TLKW $tlkwStr',
                 style: TextStyle(
-                  fontFamily: 'sans-serif',
                   fontSize: 8.0 * scale,
                   color: const Color(0xFF34D399),
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 7),
 
-              // Thẻ đo 2 cổ tay (Bilateral Wrist Sensors)
+              // Thẻ Sinh tồn & Góc cổ tay thật
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 decoration: BoxDecoration(
@@ -3244,89 +3531,44 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
                 ),
                 child: Row(
                   children: [
-                    // Tay Trái (Đồng hồ)
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '⌚ TAY TRÁI',
-                            style: TextStyle(
-                              fontSize: 7.5 * scale,
-                              fontWeight: FontWeight.bold,
-                              color: const Color(0xFF94A3B8),
-                            ),
+                            'HRV RMSSD',
+                            style: TextStyle(fontSize: 7.2 * scale, color: const Color(0xFF94A3B8)),
                           ),
-                          const SizedBox(height: 2),
-                          Row(
-                            children: [
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: const BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: Color(0xFF10B981),
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Expanded(
-                                child: Text(
-                                  stroke.leftWrist.isMotionActive ? 'Đang cử động' : 'Đứng yên',
-                                  style: TextStyle(
-                                    fontSize: 8.0 * scale,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
+                          Text(
+                            stroke.rmssdMs > 0 ? '${stroke.rmssdMs.toStringAsFixed(0)} ms' : 'Đang đo...',
+                            style: TextStyle(
+                              fontSize: 9.0 * scale,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF38BDF8),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    Container(width: 1, height: 26, color: const Color(0xFF334155)),
-                    // Tay Phải (Vòng phụ)
+                    Container(width: 1, height: 24, color: const Color(0xFF334155)),
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.only(left: 6),
+                        padding: const EdgeInsets.only(left: 8),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '📿 TAY PHẢI',
-                              style: TextStyle(
-                                fontSize: 7.5 * scale,
-                                fontWeight: FontWeight.bold,
-                                color: const Color(0xFF94A3B8),
-                              ),
+                              'GÓC CỔ TAY THẬT',
+                              style: TextStyle(fontSize: 7.2 * scale, color: const Color(0xFF94A3B8)),
                             ),
-                            const SizedBox(height: 2),
-                            Row(
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: stroke.rightWrist.isMotionActive
-                                        ? const Color(0xFF10B981)
-                                        : const Color(0xFFEF4444),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    stroke.rightWrist.isMotionActive ? 'Đang cử động' : 'Liệt / Rơi chén',
-                                    style: TextStyle(
-                                      fontSize: 8.0 * scale,
-                                      fontWeight: FontWeight.w600,
-                                      color: stroke.rightWrist.isMotionActive ? Colors.white : const Color(0xFFF87171),
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
+                            Text(
+                              'P:${stroke.currentPitchDeg.toStringAsFixed(0)}° R:${stroke.currentRollDeg.toStringAsFixed(0)}°',
+                              style: TextStyle(
+                                fontSize: 8.5 * scale,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                                fontFamily: 'monospace',
+                              ),
                             ),
                           ],
                         ),
@@ -3337,7 +3579,7 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
               ),
               const SizedBox(height: 6),
 
-              // Chỉ số Bất đối xứng (BMAI) & Poincaré Plot
+              // Sàng lọc Loạn nhịp Poincaré thật
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 decoration: BoxDecoration(
@@ -3349,10 +3591,9 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
                 ),
                 child: Row(
                   children: [
-                    // Poincaré Mini Canvas
                     SizedBox(
-                      width: 38 * scale,
-                      height: 38 * scale,
+                      width: 34 * scale,
+                      height: 34 * scale,
                       child: CustomPaint(
                         painter: _PoincareScatterPainter(
                           points: stroke.poincarePoints,
@@ -3365,41 +3606,22 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                'BẤT ĐỐI XỨNG (BMAI):',
-                                style: TextStyle(fontSize: 7.0 * scale, color: const Color(0xFF94A3B8)),
-                              ),
-                              Text(
-                                '${bmai.toStringAsFixed(0)}%',
-                                style: TextStyle(
-                                  fontSize: 8.5 * scale,
-                                  fontWeight: FontWeight.bold,
-                                  color: isHighRisk ? const Color(0xFFEF4444) : const Color(0xFF38BDF8),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 3),
-                          LinearProgressIndicator(
-                            value: (bmai / 100.0).clamp(0.0, 1.0),
-                            backgroundColor: const Color(0xFF334155),
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              isHighRisk ? const Color(0xFFEF4444) : const Color(0xFF38BDF8),
-                            ),
-                            minHeight: 3,
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                          const SizedBox(height: 4),
                           Text(
-                            stroke.isAfibDetected ? '⚡ Phát hiện Rung Nhĩ (AFib)' : '✓ Nhịp tim đều (Poincaré elip)',
+                            stroke.isAfibDetected
+                                ? '⚡ Nghi ngờ loạn nhịp (${stroke.rrSampleCount} nhịp)'
+                                : '✓ Nhịp tim ổn định (${stroke.rrSampleCount} nhịp)',
                             style: TextStyle(
-                              fontSize: 7.0 * scale,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 7.5 * scale,
+                              fontWeight: FontWeight.w700,
                               color: stroke.isAfibDetected ? const Color(0xFFF59E0B) : const Color(0xFF10B981),
                             ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Stress: ${stroke.stressScore > 0 ? "${stroke.stressScore}/100" : "--"} · ${stroke.ppgSignalQuality}',
+                            style: TextStyle(fontSize: 6.8 * scale, color: const Color(0xFF94A3B8)),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ],
                       ),
@@ -3409,12 +3631,12 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
               ),
               const SizedBox(height: 8),
 
-              // NÚT DEMO ĐẶC BIỆT: KỊCH BẢN ÔNG TƯ (RÓT TRÀ & RƠI CHÉN)
+              // CTA chính: Kiểm tra BE-FAST thật 2 bước (Cơ lực tay 10s + Giọng nói 4s)
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
                   HapticFeedback.heavyImpact();
-                  stroke.runUncleTuStrokeSimulation();
+                  stroke.startPronatorDriftTest(autoAdvanceToSpeech: true);
                 },
                 child: Container(
                   width: double.infinity,
@@ -3422,30 +3644,21 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(20),
                     gradient: const LinearGradient(
-                      colors: [Color(0xFF7C3AED), Color(0xFF4F46E5)],
+                      colors: [Color(0xFF0284C7), Color(0xFF059669)],
                     ),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x607C3AED),
-                        blurRadius: 8,
-                        offset: Offset(0, 2),
-                      ),
-                    ],
                   ),
                   alignment: Alignment.center,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.play_circle_fill_rounded, color: Colors.white, size: 14),
+                      const Icon(Icons.accessibility_new_rounded, color: Colors.white, size: 13),
                       const SizedBox(width: 4),
                       Text(
-                        'DEMO: BUỔI CHIỀU ÔNG TƯ',
+                        'TEST BE-FAST (TAY 10s + NÓI 4s)',
                         style: TextStyle(
-                          fontFamily: 'sans-serif',
-                          fontSize: 9.0 * scale,
+                          fontSize: 8.2 * scale,
                           fontWeight: FontWeight.w800,
                           color: Colors.white,
-                          letterSpacing: 0.3,
                         ),
                       ),
                     ],
@@ -3454,21 +3667,19 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
               ),
               const SizedBox(height: 5),
 
-              // Nút Xem 3 Điểm giới hạn y khoa
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => _showStrokeLimitationsDialog(context),
                 child: Text(
-                  'ℹ️ 3 Điểm giới hạn y khoa (Xem)',
+                  'ℹ️ Giới hạn y khoa SaMD Class IIa',
                   style: TextStyle(
-                    fontFamily: 'sans-serif',
-                    fontSize: 7.5 * scale,
+                    fontSize: 7.2 * scale,
                     color: const Color(0xFF94A3B8),
                     decoration: TextDecoration.underline,
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
             ],
           ),
         ),
@@ -3502,7 +3713,7 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
             ),
             const SizedBox(height: 6),
             Text(
-              'BÁC TƯ CÓ ỔN KHÔNG?',
+              'BẠN CÓ ỔN KHÔNG?',
               style: TextStyle(
                 fontSize: 12.0 * scale,
                 fontWeight: FontWeight.w900,
@@ -3653,98 +3864,194 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     );
   }
 
-  /// 4. BÀI TEST PHẢN XẠ GIƠ 2 TAY 10 GIÂY (PRONATOR DRIFT REFLEX TEST)
+  /// 4A. BÀI TEST CƠ LỰC GIƠ TAY 10 GIÂY THẬT (REAL PRONATOR DRIFT: ROTATION VECTOR + GYRO)
   Widget _buildPronatorDriftTestScreen(double size, StrokeDefenseService stroke, {required bool isNativeWatch}) {
     final scale = size / 384.0;
-    final driftDeg = stroke.rightArmDriftAngleDegrees;
+    final dropDeg = stroke.armDropDriftDeg;
+    final pronationDeg = stroke.pronationRollDriftDeg;
+    final danger = stroke.isPronatorDriftFailed || dropDeg >= 15.0 || pronationDeg >= 20.0;
 
     return Container(
       width: size,
       height: size,
       color: const Color(0xFF0F172A),
-      padding: EdgeInsets.symmetric(horizontal: 16.0 * scale, vertical: 10.0 * scale),
+      padding: EdgeInsets.symmetric(horizontal: 14.0 * scale, vertical: 10.0 * scale),
       child: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(
-              'TEST PHẢN XẠ 10 GIÂY',
-              style: TextStyle(
-                fontSize: 10.5 * scale,
-                fontWeight: FontWeight.w900,
-                color: const Color(0xFF38BDF8),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                'BƯỚC 1/2: GIƠ TAY 10 GIÂY',
+                style: TextStyle(
+                  fontSize: 9.8 * scale,
+                  fontWeight: FontWeight.w900,
+                  color: const Color(0xFF38BDF8),
+                ),
               ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              'Nhắm mắt & Giơ thẳng 2 tay ra trước',
-              style: TextStyle(fontSize: 7.5 * scale, color: const Color(0xFF94A3B8)),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 6),
+              const SizedBox(height: 2),
+              Text(
+                'Giơ thẳng tay đeo Watch, lòng tay ngửa lên',
+                style: TextStyle(fontSize: 7.4 * scale, color: const Color(0xFFCBD5E1)),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 6),
 
-            // Đồng hồ đếm ngược 10s
-            Container(
-              width: 42 * scale,
-              height: 42 * scale,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFF38BDF8), width: 2),
+              Container(
+                width: 44 * scale,
+                height: 44 * scale,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: danger ? const Color(0xFFEF4444) : const Color(0xFF10B981),
+                    width: 2.5,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  '${stroke.pronatorDriftSecondsRemaining}s',
+                  style: TextStyle(fontSize: 14 * scale, fontWeight: FontWeight.bold, color: Colors.white),
+                ),
               ),
-              alignment: Alignment.center,
-              child: Text(
-                '${stroke.pronatorDriftSecondsRemaining}s',
-                style: TextStyle(fontSize: 14 * scale, fontWeight: FontWeight.bold, color: Colors.white),
-              ),
-            ),
-            const SizedBox(height: 6),
+              const SizedBox(height: 6),
 
-            // Minh họa cánh tay bị trôi (Pronator Drift)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E293B),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('Tay trái: 0° (Thẳng)', style: TextStyle(fontSize: 7.5 * scale, color: const Color(0xFF10B981))),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: danger ? const Color(0xFFEF4444) : const Color(0xFF334155),
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Sụp tay: ${dropDeg.toStringAsFixed(0)}°',
+                          style: TextStyle(
+                            fontSize: 7.8 * scale,
+                            fontWeight: FontWeight.bold,
+                            color: dropDeg >= 15.0 ? const Color(0xFFEF4444) : const Color(0xFF10B981),
+                          ),
+                        ),
+                        Text(
+                          'Xoay sấp: ${pronationDeg.toStringAsFixed(0)}°',
+                          style: TextStyle(
+                            fontSize: 7.8 * scale,
+                            fontWeight: FontWeight.bold,
+                            color: pronationDeg >= 20.0 ? const Color(0xFFEF4444) : const Color(0xFF38BDF8),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Run cổ tay (Gyro): ${stroke.microTremorDegPerSec.toStringAsFixed(0)}°/s',
+                      style: TextStyle(fontSize: 6.8 * scale, color: const Color(0xFF94A3B8)),
+                    ),
+                    if (danger) ...[
+                      const SizedBox(height: 3),
                       Text(
-                        'Tay phải: -${driftDeg.toStringAsFixed(0)}° (Trôi)',
+                        '⚠️ PHÁT HIỆN TRÔI/XOAY SẤP CỔ TAY!',
                         style: TextStyle(
-                          fontSize: 7.5 * scale,
-                          fontWeight: FontWeight.bold,
-                          color: stroke.isPronatorDriftFailed ? const Color(0xFFEF4444) : const Color(0xFFF59E0B),
+                          fontSize: 7.2 * scale,
+                          fontWeight: FontWeight.w900,
+                          color: const Color(0xFFEF4444),
                         ),
                       ),
                     ],
-                  ),
-                  if (stroke.isPronatorDriftFailed) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      '⚠️ MẤT TRƯƠNG LỰC CƠ TAY PHẢI!',
-                      style: TextStyle(
-                        fontSize: 7.0 * scale,
-                        fontWeight: FontWeight.w900,
-                        color: const Color(0xFFEF4444),
-                      ),
-                    ),
                   ],
-                ],
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            GestureDetector(
-              onTap: () => stroke.resolveAsSafe(reason: 'Người dùng hủy test phản xạ'),
-              child: Text(
-                'Bỏ qua bài test',
-                style: TextStyle(fontSize: 7.5 * scale, color: const Color(0xFF64748B)),
+              const SizedBox(height: 6),
+              GestureDetector(
+                onTap: () => stroke.resolveAsSafe(reason: 'Người dùng hủy test cơ lực'),
+                child: Text(
+                  'Hủy kiểm tra',
+                  style: TextStyle(fontSize: 7.5 * scale, color: const Color(0xFF94A3B8)),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 4B. BÀI TEST GIỌNG NÓI 4 GIÂY QUA MICRO THẬT GALAXY WATCH 5
+  Widget _buildSpeechCheckTestScreen(double size, StrokeDefenseService stroke, {required bool isNativeWatch}) {
+    final scale = size / 384.0;
+    final res = stroke.lastSpeechCheck;
+
+    return Container(
+      width: size,
+      height: size,
+      color: const Color(0xFF0F172A),
+      padding: EdgeInsets.symmetric(horizontal: 14.0 * scale, vertical: 10.0 * scale),
+      child: Center(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                'BƯỚC 2/2: KIỂM TRA GIỌNG NÓI',
+                style: TextStyle(
+                  fontSize: 9.2 * scale,
+                  fontWeight: FontWeight.w900,
+                  color: const Color(0xFF34D399),
+                ),
+              ),
+              const SizedBox(height: 5),
+              Container(
+                width: 38 * scale,
+                height: 38 * scale,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: stroke.isRecordingSpeech
+                      ? const Color(0xFFEF4444).withValues(alpha: 0.25)
+                      : const Color(0xFF10B981).withValues(alpha: 0.2),
+                  border: Border.all(
+                    color: stroke.isRecordingSpeech ? const Color(0xFFEF4444) : const Color(0xFF10B981),
+                    width: 2,
+                  ),
+                ),
+                child: Icon(
+                  Icons.mic_rounded,
+                  color: stroke.isRecordingSpeech ? const Color(0xFFEF4444) : const Color(0xFF10B981),
+                  size: 18 * scale,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Hãy đọc to câu sau:',
+                style: TextStyle(fontSize: 7.2 * scale, color: const Color(0xFF94A3B8)),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '"${StrokeDefenseService.speechPromptSentence}"',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 8.5 * scale,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                stroke.isRecordingSpeech
+                    ? 'Đang thu âm Micro Watch 5 (4 giây)...'
+                    : (res?.summaryVi ?? 'Đang xử lý âm thanh...'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 7.2 * scale,
+                  color: stroke.isRecordingSpeech ? const Color(0xFFFBBF24) : const Color(0xFF6EE7B7),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -3816,7 +4123,7 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
 
               // Tóm tắt thông tin phát hiện
               Text(
-                '✓ Đã gửi SMS cho con gái ông Tư kèm mốc giờ khởi phát & thuốc Amlodipine 5mg.',
+                '✓ Đã gửi SMS cho ${WatchSyncManager.instance.medicalEmergencyName} kèm mốc Giờ Vàng TLKW & hồ sơ y tế thật.',
                 style: TextStyle(fontSize: 7.0 * scale, color: const Color(0xFFE2E8F0)),
                 textAlign: TextAlign.center,
               ),

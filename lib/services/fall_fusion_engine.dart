@@ -2,14 +2,30 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
-/// Các pha của Bộ lọc Fusion Chống Báo Động Giả 3 Pha (IMU + Off-Body + BioActive PPG)
+/// Các mức độ nhạy té ngã trên Galaxy Watch 5
+enum FallSensitivityProfile {
+  elderlyHigh, // Người cao tuổi / Demo nhạy cao: Impact >= 2.2g, Gyro >= 145°/s, Stillness 3s
+  standard,    // Hằng ngày tiêu chuẩn: Impact >= 2.6g, Gyro >= 180°/s, Stillness 4s
+  sportStrict, // Vận động mạnh chống báo giả: Impact >= 3.2g, Gyro >= 220°/s, Stillness 5s
+}
+
+/// Phân loại cú ngã phát hiện từ đa cảm biến Watch 5
+enum DetectedFallType {
+  none,
+  hardFall,               // Ngã cứng / trượt chân / ngã cầu thang
+  softSlumpStrokeSuspect, // Khuỵu ngã mềm nghi đột quỵ / ngất xỉu
+}
+
+/// Các pha của Bộ lọc Fusion Chống Báo Động Giả 4 Pha (Accel + Gyro + Baro + Off-Body + PPG)
 enum FallFusionPhase {
   idleMonitoring,
   stillnessOffBodyCheck,
   ppgAndCountdown,
   confirmedSos,
   rejectedOffWrist,
+  rejectedLowRotationBump,
   rejectedPostImpactMotion,
+  cancelledByRecoveryWalk,
   cancelledByUser,
 }
 
@@ -26,6 +42,11 @@ class FallFusionConfirmedEvent {
     required this.gForceWaveform,
     required this.ppgWaveform,
     required this.timestamp,
+    this.fallType = DetectedFallType.hardFall,
+    this.peakGyroDegPerSec = 0.0,
+    this.baroAltitudeDeltaM = 0.0,
+    this.orientationDeltaDeg = 0.0,
+    this.hadFreeFall = false,
   });
 
   final double peakSvmG;
@@ -39,13 +60,24 @@ class FallFusionConfirmedEvent {
   final List<double> gForceWaveform;
   final List<double> ppgWaveform;
   final DateTime timestamp;
+  final DetectedFallType fallType;
+  final double peakGyroDegPerSec;
+  final double baroAltitudeDeltaM;
+  final double orientationDeltaDeg;
+  final bool hadFreeFall;
+
+  String get fallTypeApiCode =>
+      fallType == DetectedFallType.softSlumpStrokeSuspect
+          ? 'SOFT_SLUMP_STROKE_SUSPECT'
+          : 'HARD_FALL';
 }
 
 /// ============================================================================
-/// SAFESOLO - BỘ LỌC FUSION CHỐNG BÁO ĐỘNG GIẢ THỰC NGHIỆM (3 PHA)
-/// Pha 1: Phát hiện xung lực va chạm IMU (SVM >= 2.5G)
-/// Pha 2: Kiểm chứng bất động 3–5 giây VÀ Off-Body == false (đang đeo trên cổ tay)
-/// Pha 3: Rung đồng hồ 15 giây chờ hủy + Kiểm tra HR/SpO2 từ cảm biến BioActive PPG
+/// SAFESOLO - BỘ LỌC FUSION 4 PHA ĐA CẢM BIẾN SAMSUNG GALAXY WATCH 5
+/// Pha 1: Tiền va chạm (Free-Fall <0.6g) + Xung va chạm Accel + Xoay thân Gyro + Sụt áp Barometer
+/// Pha 2: Kiểm chứng đổi tư thế (RotationVector) + Bất động 3–5s (hoặc 12s ngã mềm) + Off-Body == false
+/// Pha 3: Rung 15s chờ hủy + PPG BioActive + Tự hủy thông minh nếu đứng dậy đi lại (>= 5 bước)
+/// Pha 4: Xác nhận SOS (Hard Fall hoặc Soft Slump nghi Đột quỵ)
 /// ============================================================================
 class FallFusionEngine extends ChangeNotifier {
   FallFusionEngine._();
@@ -62,18 +94,26 @@ class FallFusionEngine extends ChangeNotifier {
     _clock = clock;
   }
 
-  // Ngưỡng cấu hình thực nghiệm
   static const double defaultImpactThresholdG = 2.5;
   static const int defaultStillnessWindowMs = 4000;
   static const int defaultCountdownSeconds = 15;
+  static const int defaultSoftSlumpStillnessMs = 12000;
+  static const int recoveryWalkStepsThreshold = 5;
 
+  FallSensitivityProfile _sensitivityProfile = FallSensitivityProfile.standard;
   double impactThresholdG = defaultImpactThresholdG;
+  double gyroThresholdDegPerSec = 180.0;
   int stillnessWindowMs = defaultStillnessWindowMs;
+  int softSlumpStillnessWindowMs = defaultSoftSlumpStillnessMs;
   int countdownSeconds = defaultCountdownSeconds;
 
   FallFusionPhase _phase = FallFusionPhase.idleMonitoring;
+  DetectedFallType _detectedFallType = DetectedFallType.none;
   DateTime? _impactAt;
   DateTime? _lastTriggerAt;
+  DateTime? _freeFallSeenAt;
+
+  // Accelerometer state
   double _currentSvmG = 1.0;
   double _peakSvmG = 1.0;
   double _impactTiltAngle = 0.0;
@@ -81,8 +121,38 @@ class FallFusionEngine extends ChangeNotifier {
   int _activeSamples = 0;
   double _stillnessRatio = 1.0;
 
+  // Gyroscope state
+  bool _hasGyroSamples = false;
+  double _currentGyroDegPerSec = 0.0;
+  double _peakGyroWindowDegPerSec = 0.0;
+  DateTime? _peakGyroAt;
+  double _impactPeakGyroDegPerSec = 0.0;
+
+  // Barometer state (altitude delta in meters over 2.5s rolling window)
+  bool _hasBarometerSamples = false;
+  double _currentPressureHpa = 0.0;
+  double _currentAltitudeM = 0.0;
+  double _baroAltitudeDeltaM = 0.0;
+  double _impactBaroDeltaM = 0.0;
+  final List<({DateTime time, double altM})> _baroWindow = [];
+
+  // Rotation Vector / Orientation state (rolling 2.5s baseline window)
+  bool _hasOrientationSamples = false;
+  double _currentPitchDeg = 0.0;
+  double _currentRollDeg = 0.0;
+  double _preImpactPitchDeg = 0.0;
+  double _preImpactRollDeg = 0.0;
+  double _orientationDeltaDeg = 0.0;
+  final List<({DateTime time, double pitch, double roll})> _orientWindow = [];
+
+  // Recovery step counter during Phase 3 countdown
+  int _recoveryStepsInCountdown = 0;
+  bool _hadFreeFallBeforeImpact = false;
+
+  // Vitals state
   bool _isOffWrist = false;
   int _heartRate = 76;
+  int _baselineHrBeforeImpact = 76;
   int _spO2 = 98;
   int _countdownRemaining = 0;
   int _falseAlarmsBlockedCount = 0;
@@ -91,7 +161,7 @@ class FallFusionEngine extends ChangeNotifier {
   double _fusionConfidence = 0.0;
   Timer? _countdownTimer;
 
-  // Rolling buffer 32 mẫu sóng thật G-Force & PPG cho Web Admin TOC Drawer
+  // Rolling 32-sample waveforms for Phone & Web Admin TOC Drawer
   final List<double> _gForceWaveform = <double>[1.0, 1.01, 0.99, 1.0, 1.02, 0.98, 1.0, 1.01];
   final List<double> _ppgWaveform = <double>[0.18, 0.24, 0.92, 0.14, 0.36, 0.18, 0.16, 0.19];
   int _ppgPhaseStep = 0;
@@ -102,11 +172,45 @@ class FallFusionEngine extends ChangeNotifier {
   void Function(int secondsRemaining)? onPhase3Tick;
 
   // Getters
+  FallSensitivityProfile get sensitivityProfile => _sensitivityProfile;
+  String get sensitivityApiCode {
+    switch (_sensitivityProfile) {
+      case FallSensitivityProfile.elderlyHigh:
+        return 'ELDERLY_HIGH';
+      case FallSensitivityProfile.standard:
+        return 'STANDARD';
+      case FallSensitivityProfile.sportStrict:
+        return 'SPORT_STRICT';
+    }
+  }
+
+  String get sensitivityLabelVi {
+    switch (_sensitivityProfile) {
+      case FallSensitivityProfile.elderlyHigh:
+        return 'Nhạy cao (Người cao tuổi / Demo)';
+      case FallSensitivityProfile.standard:
+        return 'Tiêu chuẩn (Hằng ngày)';
+      case FallSensitivityProfile.sportStrict:
+        return 'Thể thao (Chống báo giả mạnh)';
+    }
+  }
+
   FallFusionPhase get phase => _phase;
+  DetectedFallType get detectedFallType => _detectedFallType;
   double get currentSvmG => _currentSvmG;
   double get peakSvmG => _peakSvmG;
   double get impactTiltAngle => _impactTiltAngle;
   double get stillnessRatio => _stillnessRatio;
+  double get currentGyroDegPerSec => _currentGyroDegPerSec;
+  double get peakGyroDegPerSec => _impactPeakGyroDegPerSec;
+  double get currentPressureHpa => _currentPressureHpa;
+  double get baroAltitudeDeltaM => _impactBaroDeltaM != 0.0 ? _impactBaroDeltaM : _baroAltitudeDeltaM;
+  double get orientationDeltaDeg => _orientationDeltaDeg;
+  bool get hasGyroSamples => _hasGyroSamples;
+  bool get hasBarometerSamples => _hasBarometerSamples;
+  bool get hasOrientationSamples => _hasOrientationSamples;
+  bool get hadFreeFallBeforeImpact => _hadFreeFallBeforeImpact;
+  int get recoveryStepsInCountdown => _recoveryStepsInCountdown;
   bool get isOffWrist => _isOffWrist;
   int get heartRate => _heartRate;
   int get spO2 => _spO2;
@@ -130,11 +234,38 @@ class FallFusionEngine extends ChangeNotifier {
         return 'CONFIRMED_SOS';
       case FallFusionPhase.rejectedOffWrist:
         return 'REJECTED_OFF_WRIST';
+      case FallFusionPhase.rejectedLowRotationBump:
+        return 'REJECTED_LOW_ROTATION_BUMP';
       case FallFusionPhase.rejectedPostImpactMotion:
         return 'REJECTED_POST_IMPACT_MOTION';
+      case FallFusionPhase.cancelledByRecoveryWalk:
+        return 'CANCELLED_RECOVERY_WALK';
       case FallFusionPhase.cancelledByUser:
         return 'CANCELLED_BY_USER';
     }
+  }
+
+  /// Chọn mức nhạy té ngã phù hợp với đối tượng sử dụng
+  void setSensitivityProfile(FallSensitivityProfile profile) {
+    _sensitivityProfile = profile;
+    switch (profile) {
+      case FallSensitivityProfile.elderlyHigh:
+        impactThresholdG = 2.2;
+        gyroThresholdDegPerSec = 145.0;
+        stillnessWindowMs = 3000;
+        break;
+      case FallSensitivityProfile.standard:
+        impactThresholdG = 2.6;
+        gyroThresholdDegPerSec = 180.0;
+        stillnessWindowMs = 4000;
+        break;
+      case FallSensitivityProfile.sportStrict:
+        impactThresholdG = 3.2;
+        gyroThresholdDegPerSec = 220.0;
+        stillnessWindowMs = 5000;
+        break;
+    }
+    notifyListeners();
   }
 
   /// Cập nhật dữ liệu Off-body & BioActive PPG mới nhất từ Watch 5
@@ -145,6 +276,9 @@ class FallFusionEngine extends ChangeNotifier {
   }) {
     _isOffWrist = isOffWrist;
     if (heartRate != null && heartRate > 0) {
+      if (_phase == FallFusionPhase.idleMonitoring) {
+        _baselineHrBeforeImpact = heartRate;
+      }
       _heartRate = heartRate;
       _appendPpgSample(heartRate, spO2 ?? _spO2);
     }
@@ -152,7 +286,6 @@ class FallFusionEngine extends ChangeNotifier {
       _spO2 = spO2;
     }
 
-    // Nếu phát hiện tháo đồng hồ trong lúc đang kiểm tra bất động / chờ hủy -> chặn báo động giả!
     if (_isOffWrist &&
         (_phase == FallFusionPhase.stillnessOffBodyCheck ||
             _phase == FallFusionPhase.ppgAndCountdown)) {
@@ -166,7 +299,6 @@ class FallFusionEngine extends ChangeNotifier {
   }
 
   void _appendPpgSample(int bpm, int spo2Val) {
-    // Biểu diễn mẫu sóng xung động mạch (systolic/dicrotic notch) tỷ lệ theo nhịp tim thực & cường độ Oxy
     _ppgPhaseStep = (_ppgPhaseStep + 1) % 6;
     final ampScale = ((spo2Val.clamp(70, 100) - 65) / 35.0) * (bpm > 115 ? 1.15 : 1.0);
     final double val = switch (_ppgPhaseStep) {
@@ -180,6 +312,100 @@ class FallFusionEngine extends ChangeNotifier {
     _ppgWaveform.add(double.parse(val.clamp(0.05, 1.25).toStringAsFixed(3)));
     if (_ppgWaveform.length > 32) {
       _ppgWaveform.removeAt(0);
+    }
+  }
+
+  /// Tiếp nhận mẫu Con quay hồi chuyển 3 trục (rad/s) từ Galaxy Watch 5
+  void ingestGyroscope({
+    required double gxRad,
+    required double gyRad,
+    required double gzRad,
+    DateTime? timestamp,
+  }) {
+    final now = timestamp ?? _clock();
+    final omegaDeg = math.sqrt(gxRad * gxRad + gyRad * gyRad + gzRad * gzRad) * (180.0 / math.pi);
+    _hasGyroSamples = true;
+    _currentGyroDegPerSec = double.parse(omegaDeg.toStringAsFixed(1));
+    if (_peakGyroAt == null ||
+        now.difference(_peakGyroAt!).inMilliseconds > 1800 ||
+        omegaDeg > _peakGyroWindowDegPerSec) {
+      _peakGyroWindowDegPerSec = _currentGyroDegPerSec;
+      _peakGyroAt = now;
+    }
+    if (_phase == FallFusionPhase.stillnessOffBodyCheck &&
+        _currentGyroDegPerSec > _impactPeakGyroDegPerSec) {
+      _impactPeakGyroDegPerSec = _currentGyroDegPerSec;
+    }
+  }
+
+  /// Tiếp nhận áp suất khí quyển (hPa) & cao độ (m) từ Barometer thật của Watch 5
+  void ingestBarometer({
+    required double pressureHpa,
+    double? altitudeMeters,
+    DateTime? timestamp,
+  }) {
+    if (pressureHpa < 300.0 || pressureHpa > 1200.0) return;
+    final now = timestamp ?? _clock();
+    final altM = altitudeMeters ??
+        44330.0 * (1.0 - math.pow(pressureHpa / 1013.25, 0.190295).toDouble());
+    _hasBarometerSamples = true;
+    _currentPressureHpa = double.parse(pressureHpa.toStringAsFixed(2));
+    _currentAltitudeM = altM;
+    _baroWindow.add((time: now, altM: altM));
+    _baroWindow.removeWhere((e) => now.difference(e.time).inMilliseconds > 2500);
+
+    var maxAlt = altM;
+    for (final sample in _baroWindow) {
+      if (sample.altM > maxAlt) maxAlt = sample.altM;
+    }
+    _baroAltitudeDeltaM = double.parse((altM - maxAlt).toStringAsFixed(2));
+    if (_phase == FallFusionPhase.stillnessOffBodyCheck &&
+        _baroAltitudeDeltaM < _impactBaroDeltaM) {
+      _impactBaroDeltaM = _baroAltitudeDeltaM;
+    }
+  }
+
+  /// Tiếp nhận góc nghiêng cơ thể (Pitch / Roll) từ Rotation Vector thật của Watch 5
+  void ingestOrientation({
+    required double pitchDeg,
+    required double rollDeg,
+    DateTime? timestamp,
+  }) {
+    final now = timestamp ?? _clock();
+    _hasOrientationSamples = true;
+    _currentPitchDeg = pitchDeg;
+    _currentRollDeg = rollDeg;
+    _orientWindow.add((time: now, pitch: pitchDeg, roll: rollDeg));
+    _orientWindow.removeWhere((e) => now.difference(e.time).inMilliseconds > 2500);
+
+    if (_phase == FallFusionPhase.idleMonitoring && _orientWindow.isNotEmpty) {
+      // Mốc tư thế trước va chạm lấy mẫu đầu cửa sổ trượt 2.5s (không bị ghi đè bởi cú ngã!)
+      _preImpactPitchDeg = _orientWindow.first.pitch;
+      _preImpactRollDeg = _orientWindow.first.roll;
+    }
+
+    if (_phase == FallFusionPhase.stillnessOffBodyCheck) {
+      final delta = math.max(
+        (_currentPitchDeg - _preImpactPitchDeg).abs(),
+        (_currentRollDeg - _preImpactRollDeg).abs(),
+      );
+      if (delta > _orientationDeltaDeg) {
+        _orientationDeltaDeg = double.parse(delta.toStringAsFixed(1));
+      }
+    }
+  }
+
+  /// Tự hủy thông minh nếu người đeo đứng dậy đi lại bình thường trong 15s đếm ngược
+  void ingestStepDetected() {
+    if (_phase != FallFusionPhase.ppgAndCountdown) return;
+    _recoveryStepsInCountdown++;
+    if (_recoveryStepsInCountdown >= recoveryWalkStepsThreshold) {
+      _rejectFalseAlarm(
+        FallFusionPhase.cancelledByRecoveryWalk,
+        'Người đeo đã đứng dậy đi lại ($_recoveryStepsInCountdown bước) -> Tự hủy báo động té ngã',
+      );
+    } else {
+      notifyListeners();
     }
   }
 
@@ -201,17 +427,40 @@ class FallFusionEngine extends ChangeNotifier {
       _gForceWaveform.removeAt(0);
     }
 
-    // Pha 1 -> Bắt xung va chạm IMU >= 2.5G
+    if (svm < 0.60) {
+      _freeFallSeenAt = now;
+    }
+
+    // Pha 1 -> Phát hiện xung va chạm (Hard Fall) hoặc Khuỵu mềm nghi Đột quỵ (Soft Slump)
     if (_phase == FallFusionPhase.idleMonitoring ||
         _phase == FallFusionPhase.rejectedOffWrist ||
+        _phase == FallFusionPhase.rejectedLowRotationBump ||
         _phase == FallFusionPhase.rejectedPostImpactMotion ||
+        _phase == FallFusionPhase.cancelledByRecoveryWalk ||
         _phase == FallFusionPhase.cancelledByUser ||
         _phase == FallFusionPhase.confirmedSos) {
       final inCooldown = _lastTriggerAt != null &&
           now.difference(_lastTriggerAt!).inSeconds < 15;
-      if (!inCooldown && svm >= impactThresholdG) {
+      if (inCooldown) return;
+
+      final recentGyroPeak = (_peakGyroAt != null &&
+              now.difference(_peakGyroAt!).inMilliseconds <= 1800)
+          ? _peakGyroWindowDegPerSec
+          : _currentGyroDegPerSec;
+      final hadFreeFall = _freeFallSeenAt != null &&
+          now.difference(_freeFallSeenAt!).inMilliseconds >= 40 &&
+          now.difference(_freeFallSeenAt!).inMilliseconds <= 950;
+      final orientDelta = _hasOrientationSamples
+          ? math.max(
+              (_currentPitchDeg - _preImpactPitchDeg).abs(),
+              (_currentRollDeg - _preImpactRollDeg).abs(),
+            )
+          : 0.0;
+      final hasBaroDrop = _hasBarometerSamples && _baroAltitudeDeltaM <= -0.40;
+
+      // Nhánh A: Hard Fall (SVM >= impactThresholdG)
+      if (svm >= impactThresholdG) {
         if (_isOffWrist) {
-          // Va chạm nhưng đồng hồ đang nằm trên bàn -> Chặn ngay từ Pha 1/2!
           _peakSvmG = _currentSvmG;
           _impactTiltAngle = double.parse(tiltDeg.toStringAsFixed(1));
           _rejectFalseAlarm(
@@ -220,24 +469,67 @@ class FallFusionEngine extends ChangeNotifier {
           );
           return;
         }
-        _phase = FallFusionPhase.stillnessOffBodyCheck;
-        _impactAt = now;
-        _peakSvmG = _currentSvmG;
-        _impactTiltAngle = double.parse(tiltDeg.toStringAsFixed(1));
-        _stillSamples = 0;
-        _activeSamples = 0;
-        _stillnessRatio = 0.0;
-        _rejectedReason = null;
-        notifyListeners();
+
+        // Nếu Gyroscope thật đang hoạt động -> yêu cầu có xoay thân / rơi tự do / sụt áp / đổi góc để loại vỗ tay & đập bàn
+        if (_hasGyroSamples &&
+            recentGyroPeak < gyroThresholdDegPerSec &&
+            !hadFreeFall &&
+            !hasBaroDrop &&
+            orientDelta < 50.0) {
+          _peakSvmG = _currentSvmG;
+          _impactPeakGyroDegPerSec = recentGyroPeak;
+          _rejectFalseAlarm(
+            FallFusionPhase.rejectedLowRotationBump,
+            'Va chạm ${_currentSvmG}G nhưng thiếu góc xoay thân (Gyro ${recentGyroPeak.round()}°/s < ${gyroThresholdDegPerSec.round()}°/s) -> Chặn báo giả vỗ tay/đập bàn',
+          );
+          return;
+        }
+
+        // Chế độ thể thao nghiêm ngặt nếu có Barometer: bắt buộc thấy sụt cao độ hoặc rơi tự do
+        if (_sensitivityProfile == FallSensitivityProfile.sportStrict &&
+            _hasBarometerSamples &&
+            !hasBaroDrop &&
+            !hadFreeFall &&
+            recentGyroPeak < 280.0) {
+          _rejectFalseAlarm(
+            FallFusionPhase.rejectedLowRotationBump,
+            'Chế độ Thể thao: không ghi nhận sụt cao độ Barometer (Δh=${_baroAltitudeDeltaM}m) -> Chặn báo giả',
+          );
+          return;
+        }
+
+        _beginPhase2Check(
+          now: now,
+          fallType: DetectedFallType.hardFall,
+          tiltDeg: tiltDeg,
+          gyroPeak: recentGyroPeak,
+          orientDelta: orientDelta,
+          hadFreeFall: hadFreeFall,
+        );
+        return;
+      }
+
+      // Nhánh B: Soft Slump / Stroke Collapse (va chạm nhẹ 1.6g–impactG + gục đổi góc >= 60°)
+      if (!_isOffWrist &&
+          _hasOrientationSamples &&
+          svm >= 1.60 &&
+          orientDelta >= 60.0 &&
+          tiltDeg >= 58.0) {
+        _beginPhase2Check(
+          now: now,
+          fallType: DetectedFallType.softSlumpStrokeSuspect,
+          tiltDeg: tiltDeg,
+          gyroPeak: recentGyroPeak,
+          orientDelta: orientDelta,
+          hadFreeFall: hadFreeFall,
+        );
       }
       return;
     }
 
-    // Pha 2 -> Đánh giá bất động 3–5 giây (bỏ 1s rung dư chấn đầu tiên) + Off-Body == false
+    // Pha 2 -> Đánh giá bất động + Off-Body == false
     if (_phase == FallFusionPhase.stillnessOffBodyCheck) {
-      if (_currentSvmG > _peakSvmG) {
-        _peakSvmG = _currentSvmG;
-      }
+      if (_currentSvmG > _peakSvmG) _peakSvmG = _currentSvmG;
       if (tiltDeg > _impactTiltAngle) {
         _impactTiltAngle = double.parse(tiltDeg.toStringAsFixed(1));
       }
@@ -245,23 +537,29 @@ class FallFusionEngine extends ChangeNotifier {
       if (_isOffWrist) {
         _rejectFalseAlarm(
           FallFusionPhase.rejectedOffWrist,
-          'Watch bị tháo tay trong cửa sổ 4s sau va chạm (Off-Body = true)',
+          'Watch bị tháo tay trong cửa sổ kiểm chứng bất động (Off-Body = true)',
         );
         return;
       }
 
       final impactTime = _impactAt ?? now;
       final elapsedMs = now.difference(impactTime).inMilliseconds;
+      final requiredWindowMs =
+          _detectedFallType == DetectedFallType.softSlumpStrokeSuspect
+              ? softSlumpStillnessWindowMs
+              : stillnessWindowMs;
+
       if (elapsedMs >= 900) {
         final dev = (svm - 1.0).abs();
-        if (dev < 0.45) {
+        final gyroStill = !_hasGyroSamples || _currentGyroDegPerSec < 45.0;
+        if (dev < 0.45 && gyroStill) {
           _stillSamples++;
         } else {
           _activeSamples++;
         }
       }
 
-      if (elapsedMs >= stillnessWindowMs) {
+      if (elapsedMs >= requiredWindowMs) {
         final total = _stillSamples + _activeSamples;
         _stillnessRatio = total > 0 ? (_stillSamples / total) : 1.0;
 
@@ -273,16 +571,53 @@ class FallFusionEngine extends ChangeNotifier {
           return;
         }
 
-        // Đạt cả 3 điều kiện Pha 1 + Pha 2 -> Vào Pha 3: Kiểm tra PPG & Rung chờ hủy 15s
+        if (_detectedFallType == DetectedFallType.softSlumpStrokeSuspect) {
+          final hrDelta = (_heartRate - _baselineHrBeforeImpact).abs();
+          final hrAbnormal = _heartRate >= 115 || (_heartRate > 0 && _heartRate <= 48) || hrDelta >= 20;
+          if (!hrAbnormal && _stillnessRatio < 0.85) {
+            _rejectFalseAlarm(
+              FallFusionPhase.rejectedPostImpactMotion,
+              'Nằm xuống nhẹ nhưng sinh tồn ổn định -> Không phải ngã khuỵu đột quỵ',
+            );
+            return;
+          }
+        }
+
         _enterPhase3PpgAndCountdown(now);
       }
     }
+  }
+
+  void _beginPhase2Check({
+    required DateTime now,
+    required DetectedFallType fallType,
+    required double tiltDeg,
+    required double gyroPeak,
+    required double orientDelta,
+    required bool hadFreeFall,
+  }) {
+    _phase = FallFusionPhase.stillnessOffBodyCheck;
+    _detectedFallType = fallType;
+    _impactAt = now;
+    _peakSvmG = _currentSvmG;
+    _impactTiltAngle = double.parse(tiltDeg.toStringAsFixed(1));
+    _impactPeakGyroDegPerSec = double.parse(gyroPeak.toStringAsFixed(1));
+    _impactBaroDeltaM = _baroAltitudeDeltaM;
+    _orientationDeltaDeg = double.parse(orientDelta.toStringAsFixed(1));
+    _hadFreeFallBeforeImpact = hadFreeFall;
+    _stillSamples = 0;
+    _activeSamples = 0;
+    _stillnessRatio = 0.0;
+    _recoveryStepsInCountdown = 0;
+    _rejectedReason = null;
+    notifyListeners();
   }
 
   void _enterPhase3PpgAndCountdown(DateTime now) {
     _phase = FallFusionPhase.ppgAndCountdown;
     _lastTriggerAt = now;
     _countdownRemaining = countdownSeconds;
+    _recoveryStepsInCountdown = 0;
     _evaluatePpgAndConfidence();
     notifyListeners();
 
@@ -316,11 +651,24 @@ class FallFusionEngine extends ChangeNotifier {
 
   void _evaluatePpgAndConfidence() {
     final reasons = <String>[];
-    double conf = 0.72;
+    double conf = 0.68;
+
+    if (_hadFreeFallBeforeImpact) {
+      conf += 0.07;
+      reasons.add('Rơi tự do');
+    }
     if (_peakSvmG >= 4.0) {
       conf += 0.10;
     } else if (_peakSvmG >= 2.5) {
       conf += 0.05;
+    }
+    if (_impactPeakGyroDegPerSec >= gyroThresholdDegPerSec) {
+      conf += 0.07;
+      reasons.add('Xoay ${_impactPeakGyroDegPerSec.round()}°/s');
+    }
+    if (_hasBarometerSamples && _impactBaroDeltaM <= -0.40) {
+      conf += 0.08;
+      reasons.add('Sụt áp ${_impactBaroDeltaM.toStringAsFixed(2)}m');
     }
     if (_stillnessRatio >= 0.85) conf += 0.06;
 
@@ -334,6 +682,10 @@ class FallFusionEngine extends ChangeNotifier {
     if (_spO2 < 92 && _spO2 > 0) {
       reasons.add('SpO2 hạ $_spO2%');
       conf += 0.10;
+    }
+
+    if (_detectedFallType == DetectedFallType.softSlumpStrokeSuspect) {
+      reasons.insert(0, 'Ngã khuỵu mềm nghi đột quỵ');
     }
 
     _ppgAnomalyReason = reasons.isEmpty
@@ -362,6 +714,13 @@ class FallFusionEngine extends ChangeNotifier {
       gForceWaveform: List<double>.from(_gForceWaveform),
       ppgWaveform: List<double>.from(_ppgWaveform),
       timestamp: _clock(),
+      fallType: _detectedFallType == DetectedFallType.none
+          ? DetectedFallType.hardFall
+          : _detectedFallType,
+      peakGyroDegPerSec: _impactPeakGyroDegPerSec,
+      baroAltitudeDeltaM: _impactBaroDeltaM,
+      orientationDeltaDeg: _orientationDeltaDeg,
+      hadFreeFall: _hadFreeFallBeforeImpact,
     );
     onConfirmedFall?.call(event);
     return event;
@@ -374,6 +733,7 @@ class FallFusionEngine extends ChangeNotifier {
     _falseAlarmsBlockedCount++;
     _countdownRemaining = 0;
     _fusionConfidence = 0.0;
+    _recoveryStepsInCountdown = 0;
     notifyListeners();
     onFalseAlarmBlocked?.call(rejectedPhase, reason);
   }
@@ -382,6 +742,7 @@ class FallFusionEngine extends ChangeNotifier {
   void cancelCurrentAlert() {
     _countdownTimer?.cancel();
     _countdownRemaining = 0;
+    _recoveryStepsInCountdown = 0;
     _phase = FallFusionPhase.cancelledByUser;
     _rejectedReason = 'Người đeo xác nhận an toàn trong 15s chờ hủy';
     notifyListeners();
@@ -391,24 +752,50 @@ class FallFusionEngine extends ChangeNotifier {
   void resetForTesting() {
     _countdownTimer?.cancel();
     _phase = FallFusionPhase.idleMonitoring;
+    _detectedFallType = DetectedFallType.none;
     _impactAt = null;
     _lastTriggerAt = null;
+    _freeFallSeenAt = null;
     _currentSvmG = 1.0;
     _peakSvmG = 1.0;
     _impactTiltAngle = 0.0;
     _stillSamples = 0;
     _activeSamples = 0;
     _stillnessRatio = 1.0;
+    _hasGyroSamples = false;
+    _currentGyroDegPerSec = 0.0;
+    _peakGyroWindowDegPerSec = 0.0;
+    _peakGyroAt = null;
+    _impactPeakGyroDegPerSec = 0.0;
+    _hasBarometerSamples = false;
+    _currentPressureHpa = 0.0;
+    _currentAltitudeM = 0.0;
+    _baroAltitudeDeltaM = 0.0;
+    _impactBaroDeltaM = 0.0;
+    _baroWindow.clear();
+    _orientWindow.clear();
+    _hasOrientationSamples = false;
+    _currentPitchDeg = 0.0;
+    _currentRollDeg = 0.0;
+    _preImpactPitchDeg = 0.0;
+    _preImpactRollDeg = 0.0;
+    _orientationDeltaDeg = 0.0;
+    _recoveryStepsInCountdown = 0;
+    _hadFreeFallBeforeImpact = false;
     _isOffWrist = false;
     _heartRate = 76;
+    _baselineHrBeforeImpact = 76;
     _spO2 = 98;
     _countdownRemaining = 0;
     _falseAlarmsBlockedCount = 0;
     _rejectedReason = null;
     _ppgAnomalyReason = 'Nhịp tim bình thường';
     _fusionConfidence = 0.0;
+    _sensitivityProfile = FallSensitivityProfile.standard;
     impactThresholdG = defaultImpactThresholdG;
+    gyroThresholdDegPerSec = 180.0;
     stillnessWindowMs = defaultStillnessWindowMs;
+    softSlumpStillnessWindowMs = defaultSoftSlumpStillnessMs;
     countdownSeconds = defaultCountdownSeconds;
     _gForceWaveform
       ..clear()
@@ -422,8 +809,16 @@ class FallFusionEngine extends ChangeNotifier {
   Map<String, dynamic> toFusionPayload() {
     return {
       'phase': phaseApiCode,
+      'fallType': _detectedFallType == DetectedFallType.softSlumpStrokeSuspect
+          ? 'SOFT_SLUMP_STROKE_SUSPECT'
+          : 'HARD_FALL',
+      'sensitivityProfile': sensitivityApiCode,
       'peakSvmG': _peakSvmG,
       'currentSvmG': _currentSvmG,
+      'peakGyroDegPerSec': _impactPeakGyroDegPerSec,
+      'baroAltitudeDeltaM': _impactBaroDeltaM,
+      'orientationDeltaDeg': _orientationDeltaDeg,
+      'hadFreeFall': _hadFreeFallBeforeImpact,
       'tiltAngle': _impactTiltAngle,
       'stillnessRatio': double.parse(_stillnessRatio.toStringAsFixed(2)),
       'isOffWrist': _isOffWrist,

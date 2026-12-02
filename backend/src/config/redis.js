@@ -6,9 +6,8 @@ let warnedOnce = false;
 
 if (redisUrl) {
   redisClient = new Redis(redisUrl, {
-    maxRetriesPerRequest: 1,
+    maxRetriesPerRequest: null,
     enableReadyCheck: false,
-    lazyConnect: true,
     retryStrategy(times) {
       if (times > 2) {
         if (!warnedOnce) {

@@ -12,6 +12,7 @@ router.post('/login-password', validate(userSchemas.loginPassword), authControll
 router.post('/forgot-password', validate(userSchemas.forgotPassword), authController.forgotPassword);
 router.post('/reset-password', validate(userSchemas.resetPassword), authController.resetPassword);
 router.post('/verify-otp', validate(userSchemas.verifyOtp), authController.verifyOTP);
+router.post('/trusted-login', validate(userSchemas.trustedLogin), authController.trustedLogin);
 router.post('/google-mock', validate(userSchemas.googleMock), authController.googleMock);
 router.post('/google', authController.googleAuth);
 router.post('/gmail/send-otp', validate(userSchemas.gmailSendOtp), authController.gmailSendOtp);

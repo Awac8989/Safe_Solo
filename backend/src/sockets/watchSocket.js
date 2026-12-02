@@ -1,3 +1,6 @@
+const WatchDeviceBinding = require('../models/WatchDeviceBinding');
+const mongoose = require('mongoose');
+
 // In-memory store for 6-digit pairing codes
 // code -> { deviceId, deviceModel, socketId, createdAt }
 const pairingCodes = new Map();
@@ -70,11 +73,29 @@ function initializeWatchSocket(io) {
         socket.userId = userId;
         socket.join(room);
 
+        const pairedAt = new Date();
         activePairedDevices.set(info.deviceId, {
           userId,
           deviceModel: info.deviceModel,
-          pairedAt: new Date(),
+          pairedAt,
+          lockMode: 'EXCLUSIVE_1_TO_1',
         });
+
+        if (mongoose.connection.readyState === 1 && userId) {
+          WatchDeviceBinding.findOneAndUpdate(
+            { deviceId: info.deviceId },
+            {
+              $set: {
+                deviceModel: info.deviceModel,
+                paired: true,
+                pairedUserId: String(userId),
+                pairedAt,
+                lockMode: 'EXCLUSIVE_1_TO_1',
+              },
+            },
+            { upsert: true }
+          ).catch(() => {});
+        }
 
         // Notify both Watch and Phone in the room
         io.to(room).emit('watch:pair_success', {
@@ -123,13 +144,17 @@ function initializeWatchSocket(io) {
           action === 'HARDWARE_SOS' ||
           action === 'CRITICAL_SPO2'
         ) {
-          io.emit('DEVICE_SIGNAL_UPDATE', {
+          const sigPayload = {
             userId: socket.userId || 'watch_standalone',
             userName: packet.sender === 'watch' ? 'Galaxy Watch 5 (WearOS)' : 'User Phone',
             signalType: action,
             payload: packet.payload || {},
             timestamp: new Date(),
-          });
+          };
+          if (socket.userId) {
+            io.to(`user:${socket.userId}`).emit('DEVICE_SIGNAL_UPDATE', sigPayload);
+          }
+          io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', sigPayload);
         }
       } catch (err) {
         console.error('[WatchSocket] Error processing watch packet:', err);

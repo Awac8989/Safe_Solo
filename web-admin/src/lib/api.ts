@@ -1,5 +1,32 @@
-const API_BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:4000/api";
-const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, "");
+function resolveApiBaseUrl(): string {
+  const configured =
+    (import.meta.env.VITE_BACKEND_URL as string | undefined) ||
+    (import.meta.env.VITE_API_URL as string | undefined);
+  if (configured && configured.trim().length > 0) {
+    return configured.trim().replace(/\/+$/, "");
+  }
+  if (
+    typeof window !== "undefined" &&
+    !["localhost", "127.0.0.1"].includes(window.location.hostname)
+  ) {
+    return "/api";
+  }
+  return "http://localhost:4000/api";
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+export const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, "");
+
+export function getSocketBaseUrl(): string {
+  if (API_ORIGIN.startsWith("http://") || API_ORIGIN.startsWith("https://")) {
+    return API_ORIGIN;
+  }
+  if (typeof window !== "undefined") {
+    return window.location.origin;
+  }
+  return "http://127.0.0.1:4000";
+}
+
 export const ADMIN_SESSION_STORAGE_KEY = "safesolo_admin_session_v1";
 
 export function getStoredAdminToken(): string | null {
@@ -143,6 +170,12 @@ export type AdminOverviewResponse = {
       sbarHandoff?: SbarHandoff | null;
       nearbyHeroes?: NearbyHero[];
       nearestHospital?: NearestHospital;
+      shareToken?: string | null;
+      guardianAckStatus?: string;
+      guardianEscalationStep?: number;
+      guardianResponsesCount?: number;
+      victimFalseAlarmStrikes?: number;
+      victimPrankWatchlisted?: boolean;
     }>;
   };
 };
@@ -216,6 +249,8 @@ export type HitlActionPayload = {
   supervisorName?: string;
   supervisorId?: string;
   tier?: number;
+  isIntentionalPrank?: boolean;
+  userId?: string;
 };
 
 export type AuditLog = {
@@ -312,6 +347,12 @@ export type AdminUser = {
   trustScore?: number;
   rescuesCount?: number;
   isKycVerified?: boolean;
+  falseAlarmStrikes?: number;
+  prankWatchlistUntil?: string | null;
+  isPrankWatchlisted?: boolean;
+  heroCooldownUntil?: string | null;
+  heroCooldownReason?: string;
+  lastDebriefStressScore?: number | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -628,6 +669,23 @@ export type IncidentDossier = {
     proofImageUrl?: string;
     cprCyclesCount?: number;
     patientStatusOnTransfer?: string;
+  };
+  evidenceChain?: {
+    verified: boolean;
+    totalRecords: number;
+    validRecords: number;
+    brokenAtSequence?: number | null;
+    items: Array<{
+      id: string;
+      sequenceNumber: number;
+      triggerSource: string;
+      prevHash: string;
+      evidenceHash: string;
+      hasPhoto: boolean;
+      hasAudio: boolean;
+      hashValid: boolean;
+      createdAt: string;
+    }>;
   };
   supervisorSignature: {
     supervisorName: string;
@@ -981,7 +1039,10 @@ export type HeroFleetItem = {
   phone: string;
   trustScore: number;
   rescuesCount: number;
-  status: "ON_DUTY" | "AVAILABLE" | "ON_MISSION" | "RESTING";
+  status: "ON_DUTY" | "AVAILABLE" | "ON_MISSION" | "RESTING" | "COOLING_DOWN";
+  heroCooldownUntil?: string | null;
+  heroCooldownReason?: string;
+  lastDebriefStressScore?: number | null;
   location: { lat: number; lng: number; district?: string };
   zone: string;
   responseEta: string;
@@ -1313,6 +1374,9 @@ export type SafePointAssetItem = {
   code: string;
   type: "AED" | "FIRST_AID_KIT" | "OXYGEN_TANK" | "TRAUMA_KIT" | "MULTI_PURPOSE_CABINET";
   status: "ACTIVE" | "MAINTENANCE" | "OFFLINE" | "IN_USE";
+  rawStatus?: string;
+  maintenanceReason?: string;
+  usageCount?: number;
   location: {
     type: "Point";
     coordinates: [number, number]; // [lng, lat]
@@ -2038,19 +2102,14 @@ export const triggerFloodSosApi = async (payload: {
 export const declareMciApi = async (payload: {
   title: string;
   incidentType?: string;
+  address?: string;
   initialVictimEstimate?: number;
   lat?: number;
   lng?: number;
 }) => {
   return request<{
     success: true;
-    data: {
-      _id: string;
-      mciCode: string;
-      title: string;
-      mciLevel: string;
-      status: string;
-    };
+    data: MciIncident;
   }>("/mci/declare", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -2073,19 +2132,15 @@ export const performStartTriageApi = async (
 ) => {
   return request<{
     success: true;
-    mciCode: string;
-    victimTagId: string;
-    triageCategory: "RED" | "YELLOW" | "GREEN" | "BLACK";
-    priorityRank: number;
-    triageRationale: string;
-    colorHex: string;
-    immediateFirstAidAction: string;
-    casualtyTally: {
-      red: number;
-      yellow: number;
-      green: number;
-      black: number;
-      totalTagged: number;
+    data: {
+      mciCode: string;
+      victimTagId: string;
+      triageCategory: "RED" | "YELLOW" | "GREEN" | "BLACK";
+      priorityRank: number;
+      triageRationale: string;
+      colorHex: string;
+      immediateFirstAidAction: string;
+      casualtyTally: MciIncident["casualtyTally"];
     };
   }>(`/mci/${mciId}/triage`, {
     method: "POST",
@@ -2096,15 +2151,17 @@ export const performStartTriageApi = async (
 export const autoBalanceMciEvacuationApi = async (mciId: string) => {
   return request<{
     success: true;
-    mciCode: string;
-    status: string;
-    totalEvacuatedCount: number;
-    evacuationAssignments: Array<{
-      victimTagId: string;
-      triageCategory: string;
-      hospitalCode: string;
-      hospitalName: string;
-    }>;
+    data: {
+      mciCode: string;
+      status: string;
+      totalEvacuatedCount: number;
+      evacuationAssignments: Array<{
+        victimTagId: string;
+        triageCategory: string;
+        hospitalCode: string;
+        hospitalName: string;
+      }>;
+    };
   }>(`/mci/${mciId}/balance-evacuation`, {
     method: "POST",
   });
@@ -3643,6 +3700,151 @@ export const locateUrologyCenterApi = async (payload: { lat: number; lng: number
   });
 };
 
+export type BackendHealthInfo = {
+  success: boolean;
+  status: string;
+  lanIps?: string[];
+  networkUrls?: string[];
+  environment?: string;
+  uptimeSeconds?: number;
+  timestamp?: string;
+};
+
+export const fetchHealthInfo = async () => {
+  return request<BackendHealthInfo>("/health");
+};
+
+export type PublicTrackingData = {
+  kind: "SOS_INCIDENT" | "LIVE_JOURNEY";
+  id?: string;
+  shareToken: string;
+  status: string;
+  isLocked?: boolean;
+  victimName?: string;
+  phoneMasked?: string | null;
+  incidentType?: string;
+  severityLevel?: string;
+  destinationLabel?: string;
+  location?: { lat: number; lng: number; approxAddress?: string } | null;
+  currentLocation?: { lat: number; lng: number } | null;
+  vitals?: { heartRate?: number | null; spO2?: number | null; battery?: number | null } | null;
+  hero?: { name?: string; phone?: string | null; distanceMeters?: number | null; etaSeconds?: number | null; status?: string } | null;
+  guardianAckStatus?: string;
+  guardianEscalationStep?: number;
+  guardianResponses?: Array<{
+    guardianName: string;
+    channel: string;
+    ackStatus: string;
+    note?: string;
+    respondedAt?: string;
+  }>;
+  summary?: string;
+  closedAt?: string;
+  updatedAt?: string;
+};
+
+export const fetchPublicTracking = async (token: string): Promise<{ success: boolean; data: PublicTrackingData }> => {
+  const res = await fetch(`${API_BASE_URL}/emergencies/track/${encodeURIComponent(token)}`, {
+    headers: { "Content-Type": "application/json", "x-api-key": "default-public-api-key-123" },
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error || data?.message || `HTTP ${res.status}`);
+  return data as { success: boolean; data: PublicTrackingData };
+};
+
+export const submitPublicGuardianAck = async (
+  token: string,
+  payload: { guardianName: string; ackStatus: "ACK_SAFE" | "ACK_EN_ROUTE" | "ACK_NEED_115"; note?: string },
+) => {
+  const res = await fetch(`${API_BASE_URL}/emergencies/track/${encodeURIComponent(token)}/ack`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": "default-public-api-key-123" },
+    body: JSON.stringify({ ...payload, channel: "PUBLIC_TRACK" }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error || data?.message || `HTTP ${res.status}`);
+  return data;
+};
+
+export type MciVictimTag = {
+  victimTagId: string;
+  triageCategory: "RED" | "YELLOW" | "GREEN" | "BLACK";
+  priorityRank: number;
+  triageRationale?: string;
+  assignedHospital?: {
+    hospitalCode?: string;
+    hospitalName?: string;
+    etaMinutes?: number;
+  };
+  transportStatus?: string;
+  taggedAt?: string;
+};
+
+export type MciIncident = {
+  _id: string;
+  mciCode: string;
+  title: string;
+  incidentType: "APARTMENT_FIRE" | "MULTI_VEHICLE_COLLISION" | "STRUCTURAL_COLLAPSE" | "CHEMICAL_LEAK" | "EXPLOSION" | "OTHER";
+  mciLevel: string;
+  status: string;
+  declaredBy: string;
+  location?: { coordinates?: number[]; address?: string };
+  casualtyTally: {
+    red: number;
+    yellow: number;
+    green: number;
+    black: number;
+    totalTagged: number;
+    totalTransported: number;
+  };
+  victims: MciVictimTag[];
+  createdAt?: string;
+};
+
+export const fetchMciIncidents = async () => {
+  return request<{ success: true; data: MciIncident[] }>("/mci");
+};
+
+export type ShiftHandoverSnapshot = {
+  openIncidentsCount: number;
+  p1CriticalCount: number;
+  unackGuardiansCount: number;
+  inUseAedCount: number;
+  maintenanceAedCount: number;
+  pendingKycCount: number;
+};
+
+export type ShiftHandoverItem = {
+  id: string;
+  fromSupervisor: { id: string; name: string; badgeNumber: string; role: string };
+  toSupervisorName: string;
+  toSupervisorBadge: string;
+  summary: ShiftHandoverSnapshot;
+  notes: string;
+  signedAtIso: string;
+  prevHandoverHash: string;
+  handoverHash: string;
+  chainValid: boolean;
+};
+
+export const fetchShiftHandovers = async () => {
+  return request<{
+    success: true;
+    data: { snapshot: ShiftHandoverSnapshot; chainVerified: boolean; items: ShiftHandoverItem[] };
+  }>("/admin/shift-handovers");
+};
+
+export const createShiftHandover = async (payload: {
+  toSupervisorName: string;
+  toSupervisorBadge: string;
+  notes: string;
+}) => {
+  return request<{ success: true; data: ShiftHandoverItem }>("/admin/shift-handovers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
 export const testSafePointIot = async (
   id: string,
   payload: { action: "PING_SENSOR" | "TEST_SIREN"; actorName?: string },
@@ -3665,4 +3867,254 @@ export const testSafePointIot = async (
     method: "POST",
     body: JSON.stringify(payload),
   });
+};
+
+export type DefenseScenarioKey =
+  | "DURESS_BLACKBOX"
+  | "GUARDIAN_ESCALATION_60S"
+  | "WATCH_CLOUD_FALLBACK"
+  | "MCI_MULTI_VICTIM";
+
+export type DefenseStagePrepareResult = {
+  preparedAt: string;
+  seedShowcase: boolean;
+  accounts: {
+    victim: { id: string; fullName: string; phone: string };
+    hero: { id: string; fullName: string; phone: string };
+    guardian: { id: string; fullName: string; phone: string };
+  };
+  watchDeviceId: string;
+  showcaseIncident: {
+    id: string;
+    shareToken: string;
+    publicTrackPath: string;
+    guardianAckStatus: string;
+    guardianEscalationStep: number;
+  } | null;
+};
+
+export const prepareDefenseStageApi = async (seedShowcase = true) => {
+  return request<{ success: true; data: DefenseStagePrepareResult }>("/admin/defense-demo/prepare", {
+    method: "POST",
+    body: JSON.stringify({ seedShowcase }),
+  });
+};
+
+export const triggerDefenseScenarioApi = async (scenario: DefenseScenarioKey) => {
+  return request<{
+    success: true;
+    data: {
+      scenario: DefenseScenarioKey;
+      title: string;
+      incidentId?: string | null;
+      shareToken?: string | null;
+      publicTrackPath?: string | null;
+      evidenceHash?: string | null;
+      guardianEscalationStep?: number;
+      mciId?: string;
+      mciCode?: string;
+      casualtyTally?: { red?: number; yellow?: number; green?: number; black?: number } | null;
+      vitals?: Record<string, unknown> | null;
+    };
+  }>("/admin/defense-demo/scenario", {
+    method: "POST",
+    body: JSON.stringify({ scenario }),
+  });
+};
+
+// Nhóm 10: Break-Glass Solo Access Vault
+export type BreakGlassVaultResult = {
+  incidentId: string;
+  victimId: string;
+  openedAt: string;
+  expiresAt: string;
+  autoExpireMinutes: number;
+  legalBasis: string;
+  actor: { id: string; name: string; role: string };
+  reason: string;
+  homeAccess: {
+    temporaryDoorCode?: string;
+    spareKeyLocation?: string;
+    buildingManagementPhone?: string;
+    apartmentNotes?: string;
+  };
+  petCare: {
+    hasPets?: boolean;
+    petNames?: string;
+    feedingInstructions?: string;
+    vetContact?: string;
+    petCaretakerPhone?: string;
+  };
+  utilitiesChecklist: {
+    gasValveLocation?: string;
+    breakerBoxLocation?: string;
+    medicalInsuranceCardLocation?: string;
+  };
+  accessLogsCount: number;
+};
+
+export const openVaultBreakGlassApi = async (incidentId: string, reason: string) => {
+  return request<{ success: true; data: BreakGlassVaultResult }>(
+    `/vault/break-glass/${encodeURIComponent(incidentId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    },
+  );
+};
+
+// Nhóm 11: Restock SafePoint AED & Post-Rescue Debrief
+export const restockSafePointApi = async (
+  stationId: string,
+  payload: { batteryPercent?: number; note?: string } = {},
+) => {
+  return request<{
+    success: true;
+    message: string;
+    data: { station: SafePointAssetItem; restockedAt: string; batteryPercent: number };
+  }>(`/safepoints/${encodeURIComponent(stationId)}/restock`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
+// Nhóm 12A: Reset Anti-Prank Strikes
+export const resetUserStrikesApi = async (userId: string) => {
+  return request<{
+    success: true;
+    data: { userId: string; fullName: string; previousStrikes: number; falseAlarmStrikes: number };
+  }>(`/admin/users/${encodeURIComponent(userId)}/reset-strikes`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+};
+
+// Nhóm 12B: Public Safe Ride / Night Journey Tracking (Zero-Login)
+export type PublicJourneyTracking = {
+  journeyId: string;
+  shareToken: string;
+  userName: string;
+  destinationLabel: string;
+  destinationLat: number | null;
+  destinationLng: number | null;
+  startedAt: string;
+  expectedArrivalAt: string;
+  durationMinutes: number;
+  status: "IN_TRANSIT" | "ARRIVED_SAFE" | "OVERDUE_ALARM" | "CANCELLED";
+  isLocked: boolean;
+  privacyNotice: string | null;
+  travelMode: string;
+  safeRouteScore: number;
+  deviationAlertTriggered: boolean;
+  anomalyReason: string;
+  rideInfo: {
+    licensePlate: string;
+    transportProvider: string;
+    driverOrCompanionName: string;
+    vehicleColor: string;
+    note: string;
+  };
+  escalatedIncidentId: string | null;
+  escalatedShareToken: string | null;
+  remainingSeconds: number;
+  currentLat: number | null;
+  currentLng: number | null;
+  batteryLevel: number | null;
+  lastPingAt: string;
+  waypoints: Array<{ lat: number; lng: number; timestamp: string }>;
+};
+
+export const fetchPublicJourneyTracking = async (shareToken: string) => {
+  const res = await fetch(`${API_BASE_URL}/journeys/track/${encodeURIComponent(shareToken)}`, {
+    headers: { "Content-Type": "application/json", "x-api-key": "default-public-api-key-123" },
+  });
+  const json = await res.json();
+  if (!res.ok || !json.success) {
+    throw new Error(json.error || json.message || "Không tìm thấy hành trình chia sẻ");
+  }
+  return json as { success: true; data: PublicJourneyTracking };
+};
+
+export const escalatePublicJourneyApi = async (
+  shareToken: string,
+  payload: { guardianName: string; reason: string },
+) => {
+  const res = await fetch(
+    `${API_BASE_URL}/journeys/track/${encodeURIComponent(shareToken)}/guardian-escalate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": "default-public-api-key-123" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const json = await res.json();
+  if (!res.ok || !json.success) {
+    throw new Error(json.error || json.message || "Không thể kích hoạt SOS hộ");
+  }
+  return json as {
+    success: true;
+    data: {
+      alreadyEscalated: boolean;
+      journeyId: string;
+      incidentId: string;
+      sosShareToken: string;
+      publicTrackPath: string;
+    };
+  };
+};
+
+// Nhóm 15A: Public Zero-Login Guardian Invite Portal
+export type PublicGuardianInvite = {
+  inviteCode: string;
+  inviterName: string;
+  relationHint: string;
+  customNote: string;
+  status: "PENDING" | "ACCEPTED" | "EXPIRED" | "REVOKED";
+  acceptedByName: string;
+  acceptedAt: string | null;
+  expiresAt: string;
+  privacyGuarantee: string;
+};
+
+export const fetchPublicGuardianInvite = async (inviteCode: string) => {
+  const res = await fetch(`${API_BASE_URL}/guardians/invite/${encodeURIComponent(inviteCode)}`, {
+    headers: { "Content-Type": "application/json", "x-api-key": "default-public-api-key-123" },
+  });
+  const json = await res.json();
+  if (!res.ok || !json.success) {
+    throw new Error(json.error || json.message || "Không tìm thấy lời mời Người Bảo Hộ");
+  }
+  return json as { success: true; data: PublicGuardianInvite };
+};
+
+export const acceptPublicGuardianInviteApi = async (
+  inviteCode: string,
+  payload: { name: string; phone: string; relation: string },
+) => {
+  const res = await fetch(
+    `${API_BASE_URL}/guardians/invite/${encodeURIComponent(inviteCode)}/accept`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": "default-public-api-key-123" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const json = await res.json();
+  if (!res.ok || !json.success) {
+    throw new Error(json.error || json.message || "Không thể xác nhận lời mời");
+  }
+  return json as {
+    success: true;
+    data: {
+      inviteCode: string;
+      status: "ACCEPTED";
+      inviterName: string;
+      guardianName: string;
+      guardianPhone: string;
+      relation: string;
+      verificationStatus: "VERIFIED";
+      verifiedAt: string;
+      totalVerifiedGuardians: number;
+    };
+  };
 };

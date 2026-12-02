@@ -477,14 +477,14 @@ class _WatchAccidentAlertDialogState extends State<WatchAccidentAlertDialog>
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.mic_rounded,
+                      const Icon(Icons.touch_app_rounded,
                           color: Color(0xFF38BDF8), size: 14),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           _lastVoiceTranscript.isEmpty
-                              ? 'Nói "Tôi ổn" để hủy hoặc "Cứu tôi" để gọi 115'
-                              : 'Đã nghe: "$_lastVoiceTranscript"',
+                              ? 'Chạm nhanh "Tôi ổn" để hủy báo động giả'
+                              : 'Đã chọn: "$_lastVoiceTranscript"',
                           textAlign: TextAlign.center,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(

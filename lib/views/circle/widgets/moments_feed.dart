@@ -44,7 +44,9 @@ class _MomentsFeedState extends State<MomentsFeed> {
       WidgetService.updateLocketWidget(
         author: newMoment.authorName,
         caption: newMoment.caption,
-        imageUrl: newMoment.photoUrl != null ? '${AppConstants.backendBaseUrl}${newMoment.photoUrl}' : null,
+        imageUrl: newMoment.photoUrl != null
+            ? AppConstants.resolveMediaUrl(newMoment.photoUrl!)
+            : null,
       );
     });
   }
@@ -61,7 +63,9 @@ class _MomentsFeedState extends State<MomentsFeed> {
           WidgetService.updateLocketWidget(
             author: top.authorName,
             caption: top.caption,
-            imageUrl: top.photoUrl != null ? '${AppConstants.backendBaseUrl}${top.photoUrl}' : null,
+            imageUrl: top.photoUrl != null
+                ? AppConstants.resolveMediaUrl(top.photoUrl!)
+                : null,
           );
         } else {
           WidgetService.updateLocketWidget(
@@ -275,8 +279,8 @@ class _MomentsFeedState extends State<MomentsFeed> {
                 itemCount: _moments.length,
                 itemBuilder: (context, index) {
                   final moment = _moments[index];
-                  final url = moment.photoUrl != null 
-                    ? '${AppConstants.backendBaseUrl}${moment.photoUrl}'
+                  final url = moment.photoUrl != null
+                    ? AppConstants.resolveMediaUrl(moment.photoUrl!)
                     : null;
 
                   return Container(

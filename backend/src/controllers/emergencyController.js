@@ -37,6 +37,24 @@ class EmergencyController {
     }
   }
 
+  async getPublicTracking(req, res, next) {
+    try {
+      const data = await emergencyService.getPublicEmergencyTracking(req.params.shareToken);
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async submitGuardianAck(req, res, next) {
+    try {
+      const data = await emergencyService.recordGuardianAck(req.params.shareToken, req.body);
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async applyNews2Triage(req, res, next) {
     try {
       const { id } = req.params;

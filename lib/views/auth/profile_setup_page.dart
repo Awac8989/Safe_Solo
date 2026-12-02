@@ -5,6 +5,7 @@ import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
+import '../../services/api_service.dart';
 
 class ProfileSetupPage extends StatefulWidget {
   const ProfileSetupPage({super.key});
@@ -25,7 +26,39 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   String _selectedRelation = 'Người thân';
   String? _selectedBloodType;
   int _timerIntervalMinutes = 720;
+  String _selectedPersona = 'GENERAL_SOLO';
   bool _isSubmitting = false;
+
+  static const List<Map<String, dynamic>> _personaOptions = [
+    {
+      'key': 'GENERAL_SOLO',
+      'title': 'Sống 1 mình',
+      'subtitle': 'SV/NVVP · 12h Dead-Man',
+      'minutes': 720,
+      'icon': Icons.home_rounded,
+    },
+    {
+      'key': 'ELDERLY_CARE',
+      'title': 'Người cao tuổi',
+      'subtitle': '6h · Nhắc thuốc & AI Ngã',
+      'minutes': 360,
+      'icon': Icons.elderly_rounded,
+    },
+    {
+      'key': 'NIGHT_SHIFT',
+      'title': 'Đi làm về đêm',
+      'subtitle': '8h · Lắc SOS & Safe Ride',
+      'minutes': 480,
+      'icon': Icons.nightlight_round,
+    },
+    {
+      'key': 'COMMUNITY_HERO',
+      'title': 'Hiệp sĩ CĐ',
+      'subtitle': '12h · Sẵn sàng cứu hộ',
+      'minutes': 720,
+      'icon': Icons.volunteer_activism_rounded,
+    },
+  ];
 
   final List<String> _bloodTypes = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
   final List<String> _relations = ['Bố / Mẹ', 'Vợ / Chồng', 'Con cái', 'Anh / Chị / Em', 'Bạn thân', 'Người thân'];
@@ -73,6 +106,15 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
         allergies: _allergiesController.text.trim(),
         timerIntervalMinutes: _timerIntervalMinutes,
       );
+      final userId = provider.user?.id;
+      if (userId != null && userId.isNotEmpty) {
+        try {
+          await ApiService.instance.applyPersonaPreset(
+            userId: userId,
+            personaType: _selectedPersona,
+          );
+        } catch (_) {}
+      }
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -143,7 +185,72 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                   height: 1.45,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 14),
+
+              // Nhóm 13B: Chọn Gói Bảo Vệ 1 Chạm (Persona Preset Onboarding — hàng ngang nhỏ gọn)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: _personaOptions.map((opt) {
+                    final keyStr = opt['key'] as String;
+                    final selected = _selectedPersona == keyStr;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: InkWell(
+                        key: Key('persona_card_$keyStr'),
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          setState(() {
+                            _selectedPersona = keyStr;
+                            _timerIntervalMinutes = opt['minutes'] as int;
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: selected ? AppColors.primary.withValues(alpha: 0.14) : AppColors.card,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected ? AppColors.primary : AppColors.border,
+                              width: selected ? 1.6 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                opt['icon'] as IconData,
+                                color: selected ? AppColors.primary : AppColors.textMuted,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 6),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    opt['title'] as String,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: selected ? AppColors.primary : AppColors.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    opt['subtitle'] as String,
+                                    style: const TextStyle(fontSize: 9.5, color: AppColors.textSecondary),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 14),
 
               // Card 1: Thông tin cá nhân
               _buildSectionHeader(

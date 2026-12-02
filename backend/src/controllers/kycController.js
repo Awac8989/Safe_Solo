@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const KYCDocument = require('../models/KYCDocument');
 const User = require('../models/User');
+const storageService = require('../services/storageService');
 
 const uploadDir = path.join(__dirname, '../../uploads/kyc');
 if (!fs.existsSync(uploadDir)) {
@@ -78,9 +79,11 @@ class KYCController {
           });
         }
 
-        const frontUrl = `/uploads/kyc/${frontFile.filename}`;
-        const backUrl = `/uploads/kyc/${backFile.filename}`;
-        const certUrl = certFile ? `/uploads/kyc/${certFile.filename}` : null;
+        const [frontUrl, backUrl, certUrl] = await Promise.all([
+          storageService.persistUploadedFile(frontFile, 'kyc'),
+          storageService.persistUploadedFile(backFile, 'kyc'),
+          certFile ? storageService.persistUploadedFile(certFile, 'kyc') : Promise.resolve(null),
+        ]);
 
         // Parse optional medical certification fields
         const b = req.body || {};

@@ -1,4 +1,7 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'l10n/app_localizations.dart';
@@ -39,12 +42,25 @@ import 'views/medical/drug_shield_page.dart';
 import 'views/emergency/cpr_coach_screen.dart';
 import 'views/circle/family_circle_hub_page.dart';
 import 'services/widget_service.dart';
+import 'services/tflite_ai_engine.dart';
+import 'services/offline_sync_engine.dart';
 import 'core/widgets/app_shell.dart';
 import 'core/widgets/main_navigation.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppConstants.loadPersistedBaseUrl();
+  unawaited(TfLiteAiEngine.instance.initialize());
+  unawaited(OfflineSyncEngine.instance.initialize());
+  if (!kIsWeb) {
+    unawaited(
+      const MethodChannel('com.example.safesolo/watch_native')
+          .invokeMethod('syncWearServerConfig', {
+            'backendBaseUrl': AppConstants.backendBaseUrl,
+          })
+          .catchError((_) => null),
+    );
+  }
   try {
     await WidgetService.initialize(onAction: (action) {
       final navContext = AppConstants.navigatorKey.currentContext;
@@ -59,9 +75,9 @@ Future<void> main() async {
             ),
           );
         } else if (action == 'circle' || action == 'ping_circle' || action == 'share_location') {
-          AppConstants.navigatorKey.currentState?.pushNamed('/circle');
+          AppConstants.navigatorKey.currentState?.pushNamed('/family-circle');
         } else if (action == 'medical') {
-          AppConstants.navigatorKey.currentState?.pushNamed('/lockscreen-medical-card');
+          AppConstants.navigatorKey.currentState?.pushNamed('/lockscreen-medical');
         }
       }
     });
@@ -148,11 +164,13 @@ class SafeSoloApp extends StatelessWidget {
               '/user-guide': (_) => const AppUserGuidePage(),
               '/demo-sandbox': (_) => const DefenseDemoSandboxPage(),
               '/lockscreen-medical': (_) => const LockscreenMedicalCardPage(),
+              '/lockscreen-medical-card': (_) => const LockscreenMedicalCardPage(),
               '/blood-relay': (_) => const BloodRelayPage(),
               '/safepoints-map': (_) => const SafePointsMapPage(),
               '/notifications': (_) => const NotificationCenterPage(),
               '/cpr-coach': (_) => const CprCoachScreen(),
               '/family-circle': (_) => const FamilyCircleHubPage(),
+              '/circle': (_) => const FamilyCircleHubPage(),
               '/drug-shield': (_) => const DrugShieldPage(),
               '/vneid-nfc': (_) => const VneidNfcScanPage(),
             },

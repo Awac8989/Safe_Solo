@@ -4,11 +4,20 @@ const auth = require('../middleware/auth');
 
 const router = express.Router();
 
-// Public route for browser tracking link (No login required)
+// Public routes for browser tracking link (No login required)
 router.get('/track/:shareToken', async (req, res, next) => {
   try {
     const data = await journeyService.getPublicTracking(req.params.shareToken);
     res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/track/:shareToken/guardian-escalate', async (req, res, next) => {
+  try {
+    const data = await journeyService.guardianEscalateJourney(req.params.shareToken, req.body || {});
+    res.status(201).json({ success: true, data });
   } catch (err) {
     next(err);
   }
@@ -110,6 +119,16 @@ router.post('/:id/safe-arrival', async (req, res, next) => {
   try {
     const userId = req.user ? req.user.id : req.body.userId;
     const data = await journeyService.confirmSafeArrival(req.params.id, userId);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/share-telegram', async (req, res, next) => {
+  try {
+    const userId = req.user ? req.user.id : req.body.userId;
+    const data = await journeyService.shareJourneyViaTelegram(req.params.id, userId, req.body || {});
     res.json({ success: true, data });
   } catch (err) {
     next(err);

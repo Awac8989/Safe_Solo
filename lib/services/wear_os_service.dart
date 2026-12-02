@@ -27,12 +27,12 @@ class WearOsService extends ChangeNotifier {
   final StreamController<Map<String, dynamic>> _watchEventController =
       StreamController<Map<String, dynamic>>.broadcast();
 
-  // Thông số thiết bị và chỉ số sinh tồn
+  // Thông số thiết bị và chỉ số sinh tồn (khởi tạo 0 trung thực khi chưa có cảm biến thật)
   final String _watchModel = 'Samsung Galaxy Watch 5 (SM-R900)';
-  int _steps = 4280;
-  int _heartRate = 78;
-  int _spO2 = 98;
-  int _battery = 88;
+  int _steps = 0;
+  int _heartRate = 0;
+  int _spO2 = 0;
+  int _battery = 0;
   bool _isPaired = false;
   bool _isOffWrist = false;
   bool _isSyncing = false;

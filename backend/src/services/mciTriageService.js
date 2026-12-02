@@ -1,8 +1,29 @@
 const MassCasualtyIncident = require('../models/MassCasualtyIncident');
 const HospitalTraumaCenter = require('../models/HospitalTraumaCenter');
 const hospitalDispatchService = require('./hospitalDispatchService');
+const { getIo } = require('../sockets/socketServer');
 
 class MciTriageService {
+  _emitMciUpdate(mci) {
+    try {
+      const io = getIo();
+      if (io && mci) {
+        io.emit('mci:updated', mci);
+      }
+    } catch (_) {}
+  }
+
+  async listMciIncidents() {
+    return MassCasualtyIncident.find().sort({ updatedAt: -1 }).limit(30).lean();
+  }
+
+  async getMciIncidentById(id) {
+    const mci = await MassCasualtyIncident.findOne({
+      $or: [{ _id: id }, { mciCode: id }],
+    }).lean();
+    if (!mci) throw new Error('Không tìm thấy sự cố thảm họa MCI');
+    return mci;
+  }
   /**
    * Kích hoạt và tuyên bố Tình trạng Cấp cứu Thảm họa Đa nạn nhân (MCI)
    */
@@ -36,6 +57,7 @@ class MciTriageService {
       declaredBy,
     });
 
+    this._emitMciUpdate(mci);
     return mci;
   }
 
@@ -139,6 +161,7 @@ class MciTriageService {
 
     mci.casualtyTally.totalTagged = mci.victims.length;
     await mci.save();
+    this._emitMciUpdate(mci);
 
     return {
       success: true,
@@ -232,6 +255,7 @@ class MciTriageService {
 
     mci.status = 'TRANSPORTING';
     await mci.save();
+    this._emitMciUpdate(mci);
 
     return {
       success: true,

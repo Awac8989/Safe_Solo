@@ -40,8 +40,11 @@ function sanitizeUser(user) {
 
   return {
     id: user.id || user._id,
+    safeId: user.safeId || null,
     email: user.email,
     phone: user.phone || user.phoneNumber || null,
+    phoneNumber: user.phoneNumber || user.phone || null,
+    emergencyContacts: Array.isArray(user.emergencyContacts) ? user.emergencyContacts : [],
     firstName: user.firstName || parsedName.firstName,
     lastName: user.lastName || parsedName.lastName,
     fullName: name,
@@ -64,6 +67,11 @@ function sanitizeUser(user) {
     security: user.security || {},
     role: user.role || 'USER',
     isHero: Boolean(user.isHero),
+    isOnlineForRescue: Boolean(user.isOnlineForRescue),
+    dutyRadiusKm: Number(user.dutyRadiusKm || 3),
+    heroBio: user.heroBio || '',
+    heroCooldownUntil: user.heroCooldownUntil || null,
+    heroCooldownReason: user.heroCooldownReason || '',
     heroTier: user.heroTier || 'NONE',
     professionCategory: user.professionCategory || null,
     credentialNumber: user.credentialNumber || '',

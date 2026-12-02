@@ -78,6 +78,19 @@ class HeroShieldController {
     }
   }
 
+  async submitPostRescueDebrief(req, res, next) {
+    try {
+      const result = await heroShieldService.submitPostRescueDebrief(req.body || {});
+      res.status(201).json({
+        success: true,
+        message: 'Đã ghi nhận Biên bản Hậu Cứu Hộ 60s và đồng bộ bảo trì AED / PEP / Hồi phục Hiệp sĩ!',
+        data: result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async issuePolicy(req, res, next) {
     try {
       const { incidentId, volunteerId } = req.body;

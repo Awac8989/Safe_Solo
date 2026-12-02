@@ -41,10 +41,11 @@ class _BiometricResonanceSheetState extends State<BiometricResonanceSheet>
   @override
   void initState() {
     super.initState();
+    final safeBpm = widget.member.heartRateBpm > 0 ? widget.member.heartRateBpm : 72;
     _pulseController = AnimationController(
       vsync: this,
       duration: Duration(
-        milliseconds: (60000 / widget.member.heartRateBpm).clamp(600, 1200).toInt(),
+        milliseconds: (60000 / safeBpm).clamp(600, 1200).toInt(),
       ),
     )..repeat(reverse: true);
   }
@@ -65,7 +66,8 @@ class _BiometricResonanceSheetState extends State<BiometricResonanceSheet>
 
     _hapticTimer?.cancel();
     // Simulate heart rate pulse through haptics
-    final pulseInterval = (60000 / widget.member.heartRateBpm).clamp(500, 1000).toInt();
+    final safeBpm = widget.member.heartRateBpm > 0 ? widget.member.heartRateBpm : 72;
+    final pulseInterval = (60000 / safeBpm).clamp(500, 1000).toInt();
     _hapticTimer = Timer.periodic(Duration(milliseconds: pulseInterval), (_) {
       HapticFeedback.heavyImpact();
     });

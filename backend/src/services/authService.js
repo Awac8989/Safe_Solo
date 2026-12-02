@@ -16,7 +16,17 @@ const { buildEncryptedUserSensitiveUpdate, decryptUserSensitivePayload } = requi
 const telegramBotService = require('./telegramBotService');
 const emailService = require('./emailService');
 
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_LOCK_MS = 15 * 60 * 1000;
+const SAFE_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 class AuthService {
+  getSecret() {
+    return process.env.JWT_SECRET || 'safesolo-dev-secret';
+  }
+
   generateToken(user) {
     return jwt.sign(
       {
@@ -24,19 +34,153 @@ class AuthService {
         email: user.email,
         role: user.role || 'USER',
       },
-      process.env.JWT_SECRET || 'safesolo-dev-secret',
+      this.getSecret(),
       {
-        expiresIn: process.env.JWT_EXPIRE || '7d',
+        expiresIn: process.env.JWT_EXPIRES_IN || process.env.JWT_EXPIRE || '7d',
       },
     );
   }
 
   generateOTP() {
-    return crypto.randomInt(100000, 999999).toString();
+    return crypto.randomInt(100000, 1000000).toString();
+  }
+
+  hashSecret(scope, value) {
+    return crypto
+      .createHmac('sha256', this.getSecret())
+      .update(`${scope}:${String(value || '')}`)
+      .digest('hex');
+  }
+
+  verifyHashedSecret(scope, value, expectedHash) {
+    if (!expectedHash || !value) return false;
+    const actual = this.hashSecret(scope, value);
+    const a = Buffer.from(actual, 'hex');
+    const b = Buffer.from(String(expectedHash), 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  maskEmail(email) {
+    const clean = String(email || '').trim().toLowerCase();
+    const parts = clean.split('@');
+    if (parts.length !== 2) return clean;
+    const [local, domain] = parts;
+    if (local.length <= 2) return `${local[0] || '*'}***@${domain}`;
+    return `${local.slice(0, 2)}***${local.slice(-1)}@${domain}`;
+  }
+
+  async ensureSafeId(user) {
+    if (!user) return '';
+    if (user.safeId && /^SS-[A-Z0-9]{6}$/.test(user.safeId)) {
+      return user.safeId;
+    }
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const bytes = crypto.randomBytes(6);
+      let suffix = '';
+      for (let i = 0; i < 6; i += 1) {
+        suffix += SAFE_ID_ALPHABET[bytes[i] % SAFE_ID_ALPHABET.length];
+      }
+      const candidate = `SS-${suffix}`;
+      const exists = await User.exists({ safeId: candidate });
+      if (!exists) {
+        user.safeId = candidate;
+        return candidate;
+      }
+    }
+    user.safeId = `SS-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    return user.safeId;
+  }
+
+  async recordLoginSession(user, meta = {}) {
+    const currentSessionId = crypto.randomUUID();
+    const devName = String(meta.deviceName || 'Thiết bị di động SafeSolo').trim().slice(0, 140);
+    const devId = meta.deviceId ? String(meta.deviceId).trim().slice(0, 120) : null;
+    const ipAddress = meta.ipAddress || '127.0.0.1';
+    const userAgent = meta.userAgent || 'SafeSolo Mobile App';
+    const authMethod = meta.authMethod || 'GMAIL_OTP';
+
+    const existingSessions = Array.isArray(user.activeSessions) ? user.activeSessions : [];
+    const isNewDevice =
+      existingSessions.length > 0 &&
+      !existingSessions.some(
+        (s) => (devId && s.deviceId && s.deviceId === devId) || s.deviceName === devName,
+      );
+
+    user.activeSessions = [
+      {
+        sessionId: currentSessionId,
+        deviceId: devId,
+        deviceName: devName,
+        authMethod,
+        ipAddress,
+        userAgent,
+        lastActiveAt: new Date(),
+        isCurrent: true,
+      },
+      ...existingSessions
+        .filter((s) => !(devId && s.deviceId && s.deviceId === devId))
+        .slice(0, 9)
+        .map((s) => ({
+          sessionId: s.sessionId || crypto.randomUUID(),
+          deviceId: s.deviceId || null,
+          deviceName: s.deviceName,
+          authMethod: s.authMethod || 'PASSWORD',
+          ipAddress: s.ipAddress,
+          userAgent: s.userAgent,
+          lastActiveAt: s.lastActiveAt,
+          isCurrent: false,
+        })),
+    ];
+
+    let trustedDeviceToken = null;
+    if (meta.trustDevice && devId) {
+      trustedDeviceToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = this.hashSecret(`trusted:${user._id}:${devId}`, trustedDeviceToken);
+      const existingTrusted = Array.isArray(user.trustedDevices) ? user.trustedDevices : [];
+      user.trustedDevices = [
+        {
+          deviceId: devId,
+          deviceName: devName,
+          tokenHash,
+          ipAddress,
+          createdAt: new Date(),
+          lastUsedAt: new Date(),
+          revoked: false,
+        },
+        ...existingTrusted.filter((d) => d.deviceId !== devId).slice(0, 9),
+      ];
+    }
+
+    await user.save();
+
+    if (isNewDevice) {
+      createAlertEvent({
+        userId: user._id,
+        level: 'INFO',
+        status: 'NEW_DEVICE_LOGIN',
+        source: 'SYSTEM',
+        title: 'Cảnh báo đăng nhập thiết bị mới',
+        message: `Phát hiện lượt đăng nhập mới qua ${authMethod} từ ${devName} (IP: ${ipAddress})`,
+        metadata: { deviceName: devName, deviceId: devId, ipAddress, authMethod },
+      }).catch(() => {});
+
+      if (user.email && user.email.includes('@') && !user.email.endsWith('@safesolo.test')) {
+        emailService
+          .sendNewDeviceLoginAlertEmail(user.email, fullName(user), {
+            deviceName: devName,
+            ipAddress,
+            authMethod,
+          })
+          .catch(() => {});
+      }
+    }
+
+    return { sessionId: currentSessionId, trustedDeviceToken, isNewDevice };
   }
 
   includeOtpPreview(otp) {
-    const isAllowed = process.env.ALLOW_OTP_PREVIEW === 'true';
+    const isAllowed = process.env.ALLOW_OTP_PREVIEW === 'true' && !emailService.isConfigured;
     return isAllowed ? { otpPreview: otp } : {};
   }
 
@@ -172,6 +316,7 @@ class AuthService {
     }).encryptedSensitive;
     user.encryptionVersion = 1;
     user.encryptedAt = now;
+    await this.ensureSafeId(user);
     await user.save();
 
     await this.ensureSecurity(user._id);
@@ -221,8 +366,11 @@ class AuthService {
     ensure(user.isActive !== false, 'Account is deactivated', 403);
 
     const otp = this.generateOTP();
-    user.otpCode = otp;
-    user.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    user.otpCode = null;
+    user.otpCodeHash = this.hashSecret(`otp:${user._id}`, otp);
+    user.otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
+    user.otpFailedAttempts = 0;
+    user.otpLastSentAt = new Date();
     await user.save();
 
     return {
@@ -235,22 +383,146 @@ class AuthService {
     };
   }
 
-  async verifyOTP(email, otp) {
+  async verifyOTP(email, otp, meta = {}) {
     const normalizedEmail = normalizeEmail(email);
     const user = await User.findOne({ email: normalizedEmail });
     if (!user) {
-      throw new AppError('User not found', 404);
+      throw new AppError('Không tìm thấy tài khoản tương ứng với địa chỉ Gmail này.', 404);
     }
 
-    ensure(user.otpCode, 'No OTP found. Please request a new one.');
-    ensure(new Date(user.otpExpiresAt).getTime() >= Date.now(), 'OTP has expired. Please request a new one.');
-    ensure(String(user.otpCode) === String(otp), 'Invalid OTP', 401);
+    ensure(user.isActive !== false, 'Tài khoản đã bị vô hiệu hóa. Vui lòng liên hệ quản trị viên.', 403);
 
+    if (user.otpLockUntil && new Date(user.otpLockUntil).getTime() > Date.now()) {
+      const remainingMinutes = Math.max(
+        1,
+        Math.ceil((new Date(user.otpLockUntil).getTime() - Date.now()) / 60000),
+      );
+      throw new AppError(
+        `Tài khoản đang tạm khóa xác thực OTP do nhập sai quá ${OTP_MAX_ATTEMPTS} lần. Vui lòng thử lại sau ${remainingMinutes} phút.`,
+        423,
+      );
+    }
+
+    ensure(
+      user.otpCodeHash || user.otpCode,
+      'Chưa có mã OTP hoặc mã đã hết hạn. Vui lòng yêu cầu gửi mã mới.',
+      400,
+    );
+    ensure(
+      user.otpExpiresAt && new Date(user.otpExpiresAt).getTime() >= Date.now(),
+      'Mã OTP đã hết hạn (hiệu lực 5 phút). Vui lòng bấm gửi lại mã mới.',
+      400,
+    );
+
+    const cleanOtp = String(otp || '').trim();
+    const isMatched = user.otpCodeHash
+      ? this.verifyHashedSecret(`otp:${user._id}`, cleanOtp, user.otpCodeHash)
+      : String(user.otpCode) === cleanOtp;
+
+    if (!isMatched) {
+      user.otpFailedAttempts = (user.otpFailedAttempts || 0) + 1;
+      if (user.otpFailedAttempts >= OTP_MAX_ATTEMPTS) {
+        user.otpLockUntil = new Date(Date.now() + OTP_LOCK_MS);
+        user.otpCode = null;
+        user.otpCodeHash = null;
+        user.otpExpiresAt = null;
+        await user.save();
+
+        createAlertEvent({
+          userId: user._id,
+          level: 'WARNING',
+          status: 'OTP_LOCKED',
+          source: 'SYSTEM',
+          title: 'Tạm khóa xác thực Gmail OTP',
+          message: `Tài khoản ${fullName(user)} bị khóa xác thực OTP 15 phút do nhập sai ${OTP_MAX_ATTEMPTS} lần liên tiếp`,
+          metadata: { ipAddress: meta.ipAddress, deviceName: meta.deviceName },
+        }).catch(() => {});
+
+        throw new AppError(
+          `Bạn đã nhập sai mã OTP ${OTP_MAX_ATTEMPTS} lần liên tiếp. Để bảo vệ tài khoản, xác thực OTP tạm khóa 15 phút.`,
+          423,
+        );
+      }
+
+      await user.save();
+      const remaining = OTP_MAX_ATTEMPTS - user.otpFailedAttempts;
+      throw new AppError(
+        `Mã OTP không chính xác. Bạn còn ${remaining} lần thử trước khi tạm khóa bảo mật.`,
+        401,
+      );
+    }
+
+    // OTP hợp lệ -> hủy mã dùng 1 lần, cấp SafeID, ghi phiên đăng nhập + thiết bị tin cậy
     user.otpCode = null;
+    user.otpCodeHash = null;
     user.otpExpiresAt = null;
+    user.otpFailedAttempts = 0;
+    user.otpLockUntil = null;
     user.isVerified = true;
     user.lastLoginAt = new Date();
-    await user.save();
+    await this.ensureSafeId(user);
+
+    const sessionMeta = await this.recordLoginSession(user, {
+      ...meta,
+      authMethod: 'GMAIL_OTP',
+    });
+
+    const security = this.mergeSecurity(user, await this.ensureSecurity(user._id));
+    const hasProfileBasics = Boolean(
+      (user.phoneNumber && String(user.phoneNumber).trim().length >= 8) ||
+      (Array.isArray(user.emergencyContacts) && user.emergencyContacts.length > 0),
+    );
+
+    return {
+      user: {
+        ...sanitizeUser(user),
+        security,
+      },
+      token: this.generateToken(user),
+      sessionId: sessionMeta.sessionId,
+      trustedDeviceToken: sessionMeta.trustedDeviceToken,
+      isNewDevice: sessionMeta.isNewDevice,
+      needsProfileSetup: !hasProfileBasics,
+      message: 'Xác thực Gmail thành công!',
+    };
+  }
+
+  async trustedDeviceLogin({ email, deviceId, trustedDeviceToken, deviceName, ipAddress, userAgent }) {
+    const normalizedEmail = normalizeEmail(email);
+    ensure(normalizedEmail, 'Vui lòng cung cấp địa chỉ Gmail');
+    ensure(deviceId && trustedDeviceToken, 'Thiếu thông tin xác thực thiết bị tin cậy', 400);
+
+    const user = await User.findOne({ email: normalizedEmail });
+    if (!user) {
+      throw new AppError('Tài khoản không tồn tại trong hệ thống SafeSolo', 404);
+    }
+    ensure(user.isActive !== false, 'Tài khoản đã bị vô hiệu hóa.', 403);
+
+    const devices = Array.isArray(user.trustedDevices) ? user.trustedDevices : [];
+    const matched = devices.find((d) => d.deviceId === deviceId && d.revoked !== true);
+    if (
+      !matched ||
+      !this.verifyHashedSecret(`trusted:${user._id}:${deviceId}`, trustedDeviceToken, matched.tokenHash)
+    ) {
+      throw new AppError(
+        'Phiên thiết bị tin cậy đã hết hạn hoặc bị thu hồi từ xa. Vui lòng xác thực lại bằng Gmail OTP.',
+        401,
+      );
+    }
+
+    matched.lastUsedAt = new Date();
+    matched.ipAddress = ipAddress || matched.ipAddress;
+    user.lastLoginAt = new Date();
+    await this.ensureSafeId(user);
+
+    const sessionMeta = await this.recordLoginSession(user, {
+      deviceId,
+      deviceName: deviceName || matched.deviceName || 'Thiết bị tin cậy',
+      ipAddress,
+      userAgent,
+      authMethod: 'TRUSTED_BIOMETRIC',
+      trustDevice: false,
+    });
 
     return {
       user: {
@@ -258,10 +530,18 @@ class AuthService {
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token: this.generateToken(user),
+      sessionId: sessionMeta.sessionId,
+      message: 'Đăng nhập nhanh bằng thiết bị tin cậy thành công!',
     };
   }
 
   async googleMock(payload) {
+    if (process.env.ALLOW_DEV_GOOGLE_MOCK !== 'true') {
+      throw new AppError(
+        'Đăng nhập giả lập không xác thực đã bị tắt vì lý do bảo mật. Vui lòng dùng Gmail OTP 6 số hoặc Google ID Token hợp lệ.',
+        403,
+      );
+    }
     const email = normalizeEmail(payload.email);
     ensure(email, 'Email is required');
 
@@ -275,6 +555,7 @@ class AuthService {
         email,
         phoneNumber: null,
         avatar: payload.avatar || null,
+        authProvider: 'google',
         isActive: true,
         isVerified: true,
         trustScore: 5,
@@ -289,10 +570,13 @@ class AuthService {
         quietHoursEnd: '06:00',
         falseAlertGraceMinutes: 7,
       });
+      await this.ensureSafeId(user);
+      await user.save();
       await this.ensureSecurity(user._id);
     } else {
       user.isVerified = true;
       user.lastLoginAt = new Date();
+      await this.ensureSafeId(user);
       if (payload.avatar) {
         user.avatar = payload.avatar;
       }
@@ -309,7 +593,93 @@ class AuthService {
   }
 
   async googleAuth(payload) {
-    return this.googleMock(payload);
+    const idToken = payload?.idToken ? String(payload.idToken).trim() : '';
+    if (!idToken) {
+      throw new AppError(
+        'Yêu cầu Google ID Token xác thực hợp lệ. Vui lòng đăng nhập bằng mã OTP gửi về hộp thư Gmail thật để bảo vệ tài khoản.',
+        401,
+      );
+    }
+
+    // Xác thực trực tiếp chữ ký Google ID Token với máy chủ Google OAuth2
+    let tokenInfo = null;
+    try {
+      const resp = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+      );
+      if (!resp.ok) {
+        throw new AppError('Google ID Token không hợp lệ hoặc đã hết hạn.', 401);
+      }
+      tokenInfo = await resp.json();
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError('Không thể xác minh Google ID Token lúc này. Hãy dùng đăng nhập Gmail OTP.', 503);
+    }
+
+    const expectedClientId = process.env.GOOGLE_CLIENT_ID || '';
+    if (expectedClientId && tokenInfo.aud !== expectedClientId) {
+      throw new AppError('Google ID Token không khớp ứng dụng SafeSolo.', 401);
+    }
+    if (String(tokenInfo.email_verified) !== 'true' || !tokenInfo.email) {
+      throw new AppError('Tài khoản Google chưa xác minh địa chỉ email.', 401);
+    }
+
+    const email = normalizeEmail(tokenInfo.email);
+    let user = await User.findOne({ email });
+    if (!user) {
+      const displayName = tokenInfo.name || email.split('@')[0];
+      const { firstName, lastName } = splitFullName(displayName);
+      user = await User.create({
+        fullName: displayName,
+        firstName: firstName || 'Gmail',
+        lastName: lastName || 'User',
+        email,
+        googleId: tokenInfo.sub || null,
+        phoneNumber: null,
+        avatar: tokenInfo.picture || null,
+        authProvider: 'google',
+        isActive: true,
+        isVerified: true,
+        trustScore: 5,
+        rescuesCount: 0,
+        isKycVerified: false,
+        timerIntervalMinutes: 24 * 60,
+        lastCheckinTime: new Date(),
+        nextDeadline: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        currentStatus: 'SAFE',
+        role: 'user',
+        quietHoursStart: '23:00',
+        quietHoursEnd: '06:00',
+        falseAlertGraceMinutes: 7,
+      });
+      await this.ensureSecurity(user._id);
+    } else {
+      ensure(user.isActive !== false, 'Tài khoản đã bị vô hiệu hóa.', 403);
+      user.isVerified = true;
+      user.lastLoginAt = new Date();
+      if (tokenInfo.sub && !user.googleId) user.googleId = tokenInfo.sub;
+      if (tokenInfo.picture && !user.avatar) user.avatar = tokenInfo.picture;
+    }
+
+    await this.ensureSafeId(user);
+    const sessionMeta = await this.recordLoginSession(user, {
+      deviceId: payload.deviceId || null,
+      deviceName: payload.deviceName || 'SafeSolo Mobile',
+      ipAddress: payload.ipAddress || '127.0.0.1',
+      userAgent: payload.userAgent || '',
+      authMethod: 'GOOGLE_OAUTH',
+      trustDevice: Boolean(payload.trustDevice),
+    });
+
+    return {
+      user: {
+        ...sanitizeUser(user),
+        security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
+      },
+      token: this.generateToken(user),
+      sessionId: sessionMeta.sessionId,
+      trustedDeviceToken: sessionMeta.trustedDeviceToken,
+    };
   }
 
   async telegramSendOtp(identifier) {
@@ -325,6 +695,11 @@ class AuthService {
       ],
     });
 
+    if (user?.otpLockUntil && new Date(user.otpLockUntil).getTime() > Date.now()) {
+      const mins = Math.max(1, Math.ceil((new Date(user.otpLockUntil).getTime() - Date.now()) / 60000));
+      throw new AppError(`Xác thực OTP tạm khóa do nhập sai nhiều lần. Thử lại sau ${mins} phút.`, 423);
+    }
+
     const otp = this.generateOTP();
 
     if (!user) {
@@ -335,17 +710,25 @@ class AuthService {
         authProvider: 'telegram',
         isActive: true,
         isVerified: false,
-        otpCode: otp,
-        otpExpiresAt: new Date(Date.now() + 5 * 60 * 1000),
+        otpCode: null,
+        otpExpiresAt: new Date(Date.now() + OTP_TTL_MS),
+        otpFailedAttempts: 0,
+        otpLastSentAt: new Date(),
         trustScore: 5,
         rescuesCount: 0,
         role: 'user',
         nextDeadline: new Date(Date.now() + 24 * 60 * 60 * 1000),
       });
+      user.otpCodeHash = this.hashSecret(`otp:${user._id}`, otp);
+      await this.ensureSafeId(user);
+      await user.save();
       await this.ensureSecurity(user._id);
     } else {
-      user.otpCode = otp;
-      user.otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      user.otpCode = null;
+      user.otpCodeHash = this.hashSecret(`otp:${user._id}`, otp);
+      user.otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
+      user.otpFailedAttempts = 0;
+      user.otpLastSentAt = new Date();
       if (!user.telegramChatId) {
         user.telegramChatId = cleanId;
       }
@@ -361,13 +744,15 @@ class AuthService {
     return {
       success: true,
       identifier: cleanId,
+      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+      cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
       ...this.includeOtpPreview(otp),
       message: 'Mã xác thực OTP đã được gửi đến Telegram của bạn.',
       telegram: teleResult,
     };
   }
 
-  async telegramVerifyOtp(identifier, otp) {
+  async telegramVerifyOtp(identifier, otp, meta = {}) {
     ensure(identifier, 'Identifier is required');
     ensure(otp, 'OTP code is required');
     const cleanId = String(identifier).trim();
@@ -385,15 +770,52 @@ class AuthService {
       throw new AppError('Không tìm thấy tài khoản Telegram tương ứng', 404);
     }
 
-    ensure(user.otpCode, 'Chưa yêu cầu mã OTP. Vui lòng gửi lại yêu cầu.');
-    ensure(new Date(user.otpExpiresAt).getTime() >= Date.now(), 'Mã OTP đã hết hạn (5 phút). Vui lòng lấy mã mới.');
-    ensure(String(user.otpCode).trim() === String(otp).trim(), 'Mã OTP không chính xác', 401);
+    if (user.otpLockUntil && new Date(user.otpLockUntil).getTime() > Date.now()) {
+      const mins = Math.max(1, Math.ceil((new Date(user.otpLockUntil).getTime() - Date.now()) / 60000));
+      throw new AppError(`Xác thực OTP tạm khóa. Vui lòng thử lại sau ${mins} phút.`, 423);
+    }
+
+    ensure(user.otpCodeHash || user.otpCode, 'Chưa yêu cầu mã OTP. Vui lòng gửi lại yêu cầu.', 400);
+    ensure(
+      user.otpExpiresAt && new Date(user.otpExpiresAt).getTime() >= Date.now(),
+      'Mã OTP đã hết hạn (5 phút). Vui lòng lấy mã mới.',
+      400,
+    );
+
+    const cleanOtp = String(otp).trim();
+    const isMatched = user.otpCodeHash
+      ? this.verifyHashedSecret(`otp:${user._id}`, cleanOtp, user.otpCodeHash)
+      : String(user.otpCode).trim() === cleanOtp;
+
+    if (!isMatched) {
+      user.otpFailedAttempts = (user.otpFailedAttempts || 0) + 1;
+      if (user.otpFailedAttempts >= OTP_MAX_ATTEMPTS) {
+        user.otpLockUntil = new Date(Date.now() + OTP_LOCK_MS);
+        user.otpCode = null;
+        user.otpCodeHash = null;
+        await user.save();
+        throw new AppError('Nhập sai OTP quá 5 lần. Tài khoản tạm khóa xác thực OTP 15 phút.', 423);
+      }
+      await user.save();
+      throw new AppError(
+        `Mã OTP không chính xác. Còn ${OTP_MAX_ATTEMPTS - user.otpFailedAttempts} lần thử.`,
+        401,
+      );
+    }
 
     user.otpCode = null;
+    user.otpCodeHash = null;
     user.otpExpiresAt = null;
+    user.otpFailedAttempts = 0;
+    user.otpLockUntil = null;
     user.isVerified = true;
     user.lastLoginAt = new Date();
-    await user.save();
+    await this.ensureSafeId(user);
+
+    const sessionMeta = await this.recordLoginSession(user, {
+      ...meta,
+      authMethod: 'TELEGRAM_OTP',
+    });
 
     return {
       success: true,
@@ -402,21 +824,61 @@ class AuthService {
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token: this.generateToken(user),
+      sessionId: sessionMeta.sessionId,
+      trustedDeviceToken: sessionMeta.trustedDeviceToken,
       message: 'Đăng nhập qua Telegram thành công!',
     };
   }
 
-  async gmailSendOtp(email) {
+  async gmailSendOtp(email, meta = {}) {
     const normalizedEmail = normalizeEmail(email);
-    ensure(normalizedEmail, 'Gmail address is required');
+    ensure(normalizedEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail), 'Vui lòng nhập địa chỉ Gmail hợp lệ');
 
     let user = await User.findOne({ email: normalizedEmail });
+    let isNewUser = false;
+
+    if (user) {
+      ensure(user.isActive !== false, 'Tài khoản đã bị vô hiệu hóa. Vui lòng liên hệ quản trị viên.', 403);
+
+      if (user.otpLockUntil && new Date(user.otpLockUntil).getTime() > Date.now()) {
+        const remainingMinutes = Math.max(
+          1,
+          Math.ceil((new Date(user.otpLockUntil).getTime() - Date.now()) / 60000),
+        );
+        throw new AppError(
+          `Tài khoản đang tạm khóa xác thực OTP do nhập sai quá nhiều lần. Vui lòng thử lại sau ${remainingMinutes} phút.`,
+          423,
+        );
+      }
+
+      if (user.otpLastSentAt) {
+        const elapsedMs = Date.now() - new Date(user.otpLastSentAt).getTime();
+        if (elapsedMs < OTP_COOLDOWN_MS) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - elapsedMs) / 1000));
+          const err = new AppError(
+            `Vui lòng chờ ${retryAfterSeconds} giây trước khi yêu cầu gửi lại mã OTP mới.`,
+            429,
+          );
+          err.details = { retryAfterSeconds };
+          throw err;
+        }
+      }
+    }
+
     const otp = this.generateOTP();
+    const now = new Date();
 
     if (!user) {
-      const { firstName, lastName } = splitFullName(email.split('@')[0]);
+      isNewUser = true;
+      const localPart = normalizedEmail.split('@')[0].replace(/[._-]+/g, ' ').trim();
+      const prettyName = localPart
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ') || 'Người dùng SafeSolo';
+      const { firstName, lastName } = splitFullName(prettyName);
       user = await User.create({
-        fullName: email.split('@')[0],
+        fullName: prettyName,
         firstName: firstName || 'Gmail',
         lastName: lastName || 'User',
         email: normalizedEmail,
@@ -424,27 +886,48 @@ class AuthService {
         authProvider: 'email',
         isActive: true,
         isVerified: false,
-        otpCode: otp,
-        otpExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        otpCode: null,
+        otpExpiresAt: new Date(now.getTime() + OTP_TTL_MS),
+        otpFailedAttempts: 0,
+        otpLastSentAt: now,
         trustScore: 5,
         role: 'user',
-        nextDeadline: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        nextDeadline: new Date(now.getTime() + 24 * 60 * 60 * 1000),
       });
+      user.otpCodeHash = this.hashSecret(`otp:${user._id}`, otp);
+      await this.ensureSafeId(user);
+      await user.save();
       await this.ensureSecurity(user._id);
     } else {
-      user.otpCode = otp;
-      user.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      user.otpCode = null;
+      user.otpCodeHash = this.hashSecret(`otp:${user._id}`, otp);
+      user.otpExpiresAt = new Date(now.getTime() + OTP_TTL_MS);
+      user.otpFailedAttempts = 0;
+      user.otpLastSentAt = now;
+      await this.ensureSafeId(user);
       await user.save();
     }
 
-    const emailDelivery = await emailService.sendLoginOtpEmail(normalizedEmail, otp, fullName(user));
+    const emailDelivery = await emailService.sendLoginOtpEmail(
+      normalizedEmail,
+      otp,
+      fullName(user),
+      meta,
+    );
 
     return {
       success: true,
       email: normalizedEmail,
+      maskedEmail: this.maskEmail(normalizedEmail),
+      isNewUser,
+      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+      cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
       ...this.includeOtpPreview(otp),
-      message: `Đã gửi mã xác minh OTP đến địa chỉ Gmail: ${normalizedEmail}`,
-      emailDelivery,
+      message: `Mã xác thực 6 số đã được gửi tới ${this.maskEmail(normalizedEmail)}. Vui lòng kiểm tra Hộp thư đến hoặc Thư rác.`,
+      emailDelivery: {
+        success: Boolean(emailDelivery?.success),
+        mode: emailDelivery?.mode || 'unknown',
+      },
     };
   }
 
@@ -483,22 +966,59 @@ class AuthService {
         user[field] = updateData[field];
       }
     }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'fullName') && updateData.fullName) {
+      const trimmed = String(updateData.fullName).trim();
+      user.fullName = trimmed;
+      const parts = splitFullName(trimmed);
+      if (parts.firstName) user.firstName = parts.firstName;
+      if (parts.lastName) user.lastName = parts.lastName;
+    }
+    const sensitivePatch = {};
+    let hasSensitiveUpdate = false;
     if (Object.prototype.hasOwnProperty.call(updateData, 'approxAddress')) {
+      sensitivePatch.approxAddress = updateData.approxAddress || null;
+      hasSensitiveUpdate = true;
+    }
+    if (Array.isArray(updateData.emergencyContacts)) {
+      const normalizedContacts = updateData.emergencyContacts
+        .filter((c) => c && c.name && c.phone)
+        .map((c) => ({
+          name: String(c.name).trim(),
+          phone: String(c.phone).trim(),
+          relation: String(c.relation || 'Người thân').trim(),
+        }));
+      sensitivePatch.emergencyContacts = normalizedContacts;
+      user.emergencyContacts = normalizedContacts;
+      user.emergencyContactPhones = normalizedContacts.map((c) => c.phone);
+      hasSensitiveUpdate = true;
+    }
+    if (hasSensitiveUpdate) {
       const currentSensitive = decryptUserSensitivePayload(user);
       Object.assign(
         user,
         buildEncryptedUserSensitiveUpdate(userId, {
           ...currentSensitive,
-          approxAddress: updateData.approxAddress || null,
+          ...sensitivePatch,
         }),
       );
     }
     if (Object.prototype.hasOwnProperty.call(updateData, 'phone')) {
-      user.phoneNumber = updateData.phone || '';
+      user.phoneNumber = updateData.phone ? String(updateData.phone).trim() : null;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'phoneNumber')) {
+      user.phoneNumber = updateData.phoneNumber ? String(updateData.phoneNumber).trim() : null;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'timerIntervalMinutes') && updateData.timerIntervalMinutes) {
+      const mins = Number(updateData.timerIntervalMinutes);
+      if (Number.isFinite(mins) && mins >= 1) {
+        user.timerIntervalMinutes = mins;
+        user.nextDeadline = new Date(Date.now() + mins * 60 * 1000);
+      }
     }
     if (user.firstName || user.lastName) {
       user.fullName = [user.firstName, user.lastName].filter(Boolean).join(' ').trim() || user.fullName;
     }
+    await this.ensureSafeId(user);
     await user.save();
     return {
       ...sanitizeUser(user),
@@ -600,7 +1120,7 @@ class AuthService {
     return { message: 'Account deactivated successfully' };
   }
 
-  async loginWithPassword({ identifier, password, deviceName, ipAddress, userAgent }) {
+  async loginWithPassword({ identifier, password, deviceId, deviceName, trustDevice, ipAddress, userAgent }) {
     ensure(identifier && String(identifier).trim(), 'Vui lòng nhập Email, Số điện thoại hoặc Tên tài khoản');
     ensure(password, 'Vui lòng nhập mật khẩu');
 
@@ -630,17 +1150,14 @@ class AuthService {
       );
     }
 
-    let isValid = false;
-    if (user.password) {
-      isValid = await bcrypt.compare(password, user.password);
-    } else {
-      // Đối với tài khoản chưa thiết lập mật khẩu lần đầu (hoặc tài khoản demo)
-      // Cho phép mật khẩu khởi tạo mặc định 123456 hoặc safesolo123
-      if (password === '123456' || password === 'safesolo123' || (user.phoneNumber && password === user.phoneNumber)) {
-        user.password = await bcrypt.hash(password, 10);
-        isValid = true;
-      }
+    if (!user.password) {
+      throw new AppError(
+        'Tài khoản này đăng nhập không mật khẩu qua Gmail OTP. Vui lòng dùng tab Gmail OTP hoặc bấm "Quên mật khẩu" để tạo mật khẩu riêng.',
+        400,
+      );
     }
+
+    const isValid = await bcrypt.compare(password, user.password);
 
     if (!isValid) {
       user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
@@ -673,45 +1190,16 @@ class AuthService {
     user.failedLoginAttempts = 0;
     user.lockUntil = null;
     user.lastLoginAt = new Date();
+    await this.ensureSafeId(user);
 
-    // Ghi nhận phiên làm việc đa thiết bị
-    const currentSessionId = crypto.randomUUID();
-    const devName = deviceName || 'Thiết bị di động';
-    const existingSessions = Array.isArray(user.activeSessions) ? user.activeSessions : [];
-    const isNewDevice = !existingSessions.some((s) => s.deviceName === devName);
-
-    user.activeSessions = [
-      {
-        sessionId: currentSessionId,
-        deviceName: devName,
-        ipAddress: ipAddress || '127.0.0.1',
-        userAgent: userAgent || 'SafeSolo Mobile App',
-        lastActiveAt: new Date(),
-        isCurrent: true,
-      },
-      ...existingSessions.slice(0, 9).map((s) => ({
-        sessionId: s.sessionId || crypto.randomUUID(),
-        deviceName: s.deviceName,
-        ipAddress: s.ipAddress,
-        userAgent: s.userAgent,
-        lastActiveAt: s.lastActiveAt,
-        isCurrent: false,
-      })),
-    ];
-    await user.save();
-
-    // Cảnh báo nếu đăng nhập từ thiết bị mới
-    if (isNewDevice && existingSessions.length > 0) {
-      await createAlertEvent({
-        userId: user._id,
-        level: 'INFO',
-        status: 'NEW_DEVICE_LOGIN',
-        source: 'SYSTEM',
-        title: 'Cảnh báo đăng nhập thiết bị mới',
-        message: `Phát hiện lượt đăng nhập mới từ ${devName} (IP: ${ipAddress || '127.0.0.1'})`,
-        metadata: { deviceName: devName, ipAddress: ipAddress || '127.0.0.1' },
-      });
-    }
+    const sessionMeta = await this.recordLoginSession(user, {
+      deviceId,
+      deviceName: deviceName || 'Thiết bị di động',
+      ipAddress,
+      userAgent,
+      authMethod: 'PASSWORD',
+      trustDevice: Boolean(trustDevice),
+    });
 
     const token = this.generateToken(user);
     return {
@@ -720,7 +1208,9 @@ class AuthService {
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token,
-      sessionId: currentSessionId,
+      sessionId: sessionMeta.sessionId,
+      trustedDeviceToken: sessionMeta.trustedDeviceToken,
+      isNewDevice: sessionMeta.isNewDevice,
       message: 'Đăng nhập thành công.',
     };
   }
@@ -745,7 +1235,7 @@ class AuthService {
     }
 
     const resetOtp = this.generateOTP();
-    user.resetPasswordToken = resetOtp;
+    user.resetPasswordToken = this.hashSecret(`reset:${user._id}`, resetOtp);
     user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 phút
     await user.save();
 
@@ -767,7 +1257,7 @@ class AuthService {
     const targetEmail = user.email || (cleanId.includes('@') ? cleanId : null);
     if ((channel === 'email' || channel === 'auto' || cleanId.includes('@')) && targetEmail) {
       emailResult = await emailService.sendPasswordResetEmail(targetEmail, resetOtp, fullName(user));
-      dispatchedChannels.push(`Gmail (${targetEmail})`);
+      dispatchedChannels.push(`Gmail (${this.maskEmail(targetEmail)})`);
     }
 
     // 2. Gửi qua Telegram nếu kênh là 'telegram' hoặc 'auto' (hoặc người dùng nhập @username hoặc có telegramChatId)
@@ -781,16 +1271,18 @@ class AuthService {
     if (dispatchedChannels.length > 0) {
       channelMsg = `Mã xác nhận khôi phục 6 số đã được gửi qua ${dispatchedChannels.join(' và ')}.`;
     } else {
-      channelMsg = `Mã khôi phục đã được tạo (hiệu lực 15 phút). Vui lòng nhập mã để đặt lại mật khẩu.`;
+      channelMsg = 'Tài khoản chưa liên kết Gmail hoặc Telegram để nhận mã khôi phục.';
     }
 
     return {
       success: true,
       message: channelMsg,
       channels: dispatchedChannels,
-      emailResult,
-      telegramResult: teleResult,
-      resetCodePreview: resetOtp,
+      emailResult: emailResult ? { success: Boolean(emailResult.success), mode: emailResult.mode } : null,
+      telegramResult: teleResult ? { success: Boolean(teleResult.success) } : null,
+      ...(process.env.ALLOW_OTP_PREVIEW === 'true' && !emailService.isConfigured
+        ? { resetCodePreview: resetOtp }
+        : {}),
     };
   }
 
@@ -814,22 +1306,30 @@ class AuthService {
       throw new AppError('Tài khoản không tồn tại', 404);
     }
 
-    ensure(user.resetPasswordToken, 'Không có yêu cầu khôi phục mật khẩu nào đang chờ xác nhận');
+    ensure(user.resetPasswordToken, 'Không có yêu cầu khôi phục mật khẩu nào đang chờ xác nhận', 400);
     ensure(
-      new Date(user.resetPasswordExpires).getTime() >= Date.now(),
+      user.resetPasswordExpires && new Date(user.resetPasswordExpires).getTime() >= Date.now(),
       'Mã khôi phục đã hết hạn (quá 15 phút). Vui lòng gửi lại yêu cầu.',
-    );
-    ensure(
-      String(user.resetPasswordToken).trim() === String(resetCode).trim(),
-      'Mã xác nhận khôi phục không chính xác',
       400,
     );
+    const cleanCode = String(resetCode).trim();
+    const isCodeValid =
+      this.verifyHashedSecret(`reset:${user._id}`, cleanCode, user.resetPasswordToken) ||
+      String(user.resetPasswordToken).trim() === cleanCode;
+    ensure(isCodeValid, 'Mã xác nhận khôi phục không chính xác', 400);
 
     user.password = await bcrypt.hash(newPassword, 10);
     user.resetPasswordToken = null;
     user.resetPasswordExpires = null;
     user.failedLoginAttempts = 0;
     user.lockUntil = null;
+    // Thu hồi thiết bị tin cậy cũ khi đổi mật khẩu để bảo vệ tuyệt đối
+    if (Array.isArray(user.trustedDevices)) {
+      user.trustedDevices = user.trustedDevices.map((d) => ({
+        ...d.toObject?.() || d,
+        revoked: true,
+      }));
+    }
     await user.save();
 
     await createAlertEvent({
@@ -858,9 +1358,10 @@ class AuthService {
       sessions = [
         {
           sessionId: crypto.randomUUID(),
-          deviceName: 'Pixel 6 Pro (Thiết bị hiện tại)',
+          deviceName: 'Thiết bị hiện tại (SafeSolo)',
+          authMethod: 'GMAIL_OTP',
           ipAddress: '127.0.0.1',
-          userAgent: 'SafeSolo Mobile App (Android 14)',
+          userAgent: 'SafeSolo Mobile App',
           lastActiveAt: user.lastLoginAt || new Date(),
           isCurrent: true,
         },
@@ -873,7 +1374,7 @@ class AuthService {
     };
   }
 
-  async revokeOtherSessions(userId, currentSessionId) {
+  async revokeOtherSessions(userId, currentSessionId, currentDeviceId = null) {
     const user = await User.findById(userId);
     if (!user) {
       throw new AppError('User not found', 404);
@@ -882,11 +1383,18 @@ class AuthService {
       user.activeSessions = user.activeSessions.filter(
         (s) => s.sessionId === currentSessionId || s.isCurrent === true,
       );
-      await user.save();
     }
+    if (Array.isArray(user.trustedDevices)) {
+      user.trustedDevices = user.trustedDevices.map((d) => {
+        const plain = typeof d.toObject === 'function' ? d.toObject() : d;
+        const keep = currentDeviceId && plain.deviceId === currentDeviceId;
+        return { ...plain, revoked: !keep };
+      });
+    }
+    await user.save();
     return {
       success: true,
-      message: 'Đã đăng xuất khỏi tất cả các thiết bị khác thành công.',
+      message: 'Đã đăng xuất và thu hồi khóa thiết bị tin cậy trên tất cả các thiết bị khác thành công.',
     };
   }
 }

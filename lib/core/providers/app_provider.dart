@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:geolocator/geolocator.dart';
@@ -22,6 +23,8 @@ import '../../models/live_journey_model.dart';
 import '../../services/background_safety_service.dart';
 import '../../services/api_service.dart';
 import '../../services/chat_service.dart';
+import '../../services/friend_service.dart';
+import '../../services/safe_call_service.dart';
 import '../../services/audio_note_service.dart';
 import '../../services/location_service.dart';
 import '../../services/notification_service.dart';
@@ -35,13 +38,19 @@ import '../../services/tflite_ai_engine.dart';
 import '../../services/wear_os_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../../services/blackbox_service.dart';
+import '../../services/native_auth_bridge.dart';
 import '../../services/stroke_defense_service.dart';
 import '../../services/offline_sos_service.dart';
 import '../../services/journey_anomaly_service.dart';
+import '../../services/native_alarm_bridge.dart';
+import '../../services/survival_siren_service.dart';
 import '../../models/disaster_alert_model.dart';
 import '../../models/circle_orbit_member.dart';
 import '../../models/rescue_incident_model.dart';
 import '../../views/emergency/watch_accident_alert_dialog.dart';
+import '../../views/emergency/guardian_incoming_sos_page.dart';
+import '../../views/emergency/false_alarm_verification_dialog.dart';
+import 'package:flutter/material.dart' show MaterialPageRoute, showDialog;
 
 enum Mood { calm, happy, tired, sick, focused }
 
@@ -316,23 +325,15 @@ class User {
       sleepModeUntil: model.sleepModeUntil,
       lastCheckinTime: model.lastCheckinTime,
       lastKnownLocation: model.lastKnownLocation,
-      emergencyContacts: model.emergencyContacts.isNotEmpty
-          ? model.emergencyContacts
-              .map(
-                (item) => EmergencyContact(
-                  name: item.name,
-                  phone: item.phone,
-                  relation: item.relation,
-                ),
-              )
-              .toList()
-          : const [
-              EmergencyContact(
-                name: 'Mẹ Lan',
-                phone: '0901112222',
-                relation: 'Người thân',
-              ),
-            ],
+      emergencyContacts: model.emergencyContacts
+          .map(
+            (item) => EmergencyContact(
+              name: item.name,
+              phone: item.phone,
+              relation: item.relation,
+            ),
+          )
+          .toList(),
       isKycVerified: model.isKycVerified,
       isHero: model.isHero,
       heroTier: model.heroTier,
@@ -802,6 +803,15 @@ class HeroProfile {
     required this.rescues,
     required this.verified,
     required this.distanceKm,
+    this.isOnlineForRescue = false,
+    this.dutyRadiusKm = 3,
+    this.heroRankTitle = 'Hiệp Sĩ Đồng Hành',
+    this.nextRankTarget = 5,
+    this.professionCategory = '',
+    this.workingUnit = '',
+    this.thankYouCount = 0,
+    this.heroBio = '',
+    this.isInCooldown = false,
   });
 
   final String id;
@@ -811,8 +821,45 @@ class HeroProfile {
   final int rescues;
   final bool verified;
   final double distanceKm;
+  final bool isOnlineForRescue;
+  final int dutyRadiusKm;
+  final String heroRankTitle;
+  final int nextRankTarget;
+  final String professionCategory;
+  final String workingUnit;
+  final int thankYouCount;
+  final String heroBio;
+  final bool isInCooldown;
 
   String get effectiveId => id.isNotEmpty ? id : name.toLowerCase().replaceAll(' ', '_');
+
+  factory HeroProfile.fromBackendJson(Map<String, dynamic> json) {
+    final rescues = (json['rescuesCount'] ?? json['rescues_count'] ?? 0) as num;
+    final avgRating = (json['avgRating'] ?? json['trustScore'] ?? 4.8) as num;
+    final dist = json['distanceKm'];
+    return HeroProfile(
+      id: (json['id'] ?? json['_id'] ?? '').toString(),
+      name: (json['fullName'] ?? json['name'] ?? 'Hiệp sĩ SafeSolo').toString(),
+      location: (json['workingUnit']?.toString().isNotEmpty == true)
+          ? json['workingUnit'].toString()
+          : ((json['approxAddress']?.toString().isNotEmpty == true)
+              ? json['approxAddress'].toString()
+              : 'Khu vực hoạt động'),
+      rating: avgRating.toDouble().clamp(1.0, 5.0),
+      rescues: rescues.toInt(),
+      verified: json['isKycVerified'] == true || json['is_kyc_verified'] == true,
+      distanceKm: dist is num ? dist.toDouble() : 0.0,
+      isOnlineForRescue: json['isOnlineForRescue'] == true,
+      dutyRadiusKm: ((json['dutyRadiusKm'] ?? 3) as num).toInt(),
+      heroRankTitle: json['heroRankTitle']?.toString() ?? 'Hiệp Sĩ Đồng Hành',
+      nextRankTarget: ((json['nextRankTarget'] ?? 5) as num).toInt(),
+      professionCategory: json['professionCategory']?.toString() ?? '',
+      workingUnit: json['workingUnit']?.toString() ?? '',
+      thankYouCount: ((json['thankYouCount'] ?? 0) as num).toInt(),
+      heroBio: json['heroBio']?.toString() ?? '',
+      isInCooldown: json['isInCooldown'] == true,
+    );
+  }
 
   HeroProfile copyWith({
     String? id,
@@ -822,6 +869,15 @@ class HeroProfile {
     int? rescues,
     bool? verified,
     double? distanceKm,
+    bool? isOnlineForRescue,
+    int? dutyRadiusKm,
+    String? heroRankTitle,
+    int? nextRankTarget,
+    String? professionCategory,
+    String? workingUnit,
+    int? thankYouCount,
+    String? heroBio,
+    bool? isInCooldown,
   }) {
     return HeroProfile(
       id: id ?? this.id,
@@ -831,6 +887,15 @@ class HeroProfile {
       rescues: rescues ?? this.rescues,
       verified: verified ?? this.verified,
       distanceKm: distanceKm ?? this.distanceKm,
+      isOnlineForRescue: isOnlineForRescue ?? this.isOnlineForRescue,
+      dutyRadiusKm: dutyRadiusKm ?? this.dutyRadiusKm,
+      heroRankTitle: heroRankTitle ?? this.heroRankTitle,
+      nextRankTarget: nextRankTarget ?? this.nextRankTarget,
+      professionCategory: professionCategory ?? this.professionCategory,
+      workingUnit: workingUnit ?? this.workingUnit,
+      thankYouCount: thankYouCount ?? this.thankYouCount,
+      heroBio: heroBio ?? this.heroBio,
+      isInCooldown: isInCooldown ?? this.isInCooldown,
     );
   }
 }
@@ -875,6 +940,114 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   User? _user;
   String? _authToken;
   String? get authToken => _authToken;
+  String? _currentSessionId;
+  String? get currentSessionId => _currentSessionId;
+  List<String> _recentGmailAccounts = const [];
+  List<String> get recentGmailAccounts => List.unmodifiable(_recentGmailAccounts);
+  Map<String, dynamic>? _trustedDeviceProfile;
+  Map<String, dynamic>? get trustedDeviceProfile =>
+      _trustedDeviceProfile == null ? null : Map<String, dynamic>.from(_trustedDeviceProfile!);
+  bool get hasTrustedQuickLogin =>
+      _trustedDeviceProfile != null &&
+      (_trustedDeviceProfile!['email']?.toString().isNotEmpty ?? false) &&
+      (_trustedDeviceProfile!['trustedDeviceToken']?.toString().isNotEmpty ?? false);
+  static const String _authPortalPrefsKey = 'safesolo_auth_portal_prefs_v1';
+  static const String _realSafetyPrefsKey = 'safesolo_real_safety_prefs_v22';
+  bool _directCallEmergencyEnabled = false;
+  bool get directCallEmergencyEnabled => _directCallEmergencyEnabled;
+  bool _committeeDemoModeEnabled = false;
+  bool get committeeDemoModeEnabled => _committeeDemoModeEnabled;
+  Map<String, dynamic>? _activeIncomingGuardianSos;
+  Map<String, dynamic>? get activeIncomingGuardianSos =>
+      _activeIncomingGuardianSos == null ? null : Map<String, dynamic>.from(_activeIncomingGuardianSos!);
+  Map<String, dynamic>? _lastCancelledGuardianSos;
+  Map<String, dynamic>? get lastCancelledGuardianSos =>
+      _lastCancelledGuardianSos == null ? null : Map<String, dynamic>.from(_lastCancelledGuardianSos!);
+  double? _liveHeroLat;
+  double? _liveHeroLng;
+  double? get liveHeroLat => _liveHeroLat;
+  double? get liveHeroLng => _liveHeroLng;
+  bool _isMotionVerificationOpen = false;
+
+  Future<void> setDirectCallEmergencyEnabled(bool enabled) async {
+    _directCallEmergencyEnabled = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('${_realSafetyPrefsKey}_direct_call', enabled);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> setCommitteeDemoModeEnabled(bool enabled) async {
+    _committeeDemoModeEnabled = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('${_realSafetyPrefsKey}_demo_mode', enabled);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  void clearIncomingGuardianSos() {
+    _activeIncomingGuardianSos = null;
+    notifyListeners();
+  }
+
+  Future<void> _loadRealSafetyPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _directCallEmergencyEnabled =
+          prefs.getBool('${_realSafetyPrefsKey}_direct_call') ?? false;
+      _committeeDemoModeEnabled =
+          prefs.getBool('${_realSafetyPrefsKey}_demo_mode') ?? false;
+    } catch (_) {}
+  }
+
+  int? _requestedTabIndex;
+  int? get requestedTabIndex => _requestedTabIndex;
+  String? _pendingChatRoomId;
+  String? _pendingChatTargetUserId;
+  String? _pendingChatTargetName;
+
+  void requestOpenMessagesTab({
+    String? roomId,
+    String? targetUserId,
+    String? targetName,
+  }) {
+    _pendingChatRoomId = roomId;
+    _pendingChatTargetUserId = targetUserId;
+    _pendingChatTargetName = targetName;
+    _requestedTabIndex = 2; // BottomTab.messages
+    notifyListeners();
+  }
+
+  int? consumeRequestedTabIndex() {
+    final value = _requestedTabIndex;
+    _requestedTabIndex = null;
+    return value;
+  }
+
+  Map<String, String?> consumePendingChatTarget() {
+    final result = <String, String?>{
+      'roomId': _pendingChatRoomId,
+      'targetUserId': _pendingChatTargetUserId,
+      'targetName': _pendingChatTargetName,
+    };
+    _pendingChatRoomId = null;
+    _pendingChatTargetUserId = null;
+    _pendingChatTargetName = null;
+    return result;
+  }
+
+  void _connectRealtimeHub() {
+    final uid = _user?.id ?? '';
+    if ((_authToken == null || _authToken!.isEmpty) && uid.isEmpty) return;
+    ChatService.instance.connectSession(token: _authToken, userId: uid);
+    ChatService.instance.addMessageListener(_onChatMessageReceived);
+    ChatService.instance.addRadarListener(_onRadarEventReceived);
+    SafeCallService.instance.bindSocket();
+    FriendService.instance.bindSession(token: _authToken, userId: uid);
+    _syncFamilyRoom();
+  }
   bool _onboarded = false;
   bool _permissionsGranted = false;
   bool _isInitializing = true;
@@ -895,14 +1068,96 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   DateTime? _vaultAutoWipeAt;
   List<String> _badges = [];
   List<CirclePost> _circlePosts = const [];
-  List<CircleOrbitMember> _orbitMembers = _defaultOrbitMembers();
+  List<CircleOrbitMember> _orbitMembers = const [];
   bool _isNightShieldActive = false;
   DateTime? _nightShieldActivatedAt;
   bool _isMorningCheckinDone = false;
-  AiSafetyCapsuleModel? _dailySafetyCapsule = _defaultSafetyCapsule();
-  LiveJourneyModel? _activeCircleEscortJourney = _defaultEscortJourney();
+  AiSafetyCapsuleModel? _dailySafetyCapsule;
+  LiveJourneyModel? _activeCircleEscortJourney;
   List<ChatThread> _chatThreads = const [];
   List<HeroProfile> _heroes = const [];
+  bool _isLoadingHeroes = false;
+  bool _isHeroOnDuty = false;
+  int _heroDutyRadiusKm = 3;
+  bool get isLoadingHeroes => _isLoadingHeroes;
+  bool get isHeroOnDuty => _isHeroOnDuty;
+  int get heroDutyRadiusKm => _heroDutyRadiusKm;
+
+  Future<void> fetchHeroes({
+    String specialty = 'ALL',
+    bool onlineOnly = false,
+  }) async {
+    if (WatchSyncManager.kIsTesting) return;
+    _isLoadingHeroes = true;
+    notifyListeners();
+    try {
+      final loc = _user?.lastKnownLocation;
+      final rows = await _api.listCommunityHeroes(
+        userId: _user?.id,
+        specialty: specialty,
+        onlineOnly: onlineOnly,
+        lat: loc?.lat,
+        lng: loc?.lng,
+      );
+      _heroes = rows.map(HeroProfile.fromBackendJson).toList();
+      if (_user != null) {
+        final me = _heroes.where((h) => h.id == _user!.id).firstOrNull;
+        if (me != null) {
+          _isHeroOnDuty = me.isOnlineForRescue;
+          _heroDutyRadiusKm = me.dutyRadiusKm;
+        }
+      }
+    } catch (e) {
+      debugPrint('fetchHeroes error: $e');
+    } finally {
+      _isLoadingHeroes = false;
+      notifyListeners();
+    }
+  }
+
+  Future<Map<String, dynamic>> setHeroDutyStatus({
+    required bool isOnline,
+    int? dutyRadiusKm,
+    String? heroBio,
+    bool overrideCooldown = false,
+  }) async {
+    final targetRadius = dutyRadiusKm ?? _heroDutyRadiusKm;
+    _isHeroOnDuty = isOnline;
+    _heroDutyRadiusKm = targetRadius;
+    notifyListeners();
+
+    final current = _user;
+    if (current == null || current.id.isEmpty || WatchSyncManager.kIsTesting) {
+      return {'success': true, 'offline': true};
+    }
+
+    try {
+      final loc = current.lastKnownLocation;
+      final res = await _api.updateHeroDutyStatus(
+        userId: current.id,
+        isOnlineForRescue: isOnline,
+        dutyRadiusKm: targetRadius,
+        heroBio: heroBio,
+        lat: loc?.lat,
+        lng: loc?.lng,
+        overrideCooldown: overrideCooldown,
+      );
+      if (res['cooldownWarning'] == true) {
+        _isHeroOnDuty = false;
+        notifyListeners();
+        return res;
+      }
+      final data = res['data'];
+      if (data is Map) {
+        _isHeroOnDuty = data['isOnlineForRescue'] == true;
+        _heroDutyRadiusKm = ((data['dutyRadiusKm'] ?? targetRadius) as num).toInt();
+      }
+      await fetchHeroes();
+      return res;
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
   List<RadarIncident> _radarIncidents = const [];
   RescueIncidentModel? _activeRescueIncident;
   RescueIncidentModel? get activeRescueIncident => _activeRescueIncident;
@@ -1045,12 +1300,56 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   bool get isVaultAutoWiped => _vaultAutoWipeAt != null;
   List<String> get badges => List.unmodifiable(_badges);
   List<CirclePost> get circlePosts => List.unmodifiable(_circlePosts);
-  List<CircleOrbitMember> get orbitMembers => List.unmodifiable(_orbitMembers);
+  List<CircleOrbitMember> get orbitMembers {
+    if (_orbitMembers.isNotEmpty) {
+      return List.unmodifiable(_orbitMembers);
+    }
+    final contacts = _user?.emergencyContacts ?? const <EmergencyContact>[];
+    if (contacts.isEmpty) return const [];
+    return List.unmodifiable(
+      contacts.map(
+        (c) => CircleOrbitMember(
+          id: 'guardian_${c.phone}',
+          name: c.name,
+          relation: c.relation,
+          status: OrbitSafetyStatus.home,
+          batteryLevel: 100,
+          isCharging: false,
+          heartRateBpm: 0,
+          locationLabel: 'SĐT ${c.phone}',
+          lastActive: _user?.lastCheckinTime ?? DateTime.now(),
+        ),
+      ),
+    );
+  }
   bool get isNightShieldActive => _isNightShieldActive;
   DateTime? get nightShieldActivatedAt => _nightShieldActivatedAt;
   bool get isMorningCheckinDone => _isMorningCheckinDone;
-  AiSafetyCapsuleModel? get dailySafetyCapsule => _dailySafetyCapsule;
-  LiveJourneyModel? get activeCircleEscortJourney => _activeCircleEscortJourney;
+  AiSafetyCapsuleModel? get dailySafetyCapsule {
+    if (_dailySafetyCapsule != null) return _dailySafetyCapsule;
+    final steps = _stepsToday;
+    final lastTime = _user?.lastCheckinTime;
+    final timeStr = lastTime != null
+        ? '${lastTime.hour.toString().padLeft(2, '0')}:${lastTime.minute.toString().padLeft(2, '0')}'
+        : '--:--';
+    final realHr = WatchSyncManager.instance.isConnected ? WatchSyncManager.instance.heartRate : 0;
+    final hrLabel = realHr > 0 ? '$realHr bpm' : 'Chưa đeo đồng hồ';
+    return AiSafetyCapsuleModel(
+      id: 'capsule-live',
+      dateLabel: 'Hôm nay',
+      summaryMessageVi:
+          'Hôm nay bạn đã đi $steps bước chân, điểm danh gần nhất lúc $timeStr (chuỗi $streak ngày). Cảm biến nhịp tim: $hrLabel.',
+      summaryMessageEn:
+          'Today: $steps steps, last check-in at $timeStr ($streak-day streak). Heart sensor: $hrLabel.',
+      stepCount: steps,
+      avgHeartRate: realHr,
+      safeCommuteMinutes: _activeJourney?.durationMinutes ?? 0,
+      batteryHealthPct: 100,
+      arrivedHomeTime: timeStr,
+      isSentToCircle: false,
+    );
+  }
+  LiveJourneyModel? get activeCircleEscortJourney => _activeJourney ?? _activeCircleEscortJourney;
   List<ChatThread> get chatThreads => List.unmodifiable(_chatThreads);
   List<HeroProfile> get heroes => List.unmodifiable(_heroes);
   List<RadarIncident> get radarIncidents => List.unmodifiable(_radarIncidents);
@@ -1215,10 +1514,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> _bootstrap() async {
     final prefs = await SharedPreferences.getInstance();
-    final customUrl = prefs.getString('safesolo_custom_api_url');
-    if (customUrl != null && customUrl.isNotEmpty) {
-      AppConstants.setCustomBaseUrl(customUrl);
-    }
+    await AppConstants.loadPersistedBaseUrl();
     final raw = prefs.getString(_storageKey);
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -1242,14 +1538,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           Map<String, dynamic>.from(data['automation'] as Map? ?? const {}),
         );
         _authToken = data['authToken'] as String?;
+        ApiService.setAuthToken(_authToken);
         _security = Security.fromJson(
           Map<String, dynamic>.from(data['security'] as Map? ?? const {}),
         );
-        if (_authToken != null) {
-          ChatService.instance.connect(_authToken!);
-          ChatService.instance.addMessageListener(_onChatMessageReceived);
-          ChatService.instance.addRadarListener(_onRadarEventReceived);
-          _syncFamilyRoom();
+        if (_authToken != null || _user != null) {
+          _connectRealtimeHub();
         }
         _vaultEntries = (data['vaultEntries'] as List<dynamic>? ?? const [])
             .map((item) => VaultEntry.fromJson(Map<String, dynamic>.from(item as Map)))
@@ -1287,11 +1581,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       }
     }
 
+    await _loadAuthPortalPrefs();
+    await _loadRealSafetyPrefs();
     _appIsVisible = true;
 
     _resetStepCountersIfNeeded();
 
-    _seedDemoCollections();
+    if (_user == null) {
+      _seedDemoCollections();
+    }
 
     if (_user != null) {
       try {
@@ -1306,7 +1604,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _restartRuntimeAutomation();
     _initWatchIntegration();
     await _syncPushTokenIfNeeded();
-    await WidgetService.initialize();
+    // Không gọi WidgetService.initialize() không tham số ở đây vì sẽ xóa callback onAction đã đăng ký trong main.dart
     await OfflineSyncEngine.instance.initialize();
     
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> results) {
@@ -1399,11 +1697,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           g2 = '🟢 ${emergency[1].name} (${emergency[1].relation})';
         }
       } else {
-        g1 = '🟢 Mẹ Lan: 88% 🔋 Ở nhà';
-        g2 = '🟢 Ba Hùng: 94% ⚡ Phòng ngủ';
+        g1 = 'Chưa có người bảo hộ — mở app để mời';
+        g2 = '';
       }
 
-      final userName = _user!.name.isNotEmpty ? _user!.name : 'BS. CKII Lê Hoàng Nam';
+      final userName = _user!.name.isNotEmpty ? _user!.name : 'Người dùng SafeSolo';
 
       unawaited(WidgetService.updateWidgetStatus(
         isOkay: isOkay,
@@ -1505,15 +1803,30 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     required String emergencyPhone,
     int timerIntervalMinutes = 720,
   }) async {
-    await authenticate(
-      fullName: fullName,
-      phoneNumber: phoneNumber,
-      email: email,
-      emergencyName: emergencyName,
-      emergencyPhone: emergencyPhone,
-      timerIntervalMinutes: timerIntervalMinutes,
-      password: password,
-    );
+    await _runBusy(() async {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
+      final res = await _api.registerAuthAccount(
+        fullName: fullName,
+        phoneNumber: phoneNumber,
+        email: email,
+        password: password,
+        emergencyName: emergencyName,
+        emergencyPhone: emergencyPhone,
+        timerIntervalMinutes: timerIntervalMinutes,
+      );
+      final data = res['data'] as Map<String, dynamic>?;
+      final userData = data?['user'] as Map<String, dynamic>?;
+      if (userData == null) {
+        throw Exception('Không thể khởi tạo tài khoản từ máy chủ.');
+      }
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: data?['token'] as String?,
+        fallbackEmail: email.trim().toLowerCase(),
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
+    });
   }
 
   Future<UserModel?> findUserByPhone(String phone) async {
@@ -1563,6 +1876,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       _homeAnchor ??= _user?.lastKnownLocation;
       _updateBadges();
       await _saveToStorage();
+      _connectRealtimeHub();
       _restartRuntimeAutomation();
       await _syncPushTokenIfNeeded();
       await _syncBackgroundSafetyService();
@@ -1618,10 +1932,30 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         _medical.allergies = allergies.trim();
       }
 
+      if (_authToken != null && _authToken!.isNotEmpty) {
+        try {
+          await _api.updateAuthProfile(
+            fullName: updatedUser.name,
+            phoneNumber: updatedUser.phoneNumber,
+            timerIntervalMinutes: timerIntervalMinutes,
+            emergencyContacts: [
+              {
+                'name': contact.name,
+                'phone': contact.phone,
+                'relation': contact.relation,
+              },
+            ],
+          );
+        } catch (e) {
+          debugPrint('Sync profile setup to backend warning: $e');
+        }
+      }
+
       _streak = (_streak == 0) ? 1 : _streak;
       _seedDemoCollections();
       _updateBadges();
       await _saveToStorage();
+      _connectRealtimeHub();
       _restartRuntimeAutomation();
       await _syncPushTokenIfNeeded();
       await _syncBackgroundSafetyService();
@@ -1629,58 +1963,173 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     });
   }
 
-  Future<void> authenticateWithGoogle({
+  Future<void> _loadAuthPortalPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_authPortalPrefsKey);
+      if (raw == null || raw.isEmpty) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      _recentGmailAccounts = (map['recentGmails'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString().trim().toLowerCase())
+          .where((e) => e.contains('@'))
+          .toList();
+      if (map['trustedDevice'] is Map) {
+        _trustedDeviceProfile = Map<String, dynamic>.from(map['trustedDevice'] as Map);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveAuthPortalPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _authPortalPrefsKey,
+        jsonEncode({
+          'recentGmails': _recentGmailAccounts,
+          'trustedDevice': _trustedDeviceProfile,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _rememberGmailAndTrust({
     required String email,
-    String? name,
-    String? avatar,
+    required String displayName,
+    String? trustedDeviceToken,
+    String? deviceId,
+    String? deviceName,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.contains('@')) {
+      final next = [
+        normalized,
+        ..._recentGmailAccounts.where((e) => e != normalized),
+      ].take(4).toList();
+      _recentGmailAccounts = next;
+    }
+    if (trustedDeviceToken != null &&
+        trustedDeviceToken.isNotEmpty &&
+        deviceId != null &&
+        deviceId.isNotEmpty &&
+        normalized.contains('@')) {
+      _trustedDeviceProfile = {
+        'email': normalized,
+        'name': displayName.trim().isNotEmpty ? displayName.trim() : normalized.split('@').first,
+        'deviceId': deviceId,
+        'deviceName': deviceName ?? 'Thiết bị tin cậy',
+        'trustedDeviceToken': trustedDeviceToken,
+        'savedAt': DateTime.now().toIso8601String(),
+      };
+    }
+    await _saveAuthPortalPrefs();
+  }
+
+  Future<void> removeRecentGmail(String email) async {
+    final normalized = email.trim().toLowerCase();
+    _recentGmailAccounts = _recentGmailAccounts.where((e) => e != normalized).toList();
+    if (_trustedDeviceProfile?['email']?.toString().toLowerCase() == normalized) {
+      _trustedDeviceProfile = null;
+    }
+    await _saveAuthPortalPrefs();
+    notifyListeners();
+  }
+
+  Future<void> clearTrustedDevice() async {
+    _trustedDeviceProfile = null;
+    await _saveAuthPortalPrefs();
+    notifyListeners();
+  }
+
+  Future<void> _finalizeAuthenticatedSession({
+    required Map<String, dynamic> userData,
+    required String? token,
+    String? fallbackEmail,
+    String? sessionId,
+    String? trustedDeviceToken,
+    String? deviceId,
+    String? deviceName,
+    bool rememberSession = true,
+  }) async {
+    final userModel = UserModel.fromJson(userData);
+    final resolvedEmail = (userData['email'] as String? ?? fallbackEmail ?? '').trim();
+    final hasBackendContacts = userModel.emergencyContacts.isNotEmpty;
+    final hasBackendPhone = userModel.phoneNumber.trim().isNotEmpty;
+    _user = User.fromUserModel(userModel, email: resolvedEmail).copyWith(
+      isProfileSetup: hasBackendPhone && hasBackendContacts,
+    );
+    _authToken = token;
+    _currentSessionId = sessionId;
+    ApiService.setAuthToken(_authToken);
+
+    if (resolvedEmail.contains('@')) {
+      await _rememberGmailAndTrust(
+        email: resolvedEmail,
+        displayName: _user!.name,
+        trustedDeviceToken: trustedDeviceToken,
+        deviceId: deviceId,
+        deviceName: deviceName,
+      );
+    }
+
+    _medical.fullName = _user!.name;
+    _streak = (_streak == 0) ? 1 : _streak;
+    try {
+      _medical = _fromMedicalProfile(
+        await _api.getMedicalProfile(_user!.id),
+        citizenId: _medical.citizenId,
+        permanentAddress: _medical.permanentAddress,
+      );
+    } catch (_) {}
+    try {
+      _automation = _fromAutomationSettings(
+        await _api.getAutomationSettings(_user!.id),
+        stepTrackingEnabled: _automation.stepTrackingEnabled,
+      );
+    } catch (_) {}
+    try {
+      _security = _mergeSecuritySettings(
+        _security,
+        await _api.getSecuritySettings(_user!.id),
+      );
+    } catch (_) {}
+    _seedDemoCollections();
+    _homeAnchor ??= _user?.lastKnownLocation;
+    _updateBadges();
+    if (rememberSession) {
+      await _saveToStorage();
+    }
+    _connectRealtimeHub();
+    _restartRuntimeAutomation();
+    await _syncPushTokenIfNeeded();
+    await _syncBackgroundSafetyService();
+    notifyListeners();
+  }
+
+  Future<void> authenticateWithGoogle({
+    required String idToken,
+    bool trustDevice = true,
   }) async {
     await _runBusy(() async {
-      try {
-        final result = await _api.loginWithGoogle(
-          email: email,
-          name: name,
-          avatar: avatar,
-        );
-        final data = result['data'] as Map<String, dynamic>?;
-        final userData = data?['user'] as Map<String, dynamic>?;
-        if (userData != null) {
-          final userModel = UserModel.fromJson(userData);
-          _user = User.fromUserModel(userModel, email: email);
-          _authToken = data?['token'] as String?;
-        } else {
-          _user = User(
-            id: 'google_${email.hashCode.abs()}',
-            name: name ?? email.split('@').first,
-            email: email,
-            phoneNumber: '',
-            timerIntervalMinutes: 720,
-            currentStatus: 'SAFE',
-            quietHoursStart: '23:00',
-            quietHoursEnd: '06:00',
-            falseAlertGraceMinutes: 7,
-            nextDeadline: DateTime.now().add(const Duration(hours: 12)),
-          );
-        }
-      } catch (_) {
-        _user = User(
-          id: 'google_${email.hashCode.abs()}',
-          name: name ?? email.split('@').first,
-          email: email,
-          phoneNumber: '',
-          timerIntervalMinutes: 720,
-          currentStatus: 'SAFE',
-          quietHoursStart: '23:00',
-          quietHoursEnd: '06:00',
-          falseAlertGraceMinutes: 7,
-          nextDeadline: DateTime.now().add(const Duration(hours: 12)),
-        );
+      final identity = await NativeAuthBridge.getDeviceIdentity();
+      final result = await _api.loginWithGoogle(
+        idToken: idToken,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+        trustDevice: trustDevice,
+      );
+      final data = result['data'] as Map<String, dynamic>?;
+      final userData = data?['user'] as Map<String, dynamic>?;
+      if (userData == null) {
+        throw Exception('Máy chủ không trả về thông tin tài khoản Google.');
       }
-      _medical.fullName = _user!.name;
-      _streak = (_streak == 0) ? 1 : _streak;
-      _seedDemoCollections();
-      _updateBadges();
-      await _saveToStorage();
-      _restartRuntimeAutomation();
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: data?['token'] as String?,
+        sessionId: data?['sessionId'] as String?,
+        trustedDeviceToken: data?['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
     });
   }
 
@@ -1688,42 +2137,32 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     required String identifier,
     required String password,
     bool rememberMe = true,
+    bool trustDevice = true,
   }) async {
     await _runBusy(() async {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
       final res = await _api.loginWithPassword(
         identifier: identifier,
         password: password,
-        deviceName: 'Android Pixel 6 (SafeSolo)',
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+        trustDevice: trustDevice,
       );
       final data = res['data'] as Map<String, dynamic>?;
       final userData = data?['user'] as Map<String, dynamic>?;
-      if (userData != null) {
-        final userModel = UserModel.fromJson(userData);
-        final userEmail = userData['email'] as String? ?? (identifier.contains('@') ? identifier : '');
-        _user = User.fromUserModel(userModel, email: userEmail);
-        _authToken = data?['token'] as String?;
-        if (_authToken != null) {
-          ChatService.instance.connect(_authToken!);
-          ChatService.instance.addMessageListener(_onChatMessageReceived);
-          ChatService.instance.addRadarListener(_onRadarEventReceived);
-          _syncFamilyRoom();
-        }
-      } else {
+      if (userData == null) {
         throw Exception('Không nhận được dữ liệu người dùng từ máy chủ.');
       }
-
-      _medical.fullName = _user!.name;
-      _streak = (_streak == 0) ? 1 : _streak;
-      _seedDemoCollections();
-      _homeAnchor ??= _user?.lastKnownLocation;
-      _updateBadges();
-      if (rememberMe) {
-        await _saveToStorage();
-      }
-      _restartRuntimeAutomation();
-      await _syncPushTokenIfNeeded();
-      await _syncBackgroundSafetyService();
-      notifyListeners();
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: data?['token'] as String?,
+        fallbackEmail: identifier.contains('@') ? identifier : '',
+        sessionId: data?['sessionId'] as String?,
+        trustedDeviceToken: data?['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+        rememberSession: rememberMe,
+      );
     });
   }
 
@@ -1736,9 +2175,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       channel: channel,
     );
     final data = res['data'] as Map<String, dynamic>?;
-    final msg = data?['message'] as String? ?? 'Đã gửi yêu cầu khôi phục mật khẩu.';
-    final codePreview = data?['resetCodePreview'] as String?;
-    return codePreview != null ? '$msg (Mã khôi phục thử nghiệm: $codePreview)' : msg;
+    final msg = data?['message'] as String? ?? 'Đã gửi mã khôi phục mật khẩu 6 số.';
+    return msg;
   }
 
   Future<void> resetPassword({
@@ -1761,10 +2199,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       final rawList = data?['sessions'] as List<dynamic>? ?? [];
       return rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
     } catch (_) {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
       return [
         {
-          'sessionId': 'local_current_session',
-          'deviceName': 'Pixel 6 (Thiết bị hiện tại)',
+          'sessionId': _currentSessionId ?? 'local_current_session',
+          'deviceName': '${identity.deviceName} (Thiết bị hiện tại)',
           'ipAddress': '127.0.0.1',
           'userAgent': 'SafeSolo Android Mobile App',
           'lastActiveAt': DateTime.now().toIso8601String(),
@@ -1776,8 +2215,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> revokeOtherSessions(String currentSessionId) async {
     final userId = _user?.id;
+    final identity = await NativeAuthBridge.getDeviceIdentity();
     await _api.revokeOtherSessions(
       currentSessionId: currentSessionId,
+      currentDeviceId: identity.deviceId,
       userId: userId,
     );
     notifyListeners();
@@ -1790,104 +2231,122 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   Future<void> verifyTelegramOtp({
     required String identifier,
     required String otp,
-    String? name,
+    bool trustDevice = true,
   }) async {
     await _runBusy(() async {
-      try {
-        final result = await _api.verifyTelegramOtp(identifier: identifier, otp: otp);
-        final data = result['data'] as Map<String, dynamic>?;
-        final userData = data?['user'] as Map<String, dynamic>?;
-        if (userData != null) {
-          final userModel = UserModel.fromJson(userData);
-          _user = User.fromUserModel(userModel, email: userData['email'] as String? ?? '');
-        } else {
-          _user = User(
-            id: 'tele_${identifier.hashCode.abs()}',
-            name: name ?? 'Telegram User',
-            email: '',
-            phoneNumber: identifier.startsWith('+') ? identifier : '',
-            timerIntervalMinutes: 720,
-            currentStatus: 'SAFE',
-            quietHoursStart: '23:00',
-            quietHoursEnd: '06:00',
-            falseAlertGraceMinutes: 7,
-            nextDeadline: DateTime.now().add(const Duration(hours: 12)),
-          );
-        }
-      } catch (_) {
-        _user = User(
-          id: 'tele_${identifier.hashCode.abs()}',
-          name: name ?? 'Telegram User',
-          email: '',
-          phoneNumber: identifier.startsWith('+') ? identifier : '',
-          timerIntervalMinutes: 720,
-          currentStatus: 'SAFE',
-          quietHoursStart: '23:00',
-          quietHoursEnd: '06:00',
-          falseAlertGraceMinutes: 7,
-          nextDeadline: DateTime.now().add(const Duration(hours: 12)),
-        );
+      final identity = await NativeAuthBridge.getDeviceIdentity();
+      final result = await _api.verifyTelegramOtp(
+        identifier: identifier,
+        otp: otp,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+        trustDevice: trustDevice,
+      );
+      final data = result['data'] as Map<String, dynamic>?;
+      final userData = data?['user'] as Map<String, dynamic>?;
+      if (userData == null) {
+        throw Exception('Xác thực OTP Telegram không thành công.');
       }
-      _medical.fullName = _user!.name;
-      _streak = (_streak == 0) ? 1 : _streak;
-      _seedDemoCollections();
-      _updateBadges();
-      await _saveToStorage();
-      _restartRuntimeAutomation();
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: data?['token'] as String?,
+        sessionId: data?['sessionId'] as String?,
+        trustedDeviceToken: data?['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
     });
   }
 
   Future<Map<String, dynamic>> sendGmailOtp(String email) async {
-    return _api.sendGmailOtp(email: email);
+    final identity = await NativeAuthBridge.getDeviceIdentity();
+    return _api.sendGmailOtp(
+      email: email.trim().toLowerCase(),
+      deviceName: identity.deviceName,
+    );
   }
 
   Future<void> verifyGmailOtp({
     required String email,
     required String otp,
-    String? name,
+    bool trustDevice = true,
   }) async {
     await _runBusy(() async {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
+      final result = await _api.verifyGmailOtp(
+        email: email.trim().toLowerCase(),
+        otp: otp.trim(),
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+        trustDevice: trustDevice,
+      );
+      final data = result['data'] as Map<String, dynamic>?;
+      final userData = data?['user'] as Map<String, dynamic>?;
+      if (userData == null) {
+        throw Exception('Không thể xác thực mã OTP Gmail.');
+      }
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: data?['token'] as String?,
+        fallbackEmail: email.trim().toLowerCase(),
+        sessionId: data?['sessionId'] as String?,
+        trustedDeviceToken: data?['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
+    });
+  }
+
+  Future<void> loginWithTrustedDevice() async {
+    final profile = _trustedDeviceProfile;
+    if (profile == null) {
+      throw Exception('Thiết bị này chưa lưu phiên tin cậy. Vui lòng đăng nhập bằng Gmail OTP.');
+    }
+    final email = (profile['email'] ?? '').toString().trim();
+    final deviceId = (profile['deviceId'] ?? '').toString().trim();
+    final token = (profile['trustedDeviceToken'] ?? '').toString().trim();
+    if (email.isEmpty || deviceId.isEmpty || token.isEmpty) {
+      await clearTrustedDevice();
+      throw Exception('Dữ liệu thiết bị tin cậy không đầy đủ. Vui lòng xác thực lại qua Gmail OTP.');
+    }
+
+    final bio = await NativeAuthBridge.authenticateBiometric(
+      title: 'Đăng nhập nhanh SafeSolo',
+      subtitle: 'Xác thực vân tay hoặc khuôn mặt cho $email',
+    );
+    if (!bio.authenticated) {
+      throw Exception(bio.error ?? 'Đã hủy xác thực sinh trắc học.');
+    }
+
+    await _runBusy(() async {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
       try {
-        final result = await _api.verifyGmailOtp(email: email, otp: otp);
+        final result = await _api.trustedDeviceLogin(
+          email: email,
+          deviceId: deviceId,
+          trustedDeviceToken: token,
+          deviceName: identity.deviceName,
+        );
         final data = result['data'] as Map<String, dynamic>?;
         final userData = data?['user'] as Map<String, dynamic>?;
-        if (userData != null) {
-          final userModel = UserModel.fromJson(userData);
-          _user = User.fromUserModel(userModel, email: email);
-        } else {
-          _user = User(
-            id: 'gmail_${email.hashCode.abs()}',
-            name: name ?? email.split('@').first,
-            email: email,
-            phoneNumber: '',
-            timerIntervalMinutes: 720,
-            currentStatus: 'SAFE',
-            quietHoursStart: '23:00',
-            quietHoursEnd: '06:00',
-            falseAlertGraceMinutes: 7,
-            nextDeadline: DateTime.now().add(const Duration(hours: 12)),
-          );
+        if (userData == null) {
+          throw Exception('Không nhận được thông tin phiên đăng nhập từ máy chủ.');
         }
-      } catch (_) {
-        _user = User(
-          id: 'gmail_${email.hashCode.abs()}',
-          name: name ?? email.split('@').first,
-          email: email,
-          phoneNumber: '',
-          timerIntervalMinutes: 720,
-          currentStatus: 'SAFE',
-          quietHoursStart: '23:00',
-          quietHoursEnd: '06:00',
-          falseAlertGraceMinutes: 7,
-          nextDeadline: DateTime.now().add(const Duration(hours: 12)),
+        await _finalizeAuthenticatedSession(
+          userData: userData,
+          token: data?['token'] as String?,
+          fallbackEmail: email,
+          sessionId: data?['sessionId'] as String?,
+          deviceId: deviceId,
+          deviceName: identity.deviceName,
         );
+      } catch (e) {
+        final msg = e.toString();
+        if (msg.contains('401') || msg.contains('thu hồi') || msg.contains('hết hạn')) {
+          await clearTrustedDevice();
+        }
+        rethrow;
       }
-      _medical.fullName = _user!.name;
-      _streak = (_streak == 0) ? 1 : _streak;
-      _seedDemoCollections();
-      _updateBadges();
-      await _saveToStorage();
-      _restartRuntimeAutomation();
     });
   }
 
@@ -1929,9 +2388,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _stopRuntimeAutomation();
     _user = null;
     _authToken = null;
+    ApiService.setAuthToken(null);
     ChatService.instance.disconnect();
     ChatService.instance.removeMessageListener(_onChatMessageReceived);
     ChatService.instance.removeRadarListener(_onRadarEventReceived);
+    SafeCallService.instance.unbindSocket();
+    FriendService.instance.unbindSession();
     _lastError = null;
     await _pushNotifications.removeTokenForUser(previousUserId);
     await BackgroundSafetyService.instance.stop();
@@ -2691,14 +3153,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> setCustomServerUrl(String url) async {
-    final cleanUrl = url.trim();
-    final prefs = await SharedPreferences.getInstance();
-    if (cleanUrl.isEmpty) {
-      await prefs.remove('safesolo_custom_api_url');
-      AppConstants.setCustomBaseUrl('');
-    } else {
-      await prefs.setString('safesolo_custom_api_url', cleanUrl);
-      AppConstants.setCustomBaseUrl(cleanUrl);
+    await AppConstants.setCustomBaseUrl(url);
+    if (!kIsWeb) {
+      unawaited(
+        const MethodChannel('com.example.safesolo/watch_native')
+            .invokeMethod('syncWearServerConfig', {
+              'backendBaseUrl': AppConstants.backendBaseUrl,
+            })
+            .catchError((_) => null),
+      );
     }
     notifyListeners();
   }
@@ -2872,6 +3335,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
               ),
             )
             .toList(),
+      );
+      unawaited(
+        OfflineSosService.instance.syncEmergencyContext(
+          phoneNumbers: _user!.emergencyContacts.map((e) => e.phone).toList(),
+          victimName: _user!.name,
+          lat: _user!.lastKnownLocation?.lat,
+          lng: _user!.lastKnownLocation?.lng,
+        ),
       );
       await _saveToStorage();
     });
@@ -3306,6 +3777,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       );
 
       _activeRescueIncident = createdIncident;
+      _liveHeroLat = null;
+      _liveHeroLng = null;
+      if (!createdIncident.id.startsWith('INC-') && !createdIncident.id.startsWith('OFFLINE-')) {
+        ChatService.instance.joinIncidentRoom(createdIncident.id);
+      }
       notifyListeners();
       return createdIncident;
     } catch (e) {
@@ -3405,9 +3881,33 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     return true;
   }
 
-  /// Hủy sự cố do báo động giả
-  Future<void> cancelEmergencyIncidentAsFalseAlarm() async {
+  /// Hủy sự cố do báo động giả (đồng bộ thật lên Backend để dừng điều phối & báo an toàn cho Người bảo hộ/Hiệp sĩ)
+  Future<void> cancelEmergencyIncidentAsFalseAlarm({String notes = 'Người dùng xác nhận báo động nhầm'}) async {
+    final active = _activeRescueIncident;
+    final current = _user;
+    unawaited(SurvivalSirenService.instance.stopAll());
+    unawaited(NativeAlarmBridge.instance.setEmergencyLockScreenMode(false));
+
+    if (active != null &&
+        current != null &&
+        !active.id.startsWith('INC-') &&
+        !active.id.startsWith('OFFLINE-')) {
+      ChatService.instance.leaveIncidentRoom(active.id);
+      try {
+        await _api.resolveIncident(
+          active.id,
+          current.id,
+          isFalseAlarm: true,
+          notes: notes,
+        );
+      } catch (err) {
+        debugPrint('[AppProvider] cancelEmergencyIncidentAsFalseAlarm backend error: $err');
+      }
+    }
+
     _activeRescueIncident = null;
+    _liveHeroLat = null;
+    _liveHeroLng = null;
     if (_user != null) {
       _user = _user!.copyWith(currentStatus: 'SAFE');
       unawaited(_saveToStorage());
@@ -3462,15 +3962,46 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         fallbackLat: current.lastKnownLocation?.lat,
         fallbackLng: current.lastKnownLocation?.lng,
       );
-      await _api.createInteraction(
-        userId: current.id,
-        type: 'SILENT_DURESS',
-        source: 'STEALTH_PIN',
-        metadata: {
-          'lat': position.lat,
-          'lng': position.lng,
-          'triggeredAt': DateTime.now().toIso8601String(),
-        },
+      // 1. Gọi endpoint thật POST /api/emergencies/silent-sos (tạo sự cố bí mật P0 & báo Người bảo hộ kín)
+      bool sentOnline = false;
+      try {
+        await _api.triggerSilentSos(current.id);
+        sentOnline = true;
+      } catch (apiErr) {
+        debugPrint('[AppProvider] triggerSilentSos API failed -> offline silent SMS fallback: $apiErr');
+      }
+      // 2. Nếu không gửi được online, tự động gửi SMS bí mật trực tiếp không mở màn hình soạn tin
+      if (!sentOnline && current.emergencyContacts.isNotEmpty) {
+        final msg = OfflineSosService.instance.formatEmergencySms(
+          victimName: current.name,
+          lat: position.lat,
+          lng: position.lng,
+          heartRate: PedometerService.instance.heartRate,
+          spO2: PedometerService.instance.spO2,
+          batteryLevel: PedometerService.instance.battery,
+          reason: 'DURESS PIN (Canh bao bi mat - KHONG goi lai gay lo)',
+        );
+        unawaited(
+          OfflineSosService.instance.dispatchToContacts(
+            phoneNumbers: current.emergencyContacts.map((e) => e.phone).toList(),
+            message: msg,
+            fallbackToComposer: false,
+          ),
+        );
+      }
+      // 3. Lưu vết lịch sử tương tác phụ trợ (không chặn luồng)
+      unawaited(
+        _api.createInteraction(
+          userId: current.id,
+          type: 'SILENT_DURESS',
+          source: 'STEALTH_PIN',
+          metadata: {
+            'lat': position.lat,
+            'lng': position.lng,
+            'sentOnline': sentOnline,
+            'triggeredAt': DateTime.now().toIso8601String(),
+          },
+        ).catchError((_) => <String, dynamic>{}),
       );
       _updateChatPreview(
         'emergency',
@@ -3700,6 +4231,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     required int durationMinutes,
     double? destinationLat,
     double? destinationLng,
+    String? travelMode,
+    Map<String, dynamic>? rideInfo,
   }) async {
     _ensureJourneyAnomalyWired();
     _hasEscalatedJourneyOverdue = false;
@@ -3718,6 +4251,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           destinationLng: destinationLng,
           startLat: loc?.lat,
           startLng: loc?.lng,
+          travelMode: travelMode,
+          rideInfo: rideInfo,
         );
         _activeJourney = journey;
       } else {
@@ -3731,6 +4266,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           shareToken: 'demo_${now.millisecondsSinceEpoch}',
           currentLat: loc?.lat,
           currentLng: loc?.lng,
+          travelMode: travelMode,
+          rideInfo: rideInfo,
         );
       }
     } catch (_) {
@@ -3745,6 +4282,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         shareToken: 'local_${now.millisecondsSinceEpoch}',
         currentLat: loc?.lat,
         currentLng: loc?.lng,
+        travelMode: travelMode,
+        rideInfo: rideInfo,
       );
     }
     await _saveToStorage();
@@ -3994,15 +4533,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> sendNudgePing(String memberId) async {
-    final member = _orbitMembers.where((m) => m.id == memberId).firstOrNull;
+    final member = orbitMembers.where((m) => m.id == memberId).firstOrNull;
     if (member == null) return;
     _updateChatPreview('family', '${_user?.name ?? 'Bạn'} đã gõ cửa hỏi thăm ${member.name}');
     notifyListeners();
   }
 
   Future<void> publishDailySafetyCapsule() async {
-    if (_dailySafetyCapsule == null) return;
-    _dailySafetyCapsule = _dailySafetyCapsule!.copyWith(isSentToCircle: true);
+    final current = dailySafetyCapsule;
+    if (current == null) return;
+    _dailySafetyCapsule = current.copyWith(isSentToCircle: true);
     await createCirclePost(
       message: '📋 Bưu thiếp Bình An 24h: ${_dailySafetyCapsule!.summaryMessageVi}',
       mood: Mood.calm,
@@ -4052,16 +4592,175 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   void _onRadarEventReceived(String eventName, Map<String, dynamic> data) {
     debugPrint('[AppProvider] Real-time Radar Event: $eventName -> $data');
-    if (['HERO_DISPATCH_REQUEST', 'RADAR_INCIDENT_CREATED', 'HERO_REASSIGNED', 'INCIDENT_RING_EXPANDED'].contains(eventName)) {
-      unawaited(refreshDisasterAlerts());
-      _notifications.showNotification(
-        title: 'SafeSolo Điều Phối Khẩn Cấp',
-        body: 'Có sự cố khẩn cấp gần bạn! Vui lòng kiểm tra màn hình để hỗ trợ.',
+    final myId = _user?.id ?? '';
+
+    if (eventName == 'GUARDIAN_SOS_ALERT') {
+      final victimId = '${data['victimId'] ?? ''}';
+      if (victimId.isNotEmpty && victimId == myId) return; // Không bao giờ tự báo động chính mình
+      _activeIncomingGuardianSos = Map<String, dynamic>.from(data);
+      _lastCancelledGuardianSos = null;
+      final victimName = '${data['victimName'] ?? 'Người thân SafeSolo'}';
+      final incidentType = '${data['incidentType'] ?? 'SOS'}';
+      unawaited(
+        NativeAlarmBridge.instance.showEmergencyFullScreenNotification(
+          title: '🚨 KHẨN CẤP SOS: $victimName',
+          body: 'Người thân của bạn vừa phát tín hiệu $incidentType! Chạm để xem GPS & hỗ trợ ngay.',
+          action: 'GUARDIAN_SOS_ALERT',
+          payload: data,
+        ),
       );
-    } else if (['HERO_ACCEPTED', 'HERO_ARRIVED', 'INCIDENT_HANDED_OVER', 'HERO_MISSION_CANCELLED_TIMEOUT', 'FIRST_AID_RECORDED'].contains(eventName)) {
-      unawaited(refreshDisasterAlerts());
+      final nav = AppConstants.navigatorKey.currentState;
+      if (nav != null && !WatchSyncManager.kIsTesting) {
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => GuardianIncomingSosPage(alertPayload: Map<String, dynamic>.from(data)),
+          ),
+        );
+      }
+      notifyListeners();
+      return;
     }
-    notifyListeners();
+
+    if (eventName == 'GUARDIAN_SOS_CANCELLED') {
+      _lastCancelledGuardianSos = Map<String, dynamic>.from(data);
+      unawaited(SurvivalSirenService.instance.stopSiren());
+      final victimName = '${data['victimName'] ?? 'Người thân'}';
+      final isFalse = data['isFalseAlarm'] == true;
+      unawaited(
+        _notifications.showNotification(
+          title: isFalse ? '✅ Đã hủy báo động nhầm' : '✅ Sự cố đã kết thúc an toàn',
+          body: '$victimName xác nhận hiện hoàn toàn an toàn.',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'PROXIMITY_BEACON_TRIGGERED') {
+      final targetVictim = '${data['victimId'] ?? ''}';
+      if (targetVictim.isEmpty || targetVictim == myId) {
+        unawaited(SurvivalSirenService.instance.startSiren());
+        SurvivalSirenService.instance.startStrobe();
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'HERO_ACCEPTED') {
+      final incId = '${data['incidentId'] ?? ''}';
+      final volunteer = data['volunteer'] is Map
+          ? Map<String, dynamic>.from(data['volunteer'] as Map)
+          : const <String, dynamic>{};
+      final heroName = '${volunteer['fullName'] ?? volunteer['name'] ?? 'Hiệp sĩ SafeSolo'}';
+      final heroPhone = '${volunteer['phoneNumber'] ?? volunteer['phone'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _activeRescueIncident = _activeRescueIncident!.copyWith(
+          status: RescueIncidentStatus.accepted,
+          assignedVolunteerName: heroName,
+          assignedVolunteerPhone: heroPhone.isNotEmpty ? heroPhone : null,
+        );
+      }
+      unawaited(
+        _notifications.showNotification(
+          title: '🦸 Hiệp sĩ đã nhận ca cứu hộ!',
+          body: '$heroName đang di chuyển tới vị trí của bạn.',
+        ),
+      );
+      unawaited(refreshDisasterAlerts());
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'HERO_LOCATION_UPDATE') {
+      final incId = '${data['incidentId'] ?? ''}';
+      final hLat = (data['lat'] as num?)?.toDouble();
+      final hLng = (data['lng'] as num?)?.toDouble();
+      final distM = (data['distanceRemainingMeters'] as num?)?.toDouble();
+      final speedKmh = (data['speedKmh'] as num?)?.toDouble() ?? 20.0;
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _liveHeroLat = hLat;
+        _liveHeroLng = hLng;
+        final etaMin = distM != null
+            ? math.max(1, ((distM / 1000.0) / math.max(speedKmh, 12.0) * 60.0).ceil())
+            : _activeRescueIncident!.heroEtaMinutes;
+        _activeRescueIncident = _activeRescueIncident!.copyWith(
+          status: '${data['status'] ?? ''}' == 'ON_SCENE'
+              ? RescueIncidentStatus.onScene
+              : RescueIncidentStatus.enRoute,
+          heroDistanceMeters: distM ?? _activeRescueIncident!.heroDistanceMeters,
+          heroEtaMinutes: etaMin,
+        );
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (eventName == 'HERO_ARRIVED') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _activeRescueIncident = _activeRescueIncident!.copyWith(
+          status: RescueIncidentStatus.onScene,
+          heroDistanceMeters: 0,
+          heroEtaMinutes: 0,
+        );
+      }
+      unawaited(
+        _notifications.showNotification(
+          title: '🦸 Hiệp sĩ đã đến hiện trường!',
+          body: 'Người hỗ trợ đã tới gần vị trí của bạn.',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'RADAR_INCIDENT_RESOLVED') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _activeRescueIncident = null;
+        _liveHeroLat = null;
+        _liveHeroLng = null;
+        if (_user != null) {
+          _user = _user!.copyWith(currentStatus: 'SAFE');
+        }
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'HERO_DISPATCH_REQUEST') {
+      final victimId = '${data['victimId'] ?? ''}';
+      if (victimId.isNotEmpty && victimId == myId) return;
+      final victimName = '${data['victimName'] ?? 'Nạn nhân SafeSolo'}';
+      final dist = data['distanceKm'] != null ? ' (~${data['distanceKm']}km)' : '';
+      unawaited(refreshDisasterAlerts());
+      unawaited(
+        _notifications.showNotification(
+          title: '🦸 Lệnh điều phối Hiệp sĩ khẩn cấp$dist',
+          body: '$victimName cần hỗ trợ khẩn cấp gần bạn! Mở app để nhận ca.',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'DEVICE_SIGNAL_UPDATE') {
+      // Chỉ phản ứng khi tín hiệu thuộc về chính mình hoặc người thân, không gây spam rebuild toàn app
+      final sigUserId = '${data['userId'] ?? ''}';
+      if (sigUserId.isNotEmpty && sigUserId != myId) {
+        return;
+      }
+      return;
+    }
+
+    if (['INCIDENT_HANDED_OVER', 'HERO_MISSION_CANCELLED_TIMEOUT', 'FIRST_AID_RECORDED', 'HERO_REASSIGNED', 'INCIDENT_RING_EXPANDED'].contains(eventName)) {
+      unawaited(refreshDisasterAlerts());
+      notifyListeners();
+    }
   }
 
   void _onChatMessageReceived(Map<String, dynamic> data) {
@@ -4365,6 +5064,54 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
+  Future<void> _triggerMotionEmergencyWithCountdown({
+    required String signalType,
+    required double magnitude,
+  }) async {
+    final now = DateTime.now();
+    unawaited(
+      reportDeviceSignal(
+        signalType: signalType,
+        payload: {
+          'magnitude': magnitude,
+          'triggeredAt': now.toIso8601String(),
+        },
+      ).catchError((_) {}),
+    );
+    if (signalType == 'SHAKE_SOS') {
+      unawaited(_notifications.showShakeSosTriggered(isVietnamese: _language == AppLanguage.vi));
+    } else {
+      unawaited(_notifications.showFallDetected(isVietnamese: _language == AppLanguage.vi));
+    }
+
+    final navContext = AppConstants.navigatorKey.currentContext;
+    if (navContext == null || _isMotionVerificationOpen || WatchSyncManager.kIsTesting) {
+      return;
+    }
+    _isMotionVerificationOpen = true;
+    try {
+      final confirmed = await FalseAlarmVerificationDialog.show(
+        navContext,
+        incidentType: signalType == 'SHAKE_SOS' ? 'Lắc điện thoại khẩn cấp' : 'Cảm biến phát hiện té ngã',
+        details: 'Cảm biến phát hiện lực $signalType (${magnitude.toStringAsFixed(1)} m/s²)',
+        initialSeconds: 15,
+      );
+      if (confirmed == true) {
+        unawaited(
+          triggerEmergencyIncident(
+            incidentType: signalType == 'SHAKE_SOS' ? 'SHAKE_SOS' : 'FALL_DETECTED',
+            severityLevel: 'P1_CRITICAL',
+            details: 'Kích hoạt tự động sau đếm ngược $signalType (${magnitude.toStringAsFixed(1)} m/s²)',
+          ),
+        );
+      } else {
+        unawaited(SurvivalSirenService.instance.stopAll());
+      }
+    } finally {
+      _isMotionVerificationOpen = false;
+    }
+  }
+
   Future<void> _handleMotionEvent(UserAccelerometerEvent event) async {
     final now = DateTime.now();
     final magnitude = math.sqrt(
@@ -4386,15 +5133,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
                 now.difference(_lastShakeSignalAt!).inSeconds > 45)) {
           _lastShakeSignalAt = now;
           _shakePeaks.clear();
-          await reportDeviceSignal(
+          await _triggerMotionEmergencyWithCountdown(
             signalType: 'SHAKE_SOS',
-            payload: {
-              'magnitude': magnitude,
-              'triggeredAt': now.toIso8601String(),
-            },
-          );
-          await _notifications.showShakeSosTriggered(
-            isVietnamese: _language == AppLanguage.vi,
+            magnitude: magnitude,
           );
         }
       }
@@ -4430,15 +5171,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         _lastFallSignalAt = now;
         _fallCandidateAt = null;
         _lowMotionSince = null;
-        await reportDeviceSignal(
+        await _triggerMotionEmergencyWithCountdown(
           signalType: 'FALL_DETECTED',
-          payload: {
-            'magnitude': magnitude,
-            'triggeredAt': now.toIso8601String(),
-          },
-        );
-        await _notifications.showFallDetected(
-          isVietnamese: _language == AppLanguage.vi,
+          magnitude: magnitude,
         );
       }
     } else if (magnitude > 3) {
@@ -4686,8 +5421,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         ),
         CirclePost(
           id: 'family-2',
-          author: 'Mẹ Lan',
-          message: 'Mẹ vừa uống thuốc và đang nghỉ ngơi. Cả nhà yên tâm nhé.',
+          author: _user?.emergencyContacts.isNotEmpty == true
+              ? _user!.emergencyContacts.first.name
+              : 'Người bảo hộ',
+          message: 'Đã nhận thông báo bình an từ SafeSolo. Cả nhà yên tâm rồi nhé.',
           moodLabel: 'Ổn định',
           createdAt: DateTime.now().subtract(const Duration(hours: 3)),
           scope: CircleScope.family,
@@ -4808,137 +5545,6 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       ];
     }
 
-    _heroes = const [
-      HeroProfile(
-        name: 'Doan Minh Quan',
-        location: 'Thu Dau Mot',
-        rating: 4.9,
-        rescues: 12,
-        verified: true,
-        distanceKm: 1.2,
-      ),
-      HeroProfile(
-        name: 'Le Huu Phuoc',
-        location: 'Di An',
-        rating: 4.8,
-        rescues: 9,
-        verified: true,
-        distanceKm: 1.8,
-      ),
-      HeroProfile(
-        name: 'Nguyen Bao An',
-        location: 'Thuan An',
-        rating: 4.9,
-        rescues: 7,
-        verified: true,
-        distanceKm: 2.5,
-      ),
-      HeroProfile(
-        name: 'Phan Thi Mai',
-        location: 'Ben Cat',
-        rating: 4.7,
-        rescues: 5,
-        verified: false,
-        distanceKm: 3.8,
-      ),
-    ];
-
-    _radarIncidents = [
-      RadarIncident(
-        id: 'radar-1',
-        title: 'Can theo doi vi tri tai cong vien',
-        locationLabel: 'Cong vien trung tam',
-        distanceKm: 1.4,
-        severity: 2,
-        reportedAt: DateTime.now(),
-        status: 'ACTIVE',
-      ),
-      RadarIncident(
-        id: 'radar-2',
-        title: 'Yeu cau kiem tra suc khoe khan',
-        locationLabel: 'Phuong Phu Hoa',
-        distanceKm: 2.3,
-        severity: 3,
-        reportedAt: DateTime.now(),
-        status: 'ACTIVE',
-      ),
-    ];
-
-    if (_orbitMembers.isEmpty) {
-      _orbitMembers = [
-        CircleOrbitMember(
-          id: 'orbit-mom',
-          name: 'Mẹ Lan',
-          relation: 'Mẹ',
-          status: OrbitSafetyStatus.home,
-          batteryLevel: 88,
-          isCharging: false,
-          heartRateBpm: 72,
-          locationLabel: 'Nhà (Đà Lạt)',
-          lastActive: DateTime.now().subtract(const Duration(minutes: 15)),
-        ),
-        CircleOrbitMember(
-          id: 'orbit-dad',
-          name: 'Ba Hùng',
-          relation: 'Ba',
-          status: OrbitSafetyStatus.sleeping,
-          batteryLevel: 94,
-          isCharging: true,
-          heartRateBpm: 63,
-          locationLabel: 'Phòng ngủ',
-          lastActive: DateTime.now().subtract(const Duration(hours: 1)),
-        ),
-        CircleOrbitMember(
-          id: 'orbit-linh',
-          name: 'Linh',
-          relation: 'Bạn thân',
-          status: OrbitSafetyStatus.transit,
-          batteryLevel: 38,
-          isCharging: false,
-          heartRateBpm: 88,
-          locationLabel: 'Đang đi xe về nhà',
-          transitSpeedKmH: 26.5,
-          lastActive: DateTime.now().subtract(const Duration(minutes: 2)),
-        ),
-        CircleOrbitMember(
-          id: 'orbit-brother',
-          name: 'Anh Hai',
-          relation: 'Anh trai',
-          status: OrbitSafetyStatus.home,
-          batteryLevel: 75,
-          isCharging: false,
-          heartRateBpm: 71,
-          locationLabel: 'Khu công nghệ cao',
-          lastActive: DateTime.now().subtract(const Duration(minutes: 40)),
-        ),
-      ];
-    }
-
-    _dailySafetyCapsule ??= const AiSafetyCapsuleModel(
-      id: 'capsule-today',
-      dateLabel: 'Hôm nay',
-      summaryMessageVi: 'Hôm nay bạn hoàn thành 6.840 bước chân, 2 chặng đi đường an toàn, nhịp tim trung bình 72 bpm và đã về phòng lúc 19:20. Pin thiết bị dồi dào (82%).',
-      summaryMessageEn: 'Today you completed 6,840 steps, 2 safe commutes, average heart rate 72 bpm, and returned home at 19:20. Device battery healthy (82%).',
-      stepCount: 6840,
-      avgHeartRate: 72,
-      safeCommuteMinutes: 38,
-      batteryHealthPct: 82,
-      arrivedHomeTime: '19:20',
-      isSentToCircle: false,
-    );
-
-    _activeCircleEscortJourney ??= LiveJourneyModel(
-      id: 'escort-journey-linh',
-      destinationLabel: 'Phòng trọ Linh (Cầu Giấy)',
-      durationMinutes: 18,
-      startedAt: DateTime.now().subtract(const Duration(minutes: 11)),
-      expectedArrivalAt: DateTime.now().add(const Duration(minutes: 7)),
-      status: 'IN_TRANSIT',
-      shareToken: 'escort-linh-77',
-      batteryLevel: 38,
-      remainingSeconds: 420,
-    );
-
     _updateBadges();
   }
 
@@ -4984,85 +5590,6 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       case Mood.focused:
         return 'Đang tập trung';
     }
-  }
-
-  static List<CircleOrbitMember> _defaultOrbitMembers() {
-    return [
-      CircleOrbitMember(
-        id: 'orbit-mom',
-        name: 'Mẹ Lan',
-        relation: 'Mẹ',
-        status: OrbitSafetyStatus.home,
-        batteryLevel: 88,
-        isCharging: false,
-        heartRateBpm: 72,
-        locationLabel: 'Nhà (Đà Lạt)',
-        lastActive: DateTime.now().subtract(const Duration(minutes: 15)),
-      ),
-      CircleOrbitMember(
-        id: 'orbit-dad',
-        name: 'Ba Hùng',
-        relation: 'Ba',
-        status: OrbitSafetyStatus.sleeping,
-        batteryLevel: 94,
-        isCharging: true,
-        heartRateBpm: 63,
-        locationLabel: 'Phòng ngủ',
-        lastActive: DateTime.now().subtract(const Duration(hours: 1)),
-      ),
-      CircleOrbitMember(
-        id: 'orbit-linh',
-        name: 'Linh',
-        relation: 'Bạn thân',
-        status: OrbitSafetyStatus.transit,
-        batteryLevel: 38,
-        isCharging: false,
-        heartRateBpm: 88,
-        locationLabel: 'Đang đi xe về nhà',
-        transitSpeedKmH: 26.5,
-        lastActive: DateTime.now().subtract(const Duration(minutes: 2)),
-      ),
-      CircleOrbitMember(
-        id: 'orbit-brother',
-        name: 'Anh Hai',
-        relation: 'Anh trai',
-        status: OrbitSafetyStatus.home,
-        batteryLevel: 75,
-        isCharging: false,
-        heartRateBpm: 71,
-        locationLabel: 'Khu công nghệ cao',
-        lastActive: DateTime.now().subtract(const Duration(minutes: 40)),
-      ),
-    ];
-  }
-
-  static AiSafetyCapsuleModel _defaultSafetyCapsule() {
-    return const AiSafetyCapsuleModel(
-      id: 'capsule-today',
-      dateLabel: 'Hôm nay',
-      summaryMessageVi: 'Hôm nay bạn hoàn thành 6.840 bước chân, 2 chặng đi đường an toàn, nhịp tim trung bình 72 bpm và đã về phòng lúc 19:20. Pin thiết bị dồi dào (82%).',
-      summaryMessageEn: 'Today you completed 6,840 steps, 2 safe commutes, average heart rate 72 bpm, and returned home at 19:20. Device battery healthy (82%).',
-      stepCount: 6840,
-      avgHeartRate: 72,
-      safeCommuteMinutes: 38,
-      batteryHealthPct: 82,
-      arrivedHomeTime: '19:20',
-      isSentToCircle: false,
-    );
-  }
-
-  static LiveJourneyModel _defaultEscortJourney() {
-    return LiveJourneyModel(
-      id: 'escort-journey-linh',
-      destinationLabel: 'Phòng trọ Linh (Cầu Giấy)',
-      durationMinutes: 18,
-      startedAt: DateTime.now().subtract(const Duration(minutes: 11)),
-      expectedArrivalAt: DateTime.now().add(const Duration(minutes: 7)),
-      status: 'IN_TRANSIT',
-      shareToken: 'escort-linh-77',
-      batteryLevel: 38,
-      remainingSeconds: 420,
-    );
   }
 
   /// Gửi hồ sơ định danh KYC (CCCD + Bằng cấp/Thẻ ngành 4 Nhóm chuyên môn) để đăng ký làm Hiệp sĩ cứu hộ
@@ -5244,6 +5771,8 @@ MedicalProfileModel _toMedicalProfile(String userId, MedicalId medical) {
     userId: userId,
     fullName: medical.fullName,
     birthYear: medical.birthYear,
+    citizenId: medical.citizenId,
+    permanentAddress: medical.permanentAddress,
     bloodType: medical.bloodType,
     allergies: medical.allergies,
     conditions: medical.conditions,
@@ -5262,8 +5791,9 @@ MedicalId _fromMedicalProfile(
   return MedicalId(
     fullName: profile.fullName,
     birthYear: profile.birthYear,
-    citizenId: citizenId,
-    permanentAddress: permanentAddress,
+    citizenId: profile.citizenId.isNotEmpty ? profile.citizenId : citizenId,
+    permanentAddress:
+        profile.permanentAddress.isNotEmpty ? profile.permanentAddress : permanentAddress,
     bloodType: profile.bloodType,
     allergies: profile.allergies,
     conditions: profile.conditions,

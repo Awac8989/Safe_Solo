@@ -13,6 +13,8 @@ class LiveJourneyModel {
     this.currentLng,
     this.batteryLevel,
     this.remainingSeconds = 0,
+    this.travelMode,
+    this.rideInfo,
   });
 
   final String id;
@@ -28,6 +30,12 @@ class LiveJourneyModel {
   final double? currentLng;
   final int? batteryLevel;
   final int remainingSeconds;
+  final String? travelMode;
+  final Map<String, dynamic>? rideInfo;
+
+  String get licensePlate => (rideInfo?['licensePlate'] ?? '').toString().trim();
+  String get transportProvider => (rideInfo?['transportProvider'] ?? '').toString().trim();
+  String get driverOrCompanionName => (rideInfo?['driverOrCompanionName'] ?? '').toString().trim();
 
   bool get isInTransit => status == 'IN_TRANSIT';
   bool get isOverdue => status == 'OVERDUE_ALARM' || (isInTransit && DateTime.now().isAfter(expectedArrivalAt));
@@ -58,6 +66,8 @@ class LiveJourneyModel {
     double? currentLng,
     int? batteryLevel,
     int? remainingSeconds,
+    String? travelMode,
+    Map<String, dynamic>? rideInfo,
   }) {
     return LiveJourneyModel(
       id: id ?? this.id,
@@ -73,6 +83,8 @@ class LiveJourneyModel {
       currentLng: currentLng ?? this.currentLng,
       batteryLevel: batteryLevel ?? this.batteryLevel,
       remainingSeconds: remainingSeconds ?? this.remainingSeconds,
+      travelMode: travelMode ?? this.travelMode,
+      rideInfo: rideInfo ?? this.rideInfo,
     );
   }
 
@@ -90,9 +102,12 @@ class LiveJourneyModel {
     'currentLng': currentLng,
     'batteryLevel': batteryLevel,
     'remainingSeconds': remainingSeconds,
+    'travelMode': travelMode,
+    'rideInfo': rideInfo,
   };
 
   factory LiveJourneyModel.fromJson(Map<String, dynamic> json) {
+    final rawRide = json['rideInfo'];
     return LiveJourneyModel(
       id: json['id'] as String? ?? json['_id'] as String? ?? '',
       destinationLabel: json['destinationLabel'] as String? ?? 'Điểm đến',
@@ -108,6 +123,8 @@ class LiveJourneyModel {
       currentLng: (json['currentLng'] as num?)?.toDouble(),
       batteryLevel: json['batteryLevel'] as int?,
       remainingSeconds: json['remainingSeconds'] as int? ?? 0,
+      travelMode: json['travelMode'] as String?,
+      rideInfo: rawRide is Map ? Map<String, dynamic>.from(rawRide) : null,
     );
   }
 }

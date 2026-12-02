@@ -9,6 +9,8 @@ import 'package:record/record.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../core/constants.dart';
+import 'cpr_metronome_service.dart';
+import 'watch_sync_manager.dart';
 
 /// ============================================================================
 /// SAFESOLO - FIELD WEBRTC & AUDIO PTT SERVICE (HIỆP SĨ A71 <-> BÁC SĨ 115)
@@ -43,7 +45,13 @@ class FieldWebRtcService extends ChangeNotifier {
   String? _latestDoctorInstruction;
   String? _latestDoctorName;
   String? _currentAudioTempPath;
+  Timer? _pttChunkTimer;
+  bool _isCyclingPttChunk = false;
+  int _pttChunksSent = 0;
+
   DateTime? _pttStartedAt;
+
+  int get pttChunksSent => _pttChunksSent;
   final List<String> _activityLog = [];
 
   bool get isConnected => _isConnected;
@@ -144,11 +152,7 @@ class FieldWebRtcService extends ChangeNotifier {
     // Nhận chỉ đạo trực tiếp CPR / Garô từ Bác sĩ 115 Web Admin
     sock.on('webrtc:doctor_instruction', (data) {
       if (data is Map) {
-        _latestDoctorName = data['doctorName']?.toString() ?? 'Bác sĩ 115 TOC';
-        _latestDoctorInstruction = data['message']?.toString() ?? '';
-        _log('[$_latestDoctorName]: $_latestDoctorInstruction');
-        HapticFeedback.heavyImpact();
-        notifyListeners();
+        handleDoctorDirective(data);
       }
     });
 
@@ -242,11 +246,48 @@ class FieldWebRtcService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Bắt đầu giữ nút Bộ đàm PTT (thu âm thật micro nếu có quyền)
+  /// Xử lý chỉ đạo Bác sĩ 115 (CPR 110 BPM / Stop CPR / Hướng dẫn hiện trường)
+  void handleDoctorDirective(Map<dynamic, dynamic> data) {
+    _latestDoctorName = data['doctorName']?.toString() ?? 'Bác sĩ 115 TOC';
+    _latestDoctorInstruction = data['message']?.toString() ?? '';
+    final directiveCode =
+        (data['instructionType'] ?? data['directiveCode'] ?? '')
+            .toString()
+            .trim()
+            .toUpperCase();
+
+    if (directiveCode == 'CPR_PACE_110' || directiveCode.startsWith('CPR_PACE')) {
+      final bpm = int.tryParse('${data['bpm'] ?? 110}') ?? 110;
+      CprMetronomeService.instance.start(bpm: bpm);
+      WatchSyncManager.instance.sendCprSyncToWatch(
+        bpm: bpm,
+        active: true,
+        instruction: _latestDoctorInstruction,
+      );
+      _log('Tự động kích hoạt Metronome CPR $bpm BPM + đồng bộ Watch 5');
+    } else if (directiveCode == 'CPR_STOP') {
+      CprMetronomeService.instance.stop();
+      WatchSyncManager.instance.sendCprSyncToWatch(
+        bpm: 110,
+        active: false,
+        instruction: 'Ngừng ép tim CPR theo lệnh Bác sĩ 115',
+      );
+      _log('Đã tắt Metronome CPR + đồng bộ Watch 5');
+    }
+
+    _log('[$_latestDoctorName]: $_latestDoctorInstruction');
+    try {
+      HapticFeedback.heavyImpact();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// Bắt đầu giữ nút Bộ đàm PTT (thu âm thật micro & phát stream chunk ~900ms liên tục)
   Future<void> startPttTalk({required String userId, required String userName}) async {
     if (_isPttTransmitting) return;
     _isPttTransmitting = true;
     _pttStartedAt = DateTime.now();
+    _pttChunksSent = 0;
     HapticFeedback.mediumImpact();
 
     _socket?.emit('ptt:talk_start', {
@@ -267,6 +308,11 @@ class FieldWebRtcService extends ChangeNotifier {
           const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 16000),
           path: path,
         );
+        _pttChunkTimer?.cancel();
+        _pttChunkTimer = Timer.periodic(
+          const Duration(milliseconds: 900),
+          (_) => unawaited(_cyclePttChunk(userId: userId, userName: userName)),
+        );
       }
     } catch (e) {
       debugPrint('[FieldWebRtcService] AudioRecorder start fallback: $e');
@@ -274,10 +320,51 @@ class FieldWebRtcService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Nhả nút Bộ đàm PTT -> Đóng gói âm thanh thật gửi Bác sĩ 115 qua Socket.IO
+  Future<void> _cyclePttChunk({required String userId, required String userName}) async {
+    if (!_isPttTransmitting || _isCyclingPttChunk || _recorder == null) return;
+    _isCyclingPttChunk = true;
+    try {
+      final completedPath = await _recorder!.stop();
+      final dir = await getTemporaryDirectory();
+      final nextPath = '${dir.path}/ptt_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      if (_isPttTransmitting) {
+        _currentAudioTempPath = nextPath;
+        await _recorder!.start(
+          const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 16000),
+          path: nextPath,
+        );
+      }
+      final pathToSend = completedPath;
+      if (pathToSend != null && File(pathToSend).existsSync()) {
+        final bytes = await File(pathToSend).readAsBytes();
+        if (bytes.isNotEmpty && bytes.length < 2 * 1024 * 1024) {
+          _pttChunksSent++;
+          _socket?.emit('ptt:audio_chunk', {
+            'channelId': _roomId ?? 'channel_emergency_main',
+            'roomId': _roomId,
+            'userId': userId,
+            'userName': userName,
+            'role': 'hero',
+            'chunkIndex': _pttChunksSent,
+            'mimeType': 'audio/mp4',
+            'chunkBase64': base64Encode(bytes),
+          });
+        }
+        unawaited(File(pathToSend).delete().catchError((_) => File(pathToSend)));
+      }
+    } catch (e) {
+      debugPrint('[FieldWebRtcService] PTT chunk stream error: $e');
+    } finally {
+      _isCyclingPttChunk = false;
+    }
+  }
+
+  /// Nhả nút Bộ đàm PTT -> Đóng gói phần âm thanh cuối gửi Bác sĩ 115 qua Socket.IO
   Future<void> stopPttTalk({required String userId, required String userName}) async {
     if (!_isPttTransmitting) return;
     _isPttTransmitting = false;
+    _pttChunkTimer?.cancel();
+    _pttChunkTimer = null;
     HapticFeedback.lightImpact();
 
     final duration = DateTime.now().difference(_pttStartedAt ?? DateTime.now()).inSeconds;
@@ -292,12 +379,14 @@ class FieldWebRtcService extends ChangeNotifier {
       try {
         final bytes = await File(pathToRead).readAsBytes();
         if (bytes.isNotEmpty && bytes.length < 2 * 1024 * 1024) {
+          _pttChunksSent++;
           _socket?.emit('ptt:audio_chunk', {
             'channelId': _roomId ?? 'channel_emergency_main',
             'roomId': _roomId,
             'userId': userId,
             'userName': userName,
             'role': 'hero',
+            'chunkIndex': _pttChunksSent,
             'mimeType': 'audio/mp4',
             'chunkBase64': base64Encode(bytes),
           });
@@ -314,13 +403,16 @@ class FieldWebRtcService extends ChangeNotifier {
       'userId': userId,
       'userName': userName,
       'role': 'hero',
+      'chunksSent': _pttChunksSent,
       'durationSeconds': duration,
     });
-    _log('Đã truyền thoại PTT (${duration}s) tới Bác sĩ 115');
+    _log('Đã truyền thoại PTT (${duration}s · $_pttChunksSent chunks) tới Bác sĩ 115');
     notifyListeners();
   }
 
   void leaveRoom() {
+    _pttChunkTimer?.cancel();
+    _pttChunkTimer = null;
     unawaited(stopCameraStream());
     if (_socket != null) {
       if (_roomId != null) {

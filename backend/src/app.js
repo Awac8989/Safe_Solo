@@ -16,7 +16,9 @@ app.use(
 );
 app.use(express.json());
 const path = require('path');
+const storageService = require('./services/storageService');
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+app.use('/uploads', storageService.createUploadProxyMiddleware());
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'safesolo-backend' });

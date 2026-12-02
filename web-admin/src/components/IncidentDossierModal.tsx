@@ -300,6 +300,63 @@ export function IncidentDossierModal({ incidentId, onClose }: IncidentDossierMod
                 </div>
               )}
 
+              {/* Forensic SHA-256 Evidence Chain */}
+              {dossier.evidenceChain && (
+                <div
+                  data-testid="dossier-evidence-chain"
+                  className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                      <ShieldCheck className="h-4 w-4" />
+                      CHUỖI BẰNG CHỨNG PHÁP Y CHỐNG CHỈNH SỬA (SHA-256 HASH CHAIN)
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        dossier.evidenceChain.verified
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"
+                          : "bg-rose-500/15 border-rose-500/40 text-rose-400"
+                      }`}
+                    >
+                      {dossier.evidenceChain.verified
+                        ? `ĐÃ XÁC THỰC TOÀN VẸN (${dossier.evidenceChain.validRecords}/${dossier.evidenceChain.totalRecords})`
+                        : `ĐỨT GÃY TẠI #${dossier.evidenceChain.brokenAtSequence ?? "?"}`}
+                    </span>
+                  </div>
+
+                  {dossier.evidenceChain.items.length === 0 ? (
+                    <div className="text-[11px] text-muted-foreground italic">
+                      Chưa ghi nhận gói bằng chứng Blackbox/Evidence rời gắn trực tiếp vào ca này (sử dụng con dấu tổng thể SBAR SHA-256).
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                      {dossier.evidenceChain.items.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded-lg border border-border/70 bg-background/60 p-2 text-[11px] font-mono space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-foreground">
+                              #{ev.sequenceNumber} · {ev.triggerSource}
+                            </span>
+                            <span className={ev.hashValid ? "text-emerald-400" : "text-rose-400"}>
+                              {ev.hashValid ? "SHA-256 VALID" : "TAMPER DETECTED"}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-muted-foreground truncate">
+                            prevHash: {ev.prevHash.slice(0, 18)}... &rarr; hash: {ev.evidenceHash.slice(0, 22)}...
+                          </div>
+                          <div className="text-[10px] text-sky-400">
+                            {ev.hasPhoto ? "Ảnh hiện trường ✓ " : ""}
+                            {ev.hasAudio ? "Ghi âm hiện trường ✓" : ""}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Digital Seal & Signature */}
               <div className="border-t-2 border-border pt-4 flex flex-col md:flex-row items-center justify-between gap-4 text-center md:text-left">
                 <div className="text-xs text-muted-foreground space-y-0.5">

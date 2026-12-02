@@ -36,6 +36,7 @@ import {
   fetchSafePointsNearby,
   requestSafePointUnlock,
   confirmSafePointUnlock,
+  restockSafePointApi,
   testSafePointIot,
   type SafePointAssetItem,
 } from "@/lib/api";
@@ -111,6 +112,21 @@ function SafePointsManagementPage() {
     onSuccess: () => {
       setFeedbackNotice("Trạm đã xác nhận mở tủ thành công và chuyển trạng thái đang cứu hộ (IN_USE)!");
       void queryClient.invalidateQueries({ queryKey: ["safepoints-nearby"] });
+    },
+  });
+
+  const restockMutation = useMutation({
+    mutationFn: (stationId: string) =>
+      restockSafePointApi(stationId, {
+        batteryPercent: 100,
+        note: "Kỹ thuật viên TOC đã thay bộ điện cực AED mới & kiểm tra nguồn pin 100%",
+      }),
+    onSuccess: (res) => {
+      setFeedbackNotice(res.message || "Đã xác nhận thay điện cực AED & khôi phục READY!");
+      void queryClient.invalidateQueries({ queryKey: ["safepoints-nearby"] });
+    },
+    onError: (err: Error) => {
+      setFeedbackNotice(`Lỗi xác nhận bảo trì: ${err.message}`);
     },
   });
 
@@ -405,6 +421,11 @@ function SafePointsManagementPage() {
                       </div>
                     </div>
                   </div>
+                  {station.maintenanceReason && (
+                    <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-2.5 py-1.5 text-[10.5px] font-medium text-amber-300">
+                      ⚠️ {station.maintenanceReason}
+                    </div>
+                  )}
                 </div>
 
                 {/* Card Action Buttons */}
@@ -429,6 +450,18 @@ function SafePointsManagementPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {(station.status === "MAINTENANCE" || station.rawStatus === "MAINTENANCE_REQUIRED") && (
+                      <button
+                        type="button"
+                        data-testid="safepoint-restock-btn"
+                        disabled={restockMutation.isPending}
+                        onClick={() => restockMutation.mutate(station._id)}
+                        className="flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-xs font-bold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                      >
+                        <Wrench className="h-3.5 w-3.5" />
+                        Thay Pad → READY
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         setSelectedStation(station);

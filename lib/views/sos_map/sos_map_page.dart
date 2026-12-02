@@ -12,9 +12,13 @@ import '../../core/widgets/push_to_talk_button.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../core/widgets/voice_waveform.dart';
 import '../../models/rescue_incident_model.dart';
+import '../../services/api_service.dart';
 import '../../services/audio_note_service.dart';
+import '../../services/chat_service.dart';
 import '../../services/ghost_mode_service.dart';
+import '../../services/native_alarm_bridge.dart';
 import '../../services/survival_siren_service.dart';
+import '../../services/watch_sync_manager.dart';
 import '../../services/wear_os_service.dart';
 import '../emergency/emergency_ice_sheet.dart';
 import '../emergency/first_aid_guide_page.dart';
@@ -54,7 +58,9 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
   GoogleMapController? _mapController;
   Timer? _elapsedTicker;
   Timer? _backendSyncTicker;
-  int _elapsedSeconds = 15;
+  int _elapsedSeconds = 0;
+  Map<String, dynamic>? _realNearbyAed;
+  bool _aedLookupDone = false;
 
   final SurvivalSirenService _sirenService = SurvivalSirenService.instance;
 
@@ -65,35 +71,56 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    // Khởi tạo tin nhắn hệ thống đầu tiên
+    NativeAlarmBridge.instance.setEmergencyLockScreenMode(true);
+    // Khởi tạo tin nhắn hệ thống thực tế
     _messages.add(
       _EmergencyMessage(
         author: 'Hệ thống SafeSolo',
-        text: '🚨 Báo động khẩn cấp P1 đã kích hoạt. Hệ thống đang quét Hiệp sĩ có chứng chỉ Sơ cấp cứu trong bán kính 1.2km.',
-        system: true,
-      ),
-    );
-    _messages.add(
-      _EmergencyMessage(
-        author: 'Guardian',
-        text: 'Người thân đã nhận được tọa độ GPS và link theo dõi thời gian thực.',
+        text: '🚨 Báo động khẩn cấp đã kích hoạt. Hệ thống đang phát cảnh báo tới Người bảo hộ và quét Hiệp sĩ đang trực gần bạn.',
         system: true,
       ),
     );
 
-    // Đồng hồ đếm thời gian từ lúc phát sinh sự cố
+    // Đồng hồ đếm thời gian thật từ T+00:00
     _elapsedTicker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
         setState(() => _elapsedSeconds++);
       }
     });
 
-    // Định kỳ đồng bộ trạng thái sự cố từ Backend mỗi 8 giây
-    _backendSyncTicker = Timer.periodic(const Duration(seconds: 8), (_) {
+    // Định kỳ đồng bộ trạng thái sự cố từ Backend mỗi 6 giây
+    _backendSyncTicker = Timer.periodic(const Duration(seconds: 6), (_) {
       if (mounted) {
         context.read<AppProvider>().syncActiveIncidentFromBackend();
       }
     });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initRealIncidentContext());
+  }
+
+  Future<void> _initRealIncidentContext() async {
+    if (!mounted || WatchSyncManager.kIsTesting) return;
+    final provider = context.read<AppProvider>();
+    final incident = provider.activeRescueIncident ?? widget.incident;
+    if (incident != null && !incident.id.startsWith('INC-') && !incident.id.startsWith('OFFLINE-')) {
+      ChatService.instance.joinIncidentRoom(incident.id);
+      if (incident.chatRoomId != null && incident.chatRoomId!.isNotEmpty) {
+        ChatService.instance.joinRoom(incident.chatRoomId!);
+      }
+    }
+    final lat = incident?.exactLat ?? provider.user?.lastKnownLocation?.lat;
+    final lng = incident?.exactLng ?? provider.user?.lastKnownLocation?.lng;
+    if (lat != null && lng != null && (lat != 0 || lng != 0)) {
+      final aed = await ApiService.instance.getNearbyRealAed(lat, lng);
+      if (mounted) {
+        setState(() {
+          _realNearbyAed = aed;
+          _aedLookupDone = true;
+        });
+      }
+    } else if (mounted) {
+      setState(() => _aedLookupDone = true);
+    }
   }
 
   @override
@@ -104,6 +131,7 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     _backendSyncTicker?.cancel();
     _chatController.dispose();
     _sirenService.stopAll();
+    NativeAlarmBridge.instance.setEmergencyLockScreenMode(false);
     super.dispose();
   }
 
@@ -128,24 +156,36 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     final displayName = widget.victimName ??
         (user?.fullName.isNotEmpty == true ? user!.fullName : 'Nạn nhân (Bạn)');
 
-    final double lat = incident?.exactLat ??
-        user?.lastKnownLocation?.lat ??
-        10.7766;
-    final double lng = incident?.exactLng ??
-        user?.lastKnownLocation?.lng ??
-        106.7009;
-    final victim = LatLng(lat, lng);
+    final double? realLat = (incident?.exactLat != null && incident!.exactLat != 0)
+        ? incident.exactLat
+        : user?.lastKnownLocation?.lat;
+    final double? realLng = (incident?.exactLng != null && incident!.exactLng != 0)
+        ? incident.exactLng
+        : user?.lastKnownLocation?.lng;
+    final bool hasRealGps = realLat != null && realLng != null && (realLat != 0 || realLng != 0);
+    // Nếu chưa có GPS thật chỉ dùng tâm bản đồ Việt Nam để hiển thị nền bản đồ (không báo là tọa độ nạn nhân)
+    final victim = LatLng(realLat ?? 10.7769, realLng ?? 106.7009);
 
-    // Tọa độ Hiệp sĩ hoặc Guardian lân cận
-    final heroLat = lat + 0.0035;
-    final heroLng = lng - 0.0032;
-    final heroLocation = LatLng(heroLat, heroLng);
+    // Chỉ hiển thị Marker Hiệp sĩ khi có tọa độ telemetry thật từ Backend (HERO_LOCATION_UPDATE)
+    final double? liveHeroLat = appProvider.liveHeroLat;
+    final double? liveHeroLng = appProvider.liveHeroLng;
+    final LatLng? heroLocation =
+        (liveHeroLat != null && liveHeroLng != null) ? LatLng(liveHeroLat, liveHeroLng) : null;
 
-    // Tọa độ Trạm SafePoint / Tủ sốc tim AED gần nhất
-    final aedLocation = LatLng(lat - 0.0028, lng + 0.0022);
+    // Chỉ hiển thị Marker Tủ AED khi Backend trả về tủ đăng ký thật gần nhất
+    LatLng? aedLocation;
+    if (_realNearbyAed != null) {
+      final aLat = (_realNearbyAed!['lat'] ?? _realNearbyAed!['latitude'] ?? (_realNearbyAed!['location'] is Map ? _realNearbyAed!['location']['lat'] : null)) as num?;
+      final aLng = (_realNearbyAed!['lng'] ?? _realNearbyAed!['longitude'] ?? (_realNearbyAed!['location'] is Map ? _realNearbyAed!['location']['lng'] : null)) as num?;
+      if (aLat != null && aLng != null) {
+        aedLocation = LatLng(aLat.toDouble(), aLng.toDouble());
+      }
+    }
 
     final batteryPercent = incident?.batteryLevel ??
-        WearOsService.instance.battery;
+        (WearOsService.instance.isPaired && WearOsService.instance.battery > 0
+            ? WearOsService.instance.battery
+            : 100);
 
     return Scaffold(
       backgroundColor: const Color(0xFF0A0F1D),
@@ -159,9 +199,10 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
               displayName: displayName,
               incident: incident,
               batteryPercent: batteryPercent,
+              hasRealGps: hasRealGps,
             ),
 
-            // 1.1 BANNER CHỈ ĐƯỜNG TỦ SỐC TIM AED & SAFEPOINT GẦN NHẤT (GOLDEN TIME)
+            // 1.1 BANNER CHỈ ĐƯỜNG TỦ SỐC TIM AED THẬT (CHỈ HIỆN KHI CÓ TỦ ĐĂNG KÝ THẬT)
             _buildAedProximityBanner(context, aedLocation: aedLocation),
 
             // 2. BẢN ĐỒ TÁC CHIẾN TƯƠNG TÁC CAO & CÔNG CỤ SINH TỒN
@@ -171,7 +212,7 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                   GoogleMap(
                     initialCameraPosition: CameraPosition(
                       target: victim,
-                      zoom: 15.5,
+                      zoom: hasRealGps ? 15.5 : 13.0,
                     ),
                     onMapCreated: (ctrl) => _mapController = ctrl,
                     mapToolbarEnabled: false,
@@ -189,54 +230,57 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                           }
                         : {},
                     markers: {
-                      // Marker Nạn nhân
-                      Marker(
-                        markerId: const MarkerId('victim'),
-                        position: victim,
-                        infoWindow: InfoWindow(
-                          title: 'Vị trí nạn nhân ($displayName)',
-                          snippet: 'Tọa độ GPS độ chính xác cao',
+                      if (hasRealGps)
+                        Marker(
+                          markerId: const MarkerId('victim'),
+                          position: victim,
+                          infoWindow: InfoWindow(
+                            title: 'Vị trí nạn nhân ($displayName)',
+                            snippet: '${victim.latitude.toStringAsFixed(5)}, ${victim.longitude.toStringAsFixed(5)}',
+                          ),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueRed,
+                          ),
                         ),
-                        icon: BitmapDescriptor.defaultMarkerWithHue(
-                          BitmapDescriptor.hueRed,
+                      if (heroLocation != null)
+                        Marker(
+                          markerId: const MarkerId('hero'),
+                          position: heroLocation,
+                          infoWindow: InfoWindow(
+                            title: incident?.assignedVolunteerName ?? 'Hiệp sĩ đang tiếp cận',
+                            snippet: incident?.heroEtaMinutes != null
+                                ? 'ETA ~${incident!.heroEtaMinutes} phút'
+                                : 'Đang di chuyển tới hiện trường',
+                          ),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueAzure,
+                          ),
                         ),
-                      ),
-                      // Marker Hiệp sĩ cứu hộ
-                      Marker(
-                        markerId: const MarkerId('hero'),
-                        position: heroLocation,
-                        infoWindow: InfoWindow(
-                          title: incident?.assignedVolunteerName ?? 'Hiệp sĩ phản ứng nhanh (BLS)',
-                          snippet: 'Đang di chuyển đến hiện trường (ETA 3p)',
+                      if (aedLocation != null)
+                        Marker(
+                          markerId: const MarkerId('aed_point'),
+                          position: aedLocation,
+                          infoWindow: InfoWindow(
+                            title: '${_realNearbyAed?['name'] ?? 'Tủ sốc tim AED đã đăng ký'}',
+                            snippet: '${_realNearbyAed?['address'] ?? 'SafePoint 24/7'}',
+                          ),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueGreen,
+                          ),
                         ),
-                        icon: BitmapDescriptor.defaultMarkerWithHue(
-                          BitmapDescriptor.hueAzure,
-                        ),
-                      ),
-                      // Marker Trạm SafePoint / Tủ AED
-                      Marker(
-                        markerId: const MarkerId('aed_point'),
-                        position: aedLocation,
-                        infoWindow: const InfoWindow(
-                          title: 'Điểm sơ cứu SafePoint & Máy sốc tim OpenAED',
-                          snippet: 'Cách 350m · Sẵn sàng 24/7',
-                        ),
-                        icon: BitmapDescriptor.defaultMarkerWithHue(
-                          BitmapDescriptor.hueGreen,
-                        ),
-                      ),
                     },
                     polylines: {
-                      Polyline(
-                        polylineId: const PolylineId('hero_route'),
-                        points: [heroLocation, victim],
-                        color: const Color(0xFF38BDF8),
-                        width: 5,
-                        patterns: [
-                          PatternItem.dash(20),
-                          PatternItem.gap(10),
-                        ],
-                      ),
+                      if (hasRealGps && heroLocation != null)
+                        Polyline(
+                          polylineId: const PolylineId('hero_route'),
+                          points: [heroLocation, victim],
+                          color: const Color(0xFF38BDF8),
+                          width: 5,
+                          patterns: [
+                            PatternItem.dash(20),
+                            PatternItem.gap(10),
+                          ],
+                        ),
                     },
                     circles: {
                       Circle(
@@ -313,6 +357,7 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     required String displayName,
     required RescueIncidentModel? incident,
     required int batteryPercent,
+    bool hasRealGps = true,
   }) {
     return FadeTransition(
       opacity: Tween(begin: 0.75, end: 1.0).animate(_blink),
@@ -395,7 +440,9 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                           const SizedBox(width: 2),
                           Expanded(
                             child: Text(
-                              'Pin $batteryPercent% · GPS 3s/lần · Hộp đen đang thu âm',
+                              hasRealGps
+                                  ? 'Pin $batteryPercent% · Đã đồng bộ vị trí GPS thật · Đồng bộ 6s/lần'
+                                  : 'Pin $batteryPercent% · Chưa có GPS (hãy bật Định vị hoặc gọi 115)',
                               style: TextStyle(
                                 color: Colors.white.withValues(alpha: 0.9),
                                 fontSize: 11,
@@ -432,8 +479,42 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     );
   }
 
-  /// 1.1 Banner Chỉ Đường Tủ Sốc Tim AED & Trạm SafePoint (Thời Gian Vàng 4 Phút)
-  Widget _buildAedProximityBanner(BuildContext context, {required LatLng aedLocation}) {
+  /// 1.1 Banner Chỉ Đường Tủ Sốc Tim AED Thật (chỉ hiển thị tủ thật từ Backend, không bịa tọa độ/mã mở)
+  Widget _buildAedProximityBanner(BuildContext context, {required LatLng? aedLocation}) {
+    if (aedLocation == null || _realNearbyAed == null) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: const BoxDecoration(
+          color: Color(0xFF1E293B),
+          border: Border(bottom: BorderSide(color: Colors.white12)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.info_outline_rounded, color: Color(0xFF94A3B8), size: 16),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _aedLookupDone
+                    ? 'Chưa có tủ sốc tim AED đăng ký gần vị trí này · Gọi 115 ngay nếu nạn nhân ngừng tim.'
+                    : 'Đang tra cứu điểm sơ cứu SafePoint / AED thật gần bạn...',
+                style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 11.5),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final aedName = '${_realNearbyAed?['name'] ?? 'Tủ sốc tim AED gần nhất'}';
+    final aedPin = '${_realNearbyAed?['accessCode'] ?? _realNearbyAed?['unlockCode'] ?? ''}'.trim();
+    final distM = (_realNearbyAed?['distanceMeters'] as num?)?.round();
+    final subLine = distM != null
+        ? 'Cách ${distM}m · ${_realNearbyAed?['address'] ?? 'SafePoint 24/7'}'
+        : '${_realNearbyAed?['address'] ?? 'Điểm sơ cứu SafePoint đã xác thực'}';
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -464,10 +545,10 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
               children: [
                 Row(
                   children: [
-                    const Flexible(
+                    Flexible(
                       child: Text(
-                        'TỦ SỐC TIM AED GẦN NHẤT',
-                        style: TextStyle(
+                        aedName.toUpperCase(),
+                        style: const TextStyle(
                           color: Colors.white,
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
@@ -477,28 +558,30 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withValues(alpha: 0.25),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: Colors.amber, width: 0.8),
-                      ),
-                      child: const Text(
-                        'MÃ MỞ: 1150',
-                        style: TextStyle(
-                          color: Colors.amberAccent,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
+                    if (aedPin.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.25),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: Colors.amber, width: 0.8),
+                        ),
+                        child: Text(
+                          'MÃ MỞ: $aedPin',
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 1),
                 Text(
-                  'Cách 350m · Đi bộ ~4 phút · SafePoint Trực 24/7',
+                  subLine,
                   style: TextStyle(
                     color: Colors.white.withValues(alpha: 0.85),
                     fontSize: 11,
@@ -830,6 +913,22 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                 onPressed: () {
                   final text = _chatController.text.trim();
                   if (text.isEmpty) return;
+                  final provider = context.read<AppProvider>();
+                  final activeInc = provider.activeRescueIncident ?? widget.incident;
+                  if (activeInc?.chatRoomId != null && activeInc!.chatRoomId!.isNotEmpty) {
+                    ChatService.instance.sendMessageSocket(activeInc.chatRoomId!, 'TEXT', text);
+                  } else {
+                    unawaited(
+                      provider.reportDeviceSignal(
+                        signalType: 'WAR_ROOM_NOTE',
+                        payload: {
+                          'incidentId': activeInc?.id,
+                          'message': text,
+                          'sentAt': DateTime.now().toIso8601String(),
+                        },
+                      ).catchError((_) {}),
+                    );
+                  }
                   setState(() {
                     _messages.add(
                       _EmergencyMessage(
@@ -940,30 +1039,49 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     );
   }
 
-  /// Thẻ thông tin Hiệp sĩ
+  /// Thẻ thông tin Hiệp sĩ thật (chỉ hiện danh tính khi có Hiệp sĩ thật bấm nhận ca)
   Widget _buildHeroDispatchCard(RescueIncidentModel? incident) {
-    final heroName = incident?.assignedVolunteerName ?? 'Lê Văn Hoàng (Hiệp sĩ BLS)';
-    final heroPhone = incident?.assignedVolunteerPhone ?? '0918234567';
-    final heroSkill = incident?.assignedVolunteerSkillTier ?? 'TIER_1_BLS';
+    final hasRealHero =
+        incident?.assignedVolunteerName != null && incident!.assignedVolunteerName!.trim().isNotEmpty;
+    final heroName = hasRealHero
+        ? incident.assignedVolunteerName!.trim()
+        : 'Đang quét Hiệp sĩ đang trực gần bạn...';
+    final heroPhone = hasRealHero ? (incident.assignedVolunteerPhone ?? '').trim() : '';
+    final heroSkill = incident?.assignedVolunteerSkillTier ?? '';
+    final distMeters = incident?.heroDistanceMeters;
+    final etaMin = incident?.heroEtaMinutes;
+    final statusSubtitle = hasRealHero
+        ? (incident.status == RescueIncidentStatus.onScene
+            ? 'Hiệp sĩ đã tới hiện trường!'
+            : (distMeters != null
+                ? 'Đang di chuyển tiếp cận · Cách ${distMeters.round()}m${etaMin != null ? " (ETA ~$etaMin phút)" : ""}'
+                : 'Hiệp sĩ đã nhận ca cứu hộ và đang di chuyển tới bạn'))
+        : 'Đã phát cảnh báo tới Người bảo hộ & đang mở rộng bán kính 1.2km → 4.5km';
 
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            const Color(0xFF0284C7).withValues(alpha: 0.15),
+            (hasRealHero ? const Color(0xFF0284C7) : const Color(0xFFB45309)).withValues(alpha: 0.16),
             const Color(0xFF1E293B),
           ],
         ),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.3)),
+        border: Border.all(
+          color: (hasRealHero ? const Color(0xFF38BDF8) : const Color(0xFFF59E0B)).withValues(alpha: 0.35),
+        ),
       ),
       child: Row(
         children: [
-          const CircleAvatar(
+          CircleAvatar(
             radius: 24,
-            backgroundColor: Color(0xFF0284C7),
-            child: Icon(Icons.shield_rounded, color: Colors.white, size: 26),
+            backgroundColor: hasRealHero ? const Color(0xFF0284C7) : const Color(0xFFD97706),
+            child: Icon(
+              hasRealHero ? Icons.shield_rounded : Icons.radar_rounded,
+              color: Colors.white,
+              size: 26,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -977,45 +1095,61 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                         heroName,
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 15,
+                          fontSize: 14.5,
                           fontWeight: FontWeight.bold,
                         ),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        heroSkill.replaceAll('TIER_', 'T'),
-                        style: const TextStyle(
-                          color: Color(0xFF34D399),
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
+                    if (hasRealHero && heroSkill.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          heroSkill.replaceAll('TIER_', 'T'),
+                          style: const TextStyle(
+                            color: Color(0xFF34D399),
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 2),
-                const Text(
-                  'Đang di chuyển tiếp cận · Cách 420m (ETA 2.5 phút)',
-                  style: TextStyle(color: Color(0xFF38BDF8), fontSize: 12),
+                Text(
+                  statusSubtitle,
+                  style: TextStyle(
+                    color: hasRealHero ? const Color(0xFF38BDF8) : const Color(0xFFFDE68A),
+                    fontSize: 11.5,
+                  ),
                 ),
               ],
             ),
           ),
           IconButton.filled(
             style: IconButton.styleFrom(
-              backgroundColor: const Color(0xFF10B981),
+              backgroundColor: hasRealHero ? const Color(0xFF10B981) : const Color(0xFFDC2626),
               foregroundColor: Colors.white,
             ),
+            tooltip: hasRealHero && heroPhone.isNotEmpty ? 'Gọi Hiệp sĩ' : 'Gọi cấp cứu 115',
             icon: const Icon(Icons.phone_in_talk_rounded, size: 20),
-            onPressed: () => launchUrl(Uri.parse('tel:$heroPhone')),
+            onPressed: () {
+              final target = (hasRealHero && heroPhone.isNotEmpty) ? heroPhone : '115';
+              final direct = context.read<AppProvider>().directCallEmergencyEnabled;
+              NativeAlarmBridge.instance
+                  .placeEmergencyCall(target, directIfAllowed: direct)
+                  .then((res) {
+                if (res['started'] != true) {
+                  launchUrl(Uri.parse('tel:$target'));
+                }
+              });
+            },
           ),
         ],
       ),

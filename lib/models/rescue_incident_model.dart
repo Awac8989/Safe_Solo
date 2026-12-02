@@ -49,6 +49,7 @@ class RescueIncidentModel {
   final String bloodType;
   final List<String> allergies;
   final List<String> chronicConditions;
+  final String? chatRoomId;
   final DateTime createdAt;
   final DateTime? updatedAt;
 
@@ -76,6 +77,7 @@ class RescueIncidentModel {
     this.bloodType = 'UNKNOWN',
     this.allergies = const [],
     this.chronicConditions = const [],
+    this.chatRoomId,
     required this.createdAt,
     this.updatedAt,
   });
@@ -261,6 +263,10 @@ class RescueIncidentModel {
       chronicConditions: medSnapshot != null && medSnapshot['chronicConditions'] is List
           ? List<String>.from(medSnapshot['chronicConditions'].map((e) => e.toString()))
           : (json['chronicConditions'] is List ? List<String>.from(json['chronicConditions'].map((e) => e.toString())) : const []),
+      chatRoomId: (json['roomId'] ??
+              json['chatRoomId'] ??
+              (json['chatRoom'] is Map ? json['chatRoom']['id'] : null))
+          ?.toString(),
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -295,6 +301,7 @@ class RescueIncidentModel {
       'bloodType': bloodType,
       'allergies': allergies,
       'chronicConditions': chronicConditions,
+      'chatRoomId': chatRoomId,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt?.toIso8601String(),
     };
@@ -324,6 +331,7 @@ class RescueIncidentModel {
     String? bloodType,
     List<String>? allergies,
     List<String>? chronicConditions,
+    String? chatRoomId,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -351,6 +359,7 @@ class RescueIncidentModel {
       bloodType: bloodType ?? this.bloodType,
       allergies: allergies ?? this.allergies,
       chronicConditions: chronicConditions ?? this.chronicConditions,
+      chatRoomId: chatRoomId ?? this.chatRoomId,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

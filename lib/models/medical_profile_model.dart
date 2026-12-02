@@ -3,6 +3,8 @@ class MedicalProfileModel {
     required this.userId,
     required this.fullName,
     required this.birthYear,
+    this.citizenId = '',
+    this.permanentAddress = '',
     required this.bloodType,
     required this.allergies,
     required this.conditions,
@@ -15,6 +17,8 @@ class MedicalProfileModel {
   final String userId;
   final String fullName;
   final String birthYear;
+  final String citizenId;
+  final String permanentAddress;
   final String bloodType;
   final String allergies;
   final String conditions;
@@ -28,7 +32,9 @@ class MedicalProfileModel {
       userId: json['userId'] as String? ?? '',
       fullName: json['fullName'] as String? ?? '',
       birthYear: json['birthYear'] as String? ?? '',
-      bloodType: json['bloodType'] as String? ?? 'O+',
+      citizenId: json['citizenId'] as String? ?? '',
+      permanentAddress: json['permanentAddress'] as String? ?? '',
+      bloodType: json['bloodType'] as String? ?? '',
       allergies: json['allergies'] as String? ?? '',
       conditions: json['conditions'] as String? ?? '',
       medications: json['medications'] as String? ?? '',
@@ -42,6 +48,8 @@ class MedicalProfileModel {
     'userId': userId,
     'fullName': fullName,
     'birthYear': birthYear,
+    'citizenId': citizenId,
+    'permanentAddress': permanentAddress,
     'bloodType': bloodType,
     'allergies': allergies,
     'conditions': conditions,

@@ -12,9 +12,14 @@ function normalizeContacts(rawContacts) {
     .map((item) => ({
       name: String(item?.name || '').trim(),
       phone: String(item?.phone || '').trim(),
-      relation: String(item?.relation || '').trim(),
+      relation: String(item?.relation || '').trim() || 'Người thân',
+      email: String(item?.email || '').trim().toLowerCase(),
+      userId: item?.userId ? String(item.userId).trim() : null,
+      telegramChatId: item?.telegramChatId ? String(item.telegramChatId).trim() : null,
+      verificationStatus: item?.verificationStatus === 'VERIFIED' ? 'VERIFIED' : 'PENDING',
+      verifiedAt: item?.verifiedAt ? new Date(item.verifiedAt).toISOString() : null,
     }))
-    .filter((item) => item.name && item.phone && item.relation);
+    .filter((item) => item.name && item.phone);
 }
 
 function buildUserSensitivePayload(source = {}) {
@@ -77,9 +82,19 @@ function mergeUserSensitivePayload(row) {
   };
 }
 
+function encryptUserSensitivePayload(userIdOrSource, maybeSource) {
+  if (typeof userIdOrSource === 'string') {
+    return buildEncryptedUserSensitiveUpdate(userIdOrSource, maybeSource || {});
+  }
+  const source = userIdOrSource || {};
+  const uid = String(source.userId || source._id || 'unknown');
+  return buildEncryptedUserSensitiveUpdate(uid, source);
+}
+
 module.exports = {
   buildUserSensitivePayload,
   buildEncryptedUserSensitiveUpdate,
+  encryptUserSensitivePayload,
   decryptUserSensitivePayload,
   mergeUserSensitivePayload,
   buildEmergencyContactPhones,

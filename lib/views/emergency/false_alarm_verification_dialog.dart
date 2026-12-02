@@ -425,14 +425,14 @@ class _FalseAlarmVerificationDialogState
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(Icons.mic_rounded,
+                        const Icon(Icons.touch_app_rounded,
                             color: Color(0xFF38BDF8), size: 16),
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
                             _lastVoiceTranscript.isEmpty
-                                ? 'ĐANG LẮNG NGHE GIỌNG NÓI RẢNH TAY...'
-                                : 'ĐÃ NGHE: "$_lastVoiceTranscript"',
+                                ? 'CHẠM NHANH PHẢN HỒI ĐỂ HỦY HOẶC GỬI SOS'
+                                : 'ĐÃ CHỌN: "$_lastVoiceTranscript"',
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 11,

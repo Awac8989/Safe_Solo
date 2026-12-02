@@ -7,11 +7,14 @@ import {
   Ambulance,
   ArrowLeft,
   BellRing,
+  Check,
   CheckCircle2,
   Clock,
   Compass,
+  Copy,
   Download,
   Droplet,
+  ExternalLink,
   FileText,
   HeartPulse,
   Keyboard,
@@ -50,8 +53,9 @@ import { IncidentDossierModal } from "@/components/IncidentDossierModal";
 import { IncidentPlaybackModal } from "@/components/IncidentPlaybackModal";
 import { AiIncidentCopilotDrawer } from "@/components/AiIncidentCopilotDrawer";
 import { News2ClinicalTriageModal } from "@/components/News2ClinicalTriageModal";
-import { fetchAdminOverview, resolveIncident, submitHitlAction, runClinicalSop, sendWatchCommand, getWatchStreamUrl } from "@/lib/api";
-import type { HitlActionPayload } from "@/lib/api";
+import { OfflineQrCode } from "@/components/OfflineQrCode";
+import { fetchAdminOverview, fetchHealthInfo, openVaultBreakGlassApi, resolveIncident, submitHitlAction, runClinicalSop, sendWatchCommand, getWatchStreamUrl } from "@/lib/api";
+import type { BreakGlassVaultResult, HitlActionPayload } from "@/lib/api";
 import { exportWorkbook } from "@/lib/excel";
 import { audioAlarm } from "@/lib/audioAlarm";
 import { useAdminAuth } from "@/context/AdminAuthContext";
@@ -97,12 +101,24 @@ function DispatchCenter() {
   // Modals for deep-dive workflows
   const [showFalseAlarmModal, setShowFalseAlarmModal] = useState(false);
   const [falseAlarmReason, setFalseAlarmReason] = useState("Nạn nhân bấm nhầm");
+  const [isIntentionalPrank, setIsIntentionalPrank] = useState(false);
+  const [breakGlassReason, setBreakGlassReason] = useState("Mở cửa căn hộ tiếp cận nạn nhân P1 trong 4 Phút Vàng (Điều 23 BLHS)");
+  const [breakGlassResult, setBreakGlassResult] = useState<BreakGlassVaultResult | null>(null);
+  const [breakGlassError, setBreakGlassError] = useState<string | null>(null);
   const [showAmbulanceModal, setShowAmbulanceModal] = useState(false);
   const [supervisorCode, setSupervisorCode] = useState("SUP-0137");
   const [showDossierModal, setShowDossierModal] = useState(false);
   const [showPlaybackModal, setShowPlaybackModal] = useState(false);
   const [showAiCopilotDrawer, setShowAiCopilotDrawer] = useState(false);
   const [showNews2Modal, setShowNews2Modal] = useState(false);
+  const [showDrawerShareQr, setShowDrawerShareQr] = useState(false);
+  const [copiedTrackUrl, setCopiedTrackUrl] = useState(false);
+
+  const healthQuery = useQuery({
+    queryKey: ["backend-health-urls"],
+    queryFn: fetchHealthInfo,
+    staleTime: 30_000,
+  });
 
   const overviewQuery = useQuery({
     queryKey: ["admin-overview"],
@@ -126,7 +142,24 @@ function DispatchCenter() {
   useEffect(() => {
     setTimeLeft(initialSeconds);
     setIsPaused(selected?.hitl?.state === "PAUSED");
+    setShowDrawerShareQr(false);
+    setBreakGlassResult(null);
+    setBreakGlassError(null);
+    setIsIntentionalPrank(false);
   }, [selected?.id, initialSeconds, selected?.hitl?.state]);
+
+  const breakGlassMutation = useMutation({
+    mutationFn: ({ incidentId, reason }: { incidentId: string; reason: string }) =>
+      openVaultBreakGlassApi(incidentId, reason),
+    onSuccess: (res) => {
+      setBreakGlassResult(res.data);
+      setBreakGlassError(null);
+    },
+    onError: (err: Error) => {
+      setBreakGlassResult(null);
+      setBreakGlassError(err.message);
+    },
+  });
 
   const currentState = selected?.hitl?.state || "COUNTDOWN_ACTIVE";
   const isCountdownActive = currentState === "COUNTDOWN_ACTIVE" && !isPaused && timeLeft > 0;
@@ -537,6 +570,14 @@ function DispatchCenter() {
                       >
                         {selected.hitl?.priority === "P1_CRITICAL" ? "P1 CẤP CỨU" : formatIncidentType(selected.type)}
                       </span>
+                      {selected.victimPrankWatchlisted && (
+                        <span
+                          data-testid="drawer-prank-watchlist-badge"
+                          className="rounded px-1.5 py-0.2 text-[9px] font-black uppercase bg-orange-500/20 text-orange-300 border border-orange-500/40"
+                        >
+                          WATCHLIST ({selected.victimFalseAlarmStrikes ?? 3} STRIKE)
+                        </span>
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-400 truncate max-w-[240px]">
                       {selected.address}
@@ -722,6 +763,180 @@ function DispatchCenter() {
                           <span>Trợ lý AI Copilot</span>
                         </button>
                       </div>
+                    </div>
+
+                    {/* Thẻ Cổng Theo Dõi Công Khai & Guardian 1-Tap ACK (/track/:token) */}
+                    {selected.shareToken && (() => {
+                      const lanHost =
+                        healthQuery.data?.lanIps?.[0] ||
+                        (typeof window !== "undefined" ? window.location.hostname : "127.0.0.1");
+                      const portSuffix =
+                        typeof window !== "undefined" && window.location.port
+                          ? `:${window.location.port}`
+                          : ":5173";
+                      const lanTrackUrl = `http://${lanHost}${portSuffix}/track/${selected.shareToken}`;
+                      const ack = selected.guardianAckStatus || "PENDING";
+                      const ackBadge =
+                        ack === "ACK_EN_ROUTE"
+                          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/35"
+                          : ack === "ACK_NEED_115"
+                          ? "bg-rose-500/20 text-rose-300 border-rose-500/35"
+                          : ack === "ACK_SAFE"
+                          ? "bg-sky-500/20 text-sky-300 border-sky-500/35"
+                          : "bg-amber-500/20 text-amber-300 border-amber-500/35";
+
+                      return (
+                        <div
+                          data-testid="drawer-public-track-card"
+                          className="rounded-xl border border-rose-500/25 bg-rose-950/15 p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 font-bold text-rose-300">
+                              <QrCode className="h-3.5 w-3.5 text-rose-400" />
+                              CỔNG CÔNG KHAI &amp; NGƯỜI THÂN
+                            </span>
+                            <span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold ${ackBadge}`}>
+                              {ack} · B{selected.guardianEscalationStep ?? 1}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-300 truncate">
+                            /track/{selected.shareToken}
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <a
+                              href={`/track/${selected.shareToken}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center justify-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/15 py-1.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              Mở /track
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(lanTrackUrl);
+                                setCopiedTrackUrl(true);
+                                setTimeout(() => setCopiedTrackUrl(false), 1600);
+                              }}
+                              className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 py-1.5 text-[10px] font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                            >
+                              {copiedTrackUrl ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                              {copiedTrackUrl ? "Đã chép" : "Chép LAN"}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="drawer-toggle-qr-btn"
+                              onClick={() => setShowDrawerShareQr((prev) => !prev)}
+                              className="inline-flex items-center justify-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 py-1.5 text-[10px] font-bold text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                            >
+                              <QrCode className="h-3 w-3" />
+                              {showDrawerShareQr ? "Ẩn QR" : "QR Quét"}
+                            </button>
+                          </div>
+                          {showDrawerShareQr && (
+                            <div className="flex flex-col items-center gap-1.5 pt-2 border-t border-slate-800">
+                              <OfflineQrCode value={lanTrackUrl} size={136} label="Quét mở /track/:token" />
+                              <span className="font-mono text-[9.5px] text-sky-300 break-all text-center">
+                                {lanTrackUrl}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Nhóm 10: Két Tiếp Cận Căn Hộ & Thú Cưng Break-Glass (Zero-Trust) */}
+                    <div
+                      data-testid="drawer-break-glass-card"
+                      className="rounded-xl border border-amber-500/30 bg-amber-950/15 p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 font-bold text-amber-300">
+                          <Lock className="h-3.5 w-3.5 text-amber-400" />
+                          KÉT BREAK-GLASS (MỞ CỬA &amp; THÚ CƯNG)
+                        </span>
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-200">
+                          AES-256 · TỰ KHÓA 2H
+                        </span>
+                      </div>
+                      {!breakGlassResult ? (
+                        <div className="space-y-2">
+                          <input
+                            type="text"
+                            value={breakGlassReason}
+                            onChange={(e) => setBreakGlassReason(e.target.value)}
+                            placeholder="Nhập lý do tác chiến (ghi Audit Log)..."
+                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] text-slate-100 outline-none focus:border-amber-500"
+                          />
+                          <button
+                            type="button"
+                            data-testid="drawer-break-glass-btn"
+                            disabled={breakGlassMutation.isPending}
+                            onClick={() =>
+                              breakGlassMutation.mutate({
+                                incidentId: selected.id,
+                                reason: breakGlassReason,
+                              })
+                            }
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600/90 hover:bg-amber-500 py-1.5 text-[11px] font-extrabold text-slate-950 disabled:opacity-60 cursor-pointer"
+                          >
+                            <Lock className="h-3.5 w-3.5" />
+                            {breakGlassMutation.isPending
+                              ? "Đang giải mã AES-256..."
+                              : "Mở Két Break-Glass (Ghi Vết Điều 23 BLHS)"}
+                          </button>
+                          {breakGlassError && (
+                            <p className="text-[10px] text-rose-300">{breakGlassError}</p>
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          data-testid="drawer-break-glass-unlocked"
+                          className="rounded-lg border border-emerald-500/35 bg-slate-950/85 p-2.5 space-y-1.5 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between text-emerald-300 font-bold">
+                            <span>✅ Đã giải mã phần tiếp cận căn hộ</span>
+                            <span className="font-mono text-[9px] text-amber-300">
+                              Hết hạn: {new Date(breakGlassResult.expiresAt).toLocaleTimeString("vi-VN")}
+                            </span>
+                          </div>
+                          <div>
+                            🔑 Mã cửa tạm:{" "}
+                            <strong className="font-mono text-amber-300">
+                              {breakGlassResult.homeAccess.temporaryDoorCode || "Chưa cài đặt"}
+                            </strong>
+                          </div>
+                          <div>
+                            🗝️ Chìa dự phòng:{" "}
+                            <strong className="text-slate-100">
+                              {breakGlassResult.homeAccess.spareKeyLocation || "Liên hệ BQL"}
+                            </strong>{" "}
+                            {breakGlassResult.homeAccess.buildingManagementPhone && (
+                              <span className="font-mono text-sky-300">
+                                ({breakGlassResult.homeAccess.buildingManagementPhone})
+                              </span>
+                            )}
+                          </div>
+                          {breakGlassResult.petCare?.hasPets && (
+                            <div>
+                              🐾 Thú cưng (<strong>{breakGlassResult.petCare.petNames}</strong>):{" "}
+                              {breakGlassResult.petCare.feedingInstructions}
+                            </div>
+                          )}
+                          {breakGlassResult.utilitiesChecklist?.gasValveLocation && (
+                            <div>
+                              🔥 Van gas / Cầu dao:{" "}
+                              <strong className="text-slate-200">
+                                {breakGlassResult.utilitiesChecklist.gasValveLocation}
+                              </strong>
+                            </div>
+                          )}
+                          <div className="text-[9.5px] text-slate-400 border-t border-slate-800 pt-1">
+                            Đã ghi Audit Log #{breakGlassResult.accessLogsCount} · Mật khẩu/tài sản cá nhân vẫn khóa kín.
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1175,6 +1390,22 @@ function DispatchCenter() {
                   <span>{reason}</span>
                 </label>
               ))}
+              <label className="mt-2 flex items-start gap-2.5 rounded-lg border border-orange-500/35 bg-orange-950/20 p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="prank-strike-checkbox"
+                  checked={isIntentionalPrank}
+                  onChange={(e) => setIsIntentionalPrank(e.target.checked)}
+                  className="mt-0.5 accent-orange-500"
+                />
+                <span className="text-[11px] leading-relaxed text-orange-200">
+                  <strong>Đánh dấu phá rối cố ý (+1 Anti-Prank Strike)</strong>
+                  <br />
+                  <span className="text-slate-400">
+                    Bỏ trống = 0 lỗi (tai nạn/rơi máy vô ý). Đủ 3 lần cố ý sẽ bật Watchlist (không chặn quyền gọi 115).
+                  </span>
+                </span>
+              </label>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -1193,8 +1424,11 @@ function DispatchCenter() {
                       reason: falseAlarmReason,
                       supervisorName: operatorName,
                       tier: 1,
+                      isIntentionalPrank,
+                      userId: selected.userId || undefined,
                     },
                   });
+                  setIsIntentionalPrank(false);
                 }}
                 className="px-4 py-1.5 rounded-lg bg-rose-600 text-xs font-bold text-white hover:bg-rose-500 shadow"
               >

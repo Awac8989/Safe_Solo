@@ -3,9 +3,9 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#222222">
+    android:background="#0F172A">
 
-    <!-- Locket Image -->
+    <!-- Full-bleed Locket Photo -->
     <ImageView
         android:id="@+id/widget_image"
         android:layout_width="match_parent"
@@ -13,40 +13,57 @@
         android:scaleType="centerCrop"
         android:src="@mipmap/ic_launcher" />
 
-    <!-- Gradient overlay for text readability -->
+    <!-- Top reaction / Locket badge -->
+    <TextView
+        android:id="@+id/widget_reactions"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="8dp"
+        android:background="#AA0F172A"
+        android:paddingLeft="8dp"
+        android:paddingTop="3dp"
+        android:paddingRight="8dp"
+        android:paddingBottom="3dp"
+        android:text="📸 Locket"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <!-- Bottom Scrim for caption readability -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="60dp"
+        android:layout_height="68dp"
         android:layout_gravity="bottom"
-        android:background="#66000000" />
+        android:background="#88000000" />
 
-    <!-- Author and Caption -->
+    <!-- Author, Time and Caption -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:orientation="vertical"
-        android:padding="8dp">
+        android:padding="10dp">
 
         <TextView
             android:id="@+id/widget_author"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="SafeSolo"
-            android:textColor="#FFFFFF"
-            android:textSize="14sp"
-            android:textStyle="bold"
+            android:ellipsize="end"
             android:maxLines="1"
-            android:ellipsize="end" />
+            android:text="SafeSolo Circle · Vừa xong"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_caption"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Chờ ảnh đầu tiên..."
-            android:textColor="#DDDDDD"
-            android:textSize="12sp"
+            android:ellipsize="end"
             android:maxLines="2"
-            android:ellipsize="end" />
+            android:text="Chạm để chụp khoảnh khắc bình an..."
+            android:textColor="#E2E8F0"
+            android:textSize="11.5sp" />
     </LinearLayout>
 </FrameLayout>

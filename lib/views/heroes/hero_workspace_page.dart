@@ -18,6 +18,7 @@ import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../services/api_service.dart';
 import '../../services/field_webrtc_service.dart';
+import '../../services/watch_sync_manager.dart';
 
 /// Trạng thái nhiệm vụ cứu nạn của Hiệp sĩ
 enum HeroMissionStage {
@@ -134,9 +135,12 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
 
   late final AnimationController _pulseAnim;
 
-  // Danh sách các ca SOS khẩn cấp mô phỏng xung quanh vị trí Hiệp sĩ
-  final List<HeroIncidentItem> _incidents = [
-    const HeroIncidentItem(
+  // Danh sách các ca SOS thật từ Radar (mặc định trống cho đến khi có ca thật từ /radar/nearby)
+  final List<HeroIncidentItem> _incidents = [];
+
+  // Bộ ca giả lập CHỈ dùng khi bấm nút [Demo Hội đồng]
+  static const List<HeroIncidentItem> _demoIncidents = [
+    HeroIncidentItem(
       id: 'SOS-HCM-7491',
       victimName: 'Nguyễn Thị Hoa',
       victimAge: 67,
@@ -156,7 +160,7 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       accessNotes: 'Hẻm sâu 2 sẹc, chỉ xe máy vào được. Cầu thang bộ góc phải sau sân chung.',
       emergencyPassCode: 'SAFE-PASS-20261028-7491',
     ),
-    const HeroIncidentItem(
+    HeroIncidentItem(
       id: 'SOS-HCM-7492',
       victimName: 'Trần Quốc Huy',
       victimAge: 28,
@@ -176,21 +180,6 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       accessNotes: 'Đường vắng, bật xi nhan xe máy để phân luồng cảnh báo xe lớn từ xa.',
       emergencyPassCode: 'SAFE-PASS-20261028-7492',
     ),
-    const HeroIncidentItem(
-      id: 'SOS-HCM-7493',
-      victimName: 'Lê Mỹ Duyên',
-      victimAge: 22,
-      emergencyType: 'Hỗ trợ Đi Đêm / Nghi vấn bám đuôi',
-      address: 'Đoạn đường vắng Kênh Tân Hóa, P.14, Q.6',
-      distanceMeters: 1650,
-      heartRateBpm: 118,
-      spO2Percent: 99,
-      triggerTime: '12 phút trước',
-      severity: 'P3',
-      notes: 'Nạn nhân đi làm ca đêm về thấy đối tượng bám theo, đã bật tính năng Dead-Man SOS. Cần hiệp sĩ chạy qua kiểm tra.',
-      lat: 10.7550,
-      lng: 106.6430,
-    ),
   ];
 
   @override
@@ -200,22 +189,41 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
-    // Khởi tạo một ca đang tác chiến mẫu và đồng thời kéo ca thực tế từ backend radar
-    _activeMission = _incidents.first;
-    _startMissionTimer();
-    _fetchNearbyIncidents();
-    _loadHeroShieldData();
+    if (!WatchSyncManager.kIsTesting) {
+      _fetchNearbyIncidents();
+      _loadHeroShieldData();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final user = context.read<AppProvider>().user;
-      if (_activeMission != null) {
-        FieldWebRtcService.instance.joinIncidentRoom(
-          incidentId: _activeMission!.id,
-          heroId: user?.id ?? 'hero_a71',
-          heroName: user?.name ?? 'Hiệp sĩ hiện trường',
-        );
-      }
+      final provider = context.read<AppProvider>();
+      setState(() {
+        _isOnDuty = provider.isHeroOnDuty;
+        _dutyRadius = '${provider.heroDutyRadiusKm} km';
+      });
     });
+  }
+
+  void _loadDemoIncidentsForDefense() {
+    setState(() {
+      _incidents
+        ..clear()
+        ..addAll(_demoIncidents);
+      _activeMission = _incidents.first;
+    });
+    _startMissionTimer();
+    final user = context.read<AppProvider>().user;
+    if (_activeMission != null && !WatchSyncManager.kIsTesting) {
+      FieldWebRtcService.instance.joinIncidentRoom(
+        incidentId: _activeMission!.id,
+        heroId: user?.id ?? 'hero_a71',
+        heroName: user?.name ?? 'Hiệp sĩ hiện trường',
+      );
+    }
+    TopToast.show(
+      context,
+      message: '[Demo Hội đồng] Đã nạp ${_demoIncidents.length} ca diễn tập vào Radar!',
+      icon: Icons.science_rounded,
+    );
   }
 
   Future<void> _loadHeroShieldData() async {
@@ -993,8 +1001,65 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           ),
         ),
 
-        // Danh sách các ca
-        ..._incidents.map((incident) => _buildIncidentCard(incident)),
+        // Danh sách các ca thật từ Radar hoặc trạng thái bình yên trung thực
+        if (_incidents.isEmpty)
+          Container(
+            key: const Key('hero_radar_empty_card'),
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              children: [
+                const Icon(Icons.verified_user_rounded, color: Color(0xFF34D399), size: 42),
+                const SizedBox(height: 10),
+                const Text(
+                  'Khu vực quanh bạn hiện đang bình yên',
+                  style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Radar trực chiến trong bán kính $_dutyRadius chưa ghi nhận ca SOS nào. Hệ thống sẽ tự động báo chuông khi có người cần hỗ trợ.',
+                  style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.4),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _fetchNearbyIncidents,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF38BDF8),
+                          side: const BorderSide(color: Color(0xFF38BDF8)),
+                        ),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('Quét lại Radar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('hero_load_demo_incidents_btn'),
+                        onPressed: _loadDemoIncidentsForDefense,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFFBBF24),
+                          side: const BorderSide(color: Color(0xFFFBBF24)),
+                        ),
+                        icon: const Icon(Icons.science_outlined, size: 16),
+                        label: const Text('[Demo Hội đồng]', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          )
+        else
+          ..._incidents.map((incident) => _buildIncidentCard(incident)),
       ],
     );
   }
@@ -1610,7 +1675,48 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
             );
           },
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
+
+        // Gắn thẻ phân loại nhanh thảm họa Đa nạn nhân (START Triage - MCI)
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () => _openHeroStartTriageSheet(context, mission),
+            icon: const Icon(Icons.layers_rounded, color: Color(0xFFFBBF24), size: 18),
+            label: const Text(
+              'GẮN THẺ PHÂN LOẠI ĐA NẠN NHÂN (START TRIAGE / MCI)',
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFFBBF24),
+              side: BorderSide(color: const Color(0xFFFBBF24).withValues(alpha: 0.5)),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // Nhóm 11: Biên bản Hậu Cứu Hộ 60s (Khóa bảo trì AED + PEP 72h + Hồi phục tâm lý)
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            key: const Key('hero_post_rescue_debrief_btn'),
+            onPressed: () => _openPostRescueDebriefSheet(context, mission),
+            icon: const Icon(Icons.assignment_turned_in_rounded, color: Color(0xFF34D399), size: 18),
+            label: const Text(
+              'BIÊN BẢN HẬU CỨU HỘ 60S (AED / PEP 72H / TÂM LÝ)',
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFF34D399),
+              side: BorderSide(color: const Color(0xFF34D399).withValues(alpha: 0.5)),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
 
         // 4 Bước tác chiến hiện trường (Triage & Legal Progression)
         const Text(
@@ -4951,6 +5057,299 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           ),
         );
       },
+    );
+  }
+
+  /// Nhóm 11: Mở Biên bản Hậu Cứu Hộ 60s (Khóa bảo trì điện cực AED + Quỹ PEP 72h + Nghỉ hồi phục 24h)
+  Future<void> _openPostRescueDebriefSheet(
+    BuildContext context,
+    HeroIncidentItem mission,
+  ) async {
+    bool aedUsed = false;
+    bool biohazardExposure = false;
+    double stressLevel = 2.0;
+    final notesCtrl = TextEditingController();
+    bool submitting = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(18, 16, 18, 20 + bottomInset),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '📋 BIÊN BẢN HẬU CỨU HỘ 60 GIÂY',
+                    style: TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.w900, fontSize: 14),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Ca ${mission.id} · ${mission.victimName} — Đồng bộ bảo trì AED, PEP 72h & bảo vệ sức khỏe Hiệp sĩ.',
+                    style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    key: const Key('debrief_aed_used_switch'),
+                    contentPadding: EdgeInsets.zero,
+                    activeThumbColor: const Color(0xFFF59E0B),
+                    title: const Text(
+                      'Đã xé & dán điện cực máy sốc tim AED',
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Tự động chuyển tủ AED sang Bảo trì thay Pad mới',
+                      style: TextStyle(color: Colors.white54, fontSize: 11),
+                    ),
+                    value: aedUsed,
+                    onChanged: (v) => setModalState(() => aedUsed = v),
+                  ),
+                  SwitchListTile(
+                    key: const Key('debrief_biohazard_switch'),
+                    contentPadding: EdgeInsets.zero,
+                    activeThumbColor: const Color(0xFFFB7185),
+                    title: const Text(
+                      'Có phơi nhiễm máu / dịch thể / vật sắc nhọn',
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Tự mở hồ sơ bảo vệ PEP 72 Giờ Vàng trên Quỹ HeroShield',
+                      style: TextStyle(color: Colors.white54, fontSize: 11),
+                    ),
+                    value: biohazardExposure,
+                    onChanged: (v) => setModalState(() => biohazardExposure = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Mức độ căng thẳng tâm lý sau ca: ${stressLevel.round()}/5${stressLevel >= 4 ? " (Tự bật nghỉ hồi phục 24h)" : ""}',
+                    style: const TextStyle(color: Color(0xFFC084FC), fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                  Slider(
+                    value: stressLevel,
+                    min: 1,
+                    max: 5,
+                    divisions: 4,
+                    activeColor: const Color(0xFFC084FC),
+                    onChanged: (v) => setModalState(() => stressLevel = v),
+                  ),
+                  TextField(
+                    controller: notesCtrl,
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    decoration: const InputDecoration(
+                      labelText: 'Ghi chú hiện trường / vật tư tiêu hao',
+                      labelStyle: TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      key: const Key('debrief_submit_btn'),
+                      onPressed: submitting
+                          ? null
+                          : () async {
+                              setModalState(() => submitting = true);
+                              try {
+                                final heroId = context.read<AppProvider>().user?.id ?? 'hero_demo';
+                                await ApiService.instance.submitPostRescueDebrief(
+                                  incidentId: mission.id,
+                                  heroId: heroId,
+                                  aedUsed: aedUsed,
+                                  biohazardExposure: biohazardExposure,
+                                  stressLevel: stressLevel.round(),
+                                  debriefNotes: notesCtrl.text.trim(),
+                                );
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (mounted) {
+                                  TopToast.show(
+                                    context,
+                                    message: 'Đã nộp Biên bản Hậu Cứu Hộ & đồng bộ TOC!',
+                                    icon: Icons.verified_rounded,
+                                  );
+                                }
+                              } catch (e) {
+                                if (mounted) {
+                                  TopToast.show(
+                                    context,
+                                    message: 'Lỗi nộp biên bản: $e',
+                                    icon: Icons.error_outline_rounded,
+                                  );
+                                }
+                              } finally {
+                                if (ctx.mounted) setModalState(() => submitting = false);
+                              }
+                            },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF059669),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      icon: const Icon(Icons.send_rounded, size: 16),
+                      label: Text(submitting ? 'Đang gửi TOC...' : 'GỬI BIÊN BẢN HẬU CỨU HỘ'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// Mở bảng gắn thẻ nhanh Phân loại Đa nạn nhân START Triage (MCI) tại hiện trường
+  Future<void> _openHeroStartTriageSheet(
+    BuildContext context,
+    HeroIncidentItem mission,
+  ) async {
+    final tagController = TextEditingController(
+      text: 'TAG-${DateTime.now().millisecondsSinceEpoch.toString().substring(9)}',
+    );
+    var canWalk = false;
+    var spontaneousBreathing = true;
+    var respiratoryRate = 28;
+    var canFollowCommands = false;
+    var submitting = false;
+    String? triageResultText;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 18,
+              right: 18,
+              top: 18,
+              bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'PHÂN LOẠI ĐA NẠN NHÂN (START TRIAGE / MCI)',
+                  style: TextStyle(color: Color(0xFFFBBF24), fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: tagController,
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                  decoration: const InputDecoration(
+                    labelText: 'Mã thẻ nạn nhân (VD: TAG-001)',
+                    labelStyle: TextStyle(color: Colors.white70, fontSize: 12),
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tự đi lại được (Walking Wounded -> GREEN)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  value: canWalk,
+                  onChanged: (v) => setSheetState(() => canWalk = v),
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Còn nhịp thở tự nhiên', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  value: spontaneousBreathing,
+                  onChanged: (v) => setSheetState(() => spontaneousBreathing = v),
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Làm theo y lệnh đơn giản', style: TextStyle(color: Colors.white, fontSize: 12)),
+                  value: canFollowCommands,
+                  onChanged: (v) => setSheetState(() => canFollowCommands = v),
+                ),
+                Row(
+                  children: [
+                    const Text('Nhịp thở/phút:', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                    Expanded(
+                      child: Slider(
+                        min: 8,
+                        max: 44,
+                        divisions: 18,
+                        value: respiratoryRate.toDouble(),
+                        label: '$respiratoryRate',
+                        onChanged: (v) => setSheetState(() => respiratoryRate = v.round()),
+                      ),
+                    ),
+                    Text('$respiratoryRate', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
+                  ],
+                ),
+                if (triageResultText != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF065F46).withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF34D399)),
+                    ),
+                    child: Text(triageResultText!, style: const TextStyle(color: Colors.white, fontSize: 11.5)),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706)),
+                  onPressed: submitting
+                      ? null
+                      : () async {
+                          setSheetState(() => submitting = true);
+                          try {
+                            final existing = await ApiService.instance.listMciIncidents();
+                            String mciId;
+                            if (existing.isNotEmpty) {
+                              mciId = existing.first['_id'].toString();
+                            } else {
+                              final created = await ApiService.instance.declareMassCasualtyIncident(
+                                title: 'Thảm họa từ hiện trường ${mission.victimName}',
+                                lat: mission.lat,
+                                lng: mission.lng,
+                              );
+                              mciId = created['_id'].toString();
+                            }
+                            final res = await ApiService.instance.performStartTriage(
+                              mciId: mciId,
+                              victimTagId: tagController.text.trim(),
+                              canWalk: canWalk,
+                              spontaneousBreathing: spontaneousBreathing,
+                              respiratoryRate: respiratoryRate,
+                              canFollowSimpleCommands: canFollowCommands,
+                            );
+                            setSheetState(() {
+                              submitting = false;
+                              triageResultText = 'Gắn thẻ ${res['victimTagId']}: [${res['triageCategory']}] — ${res['triageRationale']}';
+                            });
+                          } catch (e) {
+                            setSheetState(() {
+                              submitting = false;
+                              triageResultText = 'Lỗi gửi START Triage: $e';
+                            });
+                          }
+                        },
+                  child: Text(submitting ? 'ĐANG CHẤM START...' : 'GỬI THẺ START VỀ TOC', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 

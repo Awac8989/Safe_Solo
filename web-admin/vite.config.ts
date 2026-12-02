@@ -6,11 +6,27 @@
 // You can pass additional config via defineConfig({ vite: { ... } }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
+const buildTarget = process.env.VITE_BUILD_TARGET || process.env.BUILD_TARGET || "";
+const isStaticSpa = ["azure-spa", "aws-spa", "spa"].includes(buildTarget);
+const isNodeServer = ["azure-node", "aws-node", "node"].includes(buildTarget);
+
 // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
 // @cloudflare/vite-plugin builds from this — wrangler.jsonc main alone is insufficient.
+// When VITE_BUILD_TARGET=azure-spa, build static SPA (dist/client/index.html) for Azure Static Web Apps & Nginx.
 export default defineConfig({
+  cloudflare: isStaticSpa || isNodeServer ? false : undefined,
   tanstackStart: {
     server: { entry: "server" },
+    ...(isStaticSpa
+      ? {
+        spa: {
+          enabled: true,
+          prerender: {
+            outputPath: "/index",
+          },
+        },
+      }
+      : {}),
   },
   vite: {
     server: {

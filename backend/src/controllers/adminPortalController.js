@@ -426,6 +426,51 @@ async function pingB2BWorker(req, res, next) {
   }
 }
 
+async function listShiftHandovers(_req, res, next) {
+  try {
+    const data = await adminPortalService.listShiftHandovers();
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function createShiftHandover(req, res, next) {
+  try {
+    const data = await adminPortalService.createShiftHandover(req.adminUser, req.body || {});
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function prepareDefenseStage(req, res, next) {
+  try {
+    const data = await adminPortalService.prepareDefenseStage(req.body || {}, req.adminUser);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function triggerDefenseScenario(req, res, next) {
+  try {
+    const data = await adminPortalService.triggerDefenseScenario(req.body || {}, req.adminUser);
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function resetUserStrikes(req, res, next) {
+  try {
+    const data = await adminPortalService.resetUserStrikes(req.params.id, req.adminUser);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getOverview,
   listUsers,
@@ -470,4 +515,9 @@ module.exports = {
   createDisasterAlert,
   resolveDisasterAlert,
   getAnalyticsDashboard,
+  listShiftHandovers,
+  createShiftHandover,
+  prepareDefenseStage,
+  triggerDefenseScenario,
+  resetUserStrikes,
 };

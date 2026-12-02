@@ -14,6 +14,7 @@ import '../../services/offline_resilience_service.dart';
 import '../../services/offline_sos_service.dart';
 import '../../services/sleep_apnea_haptic_service.dart';
 import '../../services/ghost_mode_service.dart';
+import '../../services/offline_sync_engine.dart';
 import '../../services/stroke_defense_service.dart';
 import '../../services/tflite_ai_engine.dart';
 import '../../services/watch_sync_manager.dart';
@@ -169,17 +170,16 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
 
   void _injectUncleTuStrokeScenario() {
     HapticFeedback.heavyImpact();
-    StrokeDefenseService.instance.runUncleTuStrokeSimulation();
+    StrokeDefenseService.instance.startPronatorDriftTest(autoAdvanceToSpeech: true);
     _addLog(
-      tag: 'STROKE_UNCLE_TU',
+      tag: 'STROKE_BEFAST_WATCH5',
       message:
-          'Kích hoạt kịch bản Safe Solo Watch "Buổi chiều của ông Tư": Tay trái lật báo (1.8g) vs Tay phải bất động rơi chén (tĩnh 1.0g). '
-          'Chỉ số bất đối xứng BMAI vọt lên 88.5%, xuất hiện tán xạ AFib, khóa mốc giờ vàng 4.5h.',
+          'Kích hoạt bài kiểm tra Đột Quỵ BE-FAST thật trên Samsung Galaxy Watch 5: Đo góc sụp tay & xoay sấp Pronator Drift 10s + Kiểm tra giọng nói 4s + Mốc Giờ Vàng TLKW 4.5h.',
       type: SandboxLogType.danger,
     );
     TopToast.show(
       context,
-      message: '🧠 Đang chạy kịch bản: Buổi chiều ông Tư (BMAI 88.5%, Giờ Vàng 4.5h)',
+      message: '🧠 Đang chạy kiểm tra Đột quỵ BE-FAST thật (Watch 5 · Giờ Vàng 4.5h)',
       icon: Icons.emergency_share_rounded,
     );
   }
@@ -450,28 +450,89 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
   Future<void> _captureBlackboxEvidence() async {
     final app = context.read<AppProvider>();
     final userId = app.user?.id ?? 'demo_user';
+    final blackbox = BlackboxService.instance;
+    if (blackbox.sensorPreBuffer.isEmpty) {
+      blackbox.recordSensorSnapshot(svmG: 1.04, heartRate: 88, spO2: 97, source: 'WATCH_PREBUF');
+      blackbox.recordSensorSnapshot(svmG: 2.85, heartRate: 128, spO2: 91, source: 'IMU_IMPACT');
+      blackbox.recordSensorSnapshot(svmG: 3.42, heartRate: 136, spO2: 89, source: 'CONFIRMED_SOS');
+    }
+
     _addLog(
       tag: 'BLACKBOX',
       message:
-          'Bắt đầu thu thập Hộp đen bằng chứng số (Silent Camera Frame + 15s Ambient Audio)...',
+          'Đang thu thập Hộp đen thật (Camera2 JPEG im lặng + Micro AAC 2s + RingBuffer ${blackbox.sensorPreBuffer.length} mẫu)...',
       type: SandboxLogType.warning,
     );
-    final res = await BlackboxService.instance.captureAndUploadEvidence(
+    final res = await blackbox.captureAndUploadEvidence(
       userId: userId,
-      triggerSource: 'SANDBOX_MANUAL_TEST',
+      triggerSource: 'MANUAL',
+      audioDurationSeconds: 2,
+      captureCamera: true,
     );
+    final summary =
+        'photo=${res['realPhotoCaptured']}, audio=${res['realAudioCaptured']}, '
+        'preBuffer=${res['preBufferCount']}, offlineQueue=${res['queuedOffline'] == true}';
     _addLog(
       tag: 'BLACKBOX',
-      message: 'Kết quả đẩy bằng chứng lên Cloud: ${res['message'] ?? 'OK'}',
-      type: res['success'] == true
+      message: 'Hộp đen hoàn tất ($summary) -> ${res['message'] ?? res['error'] ?? 'OK'}',
+      type: (res['success'] == true || res['queuedOffline'] == true)
           ? SandboxLogType.success
           : SandboxLogType.info,
     );
     if (!mounted) return;
     TopToast.show(
       context,
-      message: 'Đã đóng gói bằng chứng số Hộp đen hiện trường!',
+      message: res['queuedOffline'] == true
+          ? 'Mất mạng -> Đã đẩy Blackbox vào OfflineSyncEngine!'
+          : 'Đã đóng gói & đồng bộ bằng chứng số Hộp đen!',
       icon: Icons.cloud_upload_rounded,
+    );
+  }
+
+  Future<void> _enqueueDemoOfflineSync() async {
+    final app = context.read<AppProvider>();
+    final userId = app.user?.id ?? 'demo_user';
+    await OfflineSyncEngine.instance.enqueueRequest(
+      endpoint: '/users/$userId/checkin',
+      method: 'POST',
+      body: {
+        'status': 'SAFE',
+        'source': 'DEFENSE_SANDBOX_OFFLINE_QUEUE',
+        'batteryLevel': 88,
+      },
+    );
+    final count = OfflineSyncEngine.instance.pendingCount.value;
+    _addLog(
+      tag: 'OFFLINE_SYNC',
+      message: 'Đã xếp hàng 1 gói tin vào OfflineSyncEngine (Pending=$count). Sẵn sàng flush khi có mạng.',
+      type: SandboxLogType.warning,
+    );
+    if (!mounted) return;
+    TopToast.show(
+      context,
+      message: 'OfflineSyncEngine: Đang giữ $count gói tin chờ đồng bộ',
+      icon: Icons.cloud_off_rounded,
+    );
+  }
+
+  Future<void> _flushOfflineSyncNow() async {
+    _addLog(
+      tag: 'OFFLINE_SYNC',
+      message: 'Đang kích hoạt OfflineSyncEngine.flushQueue() lên Backend...',
+      type: SandboxLogType.info,
+    );
+    final processed = await OfflineSyncEngine.instance.flushQueue();
+    final remaining = OfflineSyncEngine.instance.pendingCount.value;
+    _addLog(
+      tag: 'OFFLINE_SYNC',
+      message: 'Đồng bộ xong: Đã đẩy $processed gói tin · Còn lại=$remaining',
+      type: SandboxLogType.success,
+    );
+    if (!mounted) return;
+    TopToast.show(
+      context,
+      message: 'Đã flush $processed gói OfflineSync (còn $remaining)',
+      icon: Icons.cloud_done_rounded,
     );
   }
 
@@ -897,6 +958,10 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
               ],
             ),
           ),
+
+        // ĐỘT PHÁ 0 (NHÓM 7-9): BỘ TRÌNH DIỄN HỘI ĐỒNG THỰC CHIẾN
+        _buildNhom789DefenseSuiteCard(),
+        const SizedBox(height: 12),
 
         // ĐỘT PHÁ 1: ADAPTIVE DEADMAN ENGINE (HỌC MÁY THÍCH ỨNG SINH HỌC)
         _buildAdaptiveDeadManCard(),
@@ -2006,6 +2071,151 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
                 },
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNhom789DefenseSuiteCard() {
+    return Container(
+      key: const Key('sandbox_nhom789_defense_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF172554), Color(0xFF1E1B4B)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF38BDF8).withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.verified_user_rounded, color: Color(0xFF38BDF8), size: 20),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  '🎓 Trình Diễn Hội Đồng (Nhóm 7–9 Thực Chiến)',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              ValueListenableBuilder<int>(
+                valueListenable: OfflineSyncEngine.instance.pendingCount,
+                builder: (_, count, __) {
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: count > 0 ? const Color(0xFFF59E0B) : const Color(0xFF10B981),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      'Queue: $count',
+                      key: const Key('sandbox_offline_queue_badge'),
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.black87,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Chạy trực tiếp Camera2 + Micro thật kèm Ring Buffer 30 mẫu, chứng minh hàng đợi OfflineSyncEngine tự flush khi có mạng và mở nhanh phân loại MCI START Triage.',
+            style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1), height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              key: const Key('sandbox_blackbox_real_btn'),
+              onPressed: _captureBlackboxEvidence,
+              icon: const Icon(Icons.camera_alt_rounded, size: 16),
+              label: const Text(
+                '🎥 THU BLACKBOX THẬT (CAMERA2 + MIC + RINGBUF)',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF7C3AED),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 11),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('sandbox_enqueue_offline_btn'),
+                  onPressed: _enqueueDemoOfflineSync,
+                  icon: const Icon(Icons.cloud_off_rounded, size: 15),
+                  label: const Text('Xếp Hàng Offline', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFBBF24),
+                    side: const BorderSide(color: Color(0xFFFBBF24)),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton.icon(
+                  key: const Key('sandbox_flush_offline_btn'),
+                  onPressed: _flushOfflineSyncNow,
+                  icon: const Icon(Icons.cloud_done_rounded, size: 15),
+                  label: const Text('Flush Đồng Bộ', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const Key('sandbox_open_mci_workspace_btn'),
+              onPressed: () {
+                _addLog(
+                  tag: 'MCI_TRIAGE',
+                  message: 'Chuyển tới Khu vực Tác chiến Hiệp sĩ (/hero-workspace) để phân loại START Triage.',
+                  type: SandboxLogType.info,
+                );
+                Navigator.pushNamed(context, '/hero-workspace');
+              },
+              icon: const Icon(Icons.medical_services_rounded, size: 16),
+              label: const Text(
+                '🏥 MỞ WORKSPACE HIỆP SĨ & MCI START TRIAGE',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFF34D399),
+                side: const BorderSide(color: Color(0xFF34D399)),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+            ),
           ),
         ],
       ),

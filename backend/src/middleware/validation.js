@@ -23,7 +23,9 @@ const userSchemas = {
   loginPassword: Joi.object({
     identifier: Joi.string().required(),
     password: Joi.string().required(),
-    deviceName: Joi.string().optional()
+    deviceId: Joi.string().max(128).allow('', null).optional(),
+    deviceName: Joi.string().max(160).allow('', null).optional(),
+    trustDevice: Joi.boolean().optional(),
   }),
   forgotPassword: Joi.object({
     identifier: Joi.string().required(),
@@ -37,6 +39,15 @@ const userSchemas = {
   verifyOtp: Joi.object({
     email: Joi.string().email().required(),
     otp: Joi.string().length(6).pattern(/^\d+$/).required(),
+    deviceId: Joi.string().max(128).allow('', null).optional(),
+    deviceName: Joi.string().max(160).allow('', null).optional(),
+    trustDevice: Joi.boolean().optional(),
+  }),
+  trustedLogin: Joi.object({
+    email: Joi.string().email().required(),
+    deviceId: Joi.string().min(3).max(128).required(),
+    trustedDeviceToken: Joi.string().min(16).max(256).required(),
+    deviceName: Joi.string().max(160).allow('', null).optional(),
   }),
   googleMock: Joi.object({
     email: Joi.string().email().required(),
@@ -45,18 +56,38 @@ const userSchemas = {
   }),
   gmailSendOtp: Joi.object({
     email: Joi.string().email().required(),
+    deviceName: Joi.string().max(160).allow('', null).optional(),
   }),
   telegramSendOtp: Joi.object({
-    phone: Joi.string().required(),
-  }),
+    identifier: Joi.string().allow('', null).optional(),
+    chatId: Joi.string().allow('', null).optional(),
+    phone: Joi.string().allow('', null).optional(),
+    email: Joi.string().allow('', null).optional(),
+  }).or('identifier', 'chatId', 'phone', 'email'),
   telegramVerifyOtp: Joi.object({
-    phone: Joi.string().required(),
-    otp: Joi.string().required(),
-  }),
+    identifier: Joi.string().allow('', null).optional(),
+    chatId: Joi.string().allow('', null).optional(),
+    phone: Joi.string().allow('', null).optional(),
+    email: Joi.string().allow('', null).optional(),
+    otp: Joi.string().length(6).pattern(/^\d+$/).required(),
+    deviceId: Joi.string().max(128).allow('', null).optional(),
+    deviceName: Joi.string().max(160).allow('', null).optional(),
+    trustDevice: Joi.boolean().optional(),
+  }).or('identifier', 'chatId', 'phone', 'email'),
   updateProfile: Joi.object({
+    fullName: Joi.string().min(1).max(120).optional(),
     firstName: Joi.string().min(1).max(50).optional(),
     lastName: Joi.string().min(1).max(80).optional(),
     phone: Joi.string().allow('', null).optional(),
+    phoneNumber: Joi.string().allow('', null).optional(),
+    timerIntervalMinutes: Joi.number().integer().min(1).max(10080).optional(),
+    emergencyContacts: Joi.array().items(
+      Joi.object({
+        name: Joi.string().min(1).max(100).required(),
+        phone: Joi.string().min(3).max(30).required(),
+        relation: Joi.string().max(60).allow('', null).optional(),
+      })
+    ).optional(),
     dateOfBirth: Joi.string().isoDate().allow('', null).optional(),
     gender: Joi.string().valid('MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY').optional(),
     avatar: Joi.string().allow('', null).optional(),
@@ -190,9 +221,21 @@ const emergencySchemas = {
 
 const chatSchemas = {
   sendMessage: Joi.object({
-    messageType: Joi.string().valid('TEXT', 'AUDIO', 'SYSTEM', 'LOCATION', 'VOICE_NOTE').required(),
-    content: Joi.string().allow('', null).required(),
-    metadata: Joi.object().allow(null).optional(),
+    messageType: Joi.string()
+      .valid(
+        'TEXT',
+        'AUDIO',
+        'SYSTEM',
+        'LOCATION',
+        'VOICE_NOTE',
+        'IMAGE',
+        'MOMENT_REPLY',
+        'CALL_LOG',
+        'SAFETY_CARD',
+      )
+      .required(),
+    content: Joi.string().allow('', null).default(''),
+    metadata: Joi.object().unknown(true).allow(null).optional(),
   }),
 };
 
