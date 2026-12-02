@@ -236,8 +236,14 @@ object WatchNativeBridgeBus {
 
     fun getServerConfig(context: Context): Pair<String, String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val url = prefs.getString(KEY_BACKEND_URL, "http://192.168.1.10:4000/api")
-            ?: "http://192.168.1.10:4000/api"
+        val rawUrl = prefs.getString(KEY_BACKEND_URL, "https://safesolo-102342.eastasia.cloudapp.azure.com/api")
+            ?: "https://safesolo-102342.eastasia.cloudapp.azure.com/api"
+        val url = if (rawUrl.trim().trimEnd('/') == "http://192.168.1.10:4000/api" ||
+            rawUrl.trim().trimEnd('/') == "http://127.0.0.1:4000/api") {
+            "https://safesolo-102342.eastasia.cloudapp.azure.com/api"
+        } else {
+            rawUrl
+        }
         val key = prefs.getString(KEY_API_KEY, "android-app-key-abc") ?: "android-app-key-abc"
         return Pair(url.trimEnd('/'), key)
     }

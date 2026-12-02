@@ -7,8 +7,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 class AppConstants {
   static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
-  static const String _defaultLanBaseUrl = 'http://192.168.1.10:4000/api';
+  static const String _defaultCloudBaseUrl =
+      'https://safesolo-102342.eastasia.cloudapp.azure.com/api';
   static const String _localhostBaseUrl = 'http://127.0.0.1:4000/api';
+  static const Set<String> _legacyLocalDevUrls = {
+    'http://192.168.1.10:4000/api',
+    'http://127.0.0.1:4000/api',
+    'http://localhost:4000/api',
+    'http://10.0.2.2:4000/api',
+  };
   static const String _defaultMapTilerStyle = 'streets-v2';
   static const String _envApiBaseUrl = String.fromEnvironment('API_BASE_URL');
 
@@ -111,13 +118,23 @@ class AppConstants {
           prefs.getString(customBaseUrlStorageKey) ??
           prefs.getString(legacyCustomApiUrlStorageKey);
       if (saved != null && saved.trim().isNotEmpty) {
-        final trimmed = saved.trim();
-        // If APK was built with an explicit cloud API_BASE_URL and only the old default LAN IP was cached, prefer the baked cloud URL.
-        if (_envApiBaseUrl.isNotEmpty && trimmed == _defaultLanBaseUrl) {
+        final normalizedSaved = normalizeBaseUrl(saved);
+        final isAndroidDevice = !kIsWeb &&
+            (() {
+              try {
+                return Platform.isAndroid;
+              } catch (_) {
+                return false;
+              }
+            })();
+        // Nếu APK build với cloud API_BASE_URL (hoặc chạy trên Android thật mặc định Azure)
+        // mà máy vẫn còn lưu IP LAN/localhost cũ từ lúc dev cắm dây, tự xóa override cũ để nối thẳng Azure 24/7.
+        if ((_envApiBaseUrl.isNotEmpty || isAndroidDevice) &&
+            _legacyLocalDevUrls.contains(normalizedSaved)) {
           _customBaseUrl = '';
           await _persistCustomBaseUrl('');
         } else {
-          _customBaseUrl = normalizeBaseUrl(trimmed);
+          _customBaseUrl = normalizedSaved;
         }
       } else {
         _customBaseUrl = '';
@@ -138,7 +155,7 @@ class AppConstants {
     if (!kIsWeb) {
       try {
         if (Platform.isAndroid) {
-          return _defaultLanBaseUrl;
+          return _defaultCloudBaseUrl;
         }
       } catch (_) {}
     }
@@ -152,7 +169,7 @@ class AppConstants {
   }
 
   /// Origin của Cổng Web Công Khai (/track/:token, /journey/:token, /invite/:code)
-  /// Tự suy ra từ host của backendBaseUrl (port 4000 -> port 5173) để hoạt động cả LAN & localhost.
+  /// Tự giữ nguyên origin HTTPS (Azure Caddy 443) và chỉ ánh xạ port 4000 -> 5173 khi chạy LAN dev.
   static String get publicWebBaseUrl {
     const envWebUrl = String.fromEnvironment('PUBLIC_WEB_URL');
     if (envWebUrl.trim().isNotEmpty) {
@@ -162,10 +179,13 @@ class AppConstants {
     if (uri != null && uri.host.isNotEmpty) {
       final scheme = uri.scheme.isNotEmpty ? uri.scheme : 'http';
       final host = uri.host == '10.0.2.2' ? 'localhost' : uri.host;
-      if (uri.port == 4000 || !uri.hasPort) {
+      if (scheme == 'https' || !uri.hasPort || uri.port == 80 || uri.port == 443) {
+        return '$scheme://$host';
+      }
+      if (uri.port == 4000) {
         return '$scheme://$host:5173';
       }
-      return '$scheme://$host:5173';
+      return '$scheme://$host:${uri.port}';
     }
     return 'http://localhost:5173';
   }

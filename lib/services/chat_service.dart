@@ -14,6 +14,7 @@ class ChatService {
   io.Socket? _socket;
   String? _token;
   String? _userId;
+  String? _connectedSocketUrl;
   String? get token => _token;
   String? get userId => _userId;
   bool get isConnected => _socket?.connected == true;
@@ -121,9 +122,11 @@ class ChatService {
     final cleanUserId = (userId ?? '').trim();
     if (cleanToken.isEmpty && cleanUserId.isEmpty) return;
 
+    final targetUrl = _socketUrl;
     final sameCredentials =
         _socket != null &&
         _socket!.connected &&
+        (_connectedSocketUrl ?? '') == targetUrl &&
         (_token ?? '') == cleanToken &&
         (_userId ?? '') == cleanUserId;
     if (sameCredentials) return;
@@ -136,6 +139,7 @@ class ChatService {
 
     _token = cleanToken.isNotEmpty ? cleanToken : null;
     _userId = cleanUserId.isNotEmpty ? cleanUserId : null;
+    _connectedSocketUrl = targetUrl;
 
     final authMap = <String, dynamic>{
       'apiKey': 'android-app-key-abc',
@@ -144,16 +148,20 @@ class ChatService {
     };
 
     _socket = io.io(
-      _socketUrl,
+      targetUrl,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          .setTransports(['websocket', 'polling'])
+          .enableReconnection()
+          .setReconnectionAttempts(9999)
+          .setReconnectionDelay(1500)
+          .setReconnectionDelayMax(6000)
           .disableAutoConnect()
           .setAuth(authMap)
           .build(),
     );
 
     _socket!.onConnect((_) {
-      debugPrint('ChatService connected to socket (userId=$_userId)');
+      debugPrint('ChatService connected to socket ($targetUrl, userId=$_userId)');
     });
 
     _socket!.onDisconnect((_) {
