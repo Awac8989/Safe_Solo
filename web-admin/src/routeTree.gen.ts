@@ -11,11 +11,14 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as VitalsRouteImport } from './routes/vitals'
 import { Route as UsersRouteImport } from './routes/users'
+import { Route as SystemRouteImport } from './routes/system'
 import { Route as SafepointsRouteImport } from './routes/safepoints'
 import { Route as RevenueRouteImport } from './routes/revenue'
 import { Route as OmnichannelRouteImport } from './routes/omnichannel'
+import { Route as MonitorRouteImport } from './routes/monitor'
 import { Route as MciRouteImport } from './routes/mci'
 import { Route as KycRouteImport } from './routes/kyc'
+import { Route as IncidentsRouteImport } from './routes/incidents'
 import { Route as HeroshieldRouteImport } from './routes/heroshield'
 import { Route as HeroesRouteImport } from './routes/heroes'
 import { Route as HazardsRouteImport } from './routes/hazards'
@@ -38,6 +41,11 @@ const UsersRoute = UsersRouteImport.update({
   path: '/users',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SystemRoute = SystemRouteImport.update({
+  id: '/system',
+  path: '/system',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SafepointsRoute = SafepointsRouteImport.update({
   id: '/safepoints',
   path: '/safepoints',
@@ -53,6 +61,11 @@ const OmnichannelRoute = OmnichannelRouteImport.update({
   path: '/omnichannel',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MonitorRoute = MonitorRouteImport.update({
+  id: '/monitor',
+  path: '/monitor',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MciRoute = MciRouteImport.update({
   id: '/mci',
   path: '/mci',
@@ -61,6 +74,11 @@ const MciRoute = MciRouteImport.update({
 const KycRoute = KycRouteImport.update({
   id: '/kyc',
   path: '/kyc',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IncidentsRoute = IncidentsRouteImport.update({
+  id: '/incidents',
+  path: '/incidents',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HeroshieldRoute = HeroshieldRouteImport.update({
@@ -128,11 +146,14 @@ export interface FileRoutesByFullPath {
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
+  '/incidents': typeof IncidentsRoute
   '/kyc': typeof KycRoute
   '/mci': typeof MciRoute
+  '/monitor': typeof MonitorRoute
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
+  '/system': typeof SystemRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
   '/invite/$code': typeof InviteCodeRoute
@@ -148,11 +169,14 @@ export interface FileRoutesByTo {
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
+  '/incidents': typeof IncidentsRoute
   '/kyc': typeof KycRoute
   '/mci': typeof MciRoute
+  '/monitor': typeof MonitorRoute
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
+  '/system': typeof SystemRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
   '/invite/$code': typeof InviteCodeRoute
@@ -169,11 +193,14 @@ export interface FileRoutesById {
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
+  '/incidents': typeof IncidentsRoute
   '/kyc': typeof KycRoute
   '/mci': typeof MciRoute
+  '/monitor': typeof MonitorRoute
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
+  '/system': typeof SystemRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
   '/invite/$code': typeof InviteCodeRoute
@@ -191,11 +218,14 @@ export interface FileRouteTypes {
     | '/hazards'
     | '/heroes'
     | '/heroshield'
+    | '/incidents'
     | '/kyc'
     | '/mci'
+    | '/monitor'
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
+    | '/system'
     | '/users'
     | '/vitals'
     | '/invite/$code'
@@ -211,11 +241,14 @@ export interface FileRouteTypes {
     | '/hazards'
     | '/heroes'
     | '/heroshield'
+    | '/incidents'
     | '/kyc'
     | '/mci'
+    | '/monitor'
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
+    | '/system'
     | '/users'
     | '/vitals'
     | '/invite/$code'
@@ -231,11 +264,14 @@ export interface FileRouteTypes {
     | '/hazards'
     | '/heroes'
     | '/heroshield'
+    | '/incidents'
     | '/kyc'
     | '/mci'
+    | '/monitor'
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
+    | '/system'
     | '/users'
     | '/vitals'
     | '/invite/$code'
@@ -252,11 +288,14 @@ export interface RootRouteChildren {
   HazardsRoute: typeof HazardsRoute
   HeroesRoute: typeof HeroesRoute
   HeroshieldRoute: typeof HeroshieldRoute
+  IncidentsRoute: typeof IncidentsRoute
   KycRoute: typeof KycRoute
   MciRoute: typeof MciRoute
+  MonitorRoute: typeof MonitorRoute
   OmnichannelRoute: typeof OmnichannelRoute
   RevenueRoute: typeof RevenueRoute
   SafepointsRoute: typeof SafepointsRoute
+  SystemRoute: typeof SystemRoute
   UsersRoute: typeof UsersRoute
   VitalsRoute: typeof VitalsRoute
   InviteCodeRoute: typeof InviteCodeRoute
@@ -280,6 +319,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UsersRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/system': {
+      id: '/system'
+      path: '/system'
+      fullPath: '/system'
+      preLoaderRoute: typeof SystemRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/safepoints': {
       id: '/safepoints'
       path: '/safepoints'
@@ -301,6 +347,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OmnichannelRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/monitor': {
+      id: '/monitor'
+      path: '/monitor'
+      fullPath: '/monitor'
+      preLoaderRoute: typeof MonitorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/mci': {
       id: '/mci'
       path: '/mci'
@@ -313,6 +366,13 @@ declare module '@tanstack/react-router' {
       path: '/kyc'
       fullPath: '/kyc'
       preLoaderRoute: typeof KycRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/incidents': {
+      id: '/incidents'
+      path: '/incidents'
+      fullPath: '/incidents'
+      preLoaderRoute: typeof IncidentsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/heroshield': {
@@ -404,11 +464,14 @@ const rootRouteChildren: RootRouteChildren = {
   HazardsRoute: HazardsRoute,
   HeroesRoute: HeroesRoute,
   HeroshieldRoute: HeroshieldRoute,
+  IncidentsRoute: IncidentsRoute,
   KycRoute: KycRoute,
   MciRoute: MciRoute,
+  MonitorRoute: MonitorRoute,
   OmnichannelRoute: OmnichannelRoute,
   RevenueRoute: RevenueRoute,
   SafepointsRoute: SafepointsRoute,
+  SystemRoute: SystemRoute,
   UsersRoute: UsersRoute,
   VitalsRoute: VitalsRoute,
   InviteCodeRoute: InviteCodeRoute,

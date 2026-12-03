@@ -387,6 +387,8 @@ export type AdminUser = {
   phone: string;
   source: "mongo" | "sqlite" | "store";
   role: string;
+  isActive?: boolean;
+  sleepModeUntil?: string | null;
   currentStatus: string;
   timerIntervalMinutes: number;
   nextCheckinDeadline: string | null;

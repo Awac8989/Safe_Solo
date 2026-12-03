@@ -346,6 +346,8 @@ function unifyUser(mongoUser) {
     phone: mongoUser.phoneNumber,
     source: 'mongo',
     role: isHero ? 'hero' : mongoUser.role || 'user',
+    isActive: mongoUser.isActive !== false,
+    sleepModeUntil: mongoUser.sleepModeUntil || null,
     currentStatus: mongoUser.currentStatus,
     timerIntervalMinutes: mongoUser.timerIntervalMinutes,
     nextCheckinDeadline: mongoUser.nextDeadline,

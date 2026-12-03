@@ -14,15 +14,19 @@ import {
 import { useDemoMode } from "@/lib/demoMode";
 import { canAccessPath, getRoleLabel } from "@/lib/rbac";
 import { DefenseDemoModal } from "@/components/DefenseDemoModal";
+import { GlobalSosBanner } from "@/components/GlobalSosBanner";
 
 const QUICK_ROUTES = [
   { title: "Trung tâm điều phối SOS (TOC)", path: "/", keywords: "sos dieu phoi toc ban do", core: true },
+  { title: "Hành trình đêm & Hẹn giờ An toàn", path: "/monitor", keywords: "hanh trinh safe ride hen gio check in", core: true },
   { title: "Phân loại Y tế & Điều phối 115", path: "/vitals", keywords: "y te cap cuu 115 triage ice spo2", core: true },
+  { title: "Kho sự cố & Sổ ghi chú trực ca", path: "/incidents", keywords: "su co lich su bang chung ghi chu", core: true },
   { title: "Bản đồ hiểm họa & Geofence", path: "/hazards", keywords: "hiem hoa ngap lut geofence", core: true },
-  { title: "Người dùng & Bước chân", path: "/users", keywords: "nguoi dung check in buoc chan guardian", core: true },
+  { title: "Người dùng, Y tế ICE & Bảo hộ", path: "/users", keywords: "nguoi dung check in buoc chan guardian ice", core: true },
   { title: "Đội ngũ Hiệp sĩ cứu hộ", path: "/heroes", keywords: "hiep si doi ngu dieu dong", core: true },
   { title: "Thẩm định KYC & CCCD Hiệp sĩ", path: "/kyc", keywords: "kyc cccd van bang tham dinh", core: true },
   { title: "Phân tích dữ liệu & Cấp cứu 115", path: "/analytics", keywords: "phan tich bao cao thong ke 115", core: true },
+  { title: "Hạ tầng Cloud, Kênh & Nhân sự TOC", path: "/system", keywords: "he thong azure vps cpu ram mongodb redis nhan su", core: true },
   { title: "Nhật ký kiểm toán hệ thống", path: "/audit", keywords: "audit nhat ky kiem toan sha256", core: true },
   { title: "Trạm cứu hộ SafePoint & AED", path: "/safepoints", keywords: "aed tram cuu ho totp tu so cuu", core: false },
   { title: "Ngân hàng máu SafeBlood STAT", path: "/bloodrelay", keywords: "mau safeblood cho ray hien mau", core: false },
@@ -380,6 +384,7 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
         </div>
       </div>
     </header>
+    <GlobalSosBanner />
     {canControlDemo && (
       <DefenseDemoModal open={defenseOpen} onClose={() => setDefenseOpen(false)} />
     )}

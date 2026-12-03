@@ -87,4 +87,20 @@ router.post('/shift-handovers', allowDispatchRoles, controller.createShiftHandov
 router.post('/defense-demo/prepare', allowDispatchRoles, controller.prepareDefenseStage);
 router.post('/defense-demo/scenario', allowDispatchRoles, controller.triggerDefenseScenario);
 
+// Nhóm 26: Vận hành thực tế TOC (Giám sát chủ động, Kho sự cố & Ghi chú ca trực, Hạ tầng Azure & Nhân sự TOC, Hồ sơ User chuyên sâu)
+router.get('/proactive-monitor', allowDispatchRoles, controller.getProactiveMonitor);
+router.post('/journeys/:id/ping', allowDispatchRoles, controller.pingJourneyCheck);
+
+router.get('/incidents/history', allowAllTocRoles, controller.listIncidentHistory);
+router.get('/incidents/:id/notes', allowAllTocRoles, controller.getIncidentCaseDetail);
+router.post('/incidents/:id/notes', allowDispatchRoles, controller.addIncidentNote);
+
+router.get('/system/health', allowSuperAdminOnly, controller.getSystemHealth);
+router.get('/staff', allowSuperAdminOnly, controller.listAdminStaff);
+router.post('/staff', allowSuperAdminOnly, controller.createAdminStaff);
+router.patch('/staff/:id', allowSuperAdminOnly, controller.updateAdminStaff);
+
+router.get('/users/:id/profile', allowAllTocRoles, controller.getUserDeepProfile);
+router.patch('/users/:id/status', allowDispatchRoles, controller.updateUserAccountStatus);
+
 module.exports = router;

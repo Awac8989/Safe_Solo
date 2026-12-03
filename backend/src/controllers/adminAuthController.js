@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
 const User = require('../models/User');
+const AdminStaff = require('../models/AdminStaff');
 const SystemLog = require('../models/SystemLog');
 const { JWT_SECRET } = require('../middleware/adminAuth');
 
@@ -105,17 +106,47 @@ async function loginAdmin(req, res) {
   if (registryStaff && verifyScrypt(rawPassword, registryStaff.salt, registryStaff.passwordHash)) {
     matchedUser = buildAdminPayload(registryStaff);
   } else if (!registryStaff && mongoose.connection.readyState === 1) {
-    // Cho phép tài khoản User có role === 'admin' trong MongoDB đăng nhập khi đúng mật khẩu bcrypt
-    const dbAdmin = await User.findOne({ email: cleanEmail, role: 'admin', isActive: { $ne: false } }).lean();
-    if (dbAdmin && dbAdmin.passwordHash && bcrypt.compareSync(rawPassword, dbAdmin.passwordHash)) {
-      matchedUser = buildAdminPayload({
-        id: String(dbAdmin._id),
-        name: dbAdmin.fullName || dbAdmin.email,
-        email: dbAdmin.email,
-        role: 'superadmin',
-        roleTitle: 'Quản Trị Viên Hệ Thống (MongoDB)',
-        badgeNumber: `TOC-${String(dbAdmin._id).slice(-4).toUpperCase()}`,
-      });
+    // 1. Kiểm tra nhân sự TOC được tạo từ Web Admin (/system) lưu trong AdminStaff (MongoDB)
+    const dbStaff = await AdminStaff.findOne({ email: cleanEmail });
+    if (dbStaff) {
+      if (dbStaff.isActive === false) {
+        await recordAdminAuthAudit('ADMIN_TOC_LOGIN_FAILED', {
+          email: cleanEmail,
+          ip: req.ip,
+          reason: 'ACCOUNT_DISABLED',
+        });
+        return res.status(403).json({
+          success: false,
+          error: 'Tài khoản nhân sự TOC này đã bị tạm khóa bởi Quản trị viên.',
+        });
+      }
+      if (dbStaff.passwordHash && bcrypt.compareSync(rawPassword, dbStaff.passwordHash)) {
+        dbStaff.lastLoginAt = new Date();
+        await dbStaff.save().catch(() => {});
+        matchedUser = buildAdminPayload({
+          id: String(dbStaff._id),
+          name: dbStaff.name,
+          email: dbStaff.email,
+          role: dbStaff.role,
+          roleTitle: dbStaff.roleTitle || 'Nhân sự Điều phối TOC',
+          badgeNumber: dbStaff.badgeNumber || `TOC-${String(dbStaff._id).slice(-4).toUpperCase()}`,
+        });
+      }
+    }
+
+    // 2. Fallback: tài khoản User có role === 'admin' trong MongoDB
+    if (!matchedUser) {
+      const dbAdmin = await User.findOne({ email: cleanEmail, role: 'admin', isActive: { $ne: false } }).lean();
+      if (dbAdmin && dbAdmin.passwordHash && bcrypt.compareSync(rawPassword, dbAdmin.passwordHash)) {
+        matchedUser = buildAdminPayload({
+          id: String(dbAdmin._id),
+          name: dbAdmin.fullName || dbAdmin.email,
+          email: dbAdmin.email,
+          role: 'superadmin',
+          roleTitle: 'Quản Trị Viên Hệ Thống (MongoDB)',
+          badgeNumber: `TOC-${String(dbAdmin._id).slice(-4).toUpperCase()}`,
+        });
+      }
     }
   }
 

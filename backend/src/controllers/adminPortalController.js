@@ -1,4 +1,5 @@
 const adminPortalService = require('../services/adminPortalService');
+const adminRealOpsService = require('../services/adminRealOpsService');
 const analyticsService = require('../services/analyticsService');
 
 async function getOverview(_req, res, next) {
@@ -471,6 +472,117 @@ async function resetUserStrikes(req, res, next) {
   }
 }
 
+async function getProactiveMonitor(_req, res, next) {
+  try {
+    const data = await adminRealOpsService.getProactiveMonitor();
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function pingJourneyCheck(req, res, next) {
+  try {
+    const data = await adminRealOpsService.pingJourneyCheck(req.params.id, req.adminUser || {});
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function listIncidentHistory(req, res, next) {
+  try {
+    const data = await adminRealOpsService.listIncidentHistory(req.query || {});
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getIncidentCaseDetail(req, res, next) {
+  try {
+    const data = await adminRealOpsService.getIncidentCaseDetail(req.params.id);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function addIncidentNote(req, res, next) {
+  try {
+    const data = await adminRealOpsService.addIncidentNote(
+      req.params.id,
+      req.body || {},
+      req.adminUser || {},
+    );
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getSystemHealth(_req, res, next) {
+  try {
+    const data = await adminRealOpsService.getSystemHealth();
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function listAdminStaff(_req, res, next) {
+  try {
+    const data = await adminRealOpsService.listAdminStaff();
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function createAdminStaff(req, res, next) {
+  try {
+    const data = await adminRealOpsService.createAdminStaff(req.body || {}, req.adminUser || {});
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateAdminStaff(req, res, next) {
+  try {
+    const data = await adminRealOpsService.updateAdminStaff(
+      req.params.id,
+      req.body || {},
+      req.adminUser || {},
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getUserDeepProfile(req, res, next) {
+  try {
+    const data = await adminRealOpsService.getUserDeepProfile(req.params.id);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateUserAccountStatus(req, res, next) {
+  try {
+    const data = await adminRealOpsService.updateUserAccountStatus(
+      req.params.id,
+      req.body || {},
+      req.adminUser || {},
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getOverview,
   listUsers,
@@ -520,4 +632,15 @@ module.exports = {
   prepareDefenseStage,
   triggerDefenseScenario,
   resetUserStrikes,
+  getProactiveMonitor,
+  pingJourneyCheck,
+  listIncidentHistory,
+  getIncidentCaseDetail,
+  addIncidentNote,
+  getSystemHealth,
+  listAdminStaff,
+  createAdminStaff,
+  updateAdminStaff,
+  getUserDeepProfile,
+  updateUserAccountStatus,
 };

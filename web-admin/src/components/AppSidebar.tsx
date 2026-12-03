@@ -21,6 +21,9 @@ import {
   ExternalLink,
   Layers,
   EyeOff,
+  Navigation,
+  ClipboardList,
+  Server,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { isCloudOrigin } from "@/lib/api";
@@ -42,18 +45,21 @@ import {
 
 const operationItems = [
   { title: "Trung tâm điều phối", url: "/", icon: Radio },
+  { title: "Hành trình & Hẹn giờ", url: "/monitor", icon: Navigation },
   { title: "Phân loại Y tế & 115", url: "/vitals", icon: HeartPulse },
-  { title: "Bản đồ hiểm họa", url: "/hazards", icon: AlertTriangle },
+  { title: "Kho sự cố & Hồ sơ", url: "/incidents", icon: ClipboardList },
 ];
 
 const peopleAndFleetItems = [
-  { title: "Người dùng & Bước chân", url: "/users", icon: Smartphone },
+  { title: "Người dùng & Bảo hộ", url: "/users", icon: Smartphone },
   { title: "Đội ngũ hiệp sĩ", url: "/heroes", icon: ShieldCheck },
   { title: "Thẩm định KYC", url: "/kyc", icon: Users },
+  { title: "Bản đồ hiểm họa", url: "/hazards", icon: AlertTriangle },
 ];
 
 const reportAndAuditItems = [
   { title: "Phân tích & Cấp cứu 115", url: "/analytics", icon: BarChart3 },
+  { title: "Hạ tầng & Nhân sự", url: "/system", icon: Server },
   { title: "Nhật ký hệ thống", url: "/audit", icon: ScrollText },
 ];
 

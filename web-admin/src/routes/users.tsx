@@ -16,10 +16,16 @@ import {
   Hourglass,
   Send,
   Footprints,
+  HeartPulse,
+  Lock,
+  Unlock,
+  Moon,
+  Users,
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
 import { fetchAdminUsers, pingUserCheckin, escalateUserGuardian, resetUserStrikesApi, type AdminUser } from "@/lib/api";
+import { fetchUserDeepProfile, updateUserAccountStatusApi } from "@/lib/realOpsApi";
 import { exportWorkbook } from "@/lib/excel";
 
 export const Route = createFileRoute("/users")({
@@ -32,9 +38,10 @@ export const Route = createFileRoute("/users")({
 function UsersPage() {
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
-  const [roleFilter, setRoleFilter] = useState<"ALL" | "HERO" | "USER">("ALL");
+  const [roleFilter, setRoleFilter] = useState<"ALL" | "HERO" | "USER" | "SOS" | "WARNING" | "SLEEP" | "LOCKED">("ALL");
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [lockReason, setLockReason] = useState("");
 
   const usersQuery = useQuery({
     queryKey: ["admin-users"],
@@ -69,9 +76,31 @@ function UsersPage() {
     },
   });
 
+  const accountStatusMutation = useMutation({
+    mutationFn: ({ userId, isActive, reason }: { userId: string; isActive: boolean; reason: string }) =>
+      updateUserAccountStatusApi(userId, { isActive, reason }),
+    onSuccess: (res) => {
+      setLockReason("");
+      setActionNotice(
+        `Đã ${res.data.isActive ? "mở khóa" : "tạm khóa"} tài khoản ${res.data.fullName} (đã ghi Audit Log).`,
+      );
+      setTimeout(() => setActionNotice(null), 4000);
+      void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-user-deep-profile", res.data.userId] });
+    },
+  });
+
   const users = usersQuery.data?.data ?? [];
   const heroesCount = useMemo(() => users.filter((u) => u.role === "hero").length, [users]);
   const regularCount = useMemo(() => users.filter((u) => u.role !== "hero").length, [users]);
+  const sosCount = useMemo(() => users.filter((u) => u.currentStatus === "SOS").length, [users]);
+  const warningCount = useMemo(() => users.filter((u) => u.currentStatus === "WARNING").length, [users]);
+  const sleepingCount = useMemo(
+    () =>
+      users.filter((u) => u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > Date.now()).length,
+    [users],
+  );
+  const lockedCount = useMemo(() => users.filter((u) => u.isActive === false).length, [users]);
 
   const filtered = useMemo(() => {
     let result = users;
@@ -79,6 +108,14 @@ function UsersPage() {
       result = result.filter((u) => u.role === "hero");
     } else if (roleFilter === "USER") {
       result = result.filter((u) => u.role !== "hero");
+    } else if (roleFilter === "SOS") {
+      result = result.filter((u) => u.currentStatus === "SOS");
+    } else if (roleFilter === "WARNING") {
+      result = result.filter((u) => u.currentStatus === "WARNING");
+    } else if (roleFilter === "SLEEP") {
+      result = result.filter((u) => u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > Date.now());
+    } else if (roleFilter === "LOCKED") {
+      result = result.filter((u) => u.isActive === false);
     }
 
     const q = query.trim().toLowerCase();
@@ -92,6 +129,13 @@ function UsersPage() {
   }, [query, users, roleFilter]);
 
   const selected = filtered.find((item) => item.id === selectedUserId) ?? filtered[0] ?? null;
+
+  const deepProfileQuery = useQuery({
+    queryKey: ["admin-user-deep-profile", selected?.id],
+    queryFn: () => fetchUserDeepProfile(selected!.id),
+    enabled: Boolean(selected?.id),
+  });
+  const deepProfile = deepProfileQuery.data?.data ?? null;
 
   const handleExport = () => {
     exportWorkbook("safesolo-admin-users.xlsx", [
@@ -199,6 +243,50 @@ function UsersPage() {
               }`}
             >
               Người dùng cần bảo vệ ({regularCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRoleFilter("SOS")}
+              className={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                roleFilter === "SOS"
+                  ? "bg-rose-600 text-white"
+                  : "text-rose-400 hover:bg-rose-950/30"
+              }`}
+            >
+              Đang SOS ({sosCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRoleFilter("WARNING")}
+              className={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                roleFilter === "WARNING"
+                  ? "bg-amber-600 text-white"
+                  : "text-amber-400 hover:bg-amber-950/30"
+              }`}
+            >
+              Quá hạn ({warningCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRoleFilter("SLEEP")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 font-medium transition ${
+                roleFilter === "SLEEP"
+                  ? "bg-indigo-600 text-white"
+                  : "text-indigo-300 hover:bg-indigo-950/30"
+              }`}
+            >
+              <Moon className="h-3 w-3" /> Ngủ ({sleepingCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setRoleFilter("LOCKED")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 font-medium transition ${
+                roleFilter === "LOCKED"
+                  ? "bg-slate-600 text-white"
+                  : "text-muted-foreground hover:bg-accent"
+              }`}
+            >
+              <Lock className="h-3 w-3" /> Đang khóa ({lockedCount})
             </button>
           </div>
 
@@ -424,8 +512,8 @@ function UsersPage() {
               <div className="mx-4 mt-4 rounded-xl border border-sky-500/30 bg-sky-950/20 p-3.5 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs font-semibold text-sky-400">
-                    <Hourglass className="h-4 w-4 text-sky-400 animate-pulse" />
-                    Bảo Vệ DeadMan Switch & Điểm Danh Định Kỳ
+                    <Hourglass className="h-4 w-4 text-sky-400" />
+                    Bảo Vệ DeadMan Switch &amp; Điểm Danh Định Kỳ
                   </div>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -479,6 +567,124 @@ function UsersPage() {
                     <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
                     {escalateGuardianMutation.isPending ? "Đang báo động..." : "Báo Động Guardian"}
                   </button>
+                </div>
+              </div>
+
+              {/* Deep ICE Medical Profile + Real FriendConnection Guardian Network + Account Lock Control */}
+              <div className="mx-4 mt-4 space-y-3">
+                {/* ICE Medical Profile */}
+                <div className="rounded-xl border border-rose-500/25 bg-rose-950/10 p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-rose-300 flex items-center gap-1.5">
+                      <HeartPulse className="h-4 w-4 text-rose-400" />
+                      Hồ sơ Y tế khẩn cấp ICE (MedicalProfile)
+                    </span>
+                    <span className="font-mono text-[10px] font-bold text-rose-300">
+                      Nhóm máu: {deepProfile?.medicalProfile?.bloodType || "Chưa cập nhật"}
+                    </span>
+                  </div>
+                  {deepProfile?.medicalProfile ? (
+                    <div className="grid gap-1.5 text-[11px]">
+                      <div>
+                        <span className="text-muted-foreground">Dị ứng: </span>
+                        <span className="font-medium text-foreground">{deepProfile.medicalProfile.allergies}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground">Bệnh nền: </span>
+                        <span className="font-medium text-foreground">{deepProfile.medicalProfile.medicalConditions}</span>
+                      </div>
+                      {deepProfile.medicalProfile.medications && (
+                        <div>
+                          <span className="text-muted-foreground">Thuốc đang dùng: </span>
+                          <span className="font-medium text-foreground">{deepProfile.medicalProfile.medications}</span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">Người dùng chưa khai báo hồ sơ y tế ICE.</p>
+                  )}
+                </div>
+
+                {/* Real Guardian Network (FriendConnection) */}
+                <div className="rounded-xl border border-border bg-background/40 p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-foreground flex items-center gap-1.5">
+                      <Users className="h-4 w-4 text-sky-400" />
+                      Vòng tròn Bảo hộ thực tế (App FriendConnection)
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {deepProfile?.guardianNetwork.length ?? 0} kết nối
+                    </span>
+                  </div>
+                  {(deepProfile?.guardianNetwork ?? []).length > 0 ? (
+                    <div className="space-y-1.5">
+                      {(deepProfile?.guardianNetwork ?? []).map((g) => (
+                        <div
+                          key={g.connectionId}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-card px-2.5 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-foreground truncate">{g.fullName}</div>
+                            <div className="text-[10px] text-muted-foreground font-mono">
+                              {g.relationshipType === "GUARDIAN_SOS" ? "Người bảo hộ SOS" : g.relationshipType} · {g.phone || "--"}
+                            </div>
+                          </div>
+                          {g.phone && (
+                            <a
+                              href={`tel:${g.phone}`}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600/20 border border-emerald-500/35 px-2 py-1 text-[10px] font-bold text-emerald-300 hover:bg-emerald-600/30 shrink-0"
+                            >
+                              <Phone className="h-3 w-3" /> Gọi
+                            </a>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">Chưa có kết nối bạn bè / bảo hộ hai chiều trong ứng dụng.</p>
+                  )}
+                </div>
+
+                {/* Account Lock / Unlock Governance */}
+                <div className="rounded-xl border border-border bg-background/40 p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-foreground flex items-center gap-1.5">
+                      {selected.isActive === false ? (
+                        <Lock className="h-4 w-4 text-rose-400" />
+                      ) : (
+                        <Unlock className="h-4 w-4 text-emerald-400" />
+                      )}
+                      Trạng thái tài khoản: {selected.isActive === false ? "ĐANG TẠM KHÓA" : "ĐANG HOẠT ĐỘNG"}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={lockReason}
+                      onChange={(e) => setLockReason(e.target.value)}
+                      placeholder="Nhập lý do khóa / mở khóa (lưu Audit Log)..."
+                      className="flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs outline-none focus:border-primary"
+                    />
+                    <button
+                      type="button"
+                      disabled={accountStatusMutation.isPending}
+                      onClick={() =>
+                        accountStatusMutation.mutate({
+                          userId: selected.id,
+                          isActive: selected.isActive === false,
+                          reason: lockReason.trim(),
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-50 ${
+                        selected.isActive === false
+                          ? "bg-emerald-600 hover:bg-emerald-500"
+                          : "bg-rose-600 hover:bg-rose-500"
+                      }`}
+                    >
+                      {selected.isActive === false ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                      {selected.isActive === false ? "Mở khóa" : "Tạm khóa"}
+                    </button>
+                  </div>
                 </div>
               </div>
 
