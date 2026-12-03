@@ -248,6 +248,8 @@ class ChatService {
     const radarEvents = [
       'GUARDIAN_SOS_ALERT',
       'GUARDIAN_SOS_CANCELLED',
+      'GUARDIAN_WELFARE_CHECK',
+      'GUARDIAN_WELFARE_RESOLVED',
       'EMERGENCY_SOS',
       'PROXIMITY_BEACON_TRIGGERED',
       'HERO_DISPATCH_REQUEST',

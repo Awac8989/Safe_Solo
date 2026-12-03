@@ -389,6 +389,13 @@ export type AdminUser = {
   role: string;
   isActive?: boolean;
   sleepModeUntil?: string | null;
+  personaType?: string;
+  checkinEnabled?: boolean;
+  checkinMode?: string;
+  checkinScheduleTimes?: string[];
+  checkinPausedUntil?: string | null;
+  checkinPauseReason?: string;
+  checkinStage?: string;
   currentStatus: string;
   timerIntervalMinutes: number;
   nextCheckinDeadline: string | null;

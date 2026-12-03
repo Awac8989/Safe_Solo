@@ -11,8 +11,10 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -38,6 +40,9 @@ import kotlin.math.sin
 object EmergencyAlarmHelper {
     private const val TAG = "EmergencyAlarmHelper"
     private const val FULLSCREEN_CHANNEL_ID = "safesolo_emergency_fullscreen_v22"
+    private const val CHECKIN_GENTLE_CHANNEL_ID = "safesolo_checkin_gentle_v27"
+    private const val CHECKIN_ALARM_CHANNEL_ID = "safesolo_checkin_alarm_v27"
+    const val NOTIF_ID_CHECKIN = 9270
 
     @Volatile
     private var isSirenRunning = false
@@ -51,6 +56,10 @@ object EmergencyAlarmHelper {
     private var audioTrack: AudioTrack? = null
     private var previousAlarmVolume: Int = -1
     private var activeRingtone: Ringtone? = null
+    private var checkinMediaPlayer: MediaPlayer? = null
+    private var checkinRingtone: Ringtone? = null
+    private var checkinStopRunnable: Runnable? = null
+    private var checkinFadeRunnable: Runnable? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -358,6 +367,297 @@ object EmergencyAlarmHelper {
             .build()
 
         nm.notify(9220, notification)
+    }
+
+    /**
+     * Nhóm 27: Chuông nhắc / báo thức điểm danh 3 cấp độ (KHÔNG dùng còi hú SOS 920/1380Hz!).
+     * Hỗ trợ âm lượng tăng dần êm ái, nhạc chuông hệ thống tùy chọn, và giọng nói Tiếng Việt TTS.
+     */
+    fun playCheckinReminderSound(
+        context: Context,
+        soundStyle: String = "GENTLE_CHIME",
+        customUri: String? = null,
+        level: Int = 2,
+        voicePrompt: Boolean = false,
+        bypassSilent: Boolean = true,
+        isPreview: Boolean = false
+    ): Boolean {
+        stopCheckinReminderSound(context)
+        val appCtx = context.applicationContext
+
+        val soundUri: Uri? = when (soundStyle.uppercase(Locale.US)) {
+            "CUSTOM_SYSTEM_RINGTONE" -> {
+                customUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            }
+            "PHONE_RINGTONE" -> {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            }
+            "CLASSIC_ALARM" -> {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            }
+            else -> {
+                if (level >= 3) {
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                } else {
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                }
+            }
+        }
+
+        val useAlarmStream = (level >= 3 && bypassSilent) || (isPreview && soundStyle.uppercase(Locale.US) == "CLASSIC_ALARM")
+        val shouldLoop = isPreview || level >= 2
+        val autoStopMs = when {
+            isPreview -> 5500L
+            level <= 1 -> 5500L
+            level == 2 -> 20_000L
+            else -> 45_000L
+        }
+
+        if (!isPreview) {
+            startCheckinVibration(appCtx, urgent = level >= 3)
+        }
+
+        var started = false
+        if (soundUri != null) {
+            try {
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(
+                                if (useAlarmStream) AudioAttributes.USAGE_ALARM
+                                else AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+                            )
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    setDataSource(appCtx, soundUri)
+                    isLooping = shouldLoop
+                    prepare()
+                    val initialVol = if (level >= 2 && !isPreview) 0.30f else 0.75f
+                    setVolume(initialVol, initialVol)
+                    start()
+                }
+                checkinMediaPlayer = mp
+                started = true
+
+                // Tăng dần âm lượng êm ái để không gây giật mình cho người lớn tuổi
+                if (level >= 2 && !isPreview) {
+                    val steps = floatArrayOf(0.55f, 0.80f, 1.0f)
+                    var stepIdx = 0
+                    val fade = object : Runnable {
+                        override fun run() {
+                            val player = checkinMediaPlayer ?: return
+                            if (stepIdx < steps.size) {
+                                val v = steps[stepIdx++]
+                                runCatching { player.setVolume(v, v) }
+                                mainHandler.postDelayed(this, 2200L)
+                            }
+                        }
+                    }
+                    checkinFadeRunnable = fade
+                    mainHandler.postDelayed(fade, 2200L)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaPlayer check-in sound fallback to Ringtone: ${e.message}")
+                try {
+                    val rt = RingtoneManager.getRingtone(appCtx, soundUri)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && shouldLoop) {
+                        rt.isLooping = true
+                    }
+                    rt.play()
+                    checkinRingtone = rt
+                    started = true
+                } catch (e2: Exception) {
+                    Log.w(TAG, "Ringtone fallback failed: ${e2.message}")
+                }
+            }
+        }
+
+        if (voicePrompt && (level >= 2 || isPreview)) {
+            val speechText = if (level >= 3) {
+                "SafeSolo nhắc điểm danh khẩn. Bạn đã quá hạn điểm danh. Vui lòng chạm nút Tôi an toàn hoặc hoãn 30 phút."
+            } else {
+                "Đã đến giờ điểm danh an toàn SafeSolo. Vui lòng chạm nút Tôi an toàn trên màn hình."
+            }
+            speakCheckinVietnameseOnce(appCtx, speechText)
+        }
+
+        val stopTask = Runnable { stopCheckinReminderSound(appCtx) }
+        checkinStopRunnable = stopTask
+        mainHandler.postDelayed(stopTask, autoStopMs)
+
+        return started
+    }
+
+    fun stopCheckinReminderSound(context: Context) {
+        checkinStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        checkinStopRunnable = null
+        checkinFadeRunnable?.let { mainHandler.removeCallbacks(it) }
+        checkinFadeRunnable = null
+        stopVibration(context.applicationContext)
+        try {
+            checkinMediaPlayer?.stop()
+            checkinMediaPlayer?.release()
+        } catch (_: Exception) {}
+        checkinMediaPlayer = null
+        try {
+            checkinRingtone?.stop()
+        } catch (_: Exception) {}
+        checkinRingtone = null
+        if (!isBystanderSpeaking) {
+            try {
+                tts?.stop()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun speakCheckinVietnameseOnce(context: Context, text: String) {
+        val speakNow = {
+            mainHandler.postDelayed({
+                try {
+                    val engine = tts ?: return@postDelayed
+                    engine.language = Locale("vi", "VN")
+                    engine.setSpeechRate(0.92f)
+                    engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "safesolo_checkin_voice")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Checkin TTS speak error: ${e.message}")
+                }
+            }, 900L)
+        }
+        if (tts != null && ttsReady) {
+            speakNow()
+            return
+        }
+        tts = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                speakNow()
+            }
+        }
+    }
+
+    fun showCheckinAlarmNotification(
+        context: Context,
+        level: Int,
+        slotLabel: String = "",
+        overdueMinutes: Int = 0,
+        payloadJson: String = "{}"
+    ) {
+        val appCtx = context.applicationContext
+        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val gentleChannel = NotificationChannel(
+                CHECKIN_GENTLE_CHANNEL_ID,
+                "SafeSolo Nhắc Điểm Danh Nhẹ",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Thông báo nhắc trước giờ điểm danh an toàn"
+                setSound(null, null)
+            }
+            val alarmChannel = NotificationChannel(
+                CHECKIN_ALARM_CHANNEL_ID,
+                "SafeSolo Báo Thức Điểm Danh An Toàn",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Đánh thức màn hình và nhắc điểm danh khi đến giờ hoặc quá hạn"
+                setSound(null, null) // Âm thanh do MediaPlayer kiểm soát (tăng dần + chọn nhạc chuông riêng)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(gentleChannel)
+            nm.createNotificationChannel(alarmChannel)
+        }
+
+        val slotText = if (slotLabel.isNotBlank()) " ($slotLabel)" else ""
+        val title = when {
+            level <= 1 -> "⏰ Sắp đến giờ điểm danh an toàn$slotText"
+            level == 2 -> "🔔 Đến giờ điểm danh an toàn$slotText"
+            else -> "⚠️ Quá hạn điểm danh ${if (overdueMinutes > 0) "$overdueMinutes phút" else ""}$slotText"
+        }
+        val body = when {
+            level <= 1 -> "Chạm 'Tôi an toàn' ngay trên thông báo hoặc mở SafeSolo để xác nhận."
+            level == 2 -> "Chạm 'Tôi an toàn' ngay trên màn hình khóa hoặc 'Hoãn 30 phút' nếu bạn đang bận."
+            else -> "Nếu không phản hồi, SafeSolo sẽ gửi lời hỏi thăm tới người thân của bạn."
+        }
+
+        val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("safesolo_checkin_alarm_action", "CHECKIN_OVERDUE_ALARM")
+            putExtra("safesolo_checkin_alarm_payload", payloadJson)
+        }
+        val launchPi = PendingIntent.getActivity(
+            appCtx,
+            9274,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val safePi = PendingIntent.getBroadcast(
+            appCtx,
+            9275,
+            Intent(appCtx, CheckinAlarmReceiver::class.java).apply {
+                action = CheckinAlarmReceiver.ACTION_LOCKSCREEN_SAFE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val snoozePi = PendingIntent.getBroadcast(
+            appCtx,
+            9276,
+            Intent(appCtx, CheckinAlarmReceiver::class.java).apply {
+                action = CheckinAlarmReceiver.ACTION_LOCKSCREEN_SNOOZE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val channelId = if (level <= 1) CHECKIN_GENTLE_CHANNEL_ID else CHECKIN_ALARM_CHANNEL_ID
+        val builder = NotificationCompat.Builder(appCtx, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(if (level >= 3) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
+            .setCategory(if (level >= 2) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(launchPi)
+            .addAction(0, "✅ Tôi an toàn", safePi)
+            .addAction(0, "⏰ Hoãn 30p", snoozePi)
+
+        if (level >= 3) {
+            builder.setFullScreenIntent(launchPi, true)
+        }
+
+        nm.notify(NOTIF_ID_CHECKIN, builder.build())
+    }
+
+    private fun startCheckinVibration(context: Context, urgent: Boolean) {
+        try {
+            val pattern = if (urgent) {
+                longArrayOf(0, 400, 300, 400, 300, 500, 600)
+            } else {
+                longArrayOf(0, 220, 180, 220)
+            }
+            val repeat = if (urgent) 0 else -1
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, repeat))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v?.vibrate(VibrationEffect.createWaveform(pattern, repeat))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v?.vibrate(pattern, repeat)
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun startContinuousVibration(context: Context) {

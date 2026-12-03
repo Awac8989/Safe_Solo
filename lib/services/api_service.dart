@@ -3044,4 +3044,62 @@ class ApiService {
     final response = await _safeRequest(_client.delete(uri, headers: _userHeaders(userId)));
     _throwIfFailed(response);
   }
+
+  // ==================== NHÓM 27: SMART CHECK-IN SCHEDULE, RINGTONE & WELFARE CHECK ====================
+
+  Future<UserModel> updateCheckinSchedule(
+    String userId,
+    Map<String, dynamic> payload,
+  ) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/checkin-schedule');
+    final response = await _safeRequest(
+      _client.put(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode(payload),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final dataObj = json['data'];
+    final nestedUser = dataObj is Map<String, dynamic> ? dataObj['user'] : null;
+    final userJson = (json['user'] as Map<String, dynamic>?) ??
+        (nestedUser is Map<String, dynamic> ? nestedUser : null) ??
+        json;
+    return UserModel.fromJson(userJson);
+  }
+
+  Future<Map<String, dynamic>> confirmGuardianWelfareSafe({
+    required String userId,
+    required String targetUserId,
+    String note = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/guardians/welfare-confirm/$targetUserId');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'note': note}),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> escalateGuardianWelfareSos({
+    required String userId,
+    required String targetUserId,
+    String note = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/guardians/welfare-escalate/$targetUserId');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'note': note}),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
 }

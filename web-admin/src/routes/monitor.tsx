@@ -17,12 +17,19 @@ import {
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
+  Siren,
   Timer,
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
 import { escalateUserGuardian, pingUserCheckin } from "@/lib/api";
-import { fetchProactiveMonitor, pingJourneySafety } from "@/lib/realOpsApi";
+import {
+  adminEscalateCheckinSosApi,
+  adminVerifyUserSafeApi,
+  fetchProactiveMonitor,
+  pingJourneySafety,
+} from "@/lib/realOpsApi";
 
 export const Route = createFileRoute("/monitor")({
   head: () => ({
@@ -112,6 +119,28 @@ function ProactiveMonitorPage() {
     },
   });
 
+  const verifySafeMutation = useMutation({
+    mutationFn: (userId: string) =>
+      adminVerifyUserSafeApi(userId, "TOC đã gọi xác minh trực tiếp — Người dùng an toàn"),
+    onSuccess: (res) => {
+      setNotice(`Đã xác nhận ${res.data.fullName} an toàn & dời mốc điểm danh kế tiếp.`);
+      setTimeout(() => setNotice(null), 4500);
+      void queryClient.invalidateQueries({ queryKey: ["admin-proactive-monitor"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+    },
+  });
+
+  const escalateSosMutation = useMutation({
+    mutationFn: (userId: string) =>
+      adminEscalateCheckinSosApi(userId, "TOC gọi xác minh quá hạn Check-in không liên lạc được"),
+    onSuccess: (res) => {
+      setNotice(`Đã nâng cấp sự cố SOS khẩn cấp cho ${res.data.fullName} — đẩy lên Bản đồ TOC!`);
+      setTimeout(() => setNotice(null), 5000);
+      void queryClient.invalidateQueries({ queryKey: ["admin-proactive-monitor"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-incidents"] });
+    },
+  });
+
   const data = monitorQuery.data?.data;
   const summary = data?.summary ?? {
     activeJourneys: 0,
@@ -119,6 +148,8 @@ function ProactiveMonitorPage() {
     activeTimers: 0,
     overdueTimers: 0,
     checkinsAtRisk: 0,
+    welfareCheckCount: 0,
+    escalatedCheckinCount: 0,
   };
   const journeys = data?.journeys ?? [];
   const safetyTimers = data?.safetyTimers ?? [];
@@ -193,9 +224,21 @@ function ProactiveMonitorPage() {
               <span>Check-in sắp / đã quá hạn</span>
               <Hourglass className="h-4 w-4 text-rose-400" />
             </div>
-            <div className="mt-1.5 flex items-baseline gap-2">
+            <div className="mt-1.5 flex flex-wrap items-baseline gap-1.5">
               <span className="text-2xl font-bold font-mono text-foreground">{summary.checkinsAtRisk}</span>
-              <span className="text-[11px] text-muted-foreground">người cần lưu ý</span>
+              {(summary.escalatedCheckinCount ?? 0) > 0 && (
+                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-400">
+                  {summary.escalatedCheckinCount} Tầng 3 SOS
+                </span>
+              )}
+              {(summary.welfareCheckCount ?? 0) > 0 && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                  {summary.welfareCheckCount} Chờ người thân
+                </span>
+              )}
+              {(summary.escalatedCheckinCount ?? 0) === 0 && (summary.welfareCheckCount ?? 0) === 0 && (
+                <span className="text-[11px] text-muted-foreground">người cần lưu ý</span>
+              )}
             </div>
           </button>
 
@@ -469,67 +512,137 @@ function ProactiveMonitorPage() {
           <div className="space-y-3">
             {checkinsAtRisk.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-card/40 p-10 text-center text-xs text-muted-foreground">
-                Tất cả người dùng đều đang trong chu kỳ an toàn (không có tài khoản nào quá hạn hoặc sắp đến hạn Check-in trong 60 phút tới).
+                Tất cả người dùng đang hoạt động đều an toàn (tài khoản đang Tạm nghỉ, trong Giờ yên tĩnh hoặc không hoạt động trên 14 ngày đã được tự động lọc bỏ để chống báo động ảo).
               </div>
             ) : (
               <div className="overflow-x-auto rounded-xl border border-border bg-card">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-border bg-muted/30 text-[11px] uppercase text-muted-foreground">
                     <tr>
-                      <th className="px-4 py-2.5">Người dùng</th>
-                      <th className="px-4 py-2.5">Trạng thái</th>
-                      <th className="px-4 py-2.5">Check-in gần nhất</th>
-                      <th className="px-4 py-2.5">Hạn tiếp theo</th>
+                      <th className="px-4 py-2.5">Người dùng &amp; Lịch cố định</th>
+                      <th className="px-4 py-2.5">Tầng xử lý (Escalation)</th>
+                      <th className="px-4 py-2.5">Hoạt động / Check-in cuối</th>
+                      <th className="px-4 py-2.5">Mốc hạn &amp; Ngưỡng</th>
                       <th className="px-4 py-2.5">Người bảo hộ</th>
-                      <th className="px-4 py-2.5 text-right">Hành động nhanh</th>
+                      <th className="px-4 py-2.5 text-right">Thao tác điều phối</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
-                    {checkinsAtRisk.map((u) => (
-                      <tr key={u.userId} className="hover:bg-accent/30">
-                        <td className="px-4 py-3">
-                          <div className="font-semibold text-foreground">{u.fullName}</div>
-                          <div className="text-[11px] font-mono text-muted-foreground">{u.phone}</div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <Tag tone={u.currentStatus === "SOS" ? "sos" : u.currentStatus === "WARNING" ? "warning" : "info"}>
-                            {u.currentStatus}
-                          </Tag>
-                        </td>
-                        <td className="px-4 py-3 text-muted-foreground">{formatDateTime(u.lastCheckInAt)}</td>
-                        <td className="px-4 py-3 font-mono text-[11px]">
-                          <div>{formatDateTime(u.nextCheckinDeadline)}</div>
-                          <div
-                            className={
-                              (u.minutesToDeadline ?? 0) < 0 ? "text-rose-400 font-bold" : "text-amber-400"
-                            }
-                          >
-                            {formatRemaining(u.minutesToDeadline)}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 font-mono">{u.emergencyContactsCount} liên hệ</td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={pingCheckinMutation.isPending}
-                              onClick={() => pingCheckinMutation.mutate(u.userId)}
-                              className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                    {checkinsAtRisk.map((u) => {
+                      const stage = u.checkinStage || "REMINDER";
+                      const isEscalated = stage === "ESCALATED_SOS" || stage === "VAULT_72H" || u.currentStatus === "SOS";
+                      const isWelfare = stage === "WELFARE_CHECK";
+                      const stageTone = isEscalated ? "sos" : isWelfare ? "warning" : "info";
+                      const stageLabel = isEscalated
+                        ? "Tầng 3 · Mất liên lạc (SOS)"
+                        : isWelfare
+                          ? "Tầng 2 · Chờ người thân"
+                          : "Tầng 1 · Nhắc cá nhân";
+                      return (
+                        <tr
+                          key={u.userId}
+                          className={isEscalated ? "bg-rose-950/20 hover:bg-rose-950/30" : "hover:bg-accent/30"}
+                        >
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-foreground">{u.fullName}</div>
+                            <div className="text-[11px] font-mono text-muted-foreground">{u.phone || "--"}</div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                              {u.personaLabel && (
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                                  {u.personaLabel}
+                                </span>
+                              )}
+                              {u.checkinMode === "SCHEDULED" && (u.checkinScheduleTimes?.length ?? 0) > 0 && (
+                                <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300">
+                                  Lịch: {u.checkinScheduleTimes!.join(", ")}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <Tag tone={stageTone}>{stageLabel}</Tag>
+                          </td>
+                          <td className="px-4 py-3 text-muted-foreground">
+                            <div>{formatDateTime(u.lastCheckInAt)}</div>
+                            {u.lastActivityAt && u.lastActivityAt !== u.lastCheckInAt && (
+                              <div className="text-[10px] text-emerald-400">
+                                Tín hiệu gần nhất: {formatDateTime(u.lastActivityAt)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[11px]">
+                            <div>{formatDateTime(u.nextCheckinDeadline)}</div>
+                            <div
+                              className={
+                                (u.minutesToDeadline ?? 0) < 0 ? "text-rose-400 font-bold" : "text-amber-400"
+                              }
                             >
-                              <BellRing className="h-3 w-3" /> Nhắc Check-in
-                            </button>
-                            <button
-                              type="button"
-                              disabled={escalateMutation.isPending}
-                              onClick={() => escalateMutation.mutate(u.userId)}
-                              className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
-                            >
-                              <ShieldAlert className="h-3 w-3" /> Báo Người thân
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              {formatRemaining(u.minutesToDeadline)}
+                            </div>
+                            {u.welfareThresholdMinutes != null && u.sosThresholdMinutes != null && (
+                              <div className="text-[10px] text-muted-foreground">
+                                T2 +{u.welfareThresholdMinutes}p · T3 +{u.sosThresholdMinutes}p
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-mono">{u.emergencyContactsCount} liên hệ</td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {u.phone && (
+                                <a
+                                  href={`tel:${u.phone}`}
+                                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-semibold hover:bg-accent"
+                                >
+                                  <Phone className="h-3 w-3" /> Gọi
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                disabled={verifySafeMutation.isPending}
+                                onClick={() => verifySafeMutation.mutate(u.userId)}
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                              >
+                                <ShieldCheck className="h-3 w-3" /> Xác nhận an toàn
+                              </button>
+                              <button
+                                type="button"
+                                disabled={pingCheckinMutation.isPending}
+                                onClick={() => pingCheckinMutation.mutate(u.userId)}
+                                className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                              >
+                                <BellRing className="h-3 w-3" /> Nhắc
+                              </button>
+                              <button
+                                type="button"
+                                disabled={escalateMutation.isPending}
+                                onClick={() => escalateMutation.mutate(u.userId)}
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                              >
+                                <ShieldAlert className="h-3 w-3" /> Báo người thân
+                              </button>
+                              {!isEscalated && (
+                                <button
+                                  type="button"
+                                  disabled={escalateSosMutation.isPending}
+                                  onClick={() => {
+                                    if (
+                                      window.confirm(
+                                        `Xác nhận nâng cấp hồ sơ ${u.fullName} thành sự cố SOS khẩn cấp lên bản đồ TOC?`,
+                                      )
+                                    ) {
+                                      escalateSosMutation.mutate(u.userId);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/20 px-2 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/30 cursor-pointer"
+                                >
+                                  <Siren className="h-3 w-3" /> Nâng cấp SOS
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

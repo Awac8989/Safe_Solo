@@ -175,6 +175,8 @@
             </intent-filter>
         </receiver>
 
+        <receiver android:name=".CheckinAlarmReceiver" android:exported="false" />
+
         <receiver android:name=".LocketWidgetProvider" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

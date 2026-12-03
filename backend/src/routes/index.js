@@ -43,6 +43,8 @@ const {
   markUserMedicationTaken,
   getDailySteps,
   upsertDailySteps,
+  getCheckinPresets,
+  updateCheckinSchedule,
 } = require('../controllers/userController');
 const {
   listEmergencies,
@@ -151,6 +153,8 @@ apiRouter.put('/users/:id/medications', saveUserMedications);
 apiRouter.post('/users/:id/medications/:medId/take', markUserMedicationTaken);
 apiRouter.get('/users/:id/daily-steps', getDailySteps);
 apiRouter.put('/users/:id/daily-steps', upsertDailySteps);
+apiRouter.get('/checkin/presets', getCheckinPresets);
+apiRouter.put('/users/:id/checkin-schedule', updateCheckinSchedule);
 
 const requireLegacyAdmin = [requireAdminAuth, requireAdminRole('superadmin', 'dispatcher')];
 apiRouter.get('/admin/emergencies', ...requireLegacyAdmin, listEmergencies);

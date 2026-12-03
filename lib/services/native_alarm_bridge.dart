@@ -141,4 +141,130 @@ class NativeAlarmBridge {
       return {'started': false, 'mode': 'UNAVAILABLE'};
     }
   }
+
+  /// Nhóm 27: Đăng ký listener khi Android mở app từ Full-Screen Check-in Alarm.
+  void setCheckinAlarmListener(void Function(Map<String, dynamic> payload) onTriggered) {
+    if (kIsWeb) return;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onCheckinAlarmTriggered') {
+        final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
+        onTriggered(_decodeAlarmPayload(raw));
+      }
+    });
+  }
+
+  Future<Map<String, dynamic>?> consumePendingCheckinAlarm() async {
+    if (kIsWeb) return null;
+    try {
+      final res = await _channel.invokeMethod<Map>('consumePendingCheckinAlarm');
+      if (res == null) return null;
+      return _decodeAlarmPayload(Map<String, dynamic>.from(res));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Map<String, dynamic> _decodeAlarmPayload(Map<String, dynamic> raw) {
+    final result = Map<String, dynamic>.from(raw);
+    final jsonStr = raw['payloadJson']?.toString();
+    if (jsonStr != null && jsonStr.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is Map) {
+          result.addAll(Map<String, dynamic>.from(decoded));
+        }
+      } catch (_) {}
+    }
+    return result;
+  }
+
+  Future<Map<String, dynamic>> scheduleCheckinAlarms({
+    required bool enabled,
+    required DateTime? nextDeadline,
+    required String soundStyle,
+    String? soundUri,
+    required bool voicePrompt,
+    required bool bypassSilent,
+    required String quietStart,
+    required String quietEnd,
+    DateTime? pausedUntil,
+    int reminderBeforeMinutes = 15,
+    String slotLabel = '',
+    String userId = '',
+    String apiBaseUrl = '',
+    String authToken = '',
+    String apiKey = 'android-app-key-abc',
+  }) async {
+    if (kIsWeb) return {'scheduled': false, 'reason': 'WEB'};
+    try {
+      final res = await _channel.invokeMethod<Map>('scheduleCheckinAlarms', {
+        'enabled': enabled,
+        'nextDeadlineMs': nextDeadline?.millisecondsSinceEpoch ?? 0,
+        'reminderBeforeMinutes': reminderBeforeMinutes,
+        'soundStyle': soundStyle,
+        'soundUri': soundUri ?? '',
+        'voicePrompt': voicePrompt,
+        'bypassSilent': bypassSilent,
+        'quietStart': quietStart,
+        'quietEnd': quietEnd,
+        'pausedUntilMs': pausedUntil?.millisecondsSinceEpoch ?? 0,
+        'slotLabel': slotLabel,
+        'userId': userId,
+        'apiBaseUrl': apiBaseUrl,
+        'authToken': authToken,
+        'apiKey': apiKey,
+      });
+      return Map<String, dynamic>.from(res ?? const {'scheduled': false});
+    } catch (_) {
+      return {'scheduled': false, 'reason': 'ERROR'};
+    }
+  }
+
+  Future<void> cancelCheckinAlarms({bool disableInPrefs = false}) async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod('cancelCheckinAlarms', {
+        'disableInPrefs': disableInPrefs,
+      });
+    } catch (_) {}
+  }
+
+  Future<bool> previewCheckinSound({
+    required String soundStyle,
+    String? soundUri,
+    required bool voicePrompt,
+    int level = 2,
+  }) async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('previewCheckinSound', {
+        'soundStyle': soundStyle,
+        'soundUri': soundUri ?? '',
+        'voicePrompt': voicePrompt,
+        'level': level,
+      });
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> stopCheckinSound() async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod('stopCheckinSound');
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> pickSystemRingtone({String? currentUri}) async {
+    if (kIsWeb) return {'selected': false, 'code': 'WEB'};
+    try {
+      final res = await _channel.invokeMethod<Map>('pickSystemRingtone', {
+        if (currentUri != null) 'currentUri': currentUri,
+      });
+      return Map<String, dynamic>.from(res ?? const {'selected': false});
+    } catch (_) {
+      return {'selected': false, 'code': 'ERROR'};
+    }
+  }
 }

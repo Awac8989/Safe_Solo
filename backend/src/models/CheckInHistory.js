@@ -26,6 +26,8 @@ const CheckInHistorySchema = new mongoose.Schema(
         'MEDICATION_VISION',
         'TELEGRAM_LOCATION',
         'MULTI_FACTOR_PASSIVE',
+        'GUARDIAN_VERIFIED_SAFE',
+        'ADMIN_VERIFIED_SAFE',
       ],
       default: 'HARD_TAP',
     },

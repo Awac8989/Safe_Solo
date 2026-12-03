@@ -49,6 +49,7 @@ import '../../models/circle_orbit_member.dart';
 import '../../models/rescue_incident_model.dart';
 import '../../views/emergency/watch_accident_alert_dialog.dart';
 import '../../views/emergency/guardian_incoming_sos_page.dart';
+import '../../views/emergency/checkin_alarm_page.dart';
 import '../../views/emergency/false_alarm_verification_dialog.dart';
 import 'package:flutter/material.dart' show MaterialPageRoute, showDialog;
 
@@ -132,6 +133,16 @@ class User {
     this.snoozeCountToday = 0,
     this.pendingFamilyPings = const [],
     this.isProfileSetup = false,
+    this.checkinEnabled = true,
+    this.checkinMode = 'SCHEDULED',
+    this.checkinScheduleTimes = const ['21:00'],
+    this.checkinPausedUntil,
+    this.checkinPauseReason = '',
+    this.checkinStage = 'SAFE',
+    this.checkinSoundStyle = 'GENTLE_CHIME',
+    this.checkinSoundUri,
+    this.checkinVoicePrompt = false,
+    this.checkinBypassSilentOnOverdue = true,
   });
 
   final String id;
@@ -162,6 +173,16 @@ class User {
   final int snoozeCountToday;
   final List<Map<String, dynamic>> pendingFamilyPings;
   final bool isProfileSetup;
+  final bool checkinEnabled;
+  final String checkinMode;
+  final List<String> checkinScheduleTimes;
+  final DateTime? checkinPausedUntil;
+  final String checkinPauseReason;
+  final String checkinStage;
+  final String checkinSoundStyle;
+  final String? checkinSoundUri;
+  final bool checkinVoicePrompt;
+  final bool checkinBypassSilentOnOverdue;
 
   String get fullName => name;
   String get phone => phoneNumber;
@@ -197,6 +218,17 @@ class User {
     int? snoozeCountToday,
     List<Map<String, dynamic>>? pendingFamilyPings,
     bool? isProfileSetup,
+    bool? checkinEnabled,
+    String? checkinMode,
+    List<String>? checkinScheduleTimes,
+    DateTime? checkinPausedUntil,
+    bool clearCheckinPausedUntil = false,
+    String? checkinPauseReason,
+    String? checkinStage,
+    String? checkinSoundStyle,
+    String? checkinSoundUri,
+    bool? checkinVoicePrompt,
+    bool? checkinBypassSilentOnOverdue,
   }) {
     return User(
       id: id ?? this.id,
@@ -229,6 +261,19 @@ class User {
       snoozeCountToday: snoozeCountToday ?? this.snoozeCountToday,
       pendingFamilyPings: pendingFamilyPings ?? this.pendingFamilyPings,
       isProfileSetup: isProfileSetup ?? this.isProfileSetup,
+      checkinEnabled: checkinEnabled ?? this.checkinEnabled,
+      checkinMode: checkinMode ?? this.checkinMode,
+      checkinScheduleTimes: checkinScheduleTimes ?? this.checkinScheduleTimes,
+      checkinPausedUntil: clearCheckinPausedUntil
+          ? null
+          : (checkinPausedUntil ?? this.checkinPausedUntil),
+      checkinPauseReason: checkinPauseReason ?? this.checkinPauseReason,
+      checkinStage: checkinStage ?? this.checkinStage,
+      checkinSoundStyle: checkinSoundStyle ?? this.checkinSoundStyle,
+      checkinSoundUri: checkinSoundUri ?? this.checkinSoundUri,
+      checkinVoicePrompt: checkinVoicePrompt ?? this.checkinVoicePrompt,
+      checkinBypassSilentOnOverdue:
+          checkinBypassSilentOnOverdue ?? this.checkinBypassSilentOnOverdue,
     );
   }
 
@@ -261,12 +306,26 @@ class User {
     'snoozeCountToday': snoozeCountToday,
     'pendingFamilyPings': pendingFamilyPings,
     'isProfileSetup': isProfileSetup,
+    'checkinEnabled': checkinEnabled,
+    'checkinMode': checkinMode,
+    'checkinScheduleTimes': checkinScheduleTimes,
+    'checkinPausedUntil': checkinPausedUntil?.toIso8601String(),
+    'checkinPauseReason': checkinPauseReason,
+    'checkinStage': checkinStage,
+    'checkinSoundStyle': checkinSoundStyle,
+    'checkinSoundUri': checkinSoundUri,
+    'checkinVoicePrompt': checkinVoicePrompt,
+    'checkinBypassSilentOnOverdue': checkinBypassSilentOnOverdue,
   };
 
   factory User.fromJson(Map<String, dynamic> json) {
     final rawPings = json['pendingFamilyPings'] as List<dynamic>? ?? const [];
     final phone = json['phoneNumber'] as String? ?? '';
     final contacts = json['emergencyContacts'] as List<dynamic>? ?? [];
+    final rawSchedule = json['checkinScheduleTimes'] as List<dynamic>?;
+    final scheduleTimes = rawSchedule != null && rawSchedule.isNotEmpty
+        ? rawSchedule.map((e) => e.toString()).toList()
+        : const ['21:00'];
     return User(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? json['fullName'] as String? ?? '',
@@ -307,6 +366,17 @@ class User {
       yearsOfExperience: (json['yearsOfExperience'] as num?)?.toInt() ?? 0,
       walletBalance: (json['walletBalance'] as num?)?.toInt() ?? 0,
       isProfileSetup: json['isProfileSetup'] as bool? ?? (phone.isNotEmpty && contacts.isNotEmpty),
+      checkinEnabled: json['checkinEnabled'] as bool? ?? true,
+      checkinMode: json['checkinMode'] as String? ?? 'SCHEDULED',
+      checkinScheduleTimes: scheduleTimes,
+      checkinPausedUntil: _parseDateTime(json['checkinPausedUntil']),
+      checkinPauseReason: json['checkinPauseReason'] as String? ?? '',
+      checkinStage: json['checkinStage'] as String? ?? 'SAFE',
+      checkinSoundStyle: json['checkinSoundStyle'] as String? ?? 'GENTLE_CHIME',
+      checkinSoundUri: json['checkinSoundUri'] as String?,
+      checkinVoicePrompt: json['checkinVoicePrompt'] as bool? ?? false,
+      checkinBypassSilentOnOverdue:
+          json['checkinBypassSilentOnOverdue'] as bool? ?? true,
     );
   }
 
@@ -348,6 +418,16 @@ class User {
       snoozeCountToday: model.snoozeCountToday,
       pendingFamilyPings: model.pendingFamilyPings,
       isProfileSetup: true,
+      checkinEnabled: model.checkinEnabled,
+      checkinMode: model.checkinMode,
+      checkinScheduleTimes: model.checkinScheduleTimes,
+      checkinPausedUntil: model.checkinPausedUntil,
+      checkinPauseReason: model.checkinPauseReason,
+      checkinStage: model.checkinStage,
+      checkinSoundStyle: model.checkinSoundStyle,
+      checkinSoundUri: model.checkinSoundUri,
+      checkinVoicePrompt: model.checkinVoicePrompt,
+      checkinBypassSilentOnOverdue: model.checkinBypassSilentOnOverdue,
     );
   }
 }
@@ -987,6 +1067,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     notifyListeners();
   }
 
+  Map<String, dynamic>? _pendingWelfareCheck;
+  Map<String, dynamic>? get pendingWelfareCheck => _pendingWelfareCheck;
+  String? _customRingtoneTitle;
+  String? get customRingtoneTitle => _customRingtoneTitle;
+
+  void dismissPendingWelfareCheck() {
+    _pendingWelfareCheck = null;
+    notifyListeners();
+  }
+
   void clearIncomingGuardianSos() {
     _activeIncomingGuardianSos = null;
     notifyListeners();
@@ -1047,6 +1137,174 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     SafeCallService.instance.bindSocket();
     FriendService.instance.bindSession(token: _authToken, userId: uid);
     _syncFamilyRoom();
+    _bindNativeCheckinAlarmListener();
+    unawaited(syncNativeCheckinAlarms());
+  }
+
+  void _bindNativeCheckinAlarmListener() {
+    if (kIsWeb || WatchSyncManager.kIsTesting) return;
+    NativeAlarmBridge.instance.setCheckinAlarmListener(_openCheckinAlarmPage);
+    unawaited(
+      NativeAlarmBridge.instance.consumePendingCheckinAlarm().then((payload) {
+        if (payload != null) {
+          _openCheckinAlarmPage(payload);
+        }
+      }),
+    );
+  }
+
+  void _openCheckinAlarmPage(Map<String, dynamic> payload) {
+    final nav = AppConstants.navigatorKey.currentState;
+    if (nav == null || WatchSyncManager.kIsTesting) return;
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => CheckinAlarmPage(alarmPayload: payload),
+      ),
+    );
+  }
+
+  Future<void> syncNativeCheckinAlarms() async {
+    if (kIsWeb || WatchSyncManager.kIsTesting) return;
+    final u = _user;
+    if (u == null || !u.checkinEnabled || isVacation) {
+      await NativeAlarmBridge.instance.cancelCheckinAlarms(
+        disableInPrefs: u == null || !u.checkinEnabled,
+      );
+      return;
+    }
+    final nextDl = u.nextDeadline;
+    if (nextDl == null) return;
+    final slotLabel =
+        '${nextDl.hour.toString().padLeft(2, '0')}:${nextDl.minute.toString().padLeft(2, '0')}';
+    final reminderBefore = (u.personaType == 'ELDERLY' ||
+            u.personaType == 'ELDERLY_CARE' ||
+            u.personaType == 'CHRONIC_ILLNESS')
+        ? 20
+        : 15;
+    await NativeAlarmBridge.instance.scheduleCheckinAlarms(
+      enabled: u.checkinEnabled,
+      nextDeadline: nextDl,
+      reminderBeforeMinutes: reminderBefore,
+      soundStyle: u.checkinSoundStyle,
+      soundUri: u.checkinSoundUri,
+      voicePrompt: u.checkinVoicePrompt,
+      bypassSilent: u.checkinBypassSilentOnOverdue,
+      quietStart: u.quietHoursStart,
+      quietEnd: u.quietHoursEnd,
+      pausedUntil: u.checkinPausedUntil ?? u.sleepModeUntil,
+      slotLabel: slotLabel,
+      userId: u.id,
+      apiBaseUrl: AppConstants.backendBaseUrl,
+      authToken: _authToken ?? '',
+    );
+  }
+
+  Future<void> updateCheckinSchedule({
+    bool? checkinEnabled,
+    String? checkinMode,
+    List<String>? checkinScheduleTimes,
+    String? personaType,
+    bool applyPersonaPreset = false,
+    String? quietHoursStart,
+    String? quietHoursEnd,
+    int? pauseDurationHours,
+    bool clearPause = false,
+    String? checkinPauseReason,
+    String? checkinSoundStyle,
+    String? checkinSoundUri,
+    String? customRingtoneTitle,
+    bool? checkinVoicePrompt,
+    bool? checkinBypassSilentOnOverdue,
+  }) async {
+    final current = _user;
+    if (current == null) return;
+    if (customRingtoneTitle != null) {
+      _customRingtoneTitle = customRingtoneTitle;
+    }
+    final payload = <String, dynamic>{
+      if (checkinEnabled != null) 'checkinEnabled': checkinEnabled,
+      if (checkinMode != null) 'checkinMode': checkinMode,
+      if (checkinScheduleTimes != null)
+        'checkinScheduleTimes': checkinScheduleTimes,
+      if (personaType != null) 'personaType': personaType,
+      if (applyPersonaPreset) 'applyPersonaPreset': true,
+      if (quietHoursStart != null) 'quietHoursStart': quietHoursStart,
+      if (quietHoursEnd != null) 'quietHoursEnd': quietHoursEnd,
+      if (pauseDurationHours != null && pauseDurationHours > 0)
+        'pauseDurationHours': pauseDurationHours,
+      if (clearPause) 'checkinPausedUntil': null,
+      if (checkinPauseReason != null) 'checkinPauseReason': checkinPauseReason,
+      if (checkinSoundStyle != null) 'checkinSoundStyle': checkinSoundStyle,
+      if (checkinSoundUri != null) 'checkinSoundUri': checkinSoundUri,
+      if (checkinVoicePrompt != null) 'checkinVoicePrompt': checkinVoicePrompt,
+      if (checkinBypassSilentOnOverdue != null)
+        'checkinBypassSilentOnOverdue': checkinBypassSilentOnOverdue,
+    };
+
+    try {
+      final updatedModel = await _api.updateCheckinSchedule(current.id, payload);
+      _user = User.fromUserModel(updatedModel, email: current.email);
+    } catch (e) {
+      debugPrint('[AppProvider.updateCheckinSchedule] Offline fallback: $e');
+      DateTime? pausedUntil = current.checkinPausedUntil;
+      if (clearPause) {
+        pausedUntil = null;
+      } else if (pauseDurationHours != null && pauseDurationHours > 0) {
+        pausedUntil = DateTime.now().add(Duration(hours: pauseDurationHours));
+      }
+      _user = current.copyWith(
+        checkinEnabled: checkinEnabled,
+        checkinMode: checkinMode,
+        checkinScheduleTimes: checkinScheduleTimes,
+        personaType: personaType,
+        quietHoursStart: quietHoursStart,
+        quietHoursEnd: quietHoursEnd,
+        checkinPausedUntil: pausedUntil,
+        clearCheckinPausedUntil: clearPause,
+        checkinPauseReason: checkinPauseReason,
+        checkinSoundStyle: checkinSoundStyle,
+        checkinSoundUri: checkinSoundUri,
+        checkinVoicePrompt: checkinVoicePrompt,
+        checkinBypassSilentOnOverdue: checkinBypassSilentOnOverdue,
+      );
+    }
+    await _saveToStorage();
+    await syncNativeCheckinAlarms();
+    notifyListeners();
+  }
+
+  Future<void> confirmGuardianWelfareSafe(
+    String targetUserId, {
+    String note = 'Người thân đã gọi xác nhận trực tiếp — An toàn',
+  }) async {
+    final myId = _user?.id;
+    if (myId == null || myId.isEmpty) return;
+    await _api.confirmGuardianWelfareSafe(
+      userId: myId,
+      targetUserId: targetUserId,
+      note: note,
+    );
+    if ('${_pendingWelfareCheck?['targetUserId'] ?? ''}' == targetUserId) {
+      _pendingWelfareCheck = null;
+    }
+    notifyListeners();
+  }
+
+  Future<void> escalateGuardianWelfareSos(
+    String targetUserId, {
+    String note = 'Người thân gọi nhiều lần không liên lạc được — Yêu cầu mở SOS TOC',
+  }) async {
+    final myId = _user?.id;
+    if (myId == null || myId.isEmpty) return;
+    await _api.escalateGuardianWelfareSos(
+      userId: myId,
+      targetUserId: targetUserId,
+      note: note,
+    );
+    if ('${_pendingWelfareCheck?['targetUserId'] ?? ''}' == targetUserId) {
+      _pendingWelfareCheck = null;
+    }
+    notifyListeners();
   }
   bool _onboarded = false;
   bool _permissionsGranted = false;
@@ -1362,10 +1620,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   bool get isKycVerified => _user?.isKycVerified ?? false;
   int get lastCheckIn => (_user?.lastCheckinTime ?? DateTime.now()).millisecondsSinceEpoch;
   int get graceHours => _user?.graceHours ?? 12;
-  int? get vacationUntil => _user?.sleepModeUntil?.millisecondsSinceEpoch;
-  bool get isVacation =>
-      _user?.sleepModeUntil != null &&
-      _user!.sleepModeUntil!.isAfter(DateTime.now());
+  int? get vacationUntil =>
+      (_user?.checkinPausedUntil ?? _user?.sleepModeUntil)?.millisecondsSinceEpoch;
+  bool get isVacation {
+    final now = DateTime.now();
+    final sleepActive =
+        _user?.sleepModeUntil != null && _user!.sleepModeUntil!.isAfter(now);
+    final pauseActive =
+        _user?.checkinPausedUntil != null && _user!.checkinPausedUntil!.isAfter(now);
+    return sleepActive || pauseActive;
+  }
   DateTime? get silentWindowStartedAt {
     final lastCheckin = _user?.lastCheckinTime;
     if (lastCheckin == null) {
@@ -2618,8 +2882,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       if (updated != null) {
         _user = User.fromUserModel(updated, email: current.email);
         
-        // --- AI / ML On-device: Adaptive Check-in Prediction ---
-        if (type != 'SNOOZE' && type != 'SOFT_PASSIVE' && !isDuress) {
+        // --- AI / ML On-device: Adaptive Check-in Prediction (chỉ áp dụng cho chế độ INTERVAL) ---
+        if (_user!.checkinMode == 'INTERVAL' &&
+            type != 'SNOOZE' &&
+            type != 'SOFT_PASSIVE' &&
+            !isDuress) {
            final predictedInterval = TfLiteAiEngine.instance.predictOptimalCheckinInterval([0.65], _user!.timerIntervalMinutes);
            if (predictedInterval != _user!.timerIntervalMinutes) {
               unawaited(_api.updateTimer(_user!.id, predictedInterval).then((upd) {
@@ -2630,6 +2897,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
            }
         }
       }
+      unawaited(NativeAlarmBridge.instance.stopCheckinSound());
       _homeAnchor = AppLocation(
         lat: finalLat,
         lng: finalLng,
@@ -2689,6 +2957,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _evaluateSafetyAutomation();
       await _saveToStorage();
       _restartRuntimeAutomation();
+      unawaited(syncNativeCheckinAlarms());
 
       // Đồng bộ hạn chót mới sang Galaxy Watch 5
       try {
@@ -4733,6 +5002,39 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           ),
         );
       }
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'GUARDIAN_WELFARE_CHECK') {
+      final targetUserId = '${data['targetUserId'] ?? ''}';
+      if (targetUserId.isNotEmpty && targetUserId == myId) return;
+      _pendingWelfareCheck = Map<String, dynamic>.from(data);
+      final targetName = '${data['targetName'] ?? 'Người thân'}';
+      final overdueMin = data['overdueMinutes'] ?? 0;
+      unawaited(
+        _notifications.showNotification(
+          title: '💛 Hỏi thăm người thân: $targetName',
+          body: '$targetName đã quá hạn điểm danh $overdueMin phút. Hãy gọi hỏi thăm trước khi hệ thống mở SOS.',
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'GUARDIAN_WELFARE_RESOLVED') {
+      final targetUserId = '${data['targetUserId'] ?? ''}';
+      if ('${_pendingWelfareCheck?['targetUserId'] ?? ''}' == targetUserId) {
+        _pendingWelfareCheck = null;
+      }
+      final targetName = '${data['targetName'] ?? 'Người thân'}';
+      final confirmedBy = '${data['confirmedBy'] ?? 'Người thân'}';
+      unawaited(
+        _notifications.showNotification(
+          title: '✅ $targetName đã an toàn',
+          body: '$confirmedBy đã xác nhận tình trạng an toàn cho $targetName.',
+        ),
+      );
       notifyListeners();
       return;
     }

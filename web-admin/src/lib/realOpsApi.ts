@@ -69,8 +69,17 @@ export type CheckinAtRiskItem = {
   userId: string;
   fullName: string;
   phone: string;
+  personaType?: string;
+  personaLabel?: string;
+  checkinMode?: "SCHEDULED" | "INTERVAL" | string;
+  checkinScheduleTimes?: string[];
+  checkinStage?: "REMINDER" | "WELFARE_CHECK" | "ESCALATED_SOS" | "VAULT_72H" | "SAFE" | string;
+  overdueMinutes?: number;
+  welfareThresholdMinutes?: number;
+  sosThresholdMinutes?: number;
   currentStatus: string;
   lastCheckInAt: string | null;
+  lastActivityAt?: string | null;
   nextCheckinDeadline: string | null;
   minutesToDeadline: number | null;
   timerIntervalMinutes: number;
@@ -84,6 +93,8 @@ export type ProactiveMonitorResponse = {
     activeTimers: number;
     overdueTimers: number;
     checkinsAtRisk: number;
+    welfareCheckCount?: number;
+    escalatedCheckinCount?: number;
   };
   journeys: ProactiveJourneyItem[];
   safetyTimers: ProactiveTimerItem[];
@@ -92,6 +103,38 @@ export type ProactiveMonitorResponse = {
 
 export const fetchProactiveMonitor = () =>
   adminRequest<{ success: true; data: ProactiveMonitorResponse }>("/admin/proactive-monitor");
+
+export const adminVerifyUserSafeApi = (userId: string, note?: string) =>
+  adminRequest<{
+    success: true;
+    data: {
+      userId: string;
+      fullName: string;
+      currentStatus: string;
+      checkinStage: string;
+      nextDeadline: string | null;
+      verifiedBy: string;
+      note: string;
+    };
+  }>(`/admin/users/${encodeURIComponent(userId)}/verify-safe`, {
+    method: "POST",
+    body: JSON.stringify({ note: note || "" }),
+  });
+
+export const adminEscalateCheckinSosApi = (userId: string, note?: string) =>
+  adminRequest<{
+    success: true;
+    data: {
+      userId: string;
+      fullName: string;
+      emergencyLogId: string | null;
+      checkinStage: string;
+      note: string;
+    };
+  }>(`/admin/users/${encodeURIComponent(userId)}/escalate-sos`, {
+    method: "POST",
+    body: JSON.stringify({ note: note || "" }),
+  });
 
 export const pingJourneySafety = (journeyId: string) =>
   adminRequest<{

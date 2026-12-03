@@ -86,6 +86,16 @@ class UserModel {
     this.consecutiveSoftCheckins = 0,
     this.snoozeCountToday = 0,
     this.pendingFamilyPings = const [],
+    this.checkinEnabled = true,
+    this.checkinMode = 'SCHEDULED',
+    this.checkinScheduleTimes = const ['21:00'],
+    this.checkinPausedUntil,
+    this.checkinPauseReason = '',
+    this.checkinStage = 'SAFE',
+    this.checkinSoundStyle = 'GENTLE_CHIME',
+    this.checkinSoundUri,
+    this.checkinVoicePrompt = false,
+    this.checkinBypassSilentOnOverdue = true,
   });
 
   final String id;
@@ -114,11 +124,25 @@ class UserModel {
   final int consecutiveSoftCheckins;
   final int snoozeCountToday;
   final List<Map<String, dynamic>> pendingFamilyPings;
+  final bool checkinEnabled;
+  final String checkinMode;
+  final List<String> checkinScheduleTimes;
+  final DateTime? checkinPausedUntil;
+  final String checkinPauseReason;
+  final String checkinStage;
+  final String checkinSoundStyle;
+  final String? checkinSoundUri;
+  final bool checkinVoicePrompt;
+  final bool checkinBypassSilentOnOverdue;
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     final rawContacts = json['emergencyContacts'] as List<dynamic>? ?? const [];
     final rawLocation = json['lastKnownLocation'];
     final rawPings = json['pendingFamilyPings'] as List<dynamic>? ?? const [];
+    final rawSchedule = json['checkinScheduleTimes'] as List<dynamic>?;
+    final scheduleTimes = rawSchedule != null && rawSchedule.isNotEmpty
+        ? rawSchedule.map((e) => e.toString()).toList()
+        : const ['21:00'];
 
     return UserModel(
       isKycVerified: json['isKycVerified'] as bool? ?? false,
@@ -140,6 +164,19 @@ class UserModel {
       pendingFamilyPings: rawPings
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList(),
+      checkinEnabled: json['checkinEnabled'] as bool? ?? true,
+      checkinMode: json['checkinMode'] as String? ?? 'SCHEDULED',
+      checkinScheduleTimes: scheduleTimes,
+      checkinPausedUntil: json['checkinPausedUntil'] != null
+          ? DateTime.tryParse(json['checkinPausedUntil'].toString())
+          : null,
+      checkinPauseReason: json['checkinPauseReason'] as String? ?? '',
+      checkinStage: json['checkinStage'] as String? ?? 'SAFE',
+      checkinSoundStyle: json['checkinSoundStyle'] as String? ?? 'GENTLE_CHIME',
+      checkinSoundUri: json['checkinSoundUri'] as String?,
+      checkinVoicePrompt: json['checkinVoicePrompt'] as bool? ?? false,
+      checkinBypassSilentOnOverdue:
+          json['checkinBypassSilentOnOverdue'] as bool? ?? true,
       nextDeadline: json['nextDeadline'] != null
           ? DateTime.tryParse(json['nextDeadline'] as String)
           : null,

@@ -155,6 +155,24 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 10),
           _SectionCard(
             children: [
+              _ActionRow(
+                icon: Icons.event_repeat_rounded,
+                title: strings.text('Lịch cố định & Hồ sơ mẫu', 'Fixed schedule & Presets'),
+                valueText: (provider.user?.checkinEnabled == false)
+                    ? strings.text('Đang tắt', 'Off')
+                    : provider.isVacation
+                        ? strings.text('Tạm nghỉ', 'Paused')
+                        : (provider.user?.checkinScheduleTimes.join(', ') ?? '21:00'),
+                onTap: () => _showSmartScheduleSheet(context),
+              ),
+              const _SectionDivider(),
+              _ActionRow(
+                icon: Icons.music_note_rounded,
+                title: strings.text('Nhạc chuông & Giọng nói nhắc', 'Check-in ringtone & voice'),
+                valueText: _soundStyleLabel(provider.user?.checkinSoundStyle ?? 'GENTLE_CHIME'),
+                onTap: () => _showRingtoneSheet(context),
+              ),
+              const _SectionDivider(),
               _SliderRow(
                 icon: Icons.access_time_rounded,
                 title: strings.text('Hạn điểm danh an toàn', 'Safety check-in window'),
@@ -672,6 +690,324 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  String _soundStyleLabel(String style) {
+    switch (style) {
+      case 'CLASSIC_ALARM':
+        return 'Báo thức chuẩn';
+      case 'PHONE_RINGTONE':
+        return 'Chuông ĐT';
+      case 'CUSTOM_SYSTEM_RINGTONE':
+        return 'Nhạc máy';
+      default:
+        return 'Nhắc êm';
+    }
+  }
+
+  Future<void> _showSmartScheduleSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return Consumer<AppProvider>(
+          builder: (ctx, provider, _) {
+            final u = provider.user;
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Lịch Điểm Danh Thông Minh',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Bật bảo vệ điểm danh định kỳ', style: TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: const Text('Tự động nhắc theo khung giờ cố định, không làm phiền giờ ngủ.'),
+                      value: u?.checkinEnabled ?? true,
+                      onChanged: (val) => _runGuarded(
+                        () => provider.updateCheckinSchedule(checkinEnabled: val),
+                      ),
+                    ),
+                    const Divider(),
+                    const Text('1. Chọn Hồ sơ mẫu (1 chạm)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in const [
+                          ('ELDERLY', '👴 Người cao tuổi (3 mốc)'),
+                          ('SINGLE_YOUTH', '🧑 Sống một mình (21:00)'),
+                          ('NIGHT_SHIFT', '🌙 Ca đêm (07:30, 19:30)'),
+                          ('SOLO_TRAVELER', '🎒 Du lịch (09:00, 21:00)'),
+                        ])
+                          ChoiceChip(
+                            label: Text(preset.$2, style: const TextStyle(fontSize: 12)),
+                            selected: (u?.personaType ?? 'SINGLE_YOUTH') == preset.$1,
+                            onSelected: (_) => _runGuarded(
+                              () => provider.updateCheckinSchedule(
+                                personaType: preset.$1,
+                                applyPersonaPreset: true,
+                                checkinMode: 'SCHEDULED',
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '2. Khung giờ điểm danh cố định',
+                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => _addFixedCheckinSlot(ctx, provider),
+                          icon: const Icon(Icons.add_alarm_rounded, size: 18),
+                          label: const Text('Thêm giờ'),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final slot in (u?.checkinScheduleTimes ?? const ['21:00']))
+                          InputChip(
+                            avatar: const Icon(Icons.alarm_rounded, size: 16),
+                            label: Text(slot, style: const TextStyle(fontWeight: FontWeight.w700)),
+                            onDeleted: (u?.checkinScheduleTimes.length ?? 1) > 1
+                                ? () {
+                                    final next = List<String>.from(u?.checkinScheduleTimes ?? const ['21:00'])
+                                      ..remove(slot);
+                                    _runGuarded(
+                                      () => provider.updateCheckinSchedule(
+                                        checkinMode: 'SCHEDULED',
+                                        checkinScheduleTimes: next,
+                                      ),
+                                    );
+                                  }
+                                : null,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      '3. Tạm nghỉ nhanh (Về quê / Ở cùng gia đình)',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (provider.isVacation)
+                          ActionChip(
+                            avatar: const Icon(Icons.play_arrow_rounded, size: 16, color: Color(0xFF10B981)),
+                            label: const Text('Bật lại ngay'),
+                            onPressed: () => _runGuarded(
+                              () => provider.updateCheckinSchedule(clearPause: true, checkinPauseReason: ''),
+                            ),
+                          ),
+                        ActionChip(
+                          label: const Text('Tạm nghỉ 24h'),
+                          onPressed: () => _runGuarded(
+                            () => provider.updateCheckinSchedule(
+                              pauseDurationHours: 24,
+                              checkinPauseReason: 'Tạm nghỉ 24 giờ',
+                            ),
+                          ),
+                        ),
+                        ActionChip(
+                          label: const Text('3 ngày'),
+                          onPressed: () => _runGuarded(
+                            () => provider.updateCheckinSchedule(
+                              pauseDurationHours: 72,
+                              checkinPauseReason: 'Nghỉ 3 ngày cùng gia đình',
+                            ),
+                          ),
+                        ),
+                        ActionChip(
+                          label: const Text('7 ngày'),
+                          onPressed: () => _runGuarded(
+                            () => provider.updateCheckinSchedule(
+                              pauseDurationHours: 168,
+                              checkinPauseReason: 'Nghỉ phép / Du lịch 7 ngày',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _showRingtoneSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return Consumer<AppProvider>(
+          builder: (ctx, provider, _) {
+            final u = provider.user;
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Nhạc Chuông & Báo Thức Điểm Danh',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Âm lượng tăng dần êm ái — tách biệt hoàn toàn còi hú khẩn cấp SOS.',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final style in const [
+                          ('GENTLE_CHIME', '🔔 Nhắc êm'),
+                          ('CLASSIC_ALARM', '⏰ Báo thức chuẩn'),
+                          ('PHONE_RINGTONE', '📞 Chuông ĐT'),
+                          ('CUSTOM_SYSTEM_RINGTONE', '🎵 Chọn nhạc từ máy'),
+                        ])
+                          ChoiceChip(
+                            label: Text(style.$2, style: const TextStyle(fontSize: 12)),
+                            selected: (u?.checkinSoundStyle ?? 'GENTLE_CHIME') == style.$1,
+                            onSelected: (_) async {
+                              if (style.$1 == 'CUSTOM_SYSTEM_RINGTONE') {
+                                final picked = await NativeAlarmBridge.instance.pickSystemRingtone(
+                                  currentUri: u?.checkinSoundUri,
+                                );
+                                if (picked['selected'] == true && mounted) {
+                                  await _runGuarded(
+                                    () => provider.updateCheckinSchedule(
+                                      checkinSoundStyle: 'CUSTOM_SYSTEM_RINGTONE',
+                                      checkinSoundUri: '${picked['uri'] ?? ''}',
+                                      customRingtoneTitle: '${picked['title'] ?? 'Nhạc chuông máy'}',
+                                    ),
+                                  );
+                                }
+                              } else {
+                                await _runGuarded(
+                                  () => provider.updateCheckinSchedule(checkinSoundStyle: style.$1),
+                                );
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                    if (provider.customRingtoneTitle != null &&
+                        u?.checkinSoundStyle == 'CUSTOM_SYSTEM_RINGTONE')
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'Nhạc đang chọn: ${provider.customRingtoneTitle}',
+                          style: const TextStyle(fontSize: 12, color: Color(0xFF10B981), fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            NativeAlarmBridge.instance.previewCheckinSound(
+                              soundStyle: u?.checkinSoundStyle ?? 'GENTLE_CHIME',
+                              soundUri: u?.checkinSoundUri,
+                              voicePrompt: u?.checkinVoicePrompt ?? false,
+                              level: 2,
+                            );
+                          },
+                          icon: const Icon(Icons.volume_up_rounded, size: 18),
+                          label: const Text('Nghe thử chuông (5s)'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => NativeAlarmBridge.instance.stopCheckinSound(),
+                          icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                          label: const Text('Dừng'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.pop(sheetCtx);
+                            Navigator.pushNamed(context, '/checkin-alarm');
+                          },
+                          icon: const Icon(Icons.alarm_on_rounded, size: 18),
+                          label: const Text('Mở thử màn hình báo thức'),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 24),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Giọng nói Tiếng Việt nhắc điểm danh'),
+                      subtitle: const Text('Đọc "Đã đến giờ điểm danh an toàn SafeSolo..." — rất hữu ích cho người cao tuổi.'),
+                      value: u?.checkinVoicePrompt ?? false,
+                      onChanged: (val) => _runGuarded(
+                        () => provider.updateCheckinSchedule(checkinVoicePrompt: val),
+                      ),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Vượt chế độ Im lặng khi quá hạn Cấp 3'),
+                      subtitle: const Text('Phát qua kênh Báo thức (STREAM_ALARM) sau 15 phút không phản hồi.'),
+                      value: u?.checkinBypassSilentOnOverdue ?? true,
+                      onChanged: (val) => _runGuarded(
+                        () => provider.updateCheckinSchedule(checkinBypassSilentOnOverdue: val),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _addFixedCheckinSlot(BuildContext context, AppProvider provider) async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: const TimeOfDay(hour: 21, minute: 0),
+    );
+    if (picked == null || !mounted) return;
+    final formatted =
+        '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+    final current = List<String>.from(provider.user?.checkinScheduleTimes ?? const ['21:00']);
+    if (!current.contains(formatted)) {
+      current.add(formatted);
+      current.sort();
+    }
+    await _runGuarded(
+      () => provider.updateCheckinSchedule(
+        checkinMode: 'SCHEDULED',
+        checkinScheduleTimes: current,
       ),
     );
   }

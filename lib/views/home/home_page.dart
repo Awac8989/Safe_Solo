@@ -33,6 +33,7 @@ import '../emergency/solocare_ai_sheet.dart';
 import '../emergency/sos_dry_run_drill_sheet.dart';
 import '../heroes/hero_workspace_page.dart';
 import '../../services/survival_siren_service.dart';
+import '../../services/native_alarm_bridge.dart';
 import 'widgets/disaster_alert_card.dart';
 import 'widgets/disaster_live_feed_section.dart';
 import 'widgets/quick_safety_convenience_dock.dart';
@@ -578,6 +579,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             ),
           ],
           _buildFamilyPingBanner(context, appProvider, strings),
+          _buildWelfareCheckBanner(context, appProvider, strings, isDark),
           if (appProvider.isVacation) ...[
             MaterialBanner(
               backgroundColor: Theme.of(context).brightness == Brightness.dark
@@ -745,6 +747,42 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           Center(
             child: _buildAdaptiveRiskBadge(context, appProvider, strings),
           ),
+          if (user != null && user.checkinEnabled && !appProvider.isVacation) ...[
+            const SizedBox(height: 8),
+            Center(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => Navigator.pushNamed(context, '/settings'),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF0284C7).withValues(alpha: 0.16)
+                        : const Color(0xFFE0F2FE),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: const Color(0xFF0284C7).withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.alarm_rounded, size: 14, color: Color(0xFF0284C7)),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Lịch cố định: ${user.checkinScheduleTimes.join(", ")} · Mốc kế: ${_formatTime(nextDeadline)}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Center(
             child: Text(
@@ -1876,6 +1914,149 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWelfareCheckBanner(
+    BuildContext context,
+    AppProvider appProvider,
+    AppStrings strings,
+    bool isDark,
+  ) {
+    final welfare = appProvider.pendingWelfareCheck;
+    if (welfare == null) return const SizedBox.shrink();
+    final targetUserId = '${welfare['targetUserId'] ?? ''}';
+    final targetName = '${welfare['targetName'] ?? 'Người thân'}';
+    final targetPhone = '${welfare['targetPhone'] ?? ''}';
+    final overdueMin = (welfare['overdueMinutes'] as num?)?.toInt() ?? 0;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF33230A) : const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF59E0B), width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.favorite_rounded, color: Color(0xFFD97706), size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '💛 Hỏi thăm người thân: $targetName',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                    color: isDark ? const Color(0xFFFDE68A) : const Color(0xFF92400E),
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => appProvider.dismissPendingWelfareCheck(),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '$targetName đã quá hạn điểm danh $overdueMin phút (Tầng 2 — chưa bật SOS 115). Vui lòng gọi kiểm tra tình hình:',
+            style: TextStyle(
+              fontSize: 12.5,
+              color: isDark ? Colors.white70 : const Color(0xFF78350F),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (targetPhone.isNotEmpty)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  ),
+                  onPressed: () => NativeAlarmBridge.instance.placeEmergencyCall(targetPhone),
+                  icon: const Icon(Icons.call_rounded, size: 16),
+                  label: const Text('Gọi hỏi thăm', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF10B981),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                ),
+                onPressed: () async {
+                  try {
+                    await appProvider.confirmGuardianWelfareSafe(targetUserId);
+                    if (context.mounted) {
+                      TopToast.show(context, message: '✅ Đã xác nhận $targetName an toàn!');
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      TopToast.show(context, message: 'Lỗi xác nhận: $e');
+                    }
+                  }
+                },
+                icon: const Icon(Icons.verified_user_rounded, size: 16),
+                label: const Text('Đã gọi — An toàn', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFDC2626),
+                  side: const BorderSide(color: Color(0xFFDC2626)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                ),
+                onPressed: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (dCtx) => AlertDialog(
+                      title: const Text('Mở báo động SOS khẩn cấp?'),
+                      content: Text(
+                        'Bạn không liên lạc được với $targetName và muốn gửi SOS khẩn cấp tới Trung tâm TOC?',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dCtx, false),
+                          child: const Text('Hủy'),
+                        ),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFDC2626),
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () => Navigator.pop(dCtx, true),
+                          child: const Text('Mở SOS ngay'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok == true) {
+                    try {
+                      await appProvider.escalateGuardianWelfareSos(targetUserId);
+                      if (context.mounted) {
+                        TopToast.show(context, message: '🚨 Đã nâng cấp SOS khẩn cấp tới TOC!');
+                      }
+                    } catch (e) {
+                      if (context.mounted) {
+                        TopToast.show(context, message: 'Lỗi nâng cấp SOS: $e');
+                      }
+                    }
+                  }
+                },
+                icon: const Icon(Icons.sos_rounded, size: 16),
+                label: const Text('Không liên lạc được — Mở SOS', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
         ],
       ),
     );

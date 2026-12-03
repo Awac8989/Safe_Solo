@@ -66,6 +66,22 @@ function mapUserDoc(doc) {
     medicalNotes: row.medicalNotes || '',
     emergencyContacts: normalizeContacts(row.emergencyContacts),
     timerIntervalMinutes: row.timerIntervalMinutes,
+    checkinEnabled: row.checkinEnabled !== false,
+    checkinMode: row.checkinMode === 'INTERVAL' ? 'INTERVAL' : 'SCHEDULED',
+    checkinScheduleTimes:
+      Array.isArray(row.checkinScheduleTimes) && row.checkinScheduleTimes.length > 0
+        ? row.checkinScheduleTimes
+        : ['21:00'],
+    checkinPausedUntil: toIso(row.checkinPausedUntil),
+    checkinPauseReason: row.checkinPauseReason || '',
+    checkinStage: row.checkinStage || 'SAFE',
+    lastWelfareCheckAt: toIso(row.lastWelfareCheckAt),
+    welfareConfirmedBy: row.welfareConfirmedBy || null,
+    lastActivityAt: toIso(row.lastActivityAt || row.lastCheckinTime || row.updatedAt),
+    checkinSoundStyle: row.checkinSoundStyle || 'CLASSIC_ALARM',
+    checkinSoundUri: row.checkinSoundUri || '',
+    checkinVoicePrompt: Boolean(row.checkinVoicePrompt),
+    checkinBypassSilentOnOverdue: row.checkinBypassSilentOnOverdue !== false,
     lastCheckinTime: toIso(row.lastCheckinTime),
     nextDeadline: toIso(row.nextDeadline),
     currentStatus: row.currentStatus,

@@ -24,6 +24,7 @@ import 'views/watch/smartwatch_connection_page.dart';
 import 'views/wear_os/wear_os_watch_page.dart';
 import 'views/vault/vault_page.dart';
 import 'views/emergency/first_aid_guide_page.dart';
+import 'views/emergency/checkin_alarm_page.dart';
 import 'views/journey/active_journey_page.dart';
 import 'views/community/hazard_feed_page.dart';
 import 'views/community/safety_guides_page.dart';
@@ -155,6 +156,7 @@ class SafeSoloApp extends StatelessWidget {
               '/watch-simulator': (_) => const SmartwatchConnectionPage(),
               '/wear-os': (_) => const SmartwatchConnectionPage(),
               '/first-aid': (_) => const FirstAidGuidePage(),
+              '/checkin-alarm': (_) => const CheckinAlarmPage(),
               '/live-journey': (_) => const ActiveJourneyPage(),
               '/hazard-feed': (_) => const HazardFeedPage(),
               '/safety-guides': (_) => const SafetyGuidesPage(),

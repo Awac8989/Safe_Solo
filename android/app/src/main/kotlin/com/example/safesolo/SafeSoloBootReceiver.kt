@@ -33,5 +33,10 @@ class SafeSoloBootReceiver : BroadcastReceiver() {
         } catch (e: Exception) {
             Log.w("SafeSoloBootReceiver", "Could not auto-start WatchSensorForegroundService: ${e.message}")
         }
+        try {
+            CheckinAlarmManager.restoreAlarmsOnBoot(context)
+        } catch (e: Exception) {
+            Log.w("SafeSoloBootReceiver", "Could not restore check-in alarms on boot: ${e.message}")
+        }
     }
 }

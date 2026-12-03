@@ -583,6 +583,32 @@ async function updateUserAccountStatus(req, res, next) {
   }
 }
 
+async function adminVerifyUserSafe(req, res, next) {
+  try {
+    const data = await adminRealOpsService.adminVerifyUserSafe(
+      req.params.id,
+      req.body || {},
+      req.adminUser || {},
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function adminEscalateCheckinSos(req, res, next) {
+  try {
+    const data = await adminRealOpsService.adminEscalateCheckinSos(
+      req.params.id,
+      req.body || {},
+      req.adminUser || {},
+    );
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getOverview,
   listUsers,
@@ -643,4 +669,6 @@ module.exports = {
   updateAdminStaff,
   getUserDeepProfile,
   updateUserAccountStatus,
+  adminVerifyUserSafe,
+  adminEscalateCheckinSos,
 };

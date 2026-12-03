@@ -15,6 +15,14 @@ const {
   updateAlertPolicy,
 } = require('../services/alertPolicyService');
 const { triggerSosForUser } = require('../services/sosService');
+const {
+  PERSONA_CHECKIN_PRESETS,
+  getPresetForPersona,
+  normalizeScheduleTimes,
+  deferOutOfQuietHours,
+  computeNextCheckinDeadline,
+  applyActiveProofToUserDoc,
+} = require('../services/checkinPolicyService');
 const { getIo } = require('../sockets/socketServer');
 
 function safeGetIo() {
@@ -574,11 +582,19 @@ async function checkin(req, res) {
       }
 
       const snoozeMins = Math.min(Math.max(Number(snoozeMinutes || 30), 15), 120);
-      const newDeadline = new Date(Date.now() + snoozeMins * 60 * 1000);
+      const rawSnoozeDeadline = new Date(Date.now() + snoozeMins * 60 * 1000);
+      const newDeadline = deferOutOfQuietHours(
+        rawSnoozeDeadline,
+        userDoc.quietHoursStart,
+        userDoc.quietHoursEnd,
+        30,
+      );
 
       userDoc.snoozeCountToday = currentSnoozes + 1;
       userDoc.nextDeadline = newDeadline;
+      userDoc.lastActivityAt = now;
       userDoc.currentStatus = 'SAFE';
+      userDoc.checkinStage = 'SAFE';
       await userDoc.save();
 
       await CheckInHistory.create({
@@ -858,11 +874,7 @@ async function checkin(req, res) {
     }
 
     // Branch 4: HARD_TAP / EMOTIONAL_MOMENT / ROUTINE / FAMILY_PING_REPLY / WATCH_CHECKIN
-    userDoc.consecutiveSoftCheckins = 0; // Reset soft check-in counter
-    userDoc.snoozeCountToday = 0; // Reset snooze count
-    userDoc.lastCheckinTime = now;
-    userDoc.nextDeadline = new Date(Date.now() + userDoc.timerIntervalMinutes * 60 * 1000);
-    userDoc.currentStatus = 'SAFE';
+    applyActiveProofToUserDoc(userDoc, now, null);
 
     // If responding to a pending family ping
     if (familyPingRef && Array.isArray(userDoc.pendingFamilyPings)) {
@@ -2132,6 +2144,28 @@ async function upsertDailySteps(req, res) {
       }
       currentList.sort((a, b) => String(b.dayKey).localeCompare(String(a.dayKey)));
       user.dailyStepsHistory = currentList.slice(0, 7);
+
+      // Nhóm 27 Smart Proof-of-Life: bước chân thật tăng >= 200 bước tự động gia hạn thụ động (có giới hạn theo Persona)
+      const stepsDelta = mergedSteps - existingSteps;
+      const preset = getPresetForPersona(user.personaType);
+      const maxPassive = Number(preset.maxPassiveConsecutive || 2);
+      const nowDate = new Date();
+      user.lastActivityAt = nowDate;
+      if (
+        stepsDelta >= 200 &&
+        user.checkinEnabled !== false &&
+        user.currentStatus !== 'SOS' &&
+        (user.consecutiveSoftCheckins || 0) < maxPassive
+      ) {
+        const nextDl = computeNextCheckinDeadline(user, nowDate);
+        if (!user.nextDeadline || nextDl.getTime() > new Date(user.nextDeadline).getTime()) {
+          user.nextDeadline = nextDl;
+          user.lastCheckinTime = nowDate;
+          user.currentStatus = 'SAFE';
+          user.checkinStage = 'SAFE';
+          user.consecutiveSoftCheckins = (user.consecutiveSoftCheckins || 0) + 1;
+        }
+      }
     }
 
     await user.save();
@@ -2140,6 +2174,140 @@ async function upsertDailySteps(req, res) {
       data: {
         dailyStepGoal: Number(user.dailyStepGoal) || 6000,
         history: user.dailyStepsHistory || [],
+        nextDeadline: toIso(user.nextDeadline),
+        consecutiveSoftCheckins: Number(user.consecutiveSoftCheckins || 0),
+      },
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ success: false, message: err.message });
+  }
+}
+
+/**
+ * GET /api/checkin/presets
+ * Trả danh sách cấu hình Check-in thông minh theo Persona để Mobile & Web Admin đồng bộ.
+ */
+function getCheckinPresets(_req, res) {
+  return res.status(200).json({
+    success: true,
+    data: PERSONA_CHECKIN_PRESETS,
+  });
+}
+
+/**
+ * PUT /api/users/:id/checkin-schedule
+ * Cập nhật lịch điểm danh cố định (SCHEDULED / INTERVAL), giờ yên tĩnh, tạm nghỉ (Vacation Pause),
+ * và cài đặt nhạc chuông / giọng nói Tiếng Việt nhắc Check-in.
+ */
+async function updateCheckinSchedule(req, res) {
+  try {
+    const { id } = req.params;
+    const body = req.body || {};
+    const userDoc = await User.findById(id);
+    if (!userDoc) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const now = new Date();
+    if (typeof body.personaType === 'string' && PERSONA_CHECKIN_PRESETS[body.personaType.toUpperCase()]) {
+      userDoc.personaType = body.personaType.toUpperCase();
+    }
+    const preset = getPresetForPersona(userDoc.personaType);
+
+    if (body.applyPreset === true || body.applyPersonaPreset === true) {
+      userDoc.checkinMode = preset.checkinMode;
+      userDoc.checkinScheduleTimes = [...preset.scheduleTimes];
+      userDoc.quietHoursStart = preset.quietHoursStart;
+      userDoc.quietHoursEnd = preset.quietHoursEnd;
+      userDoc.maxSoftCheckinAllowed = preset.maxPassiveConsecutive;
+      userDoc.checkinVoicePrompt = preset.defaultVoicePrompt;
+      userDoc.checkinSoundStyle = preset.defaultSoundStyle;
+    }
+
+    if (typeof body.checkinEnabled === 'boolean') {
+      userDoc.checkinEnabled = body.checkinEnabled;
+    }
+    if (body.checkinMode === 'SCHEDULED' || body.checkinMode === 'INTERVAL') {
+      userDoc.checkinMode = body.checkinMode;
+    }
+    if (Array.isArray(body.checkinScheduleTimes)) {
+      userDoc.checkinScheduleTimes = normalizeScheduleTimes(
+        body.checkinScheduleTimes,
+        preset.scheduleTimes,
+      );
+    }
+    if (body.timerIntervalMinutes !== undefined) {
+      const iv = Number(body.timerIntervalMinutes);
+      if (Number.isFinite(iv) && iv >= 30) {
+        userDoc.timerIntervalMinutes = Math.round(iv);
+      }
+    }
+    if (typeof body.quietHoursStart === 'string' && /^\d{1,2}:\d{2}$/.test(body.quietHoursStart.trim())) {
+      userDoc.quietHoursStart = body.quietHoursStart.trim();
+    }
+    if (typeof body.quietHoursEnd === 'string' && /^\d{1,2}:\d{2}$/.test(body.quietHoursEnd.trim())) {
+      userDoc.quietHoursEnd = body.quietHoursEnd.trim();
+    }
+
+    // Chế độ Tạm nghỉ (Vacation / Family Pause)
+    const rawPauseHours =
+      body.pauseHours !== undefined ? body.pauseHours : body.pauseDurationHours;
+    if (rawPauseHours !== undefined) {
+      const h = Number(rawPauseHours);
+      if (h <= 0) {
+        userDoc.checkinPausedUntil = null;
+        userDoc.checkinPauseReason = '';
+      } else {
+        const clampedH = Math.min(Math.max(h, 1), 24 * 30);
+        userDoc.checkinPausedUntil = new Date(now.getTime() + clampedH * 3600 * 1000);
+        userDoc.checkinPauseReason = String(body.checkinPauseReason || 'Tạm nghỉ điểm danh').trim().slice(0, 140);
+      }
+    } else if (body.checkinPausedUntil !== undefined) {
+      userDoc.checkinPausedUntil = body.checkinPausedUntil ? new Date(body.checkinPausedUntil) : null;
+      userDoc.checkinPauseReason = body.checkinPausedUntil
+        ? String(body.checkinPauseReason || 'Tạm nghỉ điểm danh').trim().slice(0, 140)
+        : '';
+    }
+
+    // Nhạc chuông, giọng nói & vượt im lặng
+    const validSounds = new Set(['GENTLE_CHIME', 'CLASSIC_ALARM', 'PHONE_RINGTONE', 'CUSTOM_SYSTEM_RINGTONE']);
+    if (typeof body.checkinSoundStyle === 'string' && validSounds.has(body.checkinSoundStyle)) {
+      userDoc.checkinSoundStyle = body.checkinSoundStyle;
+    }
+    if (typeof body.checkinSoundUri === 'string') {
+      userDoc.checkinSoundUri = body.checkinSoundUri.trim().slice(0, 500);
+    }
+    if (typeof body.checkinVoicePrompt === 'boolean') {
+      userDoc.checkinVoicePrompt = body.checkinVoicePrompt;
+    }
+    if (typeof body.checkinBypassSilentOnOverdue === 'boolean') {
+      userDoc.checkinBypassSilentOnOverdue = body.checkinBypassSilentOnOverdue;
+    }
+
+    // Tính lại nextDeadline & checkinStage chuẩn xác
+    userDoc.lastActivityAt = now;
+    if (userDoc.checkinEnabled === false) {
+      userDoc.checkinStage = 'PAUSED';
+    } else if (userDoc.checkinPausedUntil && userDoc.checkinPausedUntil > now) {
+      userDoc.checkinStage = 'PAUSED';
+      userDoc.currentStatus = 'SAFE';
+      userDoc.nextDeadline = computeNextCheckinDeadline(userDoc, now, { earlyWindowMinutes: 0 });
+    } else {
+      userDoc.checkinStage = 'SAFE';
+      if (userDoc.currentStatus !== 'SOS') {
+        userDoc.currentStatus = 'SAFE';
+      }
+      userDoc.nextDeadline = computeNextCheckinDeadline(userDoc, now, { earlyWindowMinutes: 0 });
+    }
+
+    await userDoc.save();
+    const mapped = mapUserDoc(userDoc);
+    return res.status(200).json({
+      success: true,
+      user: mapped,
+      data: {
+        user: mapped,
+        preset,
       },
     });
   } catch (err) {
@@ -2190,4 +2358,6 @@ module.exports = {
   markUserMedicationTaken,
   getDailySteps,
   upsertDailySteps,
+  getCheckinPresets,
+  updateCheckinSchedule,
 };

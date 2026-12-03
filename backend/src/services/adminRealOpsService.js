@@ -19,6 +19,12 @@ const redisClient = require('../config/redis');
 const { getIo } = require('../sockets/socketServer');
 const { mapUserDoc, toIso } = require('../lib/mongoCore');
 const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
+const { triggerSosForUser } = require('./sosService');
+const CheckInHistory = require('../models/CheckInHistory');
+const {
+  evaluateCheckinEscalation,
+  applyActiveProofToUserDoc,
+} = require('./checkinPolicyService');
 const adminPortalService = require('./adminPortalService');
 
 function httpError(status, message) {
@@ -157,33 +163,55 @@ class AdminRealOpsService {
       });
 
     const checkinsAtRisk = mappedUsers
-      .filter((u) => {
-        if (u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > now.getTime()) {
+      .map((u) => {
+        const evalRes = evaluateCheckinEscalation(u, now);
+        return { u, evalRes };
+      })
+      .filter(({ u, evalRes }) => {
+        // Loại bỏ tuyệt đối tài khoản tắt Check-in, đang Tạm nghỉ (PAUSED), Giờ yên tĩnh (QUIET_DEFERRED), hoặc DORMANT (>14 ngày)
+        if (['DISABLED', 'PAUSED', 'QUIET_DEFERRED', 'DORMANT'].includes(evalRes.stage)) {
           return false;
+        }
+        if (['WELFARE_CHECK', 'ESCALATED_SOS', 'VAULT_72H', 'REMINDER'].includes(evalRes.stage)) {
+          return true;
         }
         if (u.currentStatus === 'SOS' || u.currentStatus === 'WARNING') return true;
         if (u.nextDeadline) {
-          const dl = new Date(u.nextDeadline).getTime();
-          return dl <= soonDeadline.getTime();
+          return new Date(u.nextDeadline).getTime() <= soonDeadline.getTime();
         }
         return false;
       })
-      .map((u) => {
+      .map(({ u, evalRes }) => {
         const dlMs = u.nextDeadline ? new Date(u.nextDeadline).getTime() : 0;
         const minutesToDeadline = dlMs ? Math.round((dlMs - now.getTime()) / 60000) : null;
         return {
           userId: String(u._id),
           fullName: u.fullName,
           phone: u.phoneNumber,
+          personaType: u.personaType || 'SINGLE_YOUTH',
+          personaLabel: evalRes.preset.label,
+          checkinMode: u.checkinMode || 'SCHEDULED',
+          checkinScheduleTimes: u.checkinScheduleTimes || evalRes.preset.scheduleTimes,
+          checkinStage: evalRes.stage,
+          overdueMinutes: evalRes.overdueMinutes,
+          welfareThresholdMinutes: evalRes.preset.welfareCheckAfterMinutes,
+          sosThresholdMinutes: evalRes.preset.escalateSosAfterMinutes,
           currentStatus: u.currentStatus,
           lastCheckInAt: u.lastCheckinTime,
+          lastActivityAt: u.lastActivityAt,
           nextCheckinDeadline: u.nextDeadline,
           minutesToDeadline,
           timerIntervalMinutes: u.timerIntervalMinutes,
           emergencyContactsCount: (u.emergencyContacts || []).length,
         };
       })
-      .sort((a, b) => (a.minutesToDeadline ?? 9999) - (b.minutesToDeadline ?? 9999))
+      .sort((a, b) => {
+        const rank = (s) =>
+          s === 'ESCALATED_SOS' || s === 'VAULT_72H' ? 0 : s === 'WELFARE_CHECK' ? 1 : 2;
+        const diff = rank(a.checkinStage) - rank(b.checkinStage);
+        if (diff !== 0) return diff;
+        return (a.minutesToDeadline ?? 9999) - (b.minutesToDeadline ?? 9999);
+      })
       .slice(0, 40);
 
     return {
@@ -193,6 +221,8 @@ class AdminRealOpsService {
         activeTimers: safetyTimers.filter((t) => t.status === 'ACTIVE').length,
         overdueTimers: safetyTimers.filter((t) => t.status === 'OVERDUE_SOS' || t.status === 'DURESS_TRIGGERED').length,
         checkinsAtRisk: checkinsAtRisk.length,
+        welfareCheckCount: checkinsAtRisk.filter((c) => c.checkinStage === 'WELFARE_CHECK').length,
+        escalatedCheckinCount: checkinsAtRisk.filter((c) => c.checkinStage === 'ESCALATED_SOS' || c.checkinStage === 'VAULT_72H').length,
       },
       journeys,
       safetyTimers,
@@ -912,6 +942,102 @@ class AdminRealOpsService {
       isActive: userDoc.isActive,
       reason: cleanReason,
       updatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * TOC gọi điện xác minh trực tiếp thấy người dùng an toàn -> đóng cảnh báo quá hạn & neo mốc kế tiếp
+   */
+  async adminVerifyUserSafe(userId, { note = '' } = {}, actor = {}) {
+    const id = String(userId || '').trim();
+    const userDoc = await User.findById(id);
+    if (!userDoc) throw httpError(404, 'Không tìm thấy người dùng.');
+
+    const now = new Date();
+    const operatorName = actor.name || 'Điều phối viên TOC';
+    const cleanNote = String(note || '').trim() || 'TOC đã gọi xác minh trực tiếp — Người dùng an toàn';
+    const nextDeadline = applyActiveProofToUserDoc(userDoc, now, operatorName);
+    await userDoc.save();
+
+    await CheckInHistory.create({
+      userId: id,
+      checkinTime: now,
+      type: 'ADMIN_VERIFIED_SAFE',
+      note: `${operatorName}: ${cleanNote}`,
+    }).catch(() => {});
+
+    await SystemLog.create({
+      actionType: 'ADMIN_VERIFY_CHECKIN_SAFE',
+      userId: id,
+      description: `${operatorName} xác nhận ${userDoc.fullName} an toàn — ${cleanNote}`,
+      metadata: {
+        userId: id,
+        actorId: actor.id || null,
+        actorName: operatorName,
+        note: cleanNote,
+        nextDeadline: toIso(nextDeadline),
+      },
+    }).catch(() => {});
+
+    try {
+      const io = getIo();
+      io.to(`user:${id}`).emit('CHECKIN_COMPLETED', {
+        userId: id,
+        verifiedBy: operatorName,
+        nextDeadline: toIso(nextDeadline),
+      });
+    } catch (_) {}
+
+    return {
+      userId: id,
+      fullName: userDoc.fullName,
+      currentStatus: 'SAFE',
+      checkinStage: 'SAFE',
+      nextDeadline: toIso(nextDeadline),
+      verifiedBy: operatorName,
+      note: cleanNote,
+    };
+  }
+
+  /**
+   * TOC gọi nhiều lần không liên lạc được -> chính thức mở sự cố SOS đẩy lên Bản đồ TOC
+   */
+  async adminEscalateCheckinSos(userId, { note = '' } = {}, actor = {}) {
+    const id = String(userId || '').trim();
+    const userDoc = await User.findById(id);
+    if (!userDoc) throw httpError(404, 'Không tìm thấy người dùng.');
+
+    const operatorName = actor.name || 'Điều phối viên TOC';
+    const cleanNote = String(note || '').trim() || 'TOC gọi xác minh quá hạn Check-in không liên lạc được';
+    userDoc.checkinStage = 'ESCALATED_SOS';
+    await userDoc.save();
+
+    let io = null;
+    try {
+      io = getIo();
+    } catch (_) {}
+
+    const sosResult = await triggerSosForUser(io, mapUserDoc(userDoc), {
+      incidentType: 'DEADMAN_EXPIRED',
+      triggerSource: 'ADMIN_CHECKIN_ESCALATE',
+      source: 'WEB_ADMIN_TOC',
+      notes: `${operatorName}: ${cleanNote}`,
+    });
+
+    await SystemLog.create({
+      actionType: 'ADMIN_ESCALATE_CHECKIN_SOS',
+      userId: id,
+      incidentId: sosResult?.emergencyLog?._id ? String(sosResult.emergencyLog._id) : null,
+      description: `${operatorName} nâng cấp quá hạn Check-in của ${userDoc.fullName} thành SOS khẩn cấp`,
+      metadata: { userId: id, actorName: operatorName, note: cleanNote },
+    }).catch(() => {});
+
+    return {
+      userId: id,
+      fullName: userDoc.fullName,
+      emergencyLogId: sosResult?.emergencyLog?._id || null,
+      checkinStage: 'ESCALATED_SOS',
+      note: cleanNote,
     };
   }
 }

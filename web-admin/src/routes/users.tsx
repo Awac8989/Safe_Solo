@@ -25,7 +25,11 @@ import {
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
 import { fetchAdminUsers, pingUserCheckin, escalateUserGuardian, resetUserStrikesApi, type AdminUser } from "@/lib/api";
-import { fetchUserDeepProfile, updateUserAccountStatusApi } from "@/lib/realOpsApi";
+import {
+  adminVerifyUserSafeApi,
+  fetchUserDeepProfile,
+  updateUserAccountStatusApi,
+} from "@/lib/realOpsApi";
 import { exportWorkbook } from "@/lib/excel";
 
 export const Route = createFileRoute("/users")({
@@ -87,6 +91,17 @@ function UsersPage() {
       setTimeout(() => setActionNotice(null), 4000);
       void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-user-deep-profile", res.data.userId] });
+    },
+  });
+
+  const verifySafeMutation = useMutation({
+    mutationFn: (userId: string) =>
+      adminVerifyUserSafeApi(userId, "TOC xác nhận người dùng an toàn từ hồ sơ tài khoản"),
+    onSuccess: (res) => {
+      setActionNotice(`Đã xác nhận ${res.data.fullName} an toàn & cập nhật mốc điểm danh kế tiếp.`);
+      setTimeout(() => setActionNotice(null), 4000);
+      void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-proactive-monitor"] });
     },
   });
 
@@ -341,7 +356,20 @@ function UsersPage() {
                       <td className="px-4 py-3">
                         <Tag tone={statusTone(user.currentStatus)}>{formatStatus(user.currentStatus)}</Tag>
                       </td>
-                      <td className="px-4 py-3">{Math.round(user.timerIntervalMinutes / 60)} giờ</td>
+                      <td className="px-4 py-3">
+                        {user.checkinMode !== "INTERVAL" && (user.checkinScheduleTimes?.length ?? 0) > 0 ? (
+                          <span className="font-mono text-xs text-sky-300">
+                            {user.checkinScheduleTimes!.join(", ")}
+                          </span>
+                        ) : (
+                          <span>{Math.round(user.timerIntervalMinutes / 60)} giờ</span>
+                        )}
+                        {user.checkinStage && !["SAFE", "REMINDER"].includes(user.checkinStage) && (
+                          <div className="text-[10px] font-semibold text-muted-foreground mt-0.5">
+                            {formatCheckinStage(user.checkinStage)}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-muted-foreground">{formatDateTime(user.updatedAt)}</td>
                     </tr>
                   ))}
@@ -534,9 +562,19 @@ function UsersPage() {
 
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div className="rounded-lg bg-background/60 p-2.5 border border-border/60">
-                    <div className="text-[10px] text-muted-foreground">Check-in cuối</div>
-                    <div className="font-semibold text-foreground mt-0.5">
-                      {formatDateTime(selected.lastCheckInAt)}
+                    <div className="text-[10px] text-muted-foreground">Lịch điểm danh &amp; Giai đoạn</div>
+                    <div className="font-semibold text-foreground mt-0.5 font-mono">
+                      {selected.checkinEnabled === false
+                        ? "Đã tắt Check-in"
+                        : selected.checkinMode !== "INTERVAL" && (selected.checkinScheduleTimes?.length ?? 0) > 0
+                          ? `Cố định: ${selected.checkinScheduleTimes!.join(", ")}`
+                          : `Lặp ${Math.round(selected.timerIntervalMinutes / 60)} giờ`}
+                    </div>
+                    <div className="text-[10px] text-sky-300 mt-0.5">
+                      {formatCheckinStage(selected.checkinStage)}
+                      {selected.checkinPausedUntil && new Date(selected.checkinPausedUntil).getTime() > Date.now()
+                        ? ` · Tạm nghỉ đến ${formatDateTime(selected.checkinPausedUntil)}`
+                        : ""}
                     </div>
                   </div>
                   <div className="rounded-lg bg-background/60 p-2.5 border border-border/60">
@@ -544,28 +582,40 @@ function UsersPage() {
                     <div className="font-semibold text-sky-400 mt-0.5">
                       {formatDateTime(selected.nextCheckinDeadline)}
                     </div>
+                    <div className="text-[10px] text-muted-foreground mt-0.5">
+                      Cuối: {formatDateTime(selected.lastCheckInAt)}
+                    </div>
                   </div>
                 </div>
 
                 {/* DeadMan Actions for Dispatcher */}
-                <div className="flex items-center gap-2 pt-1 border-t border-border/40">
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/40">
+                  <button
+                    type="button"
+                    onClick={() => verifySafeMutation.mutate(selected.id)}
+                    disabled={verifySafeMutation.isPending}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 py-2 px-2.5 text-xs font-bold text-emerald-300 transition shadow disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {verifySafeMutation.isPending ? "Đang xử lý..." : "Xác nhận an toàn"}
+                  </button>
                   <button
                     type="button"
                     onClick={() => pingCheckinMutation.mutate(selected.id)}
                     disabled={pingCheckinMutation.isPending}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 py-2 px-2.5 text-xs font-bold text-sky-300 transition shadow disabled:opacity-50"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 py-2 px-2.5 text-xs font-bold text-sky-300 transition shadow disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="h-3.5 w-3.5" />
-                    {pingCheckinMutation.isPending ? "Đang gửi..." : "Gửi Nhắc Nhở 1-Tap (Bot)"}
+                    {pingCheckinMutation.isPending ? "Đang gửi..." : "Gửi Nhắc 1-Tap"}
                   </button>
                   <button
                     type="button"
                     onClick={() => escalateGuardianMutation.mutate(selected.id)}
                     disabled={escalateGuardianMutation.isPending}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 py-2 px-2.5 text-xs font-bold text-rose-300 transition shadow disabled:opacity-50"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 py-2 px-2.5 text-xs font-bold text-rose-300 transition shadow disabled:opacity-50 cursor-pointer"
                   >
                     <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
-                    {escalateGuardianMutation.isPending ? "Đang báo động..." : "Báo Động Guardian"}
+                    {escalateGuardianMutation.isPending ? "Đang báo..." : "Báo Người thân"}
                   </button>
                 </div>
               </div>
@@ -767,6 +817,31 @@ function formatStatus(status: string) {
   if (status === "WARNING") return "Cảnh báo";
   if (status === "SOS") return "SOS";
   return status;
+}
+
+function formatCheckinStage(stage?: string) {
+  switch (stage) {
+    case "SAFE":
+      return "Ổn định";
+    case "REMINDER":
+      return "Tầng 1 · Nhắc cá nhân";
+    case "WELFARE_CHECK":
+      return "Tầng 2 · Chờ người thân";
+    case "ESCALATED_SOS":
+      return "Tầng 3 · Mất liên lạc SOS";
+    case "VAULT_72H":
+      return "Tầng 4 · Quá hạn 72h";
+    case "PAUSED":
+      return "Đang tạm nghỉ";
+    case "QUIET_DEFERRED":
+      return "Giờ yên tĩnh";
+    case "DORMANT":
+      return "Ngủ đông (>14 ngày)";
+    case "DISABLED":
+      return "Đã tắt Check-in";
+    default:
+      return "Ổn định";
+  }
 }
 
 function InfoBox({

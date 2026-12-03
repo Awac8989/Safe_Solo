@@ -16,6 +16,10 @@ router.use(auth);
 router.post('/invite-link', guardianController.createInviteLink);
 router.post('/soft-pulse', guardianController.sendSoftPulse);
 
+// Nhóm 27: Phản hồi Hỏi thăm Check-in (Tầng 2 Welfare Check -> Xác nhận an toàn / Nâng cấp SOS)
+router.post('/welfare-confirm/:targetUserId', guardianController.confirmWelfareSafe);
+router.post('/welfare-escalate/:targetUserId', guardianController.escalateWelfareSos);
+
 // Omnichannel alert engine routes
 router.get('/omnichannel/status', guardianController.getOmnichannelStatus);
 router.post('/alert/broadcast', guardianController.broadcastOmnichannelAlert);

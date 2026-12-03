@@ -102,5 +102,7 @@ router.patch('/staff/:id', allowSuperAdminOnly, controller.updateAdminStaff);
 
 router.get('/users/:id/profile', allowAllTocRoles, controller.getUserDeepProfile);
 router.patch('/users/:id/status', allowDispatchRoles, controller.updateUserAccountStatus);
+router.post('/users/:id/verify-safe', allowDispatchRoles, controller.adminVerifyUserSafe);
+router.post('/users/:id/escalate-sos', allowDispatchRoles, controller.adminEscalateCheckinSos);
 
 module.exports = router;

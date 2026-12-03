@@ -244,6 +244,159 @@ class GuardianController {
       next(error);
     }
   }
+
+  /**
+   * POST /api/guardians/welfare-confirm/:targetUserId
+   * Người bảo hộ xác nhận đã gọi/liên hệ thấy người thân an toàn -> đưa về SAFE & dời sang mốc kế tiếp.
+   */
+  async confirmWelfareSafe(req, res, next) {
+    try {
+      const User = require('../models/User');
+      const CheckInHistory = require('../models/CheckInHistory');
+      const { createAlertEvent } = require('../services/alertEventService');
+      const { applyActiveProofToUserDoc } = require('../services/checkinPolicyService');
+      const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+      const { getIo } = require('../sockets/socketServer');
+      const { toIso } = require('../lib/mongoCore');
+
+      const guardianId = String(req.user.id);
+      const targetUserId = String(req.params.targetUserId || '').trim();
+      const note = String(req.body?.note || 'Người thân đã gọi xác nhận an toàn').trim();
+
+      const [guardianDoc, targetDoc] = await Promise.all([
+        User.findById(guardianId).lean(),
+        User.findById(targetUserId),
+      ]);
+      if (!targetDoc) {
+        return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản người thân.' });
+      }
+
+      const guardians = await resolveGuardiansForUser(targetUserId);
+      const isAuthorized =
+        guardianId === targetUserId ||
+        (guardians || []).some((g) => String(g.userId) === guardianId);
+      if (!isAuthorized) {
+        return res.status(403).json({
+          success: false,
+          error: 'Bạn chưa nằm trong danh sách Người bảo hộ của tài khoản này.',
+        });
+      }
+
+      const now = new Date();
+      const guardianName = guardianDoc?.fullName || 'Người bảo hộ';
+      const nextDeadline = applyActiveProofToUserDoc(targetDoc, now, guardianName);
+      await targetDoc.save();
+
+      await CheckInHistory.create({
+        userId: targetUserId,
+        checkinTime: now,
+        type: 'GUARDIAN_VERIFIED_SAFE',
+        note: `${guardianName}: ${note}`,
+      }).catch(() => {});
+
+      await createAlertEvent({
+        userId: targetUserId,
+        level: 'INFO',
+        status: 'GUARDIAN_WELFARE_CONFIRMED',
+        source: 'GUARDIAN',
+        title: 'Người thân xác nhận an toàn',
+        message: `${guardianName} đã liên hệ và xác nhận ${targetDoc.fullName} an toàn. Đã dời sang mốc kế tiếp.`,
+        metadata: { guardianId, guardianName, note, nextDeadline: toIso(nextDeadline) },
+      }).catch(() => {});
+
+      try {
+        const io = getIo();
+        const payload = {
+          targetUserId,
+          guardianId,
+          guardianName,
+          note,
+          nextDeadline: toIso(nextDeadline),
+          resolvedAt: toIso(now),
+        };
+        io.to(`user:${targetUserId}`).emit('GUARDIAN_WELFARE_RESOLVED', payload);
+        io.to('admin_toc').emit('GUARDIAN_WELFARE_RESOLVED', payload);
+      } catch (_) {}
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          targetUserId,
+          fullName: targetDoc.fullName,
+          confirmedBy: guardianName,
+          currentStatus: 'SAFE',
+          checkinStage: 'SAFE',
+          nextDeadline: toIso(nextDeadline),
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/guardians/welfare-escalate/:targetUserId
+   * Người bảo hộ báo KHÔNG liên lạc được -> nâng cấp thành sự cố SOS thật đẩy ngay lên TOC.
+   */
+  async escalateWelfareSos(req, res, next) {
+    try {
+      const User = require('../models/User');
+      const { triggerSosForUser } = require('../services/sosService');
+      const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+      const { getIo } = require('../sockets/socketServer');
+      const { mapUserDoc } = require('../lib/mongoCore');
+
+      const guardianId = String(req.user.id);
+      const targetUserId = String(req.params.targetUserId || '').trim();
+      const note = String(req.body?.note || 'Người thân gọi nhiều lần không liên lạc được').trim();
+
+      const [guardianDoc, targetDoc] = await Promise.all([
+        User.findById(guardianId).lean(),
+        User.findById(targetUserId),
+      ]);
+      if (!targetDoc) {
+        return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản người thân.' });
+      }
+
+      const guardians = await resolveGuardiansForUser(targetUserId);
+      const isAuthorized =
+        guardianId === targetUserId ||
+        (guardians || []).some((g) => String(g.userId) === guardianId);
+      if (!isAuthorized) {
+        return res.status(403).json({
+          success: false,
+          error: 'Bạn chưa nằm trong danh sách Người bảo hộ của tài khoản này.',
+        });
+      }
+
+      targetDoc.checkinStage = 'ESCALATED_SOS';
+      await targetDoc.save();
+
+      let io = null;
+      try {
+        io = getIo();
+      } catch (_) {}
+
+      const sosResult = await triggerSosForUser(io, mapUserDoc(targetDoc), {
+        incidentType: 'GUARDIAN_UNRESPONSIVE_ESCALATION',
+        triggerSource: 'GUARDIAN_WELFARE_ESCALATE',
+        source: 'GUARDIAN_APP',
+        notes: `${guardianDoc?.fullName || 'Người bảo hộ'}: ${note}`,
+      });
+
+      return res.status(201).json({
+        success: true,
+        data: {
+          targetUserId,
+          escalatedBy: guardianDoc?.fullName || 'Người bảo hộ',
+          emergencyLogId: sosResult?.emergencyLog?._id || null,
+          checkinStage: 'ESCALATED_SOS',
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 module.exports = new GuardianController();

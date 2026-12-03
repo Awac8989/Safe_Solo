@@ -10,6 +10,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -66,8 +68,13 @@ class MainActivity : FlutterActivity() {
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
     private var pendingCallPermissionResult: MethodChannel.Result? = null
     private var pendingAccountPickerResult: MethodChannel.Result? = null
+    private var pendingRingtonePickerResult: MethodChannel.Result? = null
     private var authMethodChannel: MethodChannel? = null
+    private var alarmMethodChannel: MethodChannel? = null
     private var pendingAuthMagicLink: Map<String, String>? = null
+    private var pendingCheckinAlarmPayload: Map<String, Any?>? = null
+
+    private val REQ_CODE_PICK_RINGTONE = 2027
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +83,7 @@ class MainActivity : FlutterActivity() {
         initSensors()
         handleWearLaunchIntent(intent)
         handleAuthDeepLinkIntent(intent)
+        handleCheckinAlarmIntent(intent)
     }
 
     override fun onRequestPermissionsResult(
@@ -99,10 +107,34 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         handleWearLaunchIntent(intent)
         handleAuthDeepLinkIntent(intent)
+        handleCheckinAlarmIntent(intent)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_CODE_PICK_RINGTONE) {
+            val cb = pendingRingtonePickerResult
+            pendingRingtonePickerResult = null
+            if (resultCode == android.app.Activity.RESULT_OK && data != null) {
+                @Suppress("DEPRECATION")
+                val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+                } else {
+                    data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+                }
+                if (pickedUri != null) {
+                    val title = runCatching {
+                        RingtoneManager.getRingtone(this, pickedUri)?.getTitle(this)
+                    }.getOrNull() ?: "Nhạc chuông đã chọn"
+                    cb?.success(mapOf("selected" to true, "uri" to pickedUri.toString(), "title" to title))
+                } else {
+                    cb?.success(mapOf("selected" to false, "code" to "SILENT_SELECTED"))
+                }
+            } else {
+                cb?.success(mapOf("selected" to false, "code" to "CANCELLED"))
+            }
+            return
+        }
         if (requestCode == NativeGoogleSignIn.REQ_CODE_PICK_GOOGLE_ACCOUNT) {
             val cb = pendingAccountPickerResult
             pendingAccountPickerResult = null
@@ -138,6 +170,22 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {}
                 }
             }
+        }
+    }
+
+    private fun handleCheckinAlarmIntent(intent: Intent?) {
+        val action = intent?.getStringExtra("safesolo_checkin_alarm_action") ?: return
+        val payloadJson = intent.getStringExtra("safesolo_checkin_alarm_payload") ?: "{}"
+        val payload = mapOf(
+            "action" to action,
+            "payloadJson" to payloadJson,
+            "timestamp" to System.currentTimeMillis()
+        )
+        pendingCheckinAlarmPayload = payload
+        mainHandler.post {
+            try {
+                alarmMethodChannel?.invokeMethod("onCheckinAlarmTriggered", payload)
+            } catch (_: Exception) {}
         }
     }
 
@@ -631,9 +679,9 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        // Nhóm 22C: Native Emergency Alarm, Torch Strobe, Bilingual TTS, Ringtone, Lockscreen Wake & Direct Call
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.safesolo/alarm_native")
-            .setMethodCallHandler { call, result ->
+        // Nhóm 22C + 27: Native Emergency Alarm, Check-in 3-Tier Alarm, Ringtone Picker, Torch Strobe, Bilingual TTS & Direct Call
+        alarmMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.safesolo/alarm_native")
+        alarmMethodChannel?.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "startSiren" -> {
                         val maxVol = call.argument<Boolean>("maxAlarmVolume") ?: true
@@ -745,6 +793,64 @@ class MainActivity : FlutterActivity() {
                                 result.success(mapOf("started" to false, "mode" to "ERROR", "error" to (e.message ?: "")))
                             }
                         }
+                    }
+                    "scheduleCheckinAlarms" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val args = (call.arguments as? Map<String, Any?>) ?: emptyMap()
+                        result.success(CheckinAlarmManager.saveAndSchedule(this, args))
+                    }
+                    "cancelCheckinAlarms" -> {
+                        val disableInPrefs = call.argument<Boolean>("disableInPrefs") ?: false
+                        CheckinAlarmManager.cancelAllAlarms(this, disableInPrefs)
+                        result.success(true)
+                    }
+                    "previewCheckinSound" -> {
+                        val style = call.argument<String>("soundStyle") ?: "GENTLE_CHIME"
+                        val uri = call.argument<String>("soundUri")
+                        val voicePrompt = call.argument<Boolean>("voicePrompt") ?: false
+                        val level = call.argument<Int>("level") ?: 2
+                        result.success(
+                            EmergencyAlarmHelper.playCheckinReminderSound(
+                                context = this,
+                                soundStyle = style,
+                                customUri = uri,
+                                level = level,
+                                voicePrompt = voicePrompt,
+                                bypassSilent = false,
+                                isPreview = true
+                            )
+                        )
+                    }
+                    "stopCheckinSound" -> {
+                        EmergencyAlarmHelper.stopCheckinReminderSound(this)
+                        result.success(true)
+                    }
+                    "pickSystemRingtone" -> {
+                        val currentUriStr = call.argument<String>("currentUri")
+                        val existingUri = currentUriStr?.takeIf { it.isNotBlank() }?.let {
+                            runCatching { Uri.parse(it) }.getOrNull()
+                        } ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                        pendingRingtonePickerResult?.success(mapOf("selected" to false, "code" to "SUPERSEDED"))
+                        pendingRingtonePickerResult = result
+                        try {
+                            val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL)
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Chọn nhạc chuông nhắc điểm danh SafeSolo")
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(pickerIntent, REQ_CODE_PICK_RINGTONE)
+                        } catch (e: Exception) {
+                            pendingRingtonePickerResult = null
+                            result.success(mapOf("selected" to false, "code" to "PICKER_UNAVAILABLE", "error" to (e.message ?: "")))
+                        }
+                    }
+                    "consumePendingCheckinAlarm" -> {
+                        val payload = pendingCheckinAlarmPayload
+                        pendingCheckinAlarmPayload = null
+                        result.success(payload)
                     }
                     else -> result.notImplemented()
                 }
