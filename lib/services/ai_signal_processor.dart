@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'tflite_ai_engine.dart';
 
 /// ============================================================================
@@ -91,7 +92,7 @@ class AiSignalProcessor {
     required double acIr,
     required double dcIr,
   }) {
-    if (dcRed <= 0 || dcIr <= 0 || acIr <= 0) return 98.0;
+    if (dcRed <= 0 || dcIr <= 0 || acIr <= 0) return 0.0;
 
     final rRed = acRed / dcRed;
     final rIr = acIr / dcIr;
@@ -452,12 +453,12 @@ class AiSignalProcessor {
   HrvMetrics calculateHrvMetrics(List<int> rrIntervalsMs) {
     if (rrIntervalsMs.length < 2) {
       return const HrvMetrics(
-        meanRrMs: 800.0,
-        sdnnMs: 45.0,
-        rmssdMs: 35.0,
-        pnn50Percent: 12.0,
-        stressIndex: 95.0,
-        vagalTone: 'balanced',
+        meanRrMs: 0.0,
+        sdnnMs: 0.0,
+        rmssdMs: 0.0,
+        pnn50Percent: 0.0,
+        stressIndex: 0.0,
+        vagalTone: 'insufficient_data',
         sampleCount: 0,
       );
     }
@@ -623,8 +624,9 @@ class AiSignalProcessor {
   }
 
   // ---------------------------------------------------------------------------
-  // 12. BỘ TẠO DỮ LIỆU MÔ PHỎNG LÂM SÀNG PHỤC VỤ KIỂM THỬ VÀ TRÌNH DIỄN (DEMO)
+  // 12. DỮ LIỆU MẪU PHỤC VỤ KIỂM THỬ ĐƠN VỊ (CHỈ DÙNG TRONG UNIT TEST)
   // ---------------------------------------------------------------------------
+  @visibleForTesting
   List<int> generateNormalRrSample({int count = 30}) {
     // Nhịp tim ~ 75 BPM với biến thiên điều hòa phó giao cảm (SDNN ~ 36ms, RMSSD ~ 27ms, pNN50 < 10%)
     const normalPattern = [
@@ -639,6 +641,7 @@ class AiSignalProcessor {
     return result;
   }
 
+  @visibleForTesting
   List<int> generateAfibArrhythmiaRrSample({int count = 30}) {
     // Rung nhĩ: khoảng cách R-R biến thiên hỗn loạn cực đoan (520ms - 1050ms)
     const afibPattern = [
@@ -652,6 +655,7 @@ class AiSignalProcessor {
     return result;
   }
 
+  @visibleForTesting
   List<int> generateAutonomicExhaustionRrSample({int count = 30}) {
     // Suy kiệt: Tim đập nhanh đơ cứng như máy (metronome), SDNN và RMSSD cực thấp
     const stiffPattern = [600, 604, 598, 602, 605, 599, 601, 603, 597, 602];

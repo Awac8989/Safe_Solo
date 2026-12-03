@@ -149,22 +149,21 @@ class FallFusionEngine extends ChangeNotifier {
   int _recoveryStepsInCountdown = 0;
   bool _hadFreeFallBeforeImpact = false;
 
-  // Vitals state
+  // Vitals state (0 = chưa có số đo thật từ BioActive)
   bool _isOffWrist = false;
-  int _heartRate = 76;
-  int _baselineHrBeforeImpact = 76;
-  int _spO2 = 98;
+  int _heartRate = 0;
+  int _baselineHrBeforeImpact = 0;
+  int _spO2 = 0;
   int _countdownRemaining = 0;
   int _falseAlarmsBlockedCount = 0;
   String? _rejectedReason;
-  String _ppgAnomalyReason = 'Nhịp tim bình thường';
+  String _ppgAnomalyReason = 'Đang chờ tín hiệu PPG thật';
   double _fusionConfidence = 0.0;
   Timer? _countdownTimer;
 
-  // Rolling 32-sample waveforms for Phone & Web Admin TOC Drawer
-  final List<double> _gForceWaveform = <double>[1.0, 1.01, 0.99, 1.0, 1.02, 0.98, 1.0, 1.01];
-  final List<double> _ppgWaveform = <double>[0.18, 0.24, 0.92, 0.14, 0.36, 0.18, 0.16, 0.19];
-  int _ppgPhaseStep = 0;
+  // Rolling 32-sample waveforms for Phone & Web Admin TOC Drawer (chỉ chứa mẫu thật)
+  final List<double> _gForceWaveform = <double>[];
+  final List<double> _ppgWaveform = <double>[];
 
   void Function(FallFusionConfirmedEvent event)? onConfirmedFall;
   void Function(FallFusionPhase phase, String reason)? onFalseAlarmBlocked;
@@ -187,7 +186,7 @@ class FallFusionEngine extends ChangeNotifier {
   String get sensitivityLabelVi {
     switch (_sensitivityProfile) {
       case FallSensitivityProfile.elderlyHigh:
-        return 'Nhạy cao (Người cao tuổi / Demo)';
+        return 'Nhạy cao (Người cao tuổi)';
       case FallSensitivityProfile.standard:
         return 'Tiêu chuẩn (Hằng ngày)';
       case FallSensitivityProfile.sportStrict:
@@ -280,7 +279,10 @@ class FallFusionEngine extends ChangeNotifier {
         _baselineHrBeforeImpact = heartRate;
       }
       _heartRate = heartRate;
-      _appendPpgSample(heartRate, spO2 ?? _spO2);
+      _ppgWaveform.add(heartRate.toDouble());
+      if (_ppgWaveform.length > 32) {
+        _ppgWaveform.removeAt(0);
+      }
     }
     if (spO2 != null && spO2 > 0) {
       _spO2 = spO2;
@@ -296,23 +298,6 @@ class FallFusionEngine extends ChangeNotifier {
       return;
     }
     notifyListeners();
-  }
-
-  void _appendPpgSample(int bpm, int spo2Val) {
-    _ppgPhaseStep = (_ppgPhaseStep + 1) % 6;
-    final ampScale = ((spo2Val.clamp(70, 100) - 65) / 35.0) * (bpm > 115 ? 1.15 : 1.0);
-    final double val = switch (_ppgPhaseStep) {
-      0 => 0.16,
-      1 => 0.95 * ampScale,
-      2 => 0.25,
-      3 => 0.44 * ampScale,
-      4 => 0.18,
-      _ => 0.12,
-    };
-    _ppgWaveform.add(double.parse(val.clamp(0.05, 1.25).toStringAsFixed(3)));
-    if (_ppgWaveform.length > 32) {
-      _ppgWaveform.removeAt(0);
-    }
   }
 
   /// Tiếp nhận mẫu Con quay hồi chuyển 3 trục (rad/s) từ Galaxy Watch 5
@@ -572,8 +557,12 @@ class FallFusionEngine extends ChangeNotifier {
         }
 
         if (_detectedFallType == DetectedFallType.softSlumpStrokeSuspect) {
-          final hrDelta = (_heartRate - _baselineHrBeforeImpact).abs();
-          final hrAbnormal = _heartRate >= 115 || (_heartRate > 0 && _heartRate <= 48) || hrDelta >= 20;
+          final hrDelta = (_heartRate > 0 && _baselineHrBeforeImpact > 0)
+              ? (_heartRate - _baselineHrBeforeImpact).abs()
+              : 0;
+          final hrAbnormal = (_heartRate >= 115) ||
+              (_heartRate > 0 && _heartRate <= 48) ||
+              hrDelta >= 20;
           if (!hrAbnormal && _stillnessRatio < 0.85) {
             _rejectFalseAlarm(
               FallFusionPhase.rejectedPostImpactMotion,
@@ -688,9 +677,15 @@ class FallFusionEngine extends ChangeNotifier {
       reasons.insert(0, 'Ngã khuỵu mềm nghi đột quỵ');
     }
 
-    _ppgAnomalyReason = reasons.isEmpty
-        ? 'PPG ổn định ($_heartRate BPM, SpO2 $_spO2%) + Bất động kéo dài'
-        : reasons.join(' · ');
+    if (_ppgAnomalyReason.isEmpty && _heartRate == 0) {
+      _ppgAnomalyReason = 'Bất động kéo dài (chưa có tín hiệu PPG cổ tay)';
+    } else if (reasons.isEmpty) {
+      _ppgAnomalyReason = _heartRate > 0
+          ? 'PPG ổn định ($_heartRate BPM${_spO2 > 0 ? ', SpO2 $_spO2%' : ''}) + Bất động kéo dài'
+          : 'Bất động kéo dài';
+    } else {
+      _ppgAnomalyReason = reasons.join(' · ');
+    }
     _fusionConfidence = double.parse(conf.clamp(0.0, 0.99).toStringAsFixed(2));
   }
 
@@ -783,13 +778,13 @@ class FallFusionEngine extends ChangeNotifier {
     _recoveryStepsInCountdown = 0;
     _hadFreeFallBeforeImpact = false;
     _isOffWrist = false;
-    _heartRate = 76;
-    _baselineHrBeforeImpact = 76;
-    _spO2 = 98;
+    _heartRate = 0;
+    _baselineHrBeforeImpact = 0;
+    _spO2 = 0;
     _countdownRemaining = 0;
     _falseAlarmsBlockedCount = 0;
     _rejectedReason = null;
-    _ppgAnomalyReason = 'Nhịp tim bình thường';
+    _ppgAnomalyReason = 'Đang chờ tín hiệu PPG thật';
     _fusionConfidence = 0.0;
     _sensitivityProfile = FallSensitivityProfile.standard;
     impactThresholdG = defaultImpactThresholdG;
@@ -797,12 +792,8 @@ class FallFusionEngine extends ChangeNotifier {
     stillnessWindowMs = defaultStillnessWindowMs;
     softSlumpStillnessWindowMs = defaultSoftSlumpStillnessMs;
     countdownSeconds = defaultCountdownSeconds;
-    _gForceWaveform
-      ..clear()
-      ..addAll([1.0, 1.01, 0.99, 1.0, 1.02, 0.98, 1.0, 1.01]);
-    _ppgWaveform
-      ..clear()
-      ..addAll([0.18, 0.24, 0.92, 0.14, 0.36, 0.18, 0.16, 0.19]);
+    _gForceWaveform.clear();
+    _ppgWaveform.clear();
     notifyListeners();
   }
 

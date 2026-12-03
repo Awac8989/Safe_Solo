@@ -98,7 +98,7 @@ class StrokeTimelockService extends ChangeNotifier {
   Timer? _ticker;
   DateTime? _symptomOnsetTime;
   StrokeTimerState _state = StrokeTimerState.idle;
-  String _nearestHospital = 'Bệnh viện Đa khoa Bình Dương';
+  String _nearestHospital = 'Chưa xác định bệnh viện gần nhất (đang chờ GPS)';
 
   StrokeTimerState get state => _state;
   DateTime? get symptomOnsetTime => _symptomOnsetTime;

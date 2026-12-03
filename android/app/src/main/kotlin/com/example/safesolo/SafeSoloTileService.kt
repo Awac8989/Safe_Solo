@@ -45,6 +45,7 @@ class SafeSoloTileService : TileService() {
             if (lastClick == ACTION_CHECKIN) {
                 val now = System.currentTimeMillis()
                 val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
+                val resolvedDeviceId = snap.optString("deviceId", "").ifBlank { "watch_r900_local" }
                 WatchNativeBridgeBus.saveVitalsSnapshot(
                     context = applicationContext,
                     lastCheckinMs = now,
@@ -55,16 +56,21 @@ class SafeSoloTileService : TileService() {
                     put("messageId", "tile_chk_$now")
                     put("timestamp", java.time.Instant.now().toString())
                     put("sender", "watch")
-                    put("type", "TELEMETRY")
+                    put("type", "telemetry")
                     put("action", "DEADMAN_CHECKIN")
                     put("payload", JSONObject().apply {
-                        put("deviceId", snap.optString("deviceId", "watch_galaxy_5"))
+                        put("deviceId", resolvedDeviceId)
                         put("userId", snap.optString("pairedUserId", ""))
                         put("mood", "Wear OS Tile 1-chạm")
                         put("source", "WEAR_OS_TILE")
                     })
                 }
-                WearDataLayerHelper.sendPacket(applicationContext, WearDataLayerHelper.PATH_TILE_ACTION, packet.toString())
+                val pktStr = packet.toString()
+                WearDataLayerHelper.sendPacket(applicationContext, WearDataLayerHelper.PATH_TILE_ACTION, pktStr) { res ->
+                    if ((res["sent"] as? Boolean) != true) {
+                        WatchDirectCloudRelay.enqueueAndFlush(applicationContext, pktStr)
+                    }
+                }
                 WatchNativeBridgeBus.emitToFlutter(
                     mapOf(
                         "sensorType" to "WEAR_TILE_ACTION",
@@ -77,23 +83,31 @@ class SafeSoloTileService : TileService() {
             } else if (lastClick == ACTION_SOS) {
                 val now = System.currentTimeMillis()
                 val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
+                val resolvedDeviceId = snap.optString("deviceId", "").ifBlank { "watch_r900_local" }
+                val hr = snap.optInt("heartRate", 0)
+                val spo2 = snap.optInt("spO2", 0)
                 val packet = JSONObject().apply {
                     put("protocol", "SSWP/1.0")
                     put("messageId", "tile_sos_$now")
                     put("timestamp", java.time.Instant.now().toString())
                     put("sender", "watch")
-                    put("type", "EMERGENCY")
+                    put("type", "emergency")
                     put("action", "HARDWARE_SOS")
                     put("payload", JSONObject().apply {
-                        put("deviceId", snap.optString("deviceId", "watch_galaxy_5"))
+                        put("deviceId", resolvedDeviceId)
                         put("userId", snap.optString("pairedUserId", ""))
-                        put("heartRate", snap.optInt("heartRate", 76))
-                        put("spO2", snap.optInt("spO2", 98))
+                        if (hr > 0) put("heartRate", hr)
+                        if (spo2 > 0) put("spO2", spo2)
                         put("source", "WEAR_OS_TILE")
                         put("alert", "SOS 1-chạm từ SafeSolo Wear OS Tile!")
                     })
                 }
-                WearDataLayerHelper.sendPacket(applicationContext, WearDataLayerHelper.PATH_TILE_ACTION, packet.toString())
+                val pktStr = packet.toString()
+                WearDataLayerHelper.sendPacket(applicationContext, WearDataLayerHelper.PATH_TILE_ACTION, pktStr) { res ->
+                    if ((res["sent"] as? Boolean) != true) {
+                        WatchDirectCloudRelay.enqueueAndFlush(applicationContext, pktStr)
+                    }
+                }
                 WatchNativeBridgeBus.emitToFlutter(
                     mapOf(
                         "sensorType" to "WEAR_TILE_ACTION",
@@ -134,12 +148,16 @@ class SafeSoloTileService : TileService() {
         feedbackBanner: String?
     ): TileBuilders.Tile {
         val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
-        val hr = snap.optInt("heartRate", 76)
-        val spo2 = snap.optInt("spO2", 98)
+        val hr = snap.optInt("heartRate", 0)
+        val steps = snap.optInt("steps", 0)
         val isOffWrist = snap.optBoolean("isOffWrist", false)
         val nextDeadlineMs = snap.optLong("nextDeadlineMs", 0L)
 
-        val vitalsText = if (isOffWrist) "Tháo tay · Đeo lại" else "❤ $hr BPM · SpO2 $spo2%"
+        val vitalsText = when {
+            isOffWrist -> "Tháo tay · Đeo lại để đo"
+            hr > 0 -> "❤ $hr BPM · 👟 $steps bước"
+            else -> "👟 $steps bước · Chờ nhịp tim"
+        }
         val countdownText = if (nextDeadlineMs > System.currentTimeMillis()) {
             val mins = ((nextDeadlineMs - System.currentTimeMillis()) / 60000L).coerceAtLeast(1)
             val hrs = mins / 60

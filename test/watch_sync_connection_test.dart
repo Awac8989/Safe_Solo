@@ -105,7 +105,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       // WatchFace ban đầu trên Native Watch Layout
-      expect(find.text('TÔI\nAN TOÀN'), findsOneWidget);
+      expect(find.text('TÔI ỔN'), findsOneWidget);
 
       // Dispose widget cleanly
       await tester.pumpWidget(const SizedBox());
@@ -163,7 +163,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
 
-      expect(find.textContaining('CỨU HỘ ĐANG TỚI'), findsOneWidget);
+      expect(find.textContaining('Kíp 115 TDMU'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

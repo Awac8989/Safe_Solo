@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
-import '../../../core/widgets/top_toast.dart';
 import '../../../services/sleep_apnea_haptic_service.dart';
 
 /// ============================================================================
@@ -521,56 +519,12 @@ class _SleepApneaDetailsSheet extends StatelessWidget {
                       ),
                     ),
 
-                const SizedBox(height: 18),
-
-                // Simulation Buttons
-                ElevatedButton.icon(
-                  onPressed: () {
-                    HapticFeedback.heavyImpact();
-                    apnea.simulateNocturnalApneaEvent(dropSpo2: 84, durationSec: 18);
-                    TopToast.show(
-                      context,
-                      message: 'Đang bơm cơn ngưng thở SpO2 84% -> Xung rung Haptic hoạt động!',
-                      icon: Icons.vibration_rounded,
-                    );
-                  },
-                  icon: const Icon(Icons.vibration_rounded, size: 20),
-                  label: const Text(
-                    '🧪 Giả Lập Cơn Tụt Oxy 84% (Kích Hoạt Rung Haptic)',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFF59E0B),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                OutlinedButton.icon(
-                  onPressed: () {
-                    apnea.resetNightSession();
-                    TopToast.show(
-                      context,
-                      message: 'Đã khôi phục phiên giám sát ban đêm.',
-                      icon: Icons.refresh_rounded,
-                    );
-                  },
-                  icon: const Icon(Icons.refresh_rounded, color: Colors.white70),
-                  label: const Text(
-                    'Khôi Phục Về Trạng Thái Bình Thường (98%)',
-                    style: TextStyle(color: Colors.white70),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Colors.white24),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
+                const SizedBox(height: 12),
+                Text(
+                  apnea.spo2WaveformPoints.isEmpty
+                      ? 'Đeo Galaxy Watch 5 khi ngủ để tự động ghi nhận biến thiên SpO2 ban đêm.'
+                      : 'Dữ liệu SpO2 đang được ghi nhận liên tục từ cảm biến BioActive ban đêm.',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
               ],
             ),

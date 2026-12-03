@@ -41,6 +41,8 @@ const {
   getUserMedications,
   saveUserMedications,
   markUserMedicationTaken,
+  getDailySteps,
+  upsertDailySteps,
 } = require('../controllers/userController');
 const {
   listEmergencies,
@@ -147,6 +149,8 @@ apiRouter.post('/users/:id/weekly-digest/send-telegram', sendWeeklyDigestTelegra
 apiRouter.get('/users/:id/medications', getUserMedications);
 apiRouter.put('/users/:id/medications', saveUserMedications);
 apiRouter.post('/users/:id/medications/:medId/take', markUserMedicationTaken);
+apiRouter.get('/users/:id/daily-steps', getDailySteps);
+apiRouter.put('/users/:id/daily-steps', upsertDailySteps);
 
 const requireLegacyAdmin = [requireAdminAuth, requireAdminRole('superadmin', 'dispatcher')];
 apiRouter.get('/admin/emergencies', ...requireLegacyAdmin, listEmergencies);

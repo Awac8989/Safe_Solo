@@ -333,13 +333,18 @@ class _HealthHistoryPageState extends State<HealthHistoryPage> {
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                           decoration: BoxDecoration(
-                                            color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                                            color: (WatchSyncManager.instance.isConnected
+                                                    ? const Color(0xFF10B981)
+                                                    : const Color(0xFFF59E0B))
+                                                .withValues(alpha: 0.2),
                                             borderRadius: BorderRadius.circular(6),
                                           ),
-                                          child: const Text(
-                                            'ONLINE',
+                                          child: Text(
+                                            WatchSyncManager.instance.isConnected ? 'ĐÃ KẾT NỐI' : 'CHỜ ĐỒNG BỘ',
                                             style: TextStyle(
-                                              color: Color(0xFF10B981),
+                                              color: WatchSyncManager.instance.isConnected
+                                                  ? const Color(0xFF10B981)
+                                                  : const Color(0xFFF59E0B),
                                               fontSize: 9,
                                               fontWeight: FontWeight.bold,
                                             ),
@@ -349,7 +354,7 @@ class _HealthHistoryPageState extends State<HealthHistoryPage> {
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Đồng bộ: $syncText · Pin: ${wearOs.battery}% · BLE 5.2',
+                                      'Đồng bộ: $syncText${wearOs.battery >= 0 ? ' · Pin: ${wearOs.battery}%' : ''}',
                                       style: TextStyle(
                                         color: Colors.white.withValues(alpha: 0.65),
                                         fontSize: 11,
@@ -405,7 +410,7 @@ class _HealthHistoryPageState extends State<HealthHistoryPage> {
                       steps: pedometer.steps,
                       calories: pedometer.calories,
                       distanceKm: pedometer.distanceKm,
-                      onSimulateStep: () => pedometer.simulateWalking(),
+                      stepGoal: pedometer.dailyGoal,
                     );
                   },
                 ),

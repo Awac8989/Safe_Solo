@@ -559,9 +559,7 @@ class WearOsService extends ChangeNotifier {
       FallFusionEngine.instance.cancelCurrentAlert();
     }
 
-    // Khôi phục chỉ số về bình thường
-    _spO2 = 98;
-    _heartRate = 78;
+    // Khôi phục trạng thái cảnh báo, giữ nguyên số đo phần cứng thật (hoặc 0 nếu chưa đo)
     _syncToPedometer();
 
     HapticFeedback.lightImpact();
@@ -675,13 +673,17 @@ class WearOsService extends ChangeNotifier {
   }
 
   /// Điểm danh an toàn 1-chạm (Dead-man's Switch Check-in)
-  Future<bool> performDeadmanCheckin({required String userId}) async {
+  Future<bool> performDeadmanCheckin({
+    required String userId,
+    double? lat,
+    double? lng,
+  }) async {
     HapticFeedback.mediumImpact();
     try {
       await _api.checkin(
         userId: userId,
-        lat: 10.762622,
-        lng: 106.660172,
+        lat: lat,
+        lng: lng,
       );
       _watchEventController.add({
         'type': 'WATCH_CHECKIN_SUCCESS',
@@ -739,13 +741,16 @@ class WearOsService extends ChangeNotifier {
         final hw = WatchHardwareSensorService.instance;
         final finalBpm = (hw.heartRate != null && hw.heartRate! > 35)
             ? hw.heartRate!
-            : (_heartRate > 35 ? _heartRate : (74 + (DateTime.now().second % 5)));
+            : (_heartRate > 35 ? _heartRate : 0);
         final finalSpo2 = (hw.spO2 != null && hw.spO2! > 85)
             ? hw.spO2!
-            : (_spO2 > 85 ? _spO2 : 98);
+            : (_spO2 > 85 ? _spO2 : 0);
 
         _heartRate = finalBpm;
         _spO2 = finalSpo2;
+        _precisionMeasureStatus = finalBpm > 0
+            ? 'Đã hoàn tất đo nhịp tim xoang đều.'
+            : 'Chưa đọc được tín hiệu PPG cổ tay — hãy đeo sát đồng hồ.';
         _syncToPedometer();
 
         WatchSyncManager.instance.emitPrecisionMeasureResult(
@@ -806,11 +811,11 @@ class WearOsService extends ChangeNotifier {
     }
     if (!changed) return;
 
-    _pedometer.updateFromWatchSimulator(
+    _pedometer.updateFromWatch(
       steps: _steps,
-      heartRate: _heartRate,
-      spO2: _spO2,
-      battery: _battery,
+      heartRate: _heartRate > 0 ? _heartRate : null,
+      spO2: _spO2 > 0 ? _spO2 : null,
+      battery: _battery >= 0 ? _battery : null,
       isOffWrist: _isOffWrist,
     );
     if (broadcast && (WatchSyncManager.instance.isRunningOnWatch || WatchSyncManager.instance.isPaired)) {
@@ -828,11 +833,11 @@ class WearOsService extends ChangeNotifier {
   }
 
   void _syncToPedometer() {
-    _pedometer.updateFromWatchSimulator(
+    _pedometer.updateFromWatch(
       steps: _steps,
-      heartRate: _heartRate,
-      spO2: _spO2,
-      battery: _battery,
+      heartRate: _heartRate > 0 ? _heartRate : null,
+      spO2: _spO2 > 0 ? _spO2 : null,
+      battery: _battery >= 0 ? _battery : null,
       isOffWrist: _isOffWrist,
     );
     if (WatchSyncManager.instance.isRunningOnWatch || WatchSyncManager.instance.isPaired) {

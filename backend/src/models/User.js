@@ -330,6 +330,21 @@ const UserSchema = new mongoose.Schema(
         },
       ],
     },
+    dailyStepGoal: { type: Number, default: 6000, min: 1000, max: 50000 },
+    dailyStepsHistory: {
+      type: [
+        {
+          dayKey: { type: String, required: true },
+          steps: { type: Number, default: 0, min: 0 },
+          distanceKm: { type: Number, default: 0 },
+          calories: { type: Number, default: 0 },
+          hourlyBuckets: { type: [Number], default: [] },
+          source: { type: String, default: 'PHONE' },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,

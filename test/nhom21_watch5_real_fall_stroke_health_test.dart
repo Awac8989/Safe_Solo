@@ -171,7 +171,7 @@ void main() {
       OfflineSosService.instance.nativeInvokerForTest = (_, __) async => {'sent': true, 'method': 'SMS_MANAGER'};
 
       stroke.ingestWatchOrientation(pitchDeg: 4.0, rollDeg: 2.0);
-      stroke.startPronatorDriftTest(autoAdvanceToSpeech: false);
+      stroke.startPronatorDriftTest(autoAdvanceToSpeech: false, prepareSeconds: 0);
       stroke.ingestWatchOrientation(pitchDeg: 28.0, rollDeg: 30.0);
       stroke.finishPronatorDriftNowForTest(autoAdvanceToSpeech: false);
 
@@ -263,8 +263,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('ĐỘT QUỴ BE-FAST'), findsOneWidget);
-      expect(find.text('TEST BE-FAST (TAY 10s + NÓI 4s)'), findsOneWidget);
+      expect(find.text('Khiên Đột Quỵ BE-FAST'), findsOneWidget);
+      expect(find.text('Kiểm tra Giơ tay'), findsOneWidget);
       expect(find.textContaining('ÔNG TƯ'), findsNothing);
       expect(find.textContaining('Vòng phụ: Kết nối'), findsNothing);
 

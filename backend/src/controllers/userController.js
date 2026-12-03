@@ -2069,6 +2069,84 @@ async function markUserMedicationTaken(req, res) {
   }
 }
 
+async function getDailySteps(req, res) {
+  try {
+    const user = await ensureUserById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const history = Array.isArray(user.dailyStepsHistory)
+      ? [...user.dailyStepsHistory].sort((a, b) => String(b.dayKey).localeCompare(String(a.dayKey))).slice(0, 7)
+      : [];
+    return res.status(200).json({
+      success: true,
+      data: {
+        dailyStepGoal: Number(user.dailyStepGoal) || 6000,
+        history,
+      },
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  }
+}
+
+async function upsertDailySteps(req, res) {
+  try {
+    const user = await ensureUserById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    const body = req.body || {};
+    const dayKey = body.dayKey || body.date;
+    const steps = body.steps ?? body.totalSteps ?? Math.max(Number(body.watchSteps) || 0, Number(body.phoneSteps) || 0);
+    const dailyStepGoal = body.dailyStepGoal ?? body.goal;
+    const { distanceKm, calories, hourlyBuckets, source } = body;
+    if (dailyStepGoal !== undefined) {
+      const g = Math.min(50000, Math.max(1000, Math.round(Number(dailyStepGoal) || 6000)));
+      user.dailyStepGoal = g;
+    }
+
+    if (dayKey && /^\d{4}-\d{2}-\d{2}$/.test(String(dayKey).trim())) {
+      const cleanKey = String(dayKey).trim();
+      const numericSteps = Math.max(0, Math.round(Number(steps) || 0));
+      const cleanBuckets = Array.isArray(hourlyBuckets)
+        ? hourlyBuckets.slice(0, 24).map((v) => Math.max(0, Math.round(Number(v) || 0)))
+        : [];
+      while (cleanBuckets.length < 24) cleanBuckets.push(0);
+
+      const currentList = Array.isArray(user.dailyStepsHistory) ? [...user.dailyStepsHistory] : [];
+      const idx = currentList.findIndex((item) => item && item.dayKey === cleanKey);
+      const existingSteps = idx >= 0 ? Math.max(0, Number(currentList[idx].steps) || 0) : 0;
+      const mergedSteps = Math.max(existingSteps, numericSteps);
+
+      const entry = {
+        dayKey: cleanKey,
+        steps: mergedSteps,
+        distanceKm: Number.isFinite(Number(distanceKm)) ? Number(Number(distanceKm).toFixed(2)) : Number((mergedSteps * 0.00072).toFixed(2)),
+        calories: Number.isFinite(Number(calories)) ? Number(Number(calories).toFixed(1)) : Number((mergedSteps * 0.04).toFixed(1)),
+        hourlyBuckets: cleanBuckets,
+        source: String(source || (idx >= 0 ? currentList[idx].source : 'PHONE')).slice(0, 32),
+        updatedAt: new Date(),
+      };
+      if (idx >= 0) {
+        currentList[idx] = entry;
+      } else {
+        currentList.push(entry);
+      }
+      currentList.sort((a, b) => String(b.dayKey).localeCompare(String(a.dayKey)));
+      user.dailyStepsHistory = currentList.slice(0, 7);
+    }
+
+    await user.save();
+    return res.status(200).json({
+      success: true,
+      data: {
+        dailyStepGoal: Number(user.dailyStepGoal) || 6000,
+        history: user.dailyStepsHistory || [],
+      },
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ success: false, message: err.message });
+  }
+}
+
 module.exports = {
   registerUser,
   checkin,
@@ -2110,4 +2188,6 @@ module.exports = {
   getUserMedications,
   saveUserMedications,
   markUserMedicationTaken,
+  getDailySteps,
+  upsertDailySteps,
 };

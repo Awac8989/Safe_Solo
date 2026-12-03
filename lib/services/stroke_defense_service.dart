@@ -158,12 +158,17 @@ class StrokeDefenseService extends ChangeNotifier {
   HarActivityType _currentHarActivity = HarActivityType.resting;
   double _compositeRiskScore = 0.08;
 
-  // Bài test Pronator Drift 10 giây THẬT (RotationVector Pitch/Roll + Gyroscope)
+  // Bài test Pronator Drift 10 giây THẬT (2s chuẩn bị + 10s đo RotationVector Pitch/Roll + Gyroscope)
   StrokeVerificationState _state = StrokeVerificationState.monitoring;
   int _promptCountdownSeconds = 30;
   Timer? _promptTimer;
 
+  bool _isPreparingArmDrift = false;
+  int _prepareSecondsRemaining = 0;
   int _pronatorDriftSecondsRemaining = 10;
+  bool _hasTrueIbiSensor = false;
+  bool _needsMicPermission = false;
+  String? _speechPermissionError;
   double? _baselinePitchDeg;
   double? _baselineRollDeg;
   double _currentPitchDeg = 0.0;
@@ -193,6 +198,41 @@ class StrokeDefenseService extends ChangeNotifier {
 
   // Getters
   StrokeVerificationState get state => _state;
+  int get armDriftSecondsLeft => _isPreparingArmDrift ? _prepareSecondsRemaining : _pronatorDriftSecondsRemaining;
+  int get speechSecondsLeft => _isRecordingSpeech ? 4 : 0;
+
+  String get statusHeadline {
+    if (_needsMicPermission) return 'Chưa có quyền Micro để kiểm tra nói';
+    if (_isPreparingArmDrift) return 'Chuẩn bị giơ hai tay ngang vai...';
+    switch (_state) {
+      case StrokeVerificationState.monitoring:
+        return 'Đang giám sát Khiên Đột Quỵ BE-FAST';
+      case StrokeVerificationState.promptLevel1:
+        return 'Kiểm tra phản xạ: Bạn có ổn không?';
+      case StrokeVerificationState.promptLevel2:
+        return 'Chờ xác nhận phản xạ khẩn cấp';
+      case StrokeVerificationState.pronatorDriftTest:
+        return 'Đang đo Giơ tay BE-FAST (${_pronatorDriftSecondsRemaining}s)';
+      case StrokeVerificationState.speechCheckTest:
+        return 'Đang ghi âm kiểm tra giọng nói';
+      case StrokeVerificationState.emergencyActivated:
+        return 'Cảnh báo khẩn cấp Giờ Vàng Đột Quỵ 4.5h';
+      case StrokeVerificationState.safeResolved:
+        return 'Đã xác nhận an toàn';
+    }
+  }
+
+  String get armDriftResultSummary => _isPronatorDriftFailed
+      ? 'Cảnh báo yếu tay: sụp ${_maxArmDriftDeg.toStringAsFixed(0)}°, xoay sấp ${_maxPronationDriftDeg.toStringAsFixed(0)}°'
+      : 'Giơ tay: sụp ${_maxArmDriftDeg.toStringAsFixed(0)}°, xoay sấp ${_maxPronationDriftDeg.toStringAsFixed(0)}°';
+
+  String get speechResultSummary {
+    final res = _lastSpeechCheck;
+    if (res == null) return 'Giọng nói: Chưa thực hiện kiểm tra';
+    return res.summaryVi.isNotEmpty
+        ? res.summaryVi
+        : (res.passed ? 'Giọng nói rõ ràng' : 'Giọng nói bất thường');
+  }
   bool get isCompanionBandConnected => _isCompanionBandConnected;
   String get companionBandName => _companionBandName;
   int get companionBandBatteryPct => _companionBandBatteryPct;
@@ -221,6 +261,11 @@ class StrokeDefenseService extends ChangeNotifier {
   DateTime? get symptomOnsetTime => _timeLastKnownWell;
   int get promptCountdownSeconds => _promptCountdownSeconds;
 
+  bool get isPreparingArmDrift => _isPreparingArmDrift;
+  int get prepareSecondsRemaining => _prepareSecondsRemaining;
+  bool get hasTrueIbiSensor => _hasTrueIbiSensor;
+  bool get needsMicPermission => _needsMicPermission;
+  String? get speechPermissionError => _speechPermissionError;
   int get pronatorDriftSecondsRemaining => _pronatorDriftSecondsRemaining;
   double get currentPitchDeg => _currentPitchDeg;
   double get currentRollDeg => _currentRollDeg;
@@ -311,7 +356,7 @@ class StrokeDefenseService extends ChangeNotifier {
     _currentPitchDeg = double.parse(pitchDeg.toStringAsFixed(1));
     _currentRollDeg = double.parse(rollDeg.toStringAsFixed(1));
 
-    if (_state == StrokeVerificationState.pronatorDriftTest) {
+    if (_state == StrokeVerificationState.pronatorDriftTest && !_isPreparingArmDrift) {
       _baselinePitchDeg ??= _currentPitchDeg;
       _baselineRollDeg ??= _currentRollDeg;
 
@@ -340,7 +385,7 @@ class StrokeDefenseService extends ChangeNotifier {
     return diff;
   }
 
-  /// Tiếp nhận khoảng cách từng nhịp đập thật (IBI ms) từ TYPE_HEART_BEAT hoặc từ BPM khi cổ tay tĩnh
+  /// Tiếp nhận khoảng cách từng nhịp đập thật (IBI ms) từ TYPE_HEART_BEAT
   void ingestRealBeatIntervalMs(
     double rrMs, {
     String source = 'TYPE_HEART_BEAT',
@@ -348,20 +393,25 @@ class StrokeDefenseService extends ChangeNotifier {
     if (_isPpgMotionArtifactGated) return;
     if (rrMs < 300.0 || rrMs > 1800.0) return;
 
+    _hasTrueIbiSensor = true;
     _rrIntervalsMs.add(rrMs);
     if (_rrIntervalsMs.length > 48) {
       _rrIntervalsMs.removeAt(0);
     }
-    _rhythmSourceLabel = source;
+    _rhythmSourceLabel = 'TYPE_HEART_BEAT (IBI phần cứng thật)';
     _recomputeRealHrvAndPoincare();
   }
 
-  /// Fallback hợp lệ khi ROM không mở TYPE_HEART_BEAT: suy xuất RR từ BPM thật lúc đứng yên
+  /// Khi ROM chỉ mở TYPE_HEART_RATE (BPM nguyên, không có IBI từng nhịp):
+  /// KHÔNG dùng BPM nguyên để giả lập HRV/AFib vì sai nguyên lý sinh học; chỉ ghi nhận xu hướng HR.
   void ingestHeartRateBpm(int bpm) {
     if (bpm < 35 || bpm > 220) return;
     if (_isPpgMotionArtifactGated) return;
-    final approxRrMs = 60000.0 / bpm;
-    ingestRealBeatIntervalMs(approxRrMs, source: 'BIOACTIVE_PPG_HR');
+    if (!_hasTrueIbiSensor) {
+      _rhythmSourceLabel = 'Xu hướng nhịp tim (ROM không mở IBI)';
+      _recalculateCompositeRisk();
+      notifyListeners();
+    }
   }
 
   /// Tính toán thật RMSSD, SDNN, pNN50, CV-RR, Poincaré (SD1, SD2) & Sàng lọc Loạn nhịp
@@ -487,13 +537,15 @@ class StrokeDefenseService extends ChangeNotifier {
   }
 
   /// Bước A: Bài kiểm tra Pronator Drift 10 giây THẬT (đo sụp tay & xoay sấp từ RotationVector)
-  void startPronatorDriftTest({bool autoAdvanceToSpeech = true}) {
+  void startPronatorDriftTest({bool autoAdvanceToSpeech = true, int prepareSeconds = 2}) {
     _promptTimer?.cancel();
     _pronatorDriftTimer?.cancel();
     _state = StrokeVerificationState.pronatorDriftTest;
+    _isPreparingArmDrift = prepareSeconds > 0;
+    _prepareSecondsRemaining = prepareSeconds.clamp(0, 5);
     _pronatorDriftSecondsRemaining = 10;
-    _baselinePitchDeg = _currentPitchDeg;
-    _baselineRollDeg = _currentRollDeg;
+    _baselinePitchDeg = _isPreparingArmDrift ? null : _currentPitchDeg;
+    _baselineRollDeg = _isPreparingArmDrift ? null : _currentRollDeg;
     _armDropDriftDeg = 0.0;
     _pronationRollDriftDeg = 0.0;
     _maxArmDriftDeg = 0.0;
@@ -502,11 +554,31 @@ class StrokeDefenseService extends ChangeNotifier {
     _driftExceedSeconds = 0;
     _isPronatorDriftFailed = false;
     _lastSpeechCheck = null;
+    _needsMicPermission = false;
+    _speechPermissionError = null;
     notifyListeners();
 
     _pronatorDriftTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (_state != StrokeVerificationState.pronatorDriftTest) {
         timer.cancel();
+        return;
+      }
+
+      if (_isPreparingArmDrift) {
+        if (_prepareSecondsRemaining > 1) {
+          _prepareSecondsRemaining--;
+          notifyListeners();
+          return;
+        }
+        // Kết thúc 2s chuẩn bị: khóa mốc góc thẳng tay + rung phản hồi
+        _isPreparingArmDrift = false;
+        _prepareSecondsRemaining = 0;
+        _baselinePitchDeg = _currentPitchDeg;
+        _baselineRollDeg = _currentRollDeg;
+        try {
+          HapticFeedback.mediumImpact();
+        } catch (_) {}
+        notifyListeners();
         return;
       }
 
@@ -564,6 +636,8 @@ class StrokeDefenseService extends ChangeNotifier {
     _pronatorDriftTimer?.cancel();
     _state = StrokeVerificationState.speechCheckTest;
     _isRecordingSpeech = true;
+    _needsMicPermission = false;
+    _speechPermissionError = null;
     _lastSpeechCheck = null;
     notifyListeners();
 
@@ -582,6 +656,27 @@ class StrokeDefenseService extends ChangeNotifier {
       }
     } catch (e) {
       raw = {'success': false, 'error': e.toString()};
+    }
+
+    final rawCode = (raw['code'] ?? raw['error'] ?? '').toString();
+    if (rawCode.contains('PERMISSION_REQUIRED') || rawCode.contains('PERMISSION_REQUESTED')) {
+      _isRecordingSpeech = false;
+      _needsMicPermission = true;
+      _speechPermissionError =
+          'Vui lòng cấp quyền Micro trên đồng hồ rồi bấm Kiểm tra lại (không kích hoạt báo động nhầm).';
+      final permResult = SpeechCheckResult(
+        completed: false,
+        hasVoice: false,
+        voiceEnergyDb: -90.0,
+        speechRatio: 0.0,
+        firstVoiceDelayMs: -1,
+        pauseTransitions: 0,
+        passed: false,
+        summaryVi: _speechPermissionError!,
+      );
+      _lastSpeechCheck = permResult;
+      notifyListeners();
+      return permResult;
     }
 
     final hasVoice = raw['hasVoice'] == true;
@@ -782,6 +877,10 @@ class StrokeDefenseService extends ChangeNotifier {
     _sdRatio = 0.0;
     _stressScore = 0;
     _isAfibDetected = false;
+    _hasTrueIbiSensor = false;
+    _isPreparingArmDrift = false;
+    _needsMicPermission = false;
+    _speechPermissionError = null;
     _isPpgMotionArtifactGated = false;
     _lastDispatchedSmsPreview = null;
     voiceRecorderOverrideForTest = null;

@@ -433,38 +433,7 @@ class _HrvStrokeCardState extends State<HrvStrokeCard>
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-
-              // 7. CÁC CHIP MÔ PHỎNG (CHỨC NĂNG DÀNH CHO HỘI ĐỒNG BẢO VỆ ĐỒ ÁN)
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  const Text(
-                    'Thử nghiệm:',
-                    style: TextStyle(color: Colors.white54, fontSize: 11),
-                  ),
-                  _buildScenarioChip(
-                    label: 'Ổn định',
-                    scenario: HrvScenario.normal,
-                    current: hrvService.currentScenario,
-                    onSelected: () => hrvService.simulateScenario(HrvScenario.normal),
-                  ),
-                  _buildScenarioChip(
-                    label: 'Căng thẳng',
-                    scenario: HrvScenario.moderateStress,
-                    current: hrvService.currentScenario,
-                    onSelected: () => hrvService.simulateScenario(HrvScenario.moderateStress),
-                  ),
-                  _buildScenarioChip(
-                    label: 'Rung nhĩ (AFib)',
-                    scenario: HrvScenario.afibRisk,
-                    current: hrvService.currentScenario,
-                    onSelected: () => hrvService.simulateScenario(HrvScenario.afibRisk),
-                  ),
-                ],
-              ),
+              const SizedBox(height: 8),
             ],
           ),
         );
@@ -518,37 +487,6 @@ class _HrvStrokeCardState extends State<HrvStrokeCard>
             overflow: TextOverflow.ellipsis,
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildScenarioChip({
-    required String label,
-    required HrvScenario scenario,
-    required HrvScenario current,
-    required VoidCallback onSelected,
-  }) {
-    final isSelected = scenario == current;
-    return InkWell(
-      onTap: onSelected,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF38BDF8).withValues(alpha: 0.25) : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isSelected ? const Color(0xFF38BDF8) : Colors.white12,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? const Color(0xFF38BDF8) : Colors.white70,
-            fontSize: 10.5,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-          ),
-        ),
       ),
     );
   }

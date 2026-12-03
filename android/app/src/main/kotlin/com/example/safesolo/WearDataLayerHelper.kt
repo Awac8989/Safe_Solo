@@ -19,6 +19,15 @@ object WearDataLayerHelper {
     const val PATH_TILE_ACTION = "/safesolo/tile_action"
     const val PATH_VITALS_DATA = "/safesolo/vitals_state"
     const val PATH_SERVER_CONFIG = "/safesolo/config"
+    const val PATH_HANDSHAKE = "/safesolo/handshake"
+
+    fun sendHandshake(
+        context: Context,
+        jsonPayload: String,
+        callback: ((Map<String, Any>) -> Unit)? = null
+    ) {
+        sendPacket(context, PATH_HANDSHAKE, jsonPayload, callback)
+    }
 
     fun getConnectedNodes(context: Context, callback: (List<Map<String, Any>>) -> Unit) {
         try {

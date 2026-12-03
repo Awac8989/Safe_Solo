@@ -29,7 +29,6 @@ void main() {
               stepGoal: 6000,
               calorieGoal: 300,
               distanceGoal: 5.0,
-              onSimulateStep: () {},
             ),
           ),
         ),
@@ -39,7 +38,7 @@ void main() {
 
       expect(find.text('VÒNG HOẠT ĐỘNG HÔM NAY'), findsOneWidget);
       expect(find.text('Mục tiêu vận động sinh tồn'), findsOneWidget);
-      expect(find.text('+25 bước'), findsOneWidget);
+      expect(find.text('+25 bước'), findsNothing);
       expect(find.text('Bước chân'), findsOneWidget);
       expect(find.text('Calo tiêu thụ'), findsOneWidget);
       expect(find.text('Quãng đường'), findsOneWidget);
@@ -104,29 +103,28 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      // Check App Bar and Tab headers
-      expect(find.text('Thiết bị đeo & Đồng hồ'), findsOneWidget);
-      expect(find.text('Samsung Galaxy Watch 5'), findsWidgets);
-      expect(find.text('Sức khỏe'), findsOneWidget);
-      expect(find.text('Phát hiện ngã'), findsOneWidget);
-      expect(find.text('Kết nối & Đồng bộ'), findsOneWidget);
+      // Check App Bar and Tab headers (Redesigned Clean Light/Dark UI)
+      expect(find.text('Galaxy Watch 5 & Sức khỏe'), findsOneWidget);
+      expect(find.text('Bước & Sinh tồn'), findsOneWidget);
+      expect(find.text('Té ngã & Đột quỵ'), findsOneWidget);
+      expect(find.text('Kết nối & Cảm biến'), findsOneWidget);
 
-      // Check Tab 1 elements (Mặc định khi chưa kết nối)
-      expect(find.text('CHƯA KẾT NỐI'), findsOneWidget);
-      expect(find.text('CHỈ SỐ SỨC KHỎE TRỰC TIẾP'), findsOneWidget);
+      // Check Tab 1 elements (Zero fake vitals when unpaired)
+      expect(find.text('Chưa ghép nối'), findsOneWidget);
+      expect(find.text('-- BPM'), findsOneWidget);
 
-      // Switch to Tab 2 (Phát hiện ngã)
-      await tester.tap(find.text('Phát hiện ngã'));
+      // Switch to Tab 2 (Té ngã & Đột quỵ) - zero fake simulation buttons
+      await tester.tap(find.text('Té ngã & Đột quỵ'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('THỬ NGHIỆM TÍNH NĂNG BÁO NGÃ'), findsOneWidget);
-      expect(find.text('CÀI ĐẶT CẢNH BÁO AN TOÀN'), findsOneWidget);
+      expect(find.text('Tầm soát Đột quỵ BE-FAST & Giờ Vàng'), findsOneWidget);
+      expect(find.text('THỬ NGHIỆM TÍNH NĂNG BÁO NGÃ'), findsNothing);
 
-      // Switch to Tab 3 (Kết nối & Đồng bộ)
-      await tester.tap(find.text('Kết nối & Đồng bộ'));
+      // Switch to Tab 3 (Kết nối & Cảm biến)
+      await tester.tap(find.text('Kết nối & Cảm biến'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('CÁCH THỨC TRAO ĐỔI DỮ LIỆU'), findsOneWidget);
+      expect(find.text('Hồ sơ Y tế Khẩn cấp (ICE) trên Watch'), findsOneWidget);
 
       WatchSyncManager.instance.stopPeriodicChecks();
       await tester.pumpWidget(const SizedBox());

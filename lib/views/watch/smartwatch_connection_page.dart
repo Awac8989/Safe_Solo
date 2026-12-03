@@ -1,28 +1,28 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
+import 'package:permission_handler/permission_handler.dart' show openAppSettings;
 import 'package:provider/provider.dart';
 
-import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
-import '../../core/constants.dart';
 import '../../core/providers/app_provider.dart';
 import '../../models/watch_protocol.dart';
-import '../../services/api_service.dart';
+import '../../services/fall_fusion_engine.dart';
 import '../../services/pedometer_service.dart';
-import '../../services/wear_os_service.dart';
+import '../../services/solo_health_guardian_service.dart';
+import '../../services/stroke_defense_service.dart';
+import '../../services/stroke_timelock_service.dart';
 import '../../services/watch_sync_manager.dart';
-import '../../services/ble_watch_service.dart';
-import '../../services/real_watch_task_engine.dart';
+import '../../services/wear_os_service.dart';
+import '../friends/universal_qr_scanner_screen.dart';
+import 'widgets/add_smartwatch_sheet.dart';
 import 'widgets/watch5_real_health_cards.dart';
 
 /// ============================================================================
-/// SAFESOLO - QUẢN LÝ ĐỒNG HỒ THÔNG MINH
-/// Giao diện thân thiện, trực quan, dễ hiểu cho người dùng
-/// Tab 1: Sức khỏe
-/// Tab 2: Phát hiện ngã
-/// Tab 3: Kết nối & Đồng bộ
+/// SAFESOLO - SMARTWATCH CONNECTION & REAL HEALTH DASHBOARD (PHONE UI)
+/// - Tự động đồng bộ theo Theme Sáng/Tối (AppTheme / AppDarkColors)
+/// - 3 Tab sạch, dữ liệu 100% từ cảm biến thật (Watch 5 & Phone)
+/// - Không giả lập số đo, không nút "Phát ngã thử", không modal nhập IP thủ công
 /// ============================================================================
 class SmartwatchConnectionPage extends StatefulWidget {
   const SmartwatchConnectionPage({super.key});
@@ -33,78 +33,19 @@ class SmartwatchConnectionPage extends StatefulWidget {
 
 class _SmartwatchConnectionPageState extends State<SmartwatchConnectionPage>
     with SingleTickerProviderStateMixin {
-  final ApiService _api = ApiService();
-  final WearOsService _wearOs = WearOsService.instance;
-  final PedometerService _pedometer = PedometerService.instance;
-  final WatchSyncManager _syncManager = WatchSyncManager.instance;
-
   late final TabController _tabController;
-  StreamSubscription<WatchPacket>? _packetSub;
-  late Timer _refreshTimer;
-  bool _isSyncing = false;
-  bool _isMeasuring = false;
-  final String _rssiText = 'Rất tốt';
-  final List<Map<String, dynamic>> _telemetryLogs = [];
+  final WatchSyncManager _sync = WatchSyncManager.instance;
+  final WearOsService _wear = WearOsService.instance;
+  final PedometerService _ped = PedometerService.instance;
+  final FallFusionEngine _fusion = FallFusionEngine.instance;
+  final StrokeDefenseService _stroke = StrokeDefenseService.instance;
+  final SoloHealthGuardianService _guardian = SoloHealthGuardianService.instance;
 
-  String _getFriendlyActionName(String action) {
-    switch (action) {
-      case WatchAction.vitalsUpdate:
-        return 'Cập nhật sức khỏe';
-      case WatchAction.fallDetected:
-        return 'Cảnh báo té ngã';
-      case WatchAction.hardwareSos:
-        return 'Báo động cứu hộ';
-      case WatchAction.findPhonePing:
-        return 'Tìm điện thoại';
-      case WatchAction.findWatchPing:
-        return 'Tìm đồng hồ';
-      case WatchAction.precisionMeasureResult:
-        return 'Đo nhịp tim';
-      case WatchAction.deadmanCheckin:
-        return 'Điểm danh an toàn';
-      case WatchAction.pairRequest:
-      case WatchAction.pairConfirmed:
-        return 'Ghép nối đồng hồ';
-      case WatchAction.tocDispatchAck:
-        return 'Chỉ huy TOC đang điều phối';
-      case WatchAction.watchCommandAck:
-        return 'Đồng hồ phản hồi lệnh';
-      default:
-        return 'Đồng bộ dữ liệu';
-    }
-  }
-
-  String _getFriendlyActionDetail(String action, Map<String, dynamic> payload) {
-    switch (action) {
-      case WatchAction.vitalsUpdate:
-        final hr = payload['heartRate'];
-        final sp = payload['spO2'];
-        final bat = payload['battery'];
-        final st = payload['steps'];
-        return 'Nhịp tim: ${hr ?? '--'} nhịp/phút · SpO2: ${sp ?? '--'}% · Pin: ${bat ?? '--'}% · Bước: ${st ?? 0}';
-      case WatchAction.fallDetected:
-        return 'Phát hiện va chạm mạnh, đã kích hoạt đếm ngược cứu hộ!';
-      case WatchAction.hardwareSos:
-        return 'Đã kích hoạt cuộc gọi/tin nhắn SOS khẩn cấp tới người thân!';
-      case WatchAction.findPhonePing:
-        return 'Đồng hồ vừa phát chuông rung tìm điện thoại.';
-      case WatchAction.findWatchPing:
-        return 'Nhận lệnh rung chuông kiểm tra phản xạ / tìm đồng hồ.';
-      case WatchAction.precisionMeasureResult:
-        final hr = payload['heartRate'];
-        final sp = payload['spO2'];
-        return 'Đo trực tiếp: $hr nhịp/phút, SpO2 $sp%. Sức khỏe ổn định.';
-      case WatchAction.deadmanCheckin:
-        return 'Người dùng đã bấm xác nhận an toàn trên đồng hồ.';
-      case WatchAction.pairConfirmed:
-        return 'Đồng hồ và điện thoại đã kết nối và đồng bộ hoàn tất.';
-      case WatchAction.tocDispatchAck:
-        final unit = payload['ambulanceUnit'] ?? 'Đội cứu hộ SafeSolo & 115';
-        return 'Trung tâm TOC xác nhận đã điều phối: $unit.';
-      case WatchAction.watchCommandAck:
-        return payload['note']?.toString() ?? 'Galaxy Watch 5 đã thực thi lệnh điều khiển.';
-      default:
-        return 'Dữ liệu được cập nhật tự động từ đồng hồ.';
+  AppProvider? _maybeAppProvider(BuildContext context) {
+    try {
+      return Provider.of<AppProvider>(context);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -112,2528 +53,928 @@ class _SmartwatchConnectionPageState extends State<SmartwatchConnectionPage>
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
-    _wearOs.initialize();
-    _syncManager.initialize();
-
-    // Lắng nghe dữ liệu gửi nhận hai chiều giữa Đồng hồ và Điện thoại
-    _packetSub = _syncManager.packetStream.listen((packet) {
-      if (!mounted) return;
-      _addTelemetryLog(
-        type: _getFriendlyActionName(packet.action),
-        source: packet.sender == WatchSender.watch
-            ? 'Đồng hồ thông minh'
-            : (packet.sender == WatchSender.toc ? 'Trung tâm Điều phối TOC' : 'Ứng dụng điện thoại'),
-        detail: _getFriendlyActionDetail(packet.action, packet.payload),
-        isSuccess: true,
-      );
-
-      if (packet.action == WatchAction.tocDispatchAck) {
-        final unit = packet.payload['ambulanceUnit']?.toString() ?? 'Đội cứu hộ SafeSolo / 115';
-        HapticFeedback.heavyImpact();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 5),
-            backgroundColor: const Color(0xFF059669),
-            content: Text('🚑 TOC ĐÃ ĐIỀU PHỐI: $unit đang tiếp cận!'),
-          ),
-        );
-      }
-
-      // Phản hồi chuông rung khi đồng hồ bấm "Tìm điện thoại"
-      if (packet.action == WatchAction.findPhonePing) {
-        HapticFeedback.heavyImpact();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            duration: Duration(seconds: 4),
-            backgroundColor: Color(0xFF0284C7),
-            content: Row(
-              children: [
-                Icon(Icons.ring_volume_rounded, color: Colors.white),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '🔔 ĐỒNG HỒ ĐANG TÌM ĐIỆN THOẠI!',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      } else if (packet.action == WatchAction.precisionMeasureResult) {
-        final bpm = packet.payload['heartRate'];
-        final spo2 = packet.payload['spO2'];
-        if (mounted) setState(() => _isMeasuring = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF059669),
-            content: Text('✓ Đã đo xong nhịp tim: $bpm nhịp/phút, Oxy máu: $spo2%'),
-          ),
-        );
-      } else if (packet.action == WatchAction.deadmanCheckin) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: Color(0xFF059669),
-            content: Text('✓ Đã nhận điểm danh an toàn từ đồng hồ!'),
-          ),
-        );
-      }
-    });
-
-    // Khởi tạo các thông báo ban đầu thân thiện
-    _addTelemetryLog(
-      type: 'Kết nối thành công',
-      source: 'Samsung Galaxy Watch 5',
-      detail: 'Đồng hồ và điện thoại đã kết nối an toàn.',
-      isSuccess: true,
-    );
-    _addTelemetryLog(
-      type: 'Cảm biến sẵn sàng',
-      source: 'Cảm biến sức khỏe',
-      detail: 'Cảm biến đo nhịp tim và nhận biết chuyển động đã sẵn sàng theo dõi.',
-      isSuccess: true,
-    );
-
-    // Cập nhật định kỳ tín hiệu và thời gian
-    _refreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (mounted) {
-        setState(() {});
-      }
-    });
+    if (!WatchSyncManager.kIsTesting) {
+      _sync.setIsRunningOnWatch(false);
+      _sync.initialize();
+      unawaited(_sync.refreshWearConnectedNodes());
+    }
   }
 
   @override
   void dispose() {
-    _packetSub?.cancel();
-    _refreshTimer.cancel();
     _tabController.dispose();
     super.dispose();
   }
 
-  void _addTelemetryLog({
-    required String type,
-    required String source,
-    required String detail,
-    required bool isSuccess,
-  }) {
-    _telemetryLogs.insert(0, {
-      'time': DateFormat('HH:mm:ss').format(DateTime.now()),
-      'type': type,
-      'source': source,
-      'detail': detail,
-      'success': isSuccess,
-    });
-    if (_telemetryLogs.length > 30) {
-      _telemetryLogs.removeLast();
-    }
-  }
-
-  /// Đồng bộ thông số sức khỏe hiện tại lên hệ thống
-  Future<void> _syncTelemetryToCloud() async {
-    final user = context.read<AppProvider>().user;
-    if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vui lòng đăng nhập để đồng bộ dữ liệu')),
-      );
-      return;
-    }
-
-    setState(() => _isSyncing = true);
-    try {
-      await _api.createDeviceSignal(
-        userId: user.id,
-        signalType: 'WEARABLE_TELEMETRY_SYNC',
-        payload: {
-          'device': _wearOs.watchModel,
-          'heartRate': _wearOs.heartRate,
-          'spO2': _wearOs.spO2,
-          'battery': _wearOs.battery,
-          'steps': _wearOs.steps,
-          'svmG': _wearOs.currentSvmG,
-          'tiltAngle': _wearOs.currentTiltAngle,
-          'isOffWrist': _wearOs.isOffWrist,
-          'rssi': -54,
-          'syncedAt': DateTime.now().toIso8601String(),
-        },
-      );
-
-      _addTelemetryLog(
-        type: 'Đồng bộ dữ liệu',
-        source: 'Trung tâm SafeSolo',
-        detail: 'Đã lưu trữ dữ liệu sức khỏe (${_wearOs.heartRate} nhịp/phút, ${_wearOs.spO2}% SpO2, ${_wearOs.battery}% Pin)',
-        isSuccess: true,
-      );
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: Color(0xFF0284C7),
-            content: Text('✓ Đã đồng bộ thông số sức khỏe lên hệ thống thành công!'),
-          ),
-        );
-      }
-    } catch (e) {
-      _addTelemetryLog(
-        type: 'Lỗi đồng bộ',
-        source: 'Hệ thống kết nối',
-        detail: 'Không thể gửi dữ liệu: $e',
-        isSuccess: false,
-      );
-    } finally {
-      if (mounted) setState(() => _isSyncing = false);
-    }
-  }
-
-  /// Tính năng rung tìm đồng hồ
-  void _pingFindWatch() {
-    _syncManager.sendFindWatchPing();
-    _addTelemetryLog(
-      type: 'Tìm đồng hồ',
-      source: 'Điện thoại ➔ Đồng hồ',
-      detail: 'Đã phát tín hiệu rung tìm đồng hồ Samsung Galaxy Watch 5.',
-      isSuccess: true,
+  Future<void> _triggerAutoLink() async {
+    final app = _maybeAppProvider(context);
+    final uid = app?.user?.id;
+    final ok = await _sync.tryAutoHandshakeWithConnectedWatch(
+      userId: uid,
+      dailyStepGoal: _ped.dailyGoal,
     );
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: Color(0xFF059669),
-        content: Text('🔔 Đã gửi tín hiệu rung tìm đồng hồ!'),
-      ),
-    );
-  }
-
-  /// Yêu cầu đồng hồ đo nhịp tim tức thời (10 giây)
-  Future<void> _triggerInstantMeasurement() async {
-    if (_wearOs.isOffWrist) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: Color(0xFFF59E0B),
-          content: Text('⚠ Lưu ý: Hãy áp sát mặt dưới đồng hồ vào cổ tay để đo chính xác nhất.'),
-          duration: Duration(seconds: 2),
-        ),
-      );
-    }
-
-    setState(() => _isMeasuring = true);
-    _syncManager.sendInstantMeasureRequest();
-
-    _addTelemetryLog(
-      type: 'Đo nhịp tim',
-      source: 'Cảm biến đồng hồ',
-      detail: 'Đang gửi lệnh yêu cầu đồng hồ đo nhịp tim và oxy trong máu...',
-      isSuccess: true,
-    );
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: Color(0xFF0284C7),
-        content: Text('🩺 Đang yêu cầu Galaxy Watch 5 đo nhịp tim, vui lòng giữ yên tay...'),
-      ),
-    );
-
-    // Chờ chu kỳ đo 10 giây hoàn thành
-    await Future.delayed(const Duration(seconds: 10));
     if (!mounted) return;
-
-    setState(() => _isMeasuring = false);
-
-    _addTelemetryLog(
-      type: 'Kết quả đo nhịp tim',
-      source: 'Cảm biến đồng hồ',
-      detail: 'Kết quả: ${_wearOs.heartRate} nhịp/phút, ${_wearOs.spO2}% SpO2 (Chỉ số ổn định).',
-      isSuccess: true,
-    );
-  }
-
-  /// Thử nghiệm tính năng báo ngã để kiểm tra hệ thống
-  void _simulateFallTest() {
-    _syncManager.emitFallAlert(svm: 3.4, tilt: 75.0, isSimulated: true);
-    _addTelemetryLog(
-      type: 'Thử nghiệm báo ngã',
-      source: 'Thử nghiệm hệ thống',
-      detail: 'Đã tạo tình huống ngã giả định để kiểm tra tính năng báo cứu hộ.',
-      isSuccess: true,
-    );
-
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: Color(0xFFD97706),
-        content: Text('⚠️ Đã phát tín hiệu thử nghiệm tính năng báo ngã!'),
+      SnackBar(
+        backgroundColor: ok ? const Color(0xFF059669) : const Color(0xFFF59E0B),
+        content: Text(
+          ok
+              ? 'Đã gửi bắt tay tự động qua Bluetooth Wear Data Layer!'
+              : (_sync.lastPairingError ??
+                  'Chưa thấy Galaxy Watch 5 gần đây. Bạn có thể quét QR trên đồng hồ.'),
+        ),
       ),
-    );
-  }
-
-  /// Thử nghiệm tính năng báo tai nạn giao thông xung lực mạnh
-  void _simulateCrashTest() {
-    _wearOs.simulateAccidentCrash();
-    _addTelemetryLog(
-      type: 'Thử nghiệm tai nạn xe',
-      source: 'Cảm biến IMU High-G',
-      detail: 'Mô phỏng va chạm giao thông 6.5g kèm bất động 78° để kích hoạt cấp cứu 115.',
-      isSuccess: true,
-    );
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: Color(0xFFEF4444),
-        content: Text('🚨 Đã phát tín hiệu tai nạn giao thông va chạm mạnh (6.5g)!'),
-      ),
-    );
-  }
-
-  /// Thử nghiệm tính năng rơi tự do ngã độ cao / cầu thang
-  void _simulateFreeFallTest() {
-    _wearOs.simulateFreeFall();
-    _addTelemetryLog(
-      type: 'Thử nghiệm rơi tự do',
-      source: 'Cảm biến gia tốc IMU',
-      detail: 'Mô phỏng pha không trọng lượng rơi tự do kéo theo va đập 5.2g.',
-      isSuccess: true,
-    );
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: Color(0xFFF97316),
-        content: Text('⚠️ Đã phát tín hiệu thử nghiệm rơi tự do & va đập (5.2g)!'),
-      ),
-    );
-  }
-
-  /// Gửi tín hiệu cứu hộ khẩn cấp từ đồng hồ
-  void _triggerHardwareSos() {
-    final user = context.read<AppProvider>().user;
-    _syncManager.emitHardwareSos(userId: user?.id);
-    _wearOs.triggerHardwareSos(userId: user?.id);
-
-    _addTelemetryLog(
-      type: 'Báo động cứu hộ',
-      source: 'Nút khẩn cấp đồng hồ',
-      detail: 'Đã phát tín hiệu cứu hộ khẩn cấp tới người thân bảo hộ!',
-      isSuccess: true,
-    );
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: Colors.red,
-        content: Text('🚨 ĐÃ PHÁT TÍN HIỆU CỨU HỘ KHẨN CẤP!'),
-      ),
-    );
-  }
-
-  /// Hộp thoại thiết lập ghép nối Smartwatch thủ công với 3 tùy chọn:
-  /// 1. Nhập mã PIN 6 số hiển thị trên đồng hồ
-  /// 2. Cài đặt IP mạng Wi-Fi máy chủ & Kiểm tra Ping
-  /// 3. Quét tìm thiết bị qua sóng Bluetooth
-  void _showPairingDialog() {
-    final user = context.read<AppProvider>().user;
-    final pinController = TextEditingController(text: _syncManager.pairingCode);
-    final ipController = TextEditingController(
-      text: AppConstants.backendBaseUrl.replaceAll('http://', '').replaceAll('/api', '').split(':').first,
-    );
-    int selectedTab = 0; // 0: Mã 6 số, 1: Mạng Wi-Fi, 2: Bluetooth
-    bool isProcessing = false;
-    String? pingResult;
-    bool isPingSuccess = false;
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF0F172A),
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (modalContext, setModalState) {
-            final ble = BleWatchService.instance;
-
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 20,
-                right: 20,
-                top: 20,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Thanh kéo nhỏ
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white24,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Tiêu đề & Nút đóng
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Expanded(
-                          child: Row(
-                            children: [
-                              Icon(Icons.phonelink_setup_rounded, color: Color(0xFF38BDF8), size: 24),
-                              SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Ghép nối đồng hồ thủ công',
-                                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    SizedBox(height: 2),
-                                    Text(
-                                      'Chọn cách kết nối phù hợp nhất với bạn',
-                                      style: TextStyle(color: Colors.white60, fontSize: 11),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded, color: Colors.white60),
-                          onPressed: () => Navigator.pop(ctx),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Thanh chuyển Tab thủ công: [Mã 6 số] | [Mạng Wi-Fi] | [Bluetooth]
-                    Container(
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.white12),
-                      ),
-                      padding: const EdgeInsets.all(4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () => setModalState(() => selectedTab = 0),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: selectedTab == 0 ? const Color(0xFF0284C7) : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  'Mã 6 số',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: selectedTab == 0 ? Colors.white : Colors.white60,
-                                    fontSize: 12,
-                                    fontWeight: selectedTab == 0 ? FontWeight.bold : FontWeight.normal,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () => setModalState(() => selectedTab = 1),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: selectedTab == 1 ? const Color(0xFF0284C7) : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  'Mạng Wi-Fi',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: selectedTab == 1 ? Colors.white : Colors.white60,
-                                    fontSize: 12,
-                                    fontWeight: selectedTab == 1 ? FontWeight.bold : FontWeight.normal,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () {
-                                setModalState(() => selectedTab = 2);
-                                if (!WatchSyncManager.kIsTesting && !ble.isScanning) {
-                                  ble.startScan(timeout: const Duration(seconds: 10));
-                                }
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: selectedTab == 2 ? const Color(0xFF0284C7) : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  'Bluetooth',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: selectedTab == 2 ? Colors.white : Colors.white60,
-                                    fontSize: 12,
-                                    fontWeight: selectedTab == 2 ? FontWeight.bold : FontWeight.normal,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-
-                    // TAB 0: NHẬP MÃ PIN 6 SỐ
-                    if (selectedTab == 0) ...[
-                      const Text(
-                        '1. Nhập mã số hiển thị trên mặt đồng hồ:',
-                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Mở đồng hồ của bạn lên, xem mã gồm 6 chữ số đang hiển thị và nhập vào ô dưới đây.',
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12, height: 1.4),
-                      ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        controller: pinController,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Color(0xFF38BDF8),
-                          fontSize: 26,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 5,
-                          fontFamily: 'monospace',
-                        ),
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          hintText: 'VD: 742-891',
-                          hintStyle: const TextStyle(color: Colors.white24, letterSpacing: 2),
-                          filled: true,
-                          fillColor: const Color(0xFF1E293B),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: const BorderSide(color: Color(0xFF0284C7)),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Mã hiện tại: ${_syncManager.pairingCode}',
-                            style: const TextStyle(color: Colors.white54, fontSize: 11),
-                          ),
-                          GestureDetector(
-                            onTap: () {
-                              setModalState(() {
-                                pinController.text = _syncManager.pairingCode;
-                              });
-                            },
-                            child: const Text(
-                              'Điền nhanh mã này',
-                              style: TextStyle(color: Color(0xFF38BDF8), fontSize: 11, fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF0284C7),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          onPressed: isProcessing
-                              ? null
-                              : () async {
-                                  final code = pinController.text.trim();
-                                  if (code.isEmpty) return;
-                                  setModalState(() => isProcessing = true);
-                                  final ok = await _syncManager.verifyPairingCode(code, userId: user?.id ?? 'user_default');
-                                  setModalState(() => isProcessing = false);
-                                  if (ctx.mounted) Navigator.pop(ctx);
-                                  if (mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        backgroundColor: ok ? const Color(0xFF059669) : Colors.red,
-                                        content: Text(ok
-                                            ? '✓ Ghép nối thành công! Đồng hồ và điện thoại đã đồng bộ.'
-                                            : (_syncManager.lastPairingError ?? 'Không thể ghép nối. Vui lòng kiểm tra lại mã số trên đồng hồ.')),
-                                      ),
-                                    );
-                                  }
-                                },
-                          child: isProcessing
-                              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                              : const Text('KẾT NỐI BẰNG MÃ SỐ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                        ),
-                      ),
-                    ],
-
-                    // TAB 1: MẠNG WI-FI & MÁY CHỦ
-                    if (selectedTab == 1) ...[
-                      const Text(
-                        '2. Cài đặt địa chỉ máy chủ (Mạng Wi-Fi):',
-                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Khi điện thoại và đồng hồ cùng kết nối một mạng Wi-Fi, dữ liệu sẽ được truyền qua địa chỉ mạng nội bộ:',
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12, height: 1.4),
-                      ),
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white12),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Địa chỉ IP máy chủ:',
-                              style: TextStyle(fontSize: 11, color: Colors.white70, fontWeight: FontWeight.bold),
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: ipController,
-                              style: const TextStyle(color: Colors.white, fontSize: 14, fontFamily: 'monospace'),
-                              decoration: const InputDecoration(
-                                hintText: 'VD: 192.168.1.5 hoặc 10.0.2.2',
-                                hintStyle: TextStyle(color: Colors.white30, fontSize: 12),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(vertical: 10, horizontal: 10),
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            if (pingResult != null) ...[
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: isPingSuccess ? const Color(0xFF10B981).withValues(alpha: 0.15) : const Color(0xFFEF4444).withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  pingResult!,
-                                  style: TextStyle(
-                                    color: isPingSuccess ? const Color(0xFF34D399) : const Color(0xFFF87171),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                            ],
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: const Color(0xFF38BDF8),
-                                      side: const BorderSide(color: Color(0xFF0284C7)),
-                                      padding: const EdgeInsets.symmetric(vertical: 11),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                    ),
-                                    onPressed: () async {
-                                      setModalState(() => isProcessing = true);
-                                      final ok = await _syncManager.pingHost();
-                                      setModalState(() {
-                                        isProcessing = false;
-                                        isPingSuccess = ok;
-                                        pingResult = ok
-                                            ? '✓ Kết nối mạng rất tốt (${_syncManager.latencyMs}ms)'
-                                            : '✗ Không thể kết nối. Kiểm tra mạng Wi-Fi.';
-                                      });
-                                    },
-                                    icon: const Icon(Icons.network_check_rounded, size: 16),
-                                    label: const Text('Kiểm tra mạng', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: ElevatedButton(
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF0284C7),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(vertical: 11),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                    ),
-                                    onPressed: () async {
-                                      final ip = ipController.text.trim();
-                                      if (ip.isNotEmpty) {
-                                        await AppConstants.setHostIp(ip);
-                                        await _syncManager.pingHost();
-                                        if (ctx.mounted) {
-                                          setModalState(() {
-                                            pingResult = '✓ Đã lưu địa chỉ mạng: $ip';
-                                            isPingSuccess = true;
-                                          });
-                                        }
-                                      }
-                                    },
-                                    child: const Text('Lưu địa chỉ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-
-                    // TAB 2: BLUETOOTH
-                    if (selectedTab == 2) ...[
-                      const Text(
-                        '3. Tìm đồng hồ qua sóng Bluetooth:',
-                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Bật Bluetooth trên cả điện thoại và đồng hồ, đặt chúng ở gần nhau để quét:',
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12, height: 1.4),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            ble.isScanning ? 'Đang dò tìm đồng hồ...' : 'Đã dừng quét',
-                            style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.w600),
-                          ),
-                          TextButton.icon(
-                            onPressed: () {
-                              if (ble.isScanning) {
-                                ble.stopScan();
-                              } else {
-                                ble.startScan(timeout: const Duration(seconds: 10));
-                              }
-                              setModalState(() {});
-                            },
-                            icon: Icon(ble.isScanning ? Icons.stop_rounded : Icons.refresh_rounded, size: 16),
-                            label: Text(ble.isScanning ? 'Dừng' : 'Quét lại', style: const TextStyle(fontSize: 12)),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      if (ble.discoveredWatches.isNotEmpty) ...[
-                        ...ble.discoveredWatches.map((w) {
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF1E293B),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: const Color(0xFF0284C7)),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.watch_rounded, color: Color(0xFF38BDF8), size: 20),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(w.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                                ),
-                                ElevatedButton(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF0284C7),
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  ),
-                                  onPressed: () async {
-                                    setModalState(() => isProcessing = true);
-                                    final ok = await ble.connectToWatch(w.device);
-                                    setModalState(() => isProcessing = false);
-                                    if (ctx.mounted) Navigator.pop(ctx);
-                                    if (mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(
-                                          backgroundColor: ok ? const Color(0xFF059669) : Colors.red,
-                                          content: Text(ok ? '✓ Đã kết nối Bluetooth với ${w.name}!' : 'Không thể kết nối Bluetooth.'),
-                                        ),
-                                      );
-                                    }
-                                  },
-                                  child: const Text('Kết nối', style: TextStyle(fontSize: 11)),
-                                ),
-                              ],
-                            ),
-                          );
-                        }),
-                      ] else ...[
-                        Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1E293B),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: const Center(
-                            child: Text(
-                              'Chưa phát hiện thiết bị qua Bluetooth.\nBạn có thể dùng Tab "Mã 6 số" để ghép nối ngay.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.white54, fontSize: 11, height: 1.4),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-
-                    const SizedBox(height: 20),
-                    const Divider(color: Colors.white12, height: 1),
-                    const SizedBox(height: 14),
-
-                    // Nút kết nối tự động 1 chạm nếu đồng hồ đang mở
-                    SizedBox(
-                      width: double.infinity,
-                      child: TextButton.icon(
-                        style: TextButton.styleFrom(
-                          foregroundColor: const Color(0xFF34D399),
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                        ),
-                        onPressed: () async {
-                          Navigator.pop(ctx);
-                          final ok = await _syncManager.quickPairDevice(userId: user?.id ?? 'user_default');
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                backgroundColor: ok ? const Color(0xFF059669) : Colors.red,
-                                content: Text(ok
-                                    ? '✓ Đã kết nối tự động với đồng hồ thành công!'
-                                    : (_syncManager.lastPairingError ?? 'Không thể kết nối tự động. Hãy thử nhập mã 6 số.')),
-                              ),
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.bolt_rounded, size: 20),
-                        label: const Text(
-                          'Hoặc bấm vào đây để kết nối tự động (1-chạm)',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final strings = AppStrings.of(context);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bg = isDark ? AppDarkColors.background : const Color(0xFFF8FAFC);
+    final cardBg = isDark ? AppDarkColors.card : Colors.white;
+    final border = isDark ? AppDarkColors.border : const Color(0xFFE2E8F0);
+    final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final textSecondary = isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF0B1120),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0F172A),
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 20),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              strings.text('Thiết bị đeo & Đồng hồ', 'Wearable & Smartwatch'),
-              style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            Text(
-              'Samsung Galaxy Watch 5 · Sẵn sàng bảo vệ',
-              style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 11),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Đồng bộ dữ liệu ngay',
-            icon: _isSyncing
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF38BDF8)),
-                  )
-                : const Icon(Icons.sync_rounded, color: Color(0xFF38BDF8)),
-            onPressed: _isSyncing ? null : _syncTelemetryToCloud,
-          ),
-        ],
-        bottom: TabBar(
-          controller: _tabController,
-          isScrollable: true,
-          tabAlignment: TabAlignment.start,
-          indicatorColor: const Color(0xFF38BDF8),
-          indicatorWeight: 3,
-          labelColor: const Color(0xFF38BDF8),
-          unselectedLabelColor: const Color(0xFF94A3B8),
-          labelStyle: const TextStyle(
-            fontFamily: AppTextStyles.fontFamily,
-            fontSize: 12,
-            fontWeight: FontWeight.bold,
-          ),
-          unselectedLabelStyle: const TextStyle(
-            fontFamily: AppTextStyles.fontFamily,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-          tabs: const [
-            Tab(icon: Icon(Icons.favorite_rounded, size: 20), text: 'Sức khỏe'),
-            Tab(icon: Icon(Icons.warning_amber_rounded, size: 20), text: 'Phát hiện ngã'),
-            Tab(icon: Icon(Icons.sync_alt_rounded, size: 20), text: 'Kết nối & Đồng bộ'),
-          ],
-        ),
-      ),
-      body: AnimatedBuilder(
-        animation: Listenable.merge([_wearOs, _pedometer, _syncManager]),
-        builder: (context, _) {
-          final isConnected = _syncManager.isPaired;
-          final isOffWrist = _wearOs.isOffWrist;
-
-          return SafeArea(
-            top: false,
-            child: TabBarView(
-              controller: _tabController,
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        _sync,
+        _wear,
+        _ped,
+        _fusion,
+        _stroke,
+        _guardian,
+        StrokeTimelockService.instance,
+      ]),
+      builder: (context, _) {
+        return Scaffold(
+          backgroundColor: bg,
+          appBar: AppBar(
+            backgroundColor: cardBg,
+            elevation: 0,
+            surfaceTintColor: Colors.transparent,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-              // ===============================================================
-              // TAB 1: TỔNG QUAN THIẾT BỊ & CHỈ SỐ SỨC KHỎE
-              // ===============================================================
-              SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildConnectionStatusCard(isConnected, isOffWrist),
-                    const SizedBox(height: 16),
-                    _buildDirectActionsRow(),
-                    const SizedBox(height: 16),
-                    _buildRealWatchTasksSection(),
-                    const SizedBox(height: 20),
-                    Text(
-                      strings.text('CHỈ SỐ SỨC KHỎE TRỰC TIẾP', 'LIVE HEALTH VITALS'),
-                      style: const TextStyle(
-                        color: Color(0xFF94A3B8),
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.1,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    _buildBiometricGrid(),
-                    const SizedBox(height: 16),
-                    const Watch5HrvAndSleepShieldCard(),
-                    const SizedBox(height: 16),
-                    const Watch5SensorDiagnosticsCard(),
-                    const SizedBox(height: 24),
-                    _buildSosTriggerButton(strings),
-                    const SizedBox(height: 24),
-                  ],
+                Text(
+                  'Galaxy Watch 5 & Sức khỏe',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: textPrimary,
+                  ),
                 ),
-              ),
-
-              // ===============================================================
-              // TAB 2: TỰ ĐỘNG PHÁT HIỆN TÉ NGÃ
-              // ===============================================================
-              SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      strings.text('TỰ ĐỘNG PHÁT HIỆN TÉ NGÃ', 'AUTOMATIC FALL DETECTION'),
-                      style: const TextStyle(
-                        color: Color(0xFF94A3B8),
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.1,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    _buildMotionSensorCard(),
-                    const SizedBox(height: 16),
-                    const Watch5FallSensitivityAnd4PhaseCard(),
-                    const SizedBox(height: 16),
-                    // Nút thử nghiệm tính năng báo ngã
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFFF59E0B),
-                          side: const BorderSide(color: Color(0xFFF59E0B)),
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: _simulateFallTest,
-                        icon: const Icon(Icons.warning_amber_rounded, size: 20),
-                        label: const Text(
-                          'THỬ NGHIỆM TÍNH NĂNG BÁO NGÃ',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    // Nút thử nghiệm tai nạn va chạm xe (6.5g)
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFEF4444),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: _simulateCrashTest,
-                        icon: const Icon(Icons.car_crash_rounded, size: 20),
-                        label: const Text(
-                          '🚨 THỬ NGHIỆM TAI NẠN XE (CRASH 6.5g)',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    // Nút thử nghiệm rơi tự do & va đập (5.2g)
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFFF97316),
-                          side: const BorderSide(color: Color(0xFFF97316)),
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: _simulateFreeFallTest,
-                        icon: const Icon(Icons.arrow_downward_rounded, size: 20),
-                        label: const Text(
-                          '⚠️ THỬ NGHIỆM RƠI TỰ DO & VA ĐẬP (5.2g)',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      strings.text('CÀI ĐẶT CẢNH BÁO AN TOÀN', 'SAFETY ALERTS CONFIGURATION'),
-                      style: const TextStyle(
-                        color: Color(0xFF94A3B8),
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.1,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    _buildSafetyThresholdsCard(),
-                    const SizedBox(height: 24),
-                  ],
+                Text(
+                  _sync.connectionStatusLabel,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _sync.isConnected
+                        ? const Color(0xFF10B981)
+                        : (_sync.isPaired ? const Color(0xFFF59E0B) : textSecondary),
+                  ),
                 ),
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Quét mã QR ghép đồng hồ',
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const UniversalQrScannerScreen()),
+                  );
+                },
+                icon: Icon(Icons.qr_code_scanner_rounded, color: textPrimary),
               ),
-
-              // ===============================================================
-              // TAB 3: KẾT NỐI & ĐỒNG BỘ DỮ LIỆU
-              // ===============================================================
-              SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              IconButton(
+                tooltip: 'Ghép nối hoặc quản lý đồng hồ',
+                onPressed: () => AddSmartwatchSheet.show(context),
+                icon: Icon(Icons.bluetooth_searching_rounded, color: textPrimary),
+              ),
+            ],
+            bottom: TabBar(
+              controller: _tabController,
+              labelColor: const Color(0xFF0284C7),
+              unselectedLabelColor: textSecondary,
+              indicatorColor: const Color(0xFF0284C7),
+              labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+              tabs: const [
+                Tab(text: 'Bước & Sinh tồn'),
+                Tab(text: 'Té ngã & Đột quỵ'),
+                Tab(text: 'Kết nối & Cảm biến'),
+              ],
+            ),
+          ),
+          body: Column(
+            children: [
+              _buildConnectionBanner(cardBg, border, textPrimary, textSecondary),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
                   children: [
-                    _buildManualPairingBanner(),
-                    const SizedBox(height: 16),
-                    _buildWatchPinSecurityCard(),
-                    const SizedBox(height: 16),
-                    _buildBiDirectionalSyncModelCard(),
-                    const SizedBox(height: 20),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            strings.text('LỊCH SỬ HOẠT ĐỘNG GẦN ĐÂY', 'RECENT ACTIVITY LOGS'),
-                            style: const TextStyle(
-                              color: Color(0xFF94A3B8),
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 1.1,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${_telemetryLogs.length} hoạt động',
-                          style: const TextStyle(color: Color(0xFF64748B), fontSize: 11),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    _buildTelemetryLogsList(),
-                    const SizedBox(height: 24),
+                    _buildStepsAndHealthTab(cardBg, border, textPrimary, textSecondary, isDark),
+                    _buildFallAndStrokeTab(cardBg, border, textPrimary, textSecondary, isDark),
+                    _buildSensorsAndLinkTab(cardBg, border, textPrimary, textSecondary, isDark),
                   ],
                 ),
               ),
             ],
           ),
-          );
-        },
-      ),
+        );
+      },
     );
   }
 
-  /// Banner hỗ trợ thiết lập kết nối thủ công trên Tab 3
-  Widget _buildManualPairingBanner() {
+  Widget _buildConnectionBanner(
+    Color cardBg,
+    Color border,
+    Color textPrimary,
+    Color textSecondary,
+  ) {
+    final bool isBt = _sync.isWearDataLayerConnected;
+    final bool isOnline = _sync.isConnected;
+    final Color statusColor = isOnline
+        ? (isBt ? const Color(0xFF059669) : const Color(0xFF0284C7))
+        : (_sync.isPaired ? const Color(0xFFD97706) : const Color(0xFF64748B));
+
     return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF0F2642), Color(0xFF1E293B)],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF0284C7)),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: border),
       ),
       child: Row(
         children: [
           Container(
-            padding: const EdgeInsets.all(10),
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
-              color: const Color(0xFF0284C7).withValues(alpha: 0.2),
+              color: statusColor.withValues(alpha: 0.14),
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.phonelink_setup_rounded, color: Color(0xFF38BDF8), size: 22),
+            child: Icon(Icons.watch_rounded, color: statusColor, size: 24),
           ),
           const SizedBox(width: 12),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Ghép nối thủ công',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                  _sync.isPaired ? _sync.deviceModel : 'Chưa ghép nối Galaxy Watch 5',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: textPrimary),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                SizedBox(height: 2),
+                const SizedBox(height: 2),
                 Text(
-                  'Nhập mã 6 số, kiểm tra IP mạng Wi-Fi hoặc quét tìm đồng hồ Bluetooth.',
-                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                  _sync.isPaired
+                      ? '${_sync.connectionStatusLabel}${_sync.latencyMs > 0 ? ' · ${_sync.latencyMs}ms' : ''}${_wear.battery >= 0 ? ' · Pin ${_wear.battery}%' : ''}'
+                      : (_sync.wearNodeCount > 0
+                          ? 'Phát hiện ${_sync.wearNodeNames.join(', ')} qua Bluetooth'
+                          : 'Bấm Tự ghép Bluetooth hoặc Quét mã QR trên đồng hồ'),
+                  style: TextStyle(fontSize: 12, color: textSecondary),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
           ),
           const SizedBox(width: 8),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0284C7),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            onPressed: _showPairingDialog,
-            child: const Text('CÀI ĐẶT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Thẻ bảo mật mã PIN đồng hồ (Safe PIN & Duress PIN)
-  Widget _buildWatchPinSecurityCard() {
-    final appProvider = context.watch<AppProvider>();
-    final safePin = appProvider.security.realPin.isNotEmpty ? appProvider.security.realPin : WearOsService.instance.safePin;
-    final duressPin = appProvider.security.duressPin.isNotEmpty ? appProvider.security.duressPin : WearOsService.instance.duressPin;
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.3)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.2),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF38BDF8).withValues(alpha: 0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.pin_rounded, color: Color(0xFF38BDF8), size: 20),
+          if (!_sync.isPaired)
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF059669),
+                foregroundColor: Colors.white,
+                minimumSize: const Size(84, 42),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Bảo mật mã PIN đồng hồ (2 tầng)',
-                      style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                    ),
-                    Text(
-                      'Cơ chế chống cưỡng bức & hủy còi hú an toàn',
-                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                    ),
-                  ],
-                ),
+              onPressed: _sync.isAutoLinking ? null : _triggerAutoLink,
+              child: Text(
+                _sync.isAutoLinking ? 'Đang ghép...' : 'Tự ghép',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF10B981),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          const Text(
-                            'SAFE PIN',
-                            style: TextStyle(color: Color(0xFF10B981), fontSize: 10, fontWeight: FontWeight.bold),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        safePin,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 3,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Hủy còi hú an toàn khi đã ổn định.',
-                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.4)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFEF4444),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          const Text(
-                            'DURESS PIN',
-                            style: TextStyle(color: Color(0xFFEF4444), fontSize: 10, fontWeight: FontWeight.bold),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        duressPin,
-                        style: const TextStyle(
-                          color: Color(0xFFFCA5A5),
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 3,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Bị ép: Giả vờ tắt nhưng gửi SOS ngầm.',
-                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
+            )
+          else
+            OutlinedButton(
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF38BDF8),
-                side: const BorderSide(color: Color(0xFF0284C7)),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(vertical: 8),
+                foregroundColor: const Color(0xFF0284C7),
+                minimumSize: const Size(74, 40),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
               onPressed: () {
-                _syncManager.sendPinConfigSync(safePin: safePin, duressPin: duressPin);
+                _sync.sendFindWatchPing();
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    backgroundColor: const Color(0xFF0284C7),
-                    content: Text('✓ Đã đồng bộ mã PIN ($safePin / $duressPin) sang Galaxy Watch 5!'),
-                  ),
+                  const SnackBar(content: Text('Đã gửi lệnh rung tìm Galaxy Watch 5!')),
                 );
               },
-              icon: const Icon(Icons.sync_lock_rounded, size: 16),
-              label: const Text('ĐỒNG BỘ MÃ PIN SANG ĐỒNG HỒ', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+              child: const Text('Tìm Watch', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
             ),
-          ),
         ],
       ),
     );
   }
 
-  /// Thẻ trạng thái kết nối đồng hồ
-  Widget _buildConnectionStatusCard(bool isConnected, bool isOffWrist) {
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: isConnected ? const Color(0xFF0284C7).withValues(alpha: 0.5) : const Color(0xFFEF4444).withValues(alpha: 0.5),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: (isConnected ? const Color(0xFF0284C7) : const Color(0xFFEF4444)).withValues(alpha: 0.15),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
+  // ---------------------------------------------------------------------------
+  // TAB 1: BƯỚC CHÂN HỢP NHẤT & SINH TỒN THẬT
+  // ---------------------------------------------------------------------------
+  Widget _buildStepsAndHealthTab(
+    Color cardBg,
+    Color border,
+    Color textPrimary,
+    Color textSecondary,
+    bool isDark,
+  ) {
+    final buckets = _ped.hourlyBuckets;
+    final maxBucket = buckets.isEmpty ? 1 : math.max(1, buckets.reduce(math.max));
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // Card 1: Unified Step Tracker
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: border),
           ),
-        ],
-      ),
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        children: [
-          Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Icon đồng hồ với vòng phát sáng
-              Stack(
-                alignment: Alignment.center,
+              Row(
                 children: [
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: LinearGradient(
-                        colors: isConnected
-                            ? [const Color(0xFF0284C7), const Color(0xFF0EA5E9)]
-                            : [const Color(0xFF475569), const Color(0xFF334155)],
-                      ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Bước chân hôm nay (${_ped.dayKey})',
+                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: textPrimary),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Nguồn ưu tiên: ${_ped.activeStepSource}',
+                          style: TextStyle(fontSize: 12, color: textSecondary),
+                        ),
+                      ],
                     ),
-                    child: const Icon(Icons.watch_rounded, color: Colors.white, size: 32),
                   ),
-                  if (isConnected)
-                    Positioned(
-                      top: 0,
-                      right: 0,
-                      child: Container(
-                        width: 14,
-                        height: 14,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF10B981),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: const Color(0xFF1E293B), width: 2),
+                  TextButton.icon(
+                    onPressed: () => _openStepGoalDialog(textPrimary),
+                    icon: const Icon(Icons.flag_outlined, size: 16),
+                    label: Text('Mục tiêu ${_ped.dailyGoal}'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  SizedBox(
+                    width: 84,
+                    height: 84,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        SizedBox(
+                          width: 80,
+                          height: 80,
+                          child: CircularProgressIndicator(
+                            value: _ped.goalProgress,
+                            strokeWidth: 8,
+                            backgroundColor: isDark
+                                ? const Color(0xFF1E293B)
+                                : const Color(0xFFE2E8F0),
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              _ped.goalProgress >= 1.0
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFF0284C7),
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${(_ped.goalProgress * 100).round()}%',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${_ped.steps} bước',
+                          style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                            color: textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${_ped.distanceKm.toStringAsFixed(2)} km · ${_ped.caloriesBurned} kcal',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: textSecondary),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Watch: ${_ped.watchSteps}  |  Điện thoại: ${_ped.phoneSteps}',
+                          style: TextStyle(fontSize: 12, color: textSecondary),
+                        ),
+                        if (_ped.isSedentaryAlertActive)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4),
+                            child: Text(
+                              'Nhắc vận động: Bạn đã ngồi yên > 60 phút',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFD97706),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'PHÂN BỐ THEO 24 GIỜ TRONG NGÀY',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.6,
+                  color: textSecondary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 54,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: List.generate(24, (h) {
+                    final v = buckets[h];
+                    final ratio = v / maxBucket;
+                    return Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 1),
+                        child: Container(
+                          height: math.max(3, ratio * 50),
+                          decoration: BoxDecoration(
+                            color: v > 0
+                                ? const Color(0xFF0284C7)
+                                : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0)),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+              if (_ped.history7Days.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Divider(),
+                Text(
+                  'Lịch sử ${_ped.history7Days.length} ngày gần nhất',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: textSecondary),
+                ),
+                const SizedBox(height: 6),
+                ..._ped.history7Days.take(4).map((r) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(r.date, style: TextStyle(fontSize: 12, color: textSecondary)),
+                          Text(
+                            '${r.totalSteps} / ${r.goal} bước (${r.distanceKm.toStringAsFixed(1)} km)',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: textPrimary),
+                          ),
+                        ],
+                      ),
+                    )),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Card 2: BioActive Live Vitals
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.monitor_heart_rounded, color: Color(0xFFE11D48), size: 22),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Sinh tồn BioActive (Watch 5)',
+                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: textPrimary),
+                    ),
+                  ),
+                  if (_wear.isOffWrist)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Chưa đeo tay',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF92400E),
                         ),
                       ),
                     ),
                 ],
               ),
-              const SizedBox(width: 16),
-              // Thông tin thiết bị
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Samsung Galaxy Watch 5',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: isConnected
-                                ? const Color(0xFF10B981).withValues(alpha: 0.2)
-                                : const Color(0xFFEF4444).withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: isConnected ? const Color(0xFF10B981) : const Color(0xFFEF4444),
-                              width: 1,
-                            ),
-                          ),
-                          child: Text(
-                            isConnected ? 'ĐÃ KẾT NỐI' : 'CHƯA KẾT NỐI',
-                            style: TextStyle(
-                              color: isConnected ? const Color(0xFF34D399) : const Color(0xFFF87171),
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _statBox(
+                      'Nhịp tim',
+                      _wear.heartRate > 0 ? '${_wear.heartRate} BPM' : '-- BPM',
+                      const Color(0xFFE11D48),
+                      isDark,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      isConnected
-                          ? 'Samsung Galaxy Watch 5 · Kết nối an toàn'
-                          : 'Samsung Galaxy Watch 5 · Chờ ghép nối Bluetooth/WearOS',
-                      style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _statBox(
+                      'SpO2',
+                      _wear.spO2 > 0 ? '${_wear.spO2}%' : '-- %',
+                      const Color(0xFF0284C7),
+                      isDark,
                     ),
-                    const SizedBox(height: 8),
-                    // Tình trạng đeo cổ tay
-                    Row(
-                      children: [
-                        Icon(
-                          isOffWrist ? Icons.info_outline_rounded : Icons.check_circle_rounded,
-                          size: 14,
-                          color: isOffWrist ? const Color(0xFFFBBF24) : const Color(0xFF34D399),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            isOffWrist ? 'Đang tháo đồng hồ ra ngoài' : 'Đang đeo trên cổ tay an toàn',
-                            style: TextStyle(
-                              color: isOffWrist ? const Color(0xFFFBBF24) : const Color(0xFF34D399),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _statBox(
+                      'Pin Watch',
+                      _wear.battery >= 0 ? '${_wear.battery}%' : '-- %',
+                      const Color(0xFF059669),
+                      isDark,
                     ),
-                  ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFE11D48),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () {
+                    if (_sync.isPaired) {
+                      _sync.sendInstantMeasureRequest();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Đã gửi lệnh đo BioActive 10s xuống Galaxy Watch 5!')),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Hãy ghép nối Galaxy Watch 5 trước khi ra lệnh đo từ xa.')),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.favorite_rounded, size: 18),
+                  label: const Text('Đo nhịp tim ngay trên Watch 5', style: TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-          const Divider(color: Color(0xFF334155), height: 1),
-          const SizedBox(height: 14),
-          // Hàng chỉ số nhanh: Pin, Sóng kết nối, Tốc độ phản hồi
-          Row(
-            children: [
-              Expanded(
-                child: _buildQuickStat(
-                  icon: Icons.battery_charging_full_rounded,
-                  iconColor: const Color(0xFF10B981),
-                  label: 'Pin đồng hồ',
-                  value: '${_wearOs.battery}%',
-                ),
-              ),
-              Expanded(
-                child: _buildQuickStat(
-                  icon: Icons.wifi_rounded,
-                  iconColor: const Color(0xFF38BDF8),
-                  label: 'Sóng kết nối',
-                  value: isConnected ? _rssiText : 'Chờ kết nối',
-                ),
-              ),
-              Expanded(
-                child: _buildQuickStat(
-                  icon: Icons.speed_rounded,
-                  iconColor: const Color(0xFFA78BFA),
-                  label: 'Tốc độ phản hồi',
-                  value: '${_syncManager.latencyMs} ms',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0F172A),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFF334155)),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _syncManager.isPaired ? const Color(0xFF10B981) : const Color(0xFFEF4444),
-                          boxShadow: [
-                            BoxShadow(
-                              color: (_syncManager.isPaired ? const Color(0xFF10B981) : const Color(0xFFEF4444))
-                                  .withValues(alpha: 0.5),
-                              blurRadius: 6,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Kênh: ${_syncManager.connectionStatusLabel}',
-                          style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 11, fontWeight: FontWeight.w600),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: _showPairingDialog,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0284C7).withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: const Color(0xFF0284C7)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.phonelink_setup_rounded, color: Color(0xFF38BDF8), size: 12),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Mã: ${_syncManager.pairingCode}',
-                          style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 11, fontWeight: FontWeight.bold),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQuickStat({
-    required IconData icon,
-    required Color iconColor,
-    required String label,
-    required String value,
-  }) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, color: iconColor, size: 16),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                value,
-                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
         ),
-        const SizedBox(height: 2),
-        Text(
-          label,
-          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-        ),
+        const SizedBox(height: 14),
+        const Watch5HrvAndSleepShieldCard(),
       ],
     );
   }
 
-  /// Các tác vụ điều khiển trực tiếp
-  Widget _buildDirectActionsRow() {
-    return Column(
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF38BDF8),
-                  disabledForegroundColor: const Color(0xFF38BDF8),
-                  disabledIconColor: const Color(0xFF38BDF8),
-                  side: const BorderSide(color: Color(0xFF0284C7)),
-                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: _isMeasuring ? null : _triggerInstantMeasurement,
-                icon: _isMeasuring
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF38BDF8)))
-                    : const Icon(Icons.favorite_rounded, size: 18),
-                label: Text(
-                  _isMeasuring ? 'Đang đo...' : 'Đo nhịp tim ngay',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF34D399),
-                  side: const BorderSide(color: Color(0xFF059669)),
-                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: _pingFindWatch,
-                icon: const Icon(Icons.vibration_rounded, size: 18),
-                label: const Text(
-                  'Rung tìm đồng hồ',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF0284C7),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: _showPairingDialog,
-                icon: const Icon(Icons.phonelink_setup_rounded, size: 18),
-                label: Text(
-                  _syncManager.isPaired ? 'CÀI ĐẶT & GHÉP NỐI' : 'GHÉP NỐI ĐỒNG HỒ',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF10B981),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: () async {
-                  await _syncTelemetryToCloud();
-                },
-                icon: const Icon(Icons.sync_rounded, size: 18),
-                label: const Text(
-                  'ĐỒNG BỘ 2 CHIỀU',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-          ],
-        ),
-        if (_syncManager.isPaired) ...[
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFFF87171),
-                side: const BorderSide(color: Color(0xFFEF4444)),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: () async {
-                await _syncManager.unpairDevice();
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Đã ngắt kết nối đồng hồ.')),
-                  );
-                }
-              },
-              icon: const Icon(Icons.link_off_rounded, size: 18),
-              label: const Text(
-                'Ngắt kết nối đồng hồ',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
+  // ---------------------------------------------------------------------------
+  // TAB 2: TÉ NGÃ 4 PHA & ĐỘT QUỴ BE-FAST (ZERO DEMO BUTTONS)
+  // ---------------------------------------------------------------------------
+  Widget _buildFallAndStrokeTab(
+    Color cardBg,
+    Color border,
+    Color textPrimary,
+    Color textSecondary,
+    bool isDark,
+  ) {
+    final tl = StrokeTimelockService.instance;
+    final tlSnap = tl.snapshot;
 
-  /// Danh mục 5 Tác vụ chạy ngầm độc lập trên Đồng hồ thật (Samsung Galaxy Watch 5 - Wear OS)
-  Widget _buildRealWatchTasksSection() {
-    final engine = RealWatchTaskEngine.instance;
-
-    return Container(
+    return ListView(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.3)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.25),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF0284C7).withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.memory_rounded, color: Color(0xFF38BDF8), size: 20),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'TÁC VỤ ĐỘC LẬP TRÊN ĐỒNG HỒ THẬT',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    Text(
-                      'Galaxy Watch 5 (Wear OS) vận hành 5 tác vụ chạy nền 24/7',
-                      style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 11),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF10B981), width: 1),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.circle, color: Color(0xFF10B981), size: 6),
-                    SizedBox(width: 4),
-                    Text(
-                      '5 TÁC VỤ ON',
-                      style: TextStyle(color: Color(0xFF34D399), fontSize: 9, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          const Divider(color: Color(0xFF334155), height: 1),
-          const SizedBox(height: 12),
-
-          // Lặp qua 5 tác vụ thực tế
-          ...engine.tasks.map((task) => _buildTaskTile(task)),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTaskTile(WatchTaskInfo task) {
-    Color statusBg;
-    Color statusColor;
-    String statusLabel;
-
-    switch (task.status) {
-      case WatchTaskStatus.active:
-        statusBg = const Color(0xFF10B981).withValues(alpha: 0.15);
-        statusColor = const Color(0xFF34D399);
-        statusLabel = 'ĐANG CHẠY';
-        break;
-      case WatchTaskStatus.warning:
-        statusBg = const Color(0xFFF59E0B).withValues(alpha: 0.15);
-        statusColor = const Color(0xFFFBBF24);
-        statusLabel = 'CẢNH BÁO';
-        break;
-      case WatchTaskStatus.critical:
-        statusBg = const Color(0xFFEF4444).withValues(alpha: 0.15);
-        statusColor = const Color(0xFFF87171);
-        statusLabel = 'KHẨN CẤP';
-        break;
-      case WatchTaskStatus.paused:
-        statusBg = const Color(0xFF64748B).withValues(alpha: 0.15);
-        statusColor = const Color(0xFF94A3B8);
-        statusLabel = 'TẠM DỪNG';
-        break;
-      case WatchTaskStatus.idle:
-        statusBg = const Color(0xFF334155).withValues(alpha: 0.3);
-        statusColor = const Color(0xFF64748B);
-        statusLabel = 'CHỜ KẾT NỐI';
-        break;
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0F172A),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF334155)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: task.activeColor.withValues(alpha: 0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(task.icon, color: task.activeColor, size: 16),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      task.title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      task.category,
-                      style: TextStyle(
-                        color: task.activeColor,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: statusBg,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  statusLabel,
-                  style: TextStyle(
-                    color: statusColor,
-                    fontSize: 9,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            task.description,
-            style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, height: 1.3),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: const Color(0xFF1E293B),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Flexible(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.speed_rounded, color: Color(0xFF38BDF8), size: 12),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          task.samplingRate,
-                          style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10, fontWeight: FontWeight.w500),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    task.currentMetric,
-                    style: const TextStyle(color: Color(0xFFF1F5F9), fontSize: 10, fontWeight: FontWeight.bold),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Lưới thông số sinh tồn đo từ cảm biến sức khỏe
-  Widget _buildBiometricGrid() {
-    return GridView.count(
-      crossAxisCount: 2,
-      crossAxisSpacing: 12,
-      mainAxisSpacing: 12,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      childAspectRatio: 1.10,
       children: [
-        // NHỊP TIM
-        _buildMetricTile(
-          icon: Icons.favorite_rounded,
-          iconColor: const Color(0xFFEF4444),
-          title: 'Nhịp tim',
-          value: '${_wearOs.heartRate}',
-          unit: 'nhịp/phút',
-          status: _wearOs.heartRate > 100
-              ? 'Nhịp nhanh'
-              : _wearOs.heartRate < 55
-                  ? 'Nhịp chậm'
-                  : 'Bình thường',
-          statusColor: _wearOs.heartRate > 100 ? const Color(0xFFEF4444) : const Color(0xFF10B981),
-          extra: 'Theo dõi liên tục',
-        ),
-
-        // SPO2 OXY TRONG MÁU
-        _buildMetricTile(
-          icon: Icons.water_drop_rounded,
-          iconColor: const Color(0xFF38BDF8),
-          title: 'Oxy máu (SpO2)',
-          value: '${_wearOs.spO2}',
-          unit: '%',
-          status: _wearOs.spO2 >= 95 ? 'Tốt (≥95%)' : 'Cần chú ý (<95%)',
-          statusColor: _wearOs.spO2 >= 95 ? const Color(0xFF10B981) : const Color(0xFFFBBF24),
-          extra: 'Cảm biến đo tự động',
-        ),
-
-        // BƯỚC CHÂN TRONG NGÀY
-        _buildMetricTile(
-          icon: Icons.directions_walk_rounded,
-          iconColor: const Color(0xFFF59E0B),
-          title: 'Bước chân hôm nay',
-          value: NumberFormat('#,###').format(_wearOs.steps),
-          unit: 'bước',
-          status: '${_wearOs.distanceKm} km',
-          statusColor: const Color(0xFF94A3B8),
-          extra: '${_wearOs.calories} kcal đã tiêu hao',
-        ),
-
-        // MỨC PIN THIẾT BỊ
-        _buildMetricTile(
-          icon: Icons.battery_full_rounded,
-          iconColor: const Color(0xFF10B981),
-          title: 'Pin đồng hồ',
-          value: '${_wearOs.battery}',
-          unit: '%',
-          status: _wearOs.battery > 20 ? 'Pin tốt' : 'Pin yếu',
-          statusColor: _wearOs.battery > 20 ? const Color(0xFF10B981) : const Color(0xFFEF4444),
-          extra: 'Dùng được cả ngày',
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMetricTile({
-    required IconData icon,
-    required Color iconColor,
-    required String title,
-    required String value,
-    required String unit,
-    required String status,
-    required Color statusColor,
-    required String extra,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF334155), width: 1),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontWeight: FontWeight.w600),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(icon, color: iconColor, size: 18),
-            ],
+        const Watch5FallSensitivityAnd4PhaseCard(),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: border),
           ),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Flexible(
-                child: Text(
-                  value,
-                  style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Row(
+                children: [
+                  const Icon(Icons.health_and_safety_rounded, color: Color(0xFFD97706), size: 22),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Tầm soát Đột quỵ BE-FAST & Giờ Vàng',
+                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: textPrimary),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 4),
+              const SizedBox(height: 8),
               Text(
-                unit,
-                style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12),
+                _stroke.statusHeadline,
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: textPrimary),
               ),
-            ],
-          ),
-          Row(
-            children: [
-              Flexible(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              const SizedBox(height: 4),
+              Text(
+                _stroke.armDriftResultSummary,
+                style: TextStyle(fontSize: 12, color: textSecondary),
+              ),
+              Text(
+                _stroke.speechResultSummary,
+                style: TextStyle(fontSize: 12, color: textSecondary),
+              ),
+              if (tl.state == StrokeTimerState.running) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(4),
+                    color: const Color(0xFFFEE2E2),
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    status,
-                    style: TextStyle(color: statusColor, fontSize: 10, fontWeight: FontWeight.bold),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    'ĐANG TRONG GIỜ VÀNG tPA: còn ${tlSnap.remainingMinutes} phút · ${tlSnap.nearestHospital}',
+                    style: const TextStyle(
+                      color: Color(0xFF991B1B),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  extra,
-                  style: const TextStyle(color: Color(0xFF64748B), fontSize: 9),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Cảm biến chuyển động & Tự động phát hiện té ngã
-  Widget _buildMotionSensorCard() {
-    final svm = _wearOs.currentSvmG;
-    final tilt = _wearOs.currentTiltAngle;
-    final isMonitoring = _wearOs.isFallMonitoringActive;
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF334155)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0284C7).withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.sensors_rounded, color: Color(0xFF38BDF8), size: 20),
-                    ),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Cảm biến nhận biết chuyển động',
-                            style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            'Theo dõi va chạm và tư thế cơ thể',
-                            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isMonitoring ? const Color(0xFF10B981).withValues(alpha: 0.15) : const Color(0xFFEF4444).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  isMonitoring ? 'ĐANG BẢO VỆ' : 'TẠM TẮT',
-                  style: TextStyle(
-                    color: isMonitoring ? const Color(0xFF34D399) : const Color(0xFFF87171),
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          // Chỉ số Lực chuyển động & Góc nghiêng tư thế
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
+              ],
+              if (_stroke.needsMicPermission) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
+                    color: const Color(0xFFFEF3C7),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
                     children: [
-                      const Text('Lực chuyển động', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${svm.toStringAsFixed(2)} g',
-                        style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                      const Expanded(
+                        child: Text(
+                          'Chưa có quyền Micro để đánh giá giọng nói. Sẽ KHÔNG tự gọi SOS.',
+                          style: TextStyle(color: Color(0xFF92400E), fontSize: 12),
+                        ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        svm > 2.5 ? '⚠️ Va chạm mạnh' : 'Bình thường (1.0g)',
-                        style: TextStyle(color: svm > 2.5 ? Colors.red : const Color(0xFF64748B), fontSize: 10),
+                      TextButton(
+                        onPressed: () => openAppSettings(),
+                        child: const Text('Cấp quyền'),
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Tư thế cơ thể', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${tilt.toStringAsFixed(1)}°',
-                        style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+              ],
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0284C7),
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(44, 44),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        tilt > 60 ? '⚠️ Tư thế nằm / nghiêng' : 'Đang đứng hoặc ngồi',
-                        style: TextStyle(color: tilt > 60 ? Colors.amber : const Color(0xFF64748B), fontSize: 10),
-                      ),
-                    ],
+                      onPressed: () => _stroke.startPronatorDriftTest(),
+                      icon: const Icon(Icons.accessibility_new_rounded, size: 18),
+                      label: const Text('Giơ tay 5s', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFD97706),
+                        minimumSize: const Size(44, 44),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () => _stroke.startSpeechCheckTest(),
+                      icon: const Icon(Icons.mic_rounded, size: 18),
+                      label: const Text('Kiểm tra nói', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            'Khi phát hiện bạn bị ngã mạnh và cơ thể bất động, đồng hồ sẽ tự động đếm ngược 30 giây và phát tín hiệu cứu hộ khẩn cấp đến người thân.',
-            style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 12, height: 1.4),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
-  /// Cài đặt các mức cảnh báo an toàn
-  Widget _buildSafetyThresholdsCard() {
-    return Container(
+  // ---------------------------------------------------------------------------
+  // TAB 3: KẾT NỐI ĐỒNG HỒ, CẢM BIẾN PHẦN CỨNG & LOG GÓI TIN THẬT
+  // ---------------------------------------------------------------------------
+  Widget _buildSensorsAndLinkTab(
+    Color cardBg,
+    Color border,
+    Color textPrimary,
+    Color textSecondary,
+    bool isDark,
+  ) {
+    final hasMed = _sync.medicalFullName.isNotEmpty || _sync.medicalEmergencyPhone.isNotEmpty;
+
+    return ListView(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF334155)),
-      ),
-      child: Column(
-        children: [
-          _buildThresholdRow(
-            title: 'Cảnh báo khi nhịp tim quá nhanh',
-            valueText: '> 120 nhịp/phút',
-            description: 'Nhắc nhở bạn nghỉ ngơi khi nhịp tim tăng cao bất thường',
-          ),
-          const Divider(color: Color(0xFF334155), height: 20),
-          _buildThresholdRow(
-            title: 'Cảnh báo khi oxy máu thấp',
-            valueText: '< 90% SpO2',
-            description: 'Báo động ngay nếu nồng độ oxy giảm xuống mức cần chú ý',
-          ),
-          const Divider(color: Color(0xFF334155), height: 20),
-          _buildThresholdRow(
-            title: 'Độ nhạy phát hiện té ngã',
-            valueText: 'Tiêu chuẩn',
-            description: 'Nhận diện chính xác cú ngã thật và tránh báo nhầm khi vận động',
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildThresholdRow({
-    required String title,
-    required String valueText,
-    required String description,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
+        // Card 1: Connection & Medical ICE
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Hồ sơ Y tế Khẩn cấp (ICE) trên Watch',
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: textPrimary),
+                  ),
+                  TextButton(
+                    onPressed: () => _openMedicalEditSheet(isDark),
+                    child: const Text('Chỉnh sửa'),
+                  ),
+                ],
+              ),
+              if (hasMed) ...[
+                Text(
+                  '${_sync.medicalFullName} · Nhóm máu: ${_sync.medicalBloodType.isNotEmpty ? _sync.medicalBloodType : "Chưa nhập"}',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: textPrimary),
+                ),
+                const SizedBox(height: 3),
+                if (_sync.medicalAllergies.isNotEmpty)
+                  Text('Dị ứng: ${_sync.medicalAllergies}', style: TextStyle(fontSize: 12, color: textSecondary)),
+                if (_sync.medicalEmergencyPhone.isNotEmpty)
+                  Text(
+                    'Liên hệ ICE: ${_sync.medicalEmergencyName} (${_sync.medicalEmergencyPhone})',
+                    style: TextStyle(fontSize: 12, color: textSecondary),
+                  ),
+              ] else
+                Text(
+                  'Chưa có hồ sơ ICE. Bấm "Chỉnh sửa" để lưu và đồng bộ xuống mặt đồng hồ Galaxy Watch 5.',
+                  style: TextStyle(fontSize: 12.5, color: textSecondary),
+                ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const UniversalQrScannerScreen()),
+                        );
+                      },
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                      label: const Text('Quét QR Watch'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_sync.isPaired)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFDC2626)),
+                        onPressed: () => _sync.unpairDevice(),
+                        icon: const Icon(Icons.link_off_rounded, size: 18),
+                        label: const Text('Ngắt ghép nối'),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: _triggerAutoLink,
+                        icon: const Icon(Icons.bluetooth_connected_rounded, size: 18),
+                        label: const Text('Tự ghép ngay'),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Watch5SensorDiagnosticsCard(),
+        const SizedBox(height: 14),
+
+        // Card 3: Real SSWP Packet Log
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: border),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                title,
-                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                'Nhật ký Gói tin Đồng bộ Thật (${_sync.recentPackets.length})',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: textPrimary),
               ),
-              const SizedBox(height: 2),
-              Text(
-                description,
-                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-              ),
+              const SizedBox(height: 8),
+              if (_sync.recentPackets.isEmpty)
+                Text(
+                  'Chưa có gói tin thật nào được trao đổi giữa Watch 5 và Điện thoại.',
+                  style: TextStyle(fontSize: 12.5, color: textSecondary),
+                )
+              else
+                ..._sync.recentPackets.take(8).map((p) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(
+                          p.sender == WatchSender.watch
+                              ? Icons.watch_rounded
+                              : Icons.smartphone_rounded,
+                          size: 16,
+                          color: const Color(0xFF0284C7),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            p.action,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: textPrimary,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          p.type.name.toUpperCase(),
+                          style: TextStyle(fontSize: 11, color: textSecondary),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
             ],
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0F172A),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.3)),
-          ),
-          child: Text(
-            valueText,
-            style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 11, fontWeight: FontWeight.bold),
           ),
         ),
       ],
     );
   }
 
-  /// Sơ đồ trực quan cách thức trao đổi dữ liệu
-  Widget _buildBiDirectionalSyncModelCard() {
+  Widget _statBox(String label, String value, Color accent, bool isDark) {
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.3)),
+        color: accent.withValues(alpha: isDark ? 0.14 : 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
-            children: [
-              Icon(Icons.swap_horiz_rounded, color: Color(0xFF38BDF8), size: 22),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'CÁCH THỨC TRAO ĐỔI DỮ LIỆU',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.8,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
+          Text(
+            value,
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: accent),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          const SizedBox(height: 14),
-          // Hướng 1: Watch -> Phone
-          _buildSyncDirectionRow(
-            fromText: 'ĐỒNG HỒ GALAXY WATCH 5',
-            toText: 'ĐIỆN THOẠI SAFESOLO',
-            icon: Icons.arrow_downward_rounded,
-            color: const Color(0xFF10B981),
-            items: [
-              'Nhịp tim, lượng oxy trong máu (SpO2) và mức pin',
-              'Tín hiệu tự động nhận biết té ngã',
-              'Tín hiệu khi bấm nút cứu hộ khẩn cấp',
-              'Số bước chân và năng lượng vận động hàng ngày',
-            ],
-          ),
-          const SizedBox(height: 14),
-          const Divider(color: Color(0xFF334155), height: 1),
-          const SizedBox(height: 14),
-          // Hướng 2: Phone -> Watch
-          _buildSyncDirectionRow(
-            fromText: 'ĐIỆN THOẠI SAFESOLO',
-            toText: 'ĐỒNG HỒ GALAXY WATCH 5',
-            icon: Icons.arrow_upward_rounded,
-            color: const Color(0xFF38BDF8),
-            items: [
-              'Gửi tín hiệu rung để tìm kiếm đồng hồ',
-              'Yêu cầu đo nhịp tim ngay từ điện thoại',
-              'Đồng bộ danh bạ người thân và lịch điểm danh an toàn',
-              'Cập nhật trạng thái kết nối mạng Internet',
-            ],
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildSyncDirectionRow({
-    required String fromText,
-    required String toText,
-    required IconData icon,
-    required Color color,
-    required List<String> items,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(icon, color: color, size: 16),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                '$fromText ➔ $toText',
-                style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.bold),
-              ),
+  Future<void> _openStepGoalDialog(Color textPrimary) async {
+    int selected = _ped.dailyGoal;
+    final saved = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('Mục tiêu bước chân hằng ngày'),
+          content: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [4000, 6000, 8000, 10000].map((g) {
+              return ChoiceChip(
+                label: Text('$g bước'),
+                selected: selected == g,
+                onSelected: (_) => setS(() => selected = g),
+              );
+            }).toList(),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Hủy')),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, selected),
+              child: const Text('Lưu & Đồng bộ Watch'),
             ),
           ],
         ),
-        const SizedBox(height: 6),
-        ...items.map(
-          (text) => Padding(
-            padding: const EdgeInsets.only(left: 22, bottom: 4),
-            child: Row(
-              children: [
-                Container(
-                  width: 4,
-                  height: 4,
-                  decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    text,
-                    style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+      ),
     );
+    if (saved != null) {
+      final app = _maybeAppProvider(context);
+      await _ped.setDailyGoal(saved, userId: app?.user?.id);
+    }
   }
 
-  /// Danh sách nhật ký hoạt động
-  Widget _buildTelemetryLogsList() {
-    if (_telemetryLogs.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E293B),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: const Center(
-          child: Text(
-            'Chưa có dữ liệu hoạt động nào.',
-            style: TextStyle(color: Color(0xFF64748B), fontSize: 12),
+  Future<void> _openMedicalEditSheet(bool isDark) async {
+    final nameCtrl = TextEditingController(text: _sync.medicalFullName);
+    final bloodCtrl = TextEditingController(text: _sync.medicalBloodType);
+    final allergyCtrl = TextEditingController(text: _sync.medicalAllergies);
+    final phoneCtrl = TextEditingController(text: _sync.medicalEmergencyPhone);
+    final enameCtrl = TextEditingController(text: _sync.medicalEmergencyName);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cập nhật Hồ sơ ICE'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Họ và tên')),
+              TextField(controller: bloodCtrl, decoration: const InputDecoration(labelText: 'Nhóm máu (VD: O+, A+)')),
+              TextField(controller: allergyCtrl, decoration: const InputDecoration(labelText: 'Dị ứng / Bệnh nền')),
+              TextField(controller: enameCtrl, decoration: const InputDecoration(labelText: 'Tên người liên hệ ICE')),
+              TextField(
+                controller: phoneCtrl,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(labelText: 'SĐT khẩn cấp ICE'),
+              ),
+            ],
           ),
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Đồng bộ Watch 5')),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      await _sync.sendMedicalProfileSync(
+        fullName: nameCtrl.text.trim(),
+        birthYear: _sync.medicalBirthYear,
+        citizenId: _sync.medicalCitizenId,
+        bloodType: bloodCtrl.text.trim(),
+        allergies: allergyCtrl.text.trim(),
+        conditions: _sync.medicalConditions,
+        medications: _sync.medicalMedications,
+        emergencyPhone: phoneCtrl.text.trim(),
+        emergencyName: enameCtrl.text.trim(),
+        insuranceProvider: _sync.medicalInsuranceProvider,
+        insuranceNumber: _sync.medicalInsuranceNumber,
       );
     }
-
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF334155)),
-      ),
-      child: ListView.separated(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: _telemetryLogs.length > 8 ? 8 : _telemetryLogs.length,
-        separatorBuilder: (_, __) => const Divider(color: Color(0xFF334155), height: 1),
-        itemBuilder: (context, index) {
-          final log = _telemetryLogs[index];
-          final isSuccess = log['success'] as bool;
-
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  isSuccess ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded,
-                  color: isSuccess ? const Color(0xFF10B981) : const Color(0xFFEF4444),
-                  size: 16,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              log['type'] as String,
-                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            log['time'] as String,
-                            style: const TextStyle(color: Color(0xFF64748B), fontSize: 10),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        log['detail'] as String,
-                        style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  /// Nút phát tín hiệu cứu hộ khẩn cấp
-  Widget _buildSosTriggerButton(AppStrings strings) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton.icon(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: const Color(0xFFDC2626),
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          elevation: 4,
-        ),
-        onPressed: _triggerHardwareSos,
-        icon: const Icon(Icons.sos_rounded, size: 26),
-        label: Text(
-          strings.text('GỬI BÁO ĐỘNG CỨU HỘ KHẨN CẤP', 'TRIGGER EMERGENCY SOS'),
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 0.5),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-    );
   }
 }
-

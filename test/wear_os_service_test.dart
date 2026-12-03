@@ -101,7 +101,6 @@ void main() {
       service.cancelEmergency();
       expect(service.isCountdownActive, isFalse);
       expect(service.emergencyTitle, isNull);
-      expect(service.spO2, greaterThanOrEqualTo(95));
     });
 
     test('Force emergency dispatch triggers SOS event', () async {
@@ -142,9 +141,10 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      // Check Watch face athletic clock and buttons
-      expect(find.text('TÔI\nAN TOÀN'), findsOneWidget);
-      expect(find.text('14:32 đến hạn'), findsOneWidget);
+      // Check Watch face action buttons without fake 14:32 deadline
+      expect(find.text('TÔI ỔN'), findsOneWidget);
+      expect(find.text('SOS'), findsOneWidget);
+      expect(find.text('14:32 đến hạn'), findsNothing);
     });
 
     testWidgets('WearOsWatchPage renders on Wear OS Small Round 384x384 (DPR 2.0 = 192x192 dp)',
@@ -168,54 +168,43 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      // In native watch mode, the watch face displays circular clock and action
-      expect(find.text('TÔI\nAN TOÀN'), findsOneWidget);
-      expect(find.text('14:32 đến hạn'), findsOneWidget);
+      // In native watch mode, the watch face displays TÔI ỔN & SOS without fake 14:32 text
+      expect(find.text('TÔI ỔN'), findsOneWidget);
+      expect(find.text('SOS'), findsOneWidget);
 
-      // Swipe to Page 2: Dashboard
-      await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-100, 0));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('ĐẾN HẠN ĐIỂM DANH'), findsOneWidget);
-      expect(find.text('SOS KHẨN'), findsOneWidget);
+      // Navigate to Tile 2: Steps
+      await tester.tap(find.byTooltip('Tiếp'));
+      await tester.pumpAndSettle();
+      expect(find.text('Bước chân hôm nay'), findsOneWidget);
 
-      // Swipe to Page 3: Mood Check-in
-      await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-100, 0));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('CẢM XÚC HÔM NAY?'), findsOneWidget);
-      expect(find.text('Tuyệt vời'), findsOneWidget);
+      // Navigate to Tile 3: Health Monitor
+      await tester.tap(find.byTooltip('Tiếp'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sinh tồn cổ tay'), findsOneWidget);
 
-      // Swipe to Page 4: Health Monitor (Routine safe tile, skipping emergency modals)
-      await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-100, 0));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('SỨC KHỎE SINH TỒN'), findsOneWidget);
-      expect(find.text('♥ NHỊP TIM'), findsOneWidget);
+      // Navigate to Tile 4: Stroke Shield (BE-FAST Watch 5)
+      await tester.tap(find.byTooltip('Tiếp'));
+      await tester.pumpAndSettle();
+      expect(find.text('Khiên Đột Quỵ BE-FAST'), findsOneWidget);
 
-      // Swipe to Page 5: Stroke Shield (BE-FAST Watch 5)
-      await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-100, 0));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('ĐỘT QUỴ BE-FAST'), findsOneWidget);
-
-      // Swipe to Page 6: Medical ID
-      await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-100, 0));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('THẺ Y TẾ KHẨN CẤP'), findsOneWidget);
-      expect(find.text('Nhóm máu'), findsOneWidget);
+      // Navigate to Tile 5: Medical ID & Pairing
+      await tester.tap(find.byTooltip('Tiếp'));
+      await tester.pumpAndSettle();
+      expect(find.text('Kết nối & Hồ sơ ICE'), findsOneWidget);
 
       // Test Emergency Modal: Warning & SOS triggered explicitly by fall/SOS
       WearOsService.instance.simulateFall();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('⚠ CẢNH BÁO KHẨN CẤP'), findsOneWidget);
+      expect(find.text('PHÁT HIỆN NGUY CƠ TÉ NGÃ'), findsOneWidget);
       expect(find.text('GỬI SOS NGAY'), findsOneWidget);
-      expect(find.text('← Vuốt: Tôi an toàn'), findsOneWidget);
+      expect(find.text('TÔI ỔN (HỦY SOS)'), findsOneWidget);
 
       // Tap "GỬI SOS NGAY" -> Active SOS Screen
       await tester.tap(find.text('GỬI SOS NGAY'));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('🆘 SOS ĐANG HOẠT ĐỘNG'), findsOneWidget);
-      expect(find.text('📍 Đã chốt tọa độ GPS'), findsOneWidget);
+      expect(find.text('ĐÃ PHÁT TÍN HIỆU SOS'), findsOneWidget);
 
       WearOsService.instance.cancelEmergency();
-      await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
     });
 
@@ -240,8 +229,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      expect(find.text('TÔI\nAN TOÀN'), findsOneWidget);
-      expect(find.text('14:32 đến hạn'), findsOneWidget);
+      expect(find.text('TÔI ỔN'), findsOneWidget);
+      expect(find.text('SOS'), findsOneWidget);
     });
   });
 

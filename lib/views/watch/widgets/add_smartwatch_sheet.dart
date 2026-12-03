@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../friends/universal_qr_scanner_screen.dart';
 import '../../../core/app_strings.dart';
 import '../../../core/providers/app_provider.dart';
 import '../../../services/ble_watch_service.dart';
@@ -92,10 +93,20 @@ class _AddSmartwatchSheetState extends State<AddSmartwatchSheet>
     }
   }
 
-  Future<void> _handleQuickPair() async {
+  Future<void> _handleAutoLinkBt() async {
     setState(() => _isProcessing = true);
     final user = context.read<AppProvider>().user;
-    final success = await _sync.quickPairDevice(userId: user?.id ?? 'user_default');
+    if (user == null) {
+      setState(() => _isProcessing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Color(0xFFF59E0B),
+          content: Text('Vui lòng đăng nhập tài khoản trước khi ghép nối đồng hồ.'),
+        ),
+      );
+      return;
+    }
+    final success = await _sync.tryAutoHandshakeWithConnectedWatch(userId: user.id);
     if (!mounted) return;
     setState(() => _isProcessing = false);
 
@@ -104,15 +115,15 @@ class _AddSmartwatchSheetState extends State<AddSmartwatchSheet>
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: Color(0xFF10B981),
-          content: Text('✓ Đã kết nối với Galaxy Watch! Dữ liệu đang đồng bộ thời gian thực.'),
+          content: Text('✓ Đã tự động bắt tay đồng bộ Galaxy Watch 5 qua Bluetooth!'),
           behavior: SnackBarBehavior.floating,
         ),
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          backgroundColor: const Color(0xFFEF4444),
-          content: Text(_sync.lastPairingError ?? 'Không thể kết nối với đồng hồ. Vui lòng kiểm tra lại thiết bị.'),
+          backgroundColor: const Color(0xFFF59E0B),
+          content: Text(_sync.lastPairingError ?? 'Chưa thấy Galaxy Watch 5 qua Bluetooth — hãy mở SafeSolo trên đồng hồ hoặc quét QR.'),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -392,95 +403,66 @@ class _AddSmartwatchSheetState extends State<AddSmartwatchSheet>
                 }),
                 const SizedBox(height: 10),
               ] else ...[
-                // Khi chưa quét thấy thiết bị BLE, hiển thị thẻ Galaxy Watch trực tiếp
+                // Không giả lập thiết bị "SẴN SÀNG" khi BLE chưa thấy. Cung cấp 2 kênh ghép nối thật: Wear Data Layer BT & Quét QR
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF0F2642), Color(0xFF112E51)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
+                    color: const Color(0xFF111827),
                     borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: const Color(0xFF38BDF8), width: 1.5),
+                    border: Border.all(color: const Color(0xFF334155)),
                   ),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 46,
-                            height: 46,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF38BDF8).withValues(alpha: 0.2),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.watch_rounded, color: Color(0xFF38BDF8), size: 28),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Samsung Galaxy Watch 5',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Đồng hồ thông minh theo dõi an toàn',
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.65),
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF10B981).withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: const Color(0xFF10B981)),
-                            ),
-                            child: const Text(
-                              'SẴN SÀNG',
-                              style: TextStyle(
-                                color: Color(0xFF34D399),
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ],
+                      const Text(
+                        'Chưa phát hiện thiết bị BLE quảng bá trực tiếp',
+                        style: TextStyle(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w700),
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Nếu Galaxy Watch 5 đang ghép với điện thoại qua Galaxy Wearable, bấm Tự động ghép hoặc mở tab Kết nối trên đồng hồ để quét mã QR.',
+                        style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 12),
+                      ),
+                      const SizedBox(height: 12),
                       SizedBox(
-                        width: double.infinity,
                         height: 44,
                         child: ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF0284C7),
+                            backgroundColor: const Color(0xFF059669),
                             foregroundColor: Colors.white,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            elevation: 0,
                           ),
-                          onPressed: _isProcessing ? null : _handleQuickPair,
-                          icon: _isProcessing
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                )
-                              : const Icon(Icons.bolt_rounded, size: 20),
+                          onPressed: _isProcessing ? null : _handleAutoLinkBt,
+                          icon: const Icon(Icons.bluetooth_connected_rounded, size: 20),
                           label: Text(
-                            _isProcessing ? 'ĐANG KẾT NỐI...' : 'KẾT NỐI NHANH (1-CHẠM)',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                            _isProcessing ? 'Đang tìm qua Wear BT...' : 'Tự động ghép Galaxy Watch 5',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 44,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF38BDF8),
+                            side: const BorderSide(color: Color(0xFF0284C7)),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          onPressed: _isProcessing
+                              ? null
+                              : () async {
+                                  Navigator.pop(context);
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => const UniversalQrScannerScreen(),
+                                    ),
+                                  );
+                                },
+                          icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                          label: const Text(
+                            'Quét mã QR trên mặt đồng hồ',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
                           ),
                         ),
                       ),

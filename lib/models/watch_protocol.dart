@@ -47,6 +47,7 @@ class WatchAction {
   static const String medicalProfileSync = 'MEDICAL_PROFILE_SYNC';
   static const String medicationSync = 'MEDICATION_SYNC';
   static const String fallSensitivitySync = 'FALL_SENSITIVITY_SYNC';
+  static const String stepGoalSync = 'STEP_GOAL_SYNC';
 
   // Commands & ACKs with Web Admin TOC
   static const String tocDispatchAck = 'TOC_DISPATCH_ACK';
@@ -62,10 +63,13 @@ class WatchAction {
   static const String hrvCheckupResult = 'HRV_CHECKUP_RESULT';
   static const String medicationTaken = 'MEDICATION_TAKEN';
   static const String sensorInventorySync = 'SENSOR_INVENTORY_SYNC';
+  static const String fallCountdownStarted = 'FALL_COUNTDOWN_STARTED';
 
-  // Pairing
+  // Pairing & Zero-Touch Auto-Handshake
   static const String pairRequest = 'PAIR_REQUEST';
   static const String pairConfirmed = 'PAIR_CONFIRMED';
+  static const String autoHandshakeHello = 'AUTO_HANDSHAKE_HELLO';
+  static const String autoHandshakeAck = 'AUTO_HANDSHAKE_ACK';
   static const String ping = 'PING';
   static const String pong = 'PONG';
 }

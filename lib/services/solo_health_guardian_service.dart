@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'fall_fusion_engine.dart';
+import 'pedometer_service.dart';
 import 'stroke_defense_service.dart';
 import 'watch_sync_manager.dart';
 
@@ -108,8 +109,8 @@ class SoloHealthGuardianService extends ChangeNotifier {
 
   DateTime Function() _clock = DateTime.now;
 
-  // 1. Resting HR Baseline & Anomaly Guard
-  double _restingHrBaseline = 72.0;
+  // 1. Resting HR Baseline & Anomaly Guard (0 until real resting samples arrive)
+  double _restingHrBaseline = 0.0;
   DateTime? _abnormalRestingHrStart;
   DateTime? _lastRestingAlertAt;
   bool _isRestingHrAnomalyActive = false;
@@ -122,9 +123,14 @@ class SoloHealthGuardianService extends ChangeNotifier {
   Timer? _checkupTimer;
   final List<BioActiveCheckupRecord> _checkupHistory = [];
 
-  // 3. Night Sleep & Nocturnal Safety Shield
+  // 3. Night Sleep & Nocturnal Safety Shield (thật)
   bool _isNightSleepShieldActive = false;
   DateTime? _sleepDetectedSince;
+  int _sleepMinHr = 0;
+  int _sleepMaxHr = 0;
+  int _sleepHrSum = 0;
+  int _sleepHrCount = 0;
+  int _nocturnalWakeups = 0;
   double? _skinTempC;
   double _pressureHpa = 0.0;
   double _altitudeMeters = 0.0;
@@ -152,6 +158,10 @@ class SoloHealthGuardianService extends ChangeNotifier {
 
   bool get isNightSleepShieldActive => _isNightSleepShieldActive;
   DateTime? get sleepDetectedSince => _sleepDetectedSince;
+  int get sleepMinHr => _sleepMinHr;
+  int get sleepMaxHr => _sleepMaxHr;
+  int get sleepAvgHr => _sleepHrCount > 0 ? (_sleepHrSum / _sleepHrCount).round() : 0;
+  int get nocturnalWakeups => _nocturnalWakeups;
   double? get skinTempC => _skinTempC;
   double get pressureHpa => _pressureHpa;
   double get altitudeMeters => _altitudeMeters;
@@ -167,25 +177,25 @@ class SoloHealthGuardianService extends ChangeNotifier {
     return const [];
   }
 
-  /// Thuốc đang đến giờ uống (±45 phút) và chưa uống hôm nay
+  /// Chỉ trả thuốc đang đến giờ uống (±45 phút) và chưa uống hôm nay (không hiện thuốc cách 10 tiếng)
   WristMedicationItem? get dueMedication {
     final now = _clock();
     final nowMins = now.hour * 60 + now.minute;
-    WristMedicationItem? fallbackUntaken;
     for (final med in _medications) {
       if (med.takenToday) continue;
-      fallbackUntaken ??= med;
       final parts = med.timeHHmm.split(':');
       if (parts.length == 2) {
         final h = int.tryParse(parts[0]) ?? 8;
         final m = int.tryParse(parts[1]) ?? 0;
         final schedMins = h * 60 + m;
-        if ((nowMins - schedMins).abs() <= 45) {
+        var diff = (nowMins - schedMins).abs();
+        if (diff > 720) diff = 1440 - diff;
+        if (diff <= 45) {
           return med;
         }
       }
     }
-    return fallbackUntaken;
+    return null;
   }
 
   /// Cập nhật chẩn đoán phần cứng thật từ Watch 5
@@ -221,13 +231,19 @@ class SoloHealthGuardianService extends ChangeNotifier {
 
     final isWristCalm = wristSmaG < 0.14;
 
-    // 1. Học nhịp tim nghỉ cá nhân (EMA chậm khi đang nghỉ bình thường)
+    // 1. Học nhịp tim nghỉ cá nhân thật (khởi đầu từ mẫu nghỉ đầu tiên thay vì cứng 72.0)
     if (isWristCalm && heartRate >= 50 && heartRate <= 105) {
-      _restingHrBaseline = (_restingHrBaseline * 0.96) + (heartRate * 0.04);
+      if (_restingHrBaseline <= 0) {
+        _restingHrBaseline = heartRate.toDouble();
+      } else {
+        _restingHrBaseline = (_restingHrBaseline * 0.96) + (heartRate * 0.04);
+      }
     }
 
+    final effectiveBaseline = _restingHrBaseline > 0 ? _restingHrBaseline : 72.0;
+
     // 2. Phát hiện Nhịp tim tĩnh bất thường (Tachycardia / Bradycardia khi đang nghỉ)
-    final isHighResting = heartRate >= 122 || heartRate >= (_restingHrBaseline + 42);
+    final isHighResting = heartRate >= 122 || (_restingHrBaseline > 0 && heartRate >= (effectiveBaseline + 42));
     final isLowResting = heartRate <= 44;
 
     if (isWristCalm && (isHighResting || isLowResting)) {
@@ -239,12 +255,12 @@ class SoloHealthGuardianService extends ChangeNotifier {
         _isRestingHrAnomalyActive = true;
         _lastRestingAlertAt = now;
         _restingHrAnomalyReason = isHighResting
-            ? 'Nhịp tim khi nghỉ tăng cao bất thường ($heartRate BPM > nền ${_restingHrBaseline.round()} BPM kéo dài ${sustainedSec}s)'
+            ? 'Nhịp tim khi nghỉ tăng cao bất thường ($heartRate BPM > nền ${effectiveBaseline.round()} BPM kéo dài ${sustainedSec}s)'
             : 'Nhịp tim khi nghỉ tụt thấp nguy hiểm ($heartRate BPM kéo dài ${sustainedSec}s)';
         onRestingHrAnomalyTriggered?.call(heartRate, _restingHrAnomalyReason!);
         WatchSyncManager.instance.emitRestingHrAnomaly(
           heartRate: heartRate,
-          restingBaseline: _restingHrBaseline.round(),
+          restingBaseline: effectiveBaseline.round(),
           reason: _restingHrAnomalyReason!,
         );
         notifyListeners();
@@ -261,14 +277,26 @@ class SoloHealthGuardianService extends ChangeNotifier {
     // 3. Khiên Giấc Ngủ Đêm (22:30 -> 06:30 + cổ tay tĩnh + nhịp tim nghỉ dịu)
     final minsOfDay = now.hour * 60 + now.minute;
     final inNightWindow = minsOfDay >= 22 * 60 + 30 || minsOfDay <= 6 * 60 + 30;
-    if (inNightWindow && wristSmaG < 0.08 && heartRate <= (_restingHrBaseline + 8)) {
+    if (inNightWindow && wristSmaG < 0.08 && heartRate <= (effectiveBaseline + 8)) {
       if (!_isNightSleepShieldActive) {
         _isNightSleepShieldActive = true;
         _sleepDetectedSince = now;
+        _sleepMinHr = heartRate;
+        _sleepMaxHr = heartRate;
+        _sleepHrSum = heartRate;
+        _sleepHrCount = 1;
         notifyListeners();
+      } else {
+        if (_sleepMinHr == 0 || heartRate < _sleepMinHr) _sleepMinHr = heartRate;
+        if (heartRate > _sleepMaxHr) _sleepMaxHr = heartRate;
+        _sleepHrSum += heartRate;
+        _sleepHrCount++;
       }
     } else if (!inNightWindow || wristSmaG > 0.30) {
       if (_isNightSleepShieldActive) {
+        if (inNightWindow && wristSmaG > 0.30) {
+          _nocturnalWakeups++;
+        }
         _isNightSleepShieldActive = false;
         _sleepDetectedSince = null;
         notifyListeners();
@@ -307,7 +335,7 @@ class SoloHealthGuardianService extends ChangeNotifier {
         final hr = FallFusionEngine.instance.heartRate;
         final record = BioActiveCheckupRecord(
           timestamp: _clock(),
-          heartRateBpm: hr > 0 ? hr : 74,
+          heartRateBpm: hr > 0 ? hr : PedometerService.instance.heartRate,
           hrvRmssdMs: stroke.rmssdMs,
           hrvSdnnMs: stroke.sdnnMs,
           stressScore: stroke.stressScore,
@@ -383,7 +411,7 @@ class SoloHealthGuardianService extends ChangeNotifier {
   @visibleForTesting
   void resetForTesting() {
     _checkupTimer?.cancel();
-    _restingHrBaseline = 72.0;
+    _restingHrBaseline = 0.0;
     _abnormalRestingHrStart = null;
     _lastRestingAlertAt = null;
     _isRestingHrAnomalyActive = false;
@@ -394,6 +422,11 @@ class SoloHealthGuardianService extends ChangeNotifier {
     _checkupHistory.clear();
     _isNightSleepShieldActive = false;
     _sleepDetectedSince = null;
+    _sleepMinHr = 0;
+    _sleepMaxHr = 0;
+    _sleepHrSum = 0;
+    _sleepHrCount = 0;
+    _nocturnalWakeups = 0;
     _skinTempC = null;
     _pressureHpa = 0.0;
     _altitudeMeters = 0.0;

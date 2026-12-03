@@ -426,7 +426,7 @@ class Automation {
     this.geofenceAutoCheckin = true,
     this.pillReminder = false,
     this.pillTime = '08:00',
-    this.stepTrackingEnabled = false,
+    this.stepTrackingEnabled = true,
   });
 
   Map<String, dynamic> toJson() => {
@@ -448,7 +448,7 @@ class Automation {
     geofenceAutoCheckin: json['geofenceAutoCheckin'] as bool? ?? true,
     pillReminder: json['pillReminder'] as bool? ?? false,
     pillTime: json['pillTime'] as String? ?? '08:00',
-    stepTrackingEnabled: json['stepTrackingEnabled'] as bool? ?? false,
+    stepTrackingEnabled: json['stepTrackingEnabled'] as bool? ?? true,
   );
 }
 
@@ -1290,8 +1290,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
   MedicalId get medical => _medical;
   Automation get automation => _automation;
-  int get stepsToday => _stepsToday;
-  double get caloriesBurnedToday => _caloriesBurnedToday;
+  int get stepsToday => math.max(_stepsToday, PedometerService.instance.steps);
+  double get caloriesBurnedToday => PedometerService.instance.steps > 0
+      ? PedometerService.instance.caloriesBurned.toDouble()
+      : _caloriesBurnedToday;
   Security get security => _security;
   List<VaultEntry> get vaultEntries => List.unmodifiable(_vaultEntries);
   DateTime? get vaultReleaseAt => _vaultReleaseAt;
@@ -1604,6 +1606,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
 
     if (_user != null) {
+      unawaited(PedometerService.instance.init(userId: _user!.id));
+      if (!WatchSyncManager.instance.isRunningOnWatch && !WatchSyncManager.kIsTesting) {
+        unawaited(WatchSyncManager.instance.tryAutoHandshakeWithConnectedWatch(
+          userId: _user!.id,
+          dailyStepGoal: PedometerService.instance.dailyGoal,
+        ));
+      }
       try {
         await refreshUser();
       } catch (_) {
@@ -1719,10 +1728,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         isOkay: isOkay,
         timeRemaining: diffStr,
         statusBadge: '● ${adaptiveDeadManState.labelVi}',
-        heartRate: WearOsService.instance.heartRate > 0 ? WearOsService.instance.heartRate : 78,
+        heartRate: WearOsService.instance.heartRate > 0
+            ? WearOsService.instance.heartRate
+            : null,
         steps: stepsToday > 0 ? stepsToday : null,
-        batteryLevel: WearOsService.instance.battery > 0 ? WearOsService.instance.battery : 100,
-        spo2: 98,
+        batteryLevel: WearOsService.instance.battery >= 0
+            ? WearOsService.instance.battery
+            : null,
+        spo2: WearOsService.instance.spO2 > 0 ? WearOsService.instance.spO2 : null,
         isVacation: isVacation,
         isNightShield: _isNightShieldActive,
         userName: userName,
@@ -1890,6 +1903,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _saveToStorage();
       _connectRealtimeHub();
       _restartRuntimeAutomation();
+      unawaited(PedometerService.instance.init(userId: _user!.id));
+      if (!WatchSyncManager.instance.isRunningOnWatch && !WatchSyncManager.kIsTesting) {
+        unawaited(WatchSyncManager.instance.tryAutoHandshakeWithConnectedWatch(
+          userId: _user!.id,
+          dailyStepGoal: PedometerService.instance.dailyGoal,
+        ));
+      }
       await _syncPushTokenIfNeeded();
       await _syncBackgroundSafetyService();
       notifyListeners();
@@ -1969,6 +1989,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _saveToStorage();
       _connectRealtimeHub();
       _restartRuntimeAutomation();
+      unawaited(PedometerService.instance.init(userId: _user!.id));
+      if (!WatchSyncManager.instance.isRunningOnWatch && !WatchSyncManager.kIsTesting) {
+        unawaited(WatchSyncManager.instance.tryAutoHandshakeWithConnectedWatch(
+          userId: _user!.id,
+          dailyStepGoal: PedometerService.instance.dailyGoal,
+        ));
+      }
       await _syncPushTokenIfNeeded();
       await _syncBackgroundSafetyService();
       notifyListeners();
@@ -2529,12 +2556,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
 
     await _runBusy(() async {
-      double finalLat = current.lastKnownLocation?.lat ?? 10.7769;
-      double finalLng = current.lastKnownLocation?.lng ?? 106.7009;
+      double finalLat = current.lastKnownLocation?.lat ?? 0.0;
+      double finalLng = current.lastKnownLocation?.lng ?? 0.0;
       try {
         final position = await _locationService.getBestEffortLocation(
-          fallbackLat: finalLat,
-          fallbackLng: finalLng,
+          fallbackLat: current.lastKnownLocation?.lat,
+          fallbackLng: current.lastKnownLocation?.lng,
         );
         finalLat = position.lat;
         finalLng = position.lng;
@@ -2780,8 +2807,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         phoneNumber: current.emergencyContacts.first.phone,
         message: OfflineSosService.instance.formatEmergencySms(
           victimName: current.name.isNotEmpty ? current.name : 'Tôi',
-          lat: current.lastKnownLocation?.lat ?? 10.7769,
-          lng: current.lastKnownLocation?.lng ?? 106.7009,
+          lat: current.lastKnownLocation?.lat ?? 0.0,
+          lng: current.lastKnownLocation?.lng ?? 0.0,
           heartRate: PedometerService.instance.heartRate,
           spO2: PedometerService.instance.spO2,
           reason: 'DURESS PIN 9999 - CANH BAO CUONG BUC NGAM',
@@ -3571,8 +3598,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           .map((e) => e.phone)
           .where((p) => p.isNotEmpty)
           .toList();
-      final lat = currentUser?.lastKnownLocation?.lat ?? 10.7769;
-      final lng = currentUser?.lastKnownLocation?.lng ?? 106.7009;
+      final lat = currentUser?.lastKnownLocation?.lat ?? 0.0;
+      final lng = currentUser?.lastKnownLocation?.lng ?? 0.0;
       final msg = OfflineSosService.instance.formatEmergencySms(
         victimName: currentUser?.name ?? 'SafeSolo User',
         lat: lat,
@@ -4281,8 +4308,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
               reason: reason,
             )
             .catchError((_) => <String, dynamic>{}));
-        final lat = _activeJourney?.currentLat ?? current.lastKnownLocation?.lat ?? 10.7769;
-        final lng = _activeJourney?.currentLng ?? current.lastKnownLocation?.lng ?? 106.7009;
+        final lat = _activeJourney?.currentLat ?? current.lastKnownLocation?.lat ?? 0.0;
+        final lng = _activeJourney?.currentLng ?? current.lastKnownLocation?.lng ?? 0.0;
         if (current.emergencyContacts.isNotEmpty) {
           unawaited(OfflineSosService.instance.dispatchToContacts(
             phoneNumbers: current.emergencyContacts.map((e) => e.phone).toList(),
@@ -4379,8 +4406,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (_activeJourney != null) {
       JourneyAnomalyService.instance.startMonitoring(
         journeyId: _activeJourney!.id,
-        startLat: loc?.lat ?? 10.7769,
-        startLng: loc?.lng ?? 106.7009,
+        startLat: loc?.lat ?? 0.0,
+        startLng: loc?.lng ?? 0.0,
         destLat: destinationLat,
         destLng: destinationLng,
       );
@@ -5092,8 +5119,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         _deadmanOverdueSmsDispatched = true;
         final msg = OfflineSosService.instance.formatEmergencySms(
           victimName: user.name.isNotEmpty ? user.name : 'SafeSolo User',
-          lat: user.lastKnownLocation?.lat ?? 10.7769,
-          lng: user.lastKnownLocation?.lng ?? 106.7009,
+          lat: user.lastKnownLocation?.lat ?? 0.0,
+          lng: user.lastKnownLocation?.lng ?? 0.0,
           heartRate: PedometerService.instance.heartRate,
           spO2: PedometerService.instance.spO2,
           reason: 'DEAD-MAN QUA HAN DIEM DANH >15 PHUT',
@@ -5271,29 +5298,17 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> _handleStepCountEvent(StepCount event) async {
-    _resetStepCountersIfNeeded();
-    final todayKey = _todayKey(DateTime.now());
-    _stepBaselineDayKey ??= todayKey;
-
-    if (_stepBaselineDayKey != todayKey) {
-      _stepBaselineDayKey = todayKey;
-      _stepBaseline = event.steps;
-      _stepsToday = 0;
-      _caloriesBurnedToday = 0;
-    }
-
-    if (_stepBaseline == null || event.steps < _stepBaseline!) {
-      _stepBaseline = event.steps;
-    }
-
-    _lastRawStepCount = event.steps;
-    final computedSteps = math.max(0, event.steps - (_stepBaseline ?? event.steps));
-    if (computedSteps == _stepsToday) {
+    PedometerService.instance.ingestPhoneHardwareSteps(
+      event.steps,
+      now: event.timeStamp,
+    );
+    final unified = PedometerService.instance.steps;
+    if (unified == _stepsToday) {
       return;
     }
 
-    _stepsToday = computedSteps;
-    _caloriesBurnedToday = _estimateCaloriesForSteps(_stepsToday);
+    _stepsToday = unified;
+    _caloriesBurnedToday = PedometerService.instance.caloriesBurned.toDouble();
     notifyListeners();
 
     if (_stepsToday % 20 == 0 || _stepsToday < 20) {
@@ -5908,7 +5923,7 @@ AutomationSettingsModel _toAutomationSettings(String userId, Automation automati
 
 Automation _fromAutomationSettings(
   AutomationSettingsModel settings, {
-  bool stepTrackingEnabled = false,
+  bool stepTrackingEnabled = true,
 }) {
   return Automation(
     dailyReminderTime: settings.dailyReminderTime,

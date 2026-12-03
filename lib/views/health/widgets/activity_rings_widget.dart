@@ -17,7 +17,6 @@ class ActivityRingsWidget extends StatelessWidget {
     this.stepGoal = 6000,
     this.calorieGoal = 300.0,
     this.distanceGoal = 5.0,
-    this.onSimulateStep,
   });
 
   final int steps;
@@ -26,7 +25,6 @@ class ActivityRingsWidget extends StatelessWidget {
   final int stepGoal;
   final double calorieGoal;
   final double distanceGoal;
-  final VoidCallback? onSimulateStep;
 
   @override
   Widget build(BuildContext context) {
@@ -98,36 +96,6 @@ class ActivityRingsWidget extends StatelessWidget {
                   ),
                 ],
               ),
-              if (onSimulateStep != null)
-                InkWell(
-                  onTap: onSimulateStep,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0284C7).withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: const Color(0xFF38BDF8).withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.directions_walk_rounded, color: Color(0xFF38BDF8), size: 14),
-                        SizedBox(width: 4),
-                        Text(
-                          '+25 bước',
-                          style: TextStyle(
-                            color: Color(0xFF38BDF8),
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
             ],
           ),
           const SizedBox(height: 20),

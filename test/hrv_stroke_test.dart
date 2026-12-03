@@ -13,11 +13,12 @@ void main() {
 
     test('calculateHrvMetrics handles empty or single element safely', () {
       final defaultMetrics = ai.calculateHrvMetrics([]);
-      expect(defaultMetrics.meanRrMs, 800.0);
+      expect(defaultMetrics.meanRrMs, 0.0);
       expect(defaultMetrics.sampleCount, 0);
 
       final singleMetrics = ai.calculateHrvMetrics([820]);
-      expect(singleMetrics.meanRrMs, 800.0);
+      expect(singleMetrics.meanRrMs, 0.0);
+      expect(singleMetrics.sampleCount, 0);
     });
 
     test('calculateHrvMetrics calculates correct Mean, SDNN, RMSSD, and pNN50', () {

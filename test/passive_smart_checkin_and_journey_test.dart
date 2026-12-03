@@ -13,7 +13,8 @@ void main() {
   group('Passive Smart Check-in Tests', () {
     test('PedometerService detects step burst > 200 steps and triggers onStepBurstDetected', () {
       final pedometer = PedometerService.instance;
-      pedometer.resetBurstCheckpoint(pedometer.steps);
+      pedometer.resetForTesting();
+      pedometer.resetBurstCheckpoint(0);
 
       int detectedTotal = 0;
       int detectedBurst = 0;
@@ -22,28 +23,30 @@ void main() {
         detectedBurst = burst;
       };
 
-      final startSteps = pedometer.steps;
-      // Increase steps by 210 (> 200 threshold)
-      pedometer.simulateWalkingBurst(burstSteps: 210);
+      // First sample sets hardware baseline; second sample +210 steps triggers burst
+      pedometer.ingestPhoneHardwareSteps(1000);
+      pedometer.ingestPhoneHardwareSteps(1210);
 
       expect(detectedBurst, 210);
-      expect(detectedTotal, startSteps + 210);
-      expect(pedometer.lastBurstCheckpoint, detectedTotal);
+      expect(detectedTotal, 210);
+      expect(pedometer.lastBurstCheckpoint, 210);
     });
 
     test('PedometerService does not trigger burst when under 200 steps', () {
       final pedometer = PedometerService.instance;
-      pedometer.resetBurstCheckpoint(pedometer.steps);
+      pedometer.resetForTesting();
+      pedometer.resetBurstCheckpoint(0);
 
       bool triggered = false;
       pedometer.onStepBurstDetected = (total, burst) {
         triggered = true;
       };
 
-      // Increase steps by only 25
-      pedometer.simulateWalking();
+      pedometer.ingestPhoneHardwareSteps(500);
+      pedometer.ingestPhoneHardwareSteps(525);
 
       expect(triggered, isFalse);
+      expect(pedometer.steps, 25);
     });
 
     test('AppProvider executes smart passive check-in and resets deadline to full cycle', () async {

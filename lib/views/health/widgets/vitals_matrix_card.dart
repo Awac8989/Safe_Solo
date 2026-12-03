@@ -331,7 +331,7 @@ class _VitalsMatrixCardState extends State<VitalsMatrixCard>
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
-                '${widget.heartRate}',
+                widget.heartRate > 0 ? '${widget.heartRate}' : '--',
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 28,
@@ -347,18 +347,11 @@ class _VitalsMatrixCardState extends State<VitalsMatrixCard>
             ],
           ),
           const SizedBox(height: 10),
-          // Sóng đồ thị nhịp tim minh họa
-          SizedBox(
-            height: 28,
-            width: double.infinity,
-            child: CustomPaint(
-              painter: _HeartRateWaveformPainter(color: const Color(0xFFF43F5E)),
-            ),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Nhịp xoang đều · 62-98 hôm nay',
-            style: TextStyle(color: Colors.white54, fontSize: 10),
+          Text(
+            widget.heartRate > 0
+                ? 'Đọc trực tiếp từ cảm biến BioActive PPG'
+                : 'Chưa có số đo — hãy đeo Watch 5 sát cổ tay',
+            style: const TextStyle(color: Colors.white54, fontSize: 10),
           ),
         ],
       ),
@@ -405,7 +398,7 @@ class _VitalsMatrixCardState extends State<VitalsMatrixCard>
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
-                '${widget.spO2}',
+                widget.spO2 > 0 ? '${widget.spO2}' : '--',
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 28,
@@ -537,43 +530,4 @@ class _VitalsMatrixCardState extends State<VitalsMatrixCard>
 }
 
 /// Painter vẽ dạng sóng ECG biểu thị xung nhịp tim đập
-class _HeartRateWaveformPainter extends CustomPainter {
-  _HeartRateWaveformPainter({required this.color});
 
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    final path = Path();
-    final midY = size.height * 0.6;
-    final w = size.width;
-
-    path.moveTo(0, midY);
-    path.lineTo(w * 0.2, midY);
-    path.lineTo(w * 0.3, midY - 3);
-    path.lineTo(w * 0.35, midY + 4);
-    path.lineTo(w * 0.42, midY);
-    path.lineTo(w * 0.48, midY);
-    // Đỉnh sóng nhọn QRS
-    path.lineTo(w * 0.54, midY - 14);
-    path.lineTo(w * 0.60, midY + 8);
-    path.lineTo(w * 0.66, midY);
-    path.lineTo(w * 0.74, midY);
-    // Sóng T tròn
-    path.quadraticBezierTo(w * 0.82, midY - 6, w * 0.90, midY);
-    path.lineTo(w, midY);
-
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _HeartRateWaveformPainter oldDelegate) =>
-      oldDelegate.color != color;
-}

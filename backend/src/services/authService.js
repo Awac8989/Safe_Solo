@@ -163,7 +163,7 @@ class AuthService {
         title: 'Cảnh báo đăng nhập thiết bị mới',
         message: `Phát hiện lượt đăng nhập mới qua ${authMethod} từ ${devName} (IP: ${ipAddress})`,
         metadata: { deviceName: devName, deviceId: devId, ipAddress, authMethod },
-      }).catch(() => {});
+      }).catch(() => { });
 
       if (user.email && user.email.includes('@') && !user.email.endsWith('@safesolo.test')) {
         emailService
@@ -172,7 +172,7 @@ class AuthService {
             ipAddress,
             authMethod,
           })
-          .catch(() => {});
+          .catch(() => { });
       }
     }
 
@@ -333,7 +333,7 @@ class AuthService {
         },
         { upsert: true, new: true },
       );
-    } catch (_) {}
+    } catch (_) { }
 
     await createAlertEvent({
       userId: user._id,
@@ -436,7 +436,7 @@ class AuthService {
           title: 'Tạm khóa xác thực Gmail OTP',
           message: `Tài khoản ${fullName(user)} bị khóa xác thực OTP 15 phút do nhập sai ${OTP_MAX_ATTEMPTS} lần liên tiếp`,
           metadata: { ipAddress: meta.ipAddress, deviceName: meta.deviceName },
-        }).catch(() => {});
+        }).catch(() => { });
 
         throw new AppError(
           `Bạn đã nhập sai mã OTP ${OTP_MAX_ATTEMPTS} lần liên tiếp. Để bảo vệ tài khoản, xác thực OTP tạm khóa 15 phút.`,

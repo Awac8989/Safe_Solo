@@ -42,6 +42,8 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         private const val NOTIF_ID = 5509
         const val ACTION_START = "com.example.safesolo.WATCH_SENSOR_START"
         const val ACTION_STOP = "com.example.safesolo.WATCH_SENSOR_STOP"
+        @Volatile
+        var isRunning: Boolean = false
     }
 
     private var sensorManager: SensorManager? = null
@@ -70,10 +72,11 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
     private var lastSyncMs = 0L
     private var lastTileUpdateMs = 0L
 
-    private var lastHr = 76
-    private var baselineHrBeforeImpact = 76
+    private var lastHr = 0
+    private var baselineHrBeforeImpact = 0
     private var lastHeartBeatMs = 0L
     private var lastSteps = 0
+    private var pendingFallConfirmRunnable: Runnable? = null
     private var isOffWrist = false
     private var latestSvmG = 1.0
     private var latestGyroDegPerSec = 0.0
@@ -108,6 +111,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification("Bảo vệ Watch 5 · Cảm biến 4 pha hoạt động"))
         registerWatchSensors()
@@ -310,6 +314,14 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     }
                     lastHr = bpm
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, heartRate = bpm)
+                    WatchNativeBridgeBus.emitToFlutter(
+                        mapOf(
+                            "sensorType" to "HEART_RATE",
+                            "value" to bpm,
+                            "accuracy" to event.accuracy,
+                            "timestamp" to now
+                        )
+                    )
                     evaluateRestingHrAnomaly(now, bpm)
                     maybeSyncStateAndTile(now)
                 }
@@ -334,10 +346,19 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 }
             }
             Sensor.TYPE_STEP_COUNTER -> {
-                val st = event.values[0].toInt()
-                if (st >= 0) {
-                    lastSteps = st
-                    WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, steps = st)
+                val raw = event.values[0].toInt()
+                if (raw >= 0) {
+                    val daily = WatchNativeBridgeBus.recordHardwareStepCounter(applicationContext, raw)
+                    lastSteps = daily
+                    WatchNativeBridgeBus.emitToFlutter(
+                        mapOf(
+                            "sensorType" to "STEP_COUNTER",
+                            "value" to daily,
+                            "rawValue" to raw,
+                            "accuracy" to event.accuracy,
+                            "timestamp" to now
+                        )
+                    )
                 }
             }
             Sensor.TYPE_STEP_DETECTOR -> {
@@ -345,14 +366,30 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     context = applicationContext,
                     lastActiveMovementMs = now
                 )
+                WatchNativeBridgeBus.emitToFlutter(
+                    mapOf(
+                        "sensorType" to "STEP_DETECTOR",
+                        "value" to 1,
+                        "timestamp" to now
+                    )
+                )
                 if (fusionPhase == "PPG_AND_COUNTDOWN") {
                     recoveryStepsInCountdown++
                     if (recoveryStepsInCountdown >= 5) {
+                        pendingFallConfirmRunnable?.let { handler.removeCallbacks(it) }
+                        pendingFallConfirmRunnable = null
                         fusionPhase = "CANCELLED_RECOVERY_WALK"
                         recoveryStepsInCountdown = 0
                         WatchNativeBridgeBus.saveVitalsSnapshot(
                             context = applicationContext,
                             fusionPhase = fusionPhase
+                        )
+                        WatchNativeBridgeBus.emitToFlutter(
+                            mapOf(
+                                "sensorType" to "FALL_FUSION_CANCELLED",
+                                "reason" to "RECOVERY_WALK_5_STEPS",
+                                "timestamp" to now
+                            )
                         )
                         Log.i(TAG, "4-Phase Fusion AUTO-CANCELLED: wearer stood up and walked >= 5 steps")
                     }
@@ -362,7 +399,16 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 if (offbodySensor != null && event.sensor == offbodySensor) {
                     isOffWrist = (event.values[0] == 0f)
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, isOffWrist = isOffWrist)
+                    WatchNativeBridgeBus.emitToFlutter(
+                        mapOf(
+                            "sensorType" to "OFFBODY",
+                            "isOffWrist" to isOffWrist,
+                            "timestamp" to now
+                        )
+                    )
                     if (isOffWrist && fusionPhase != "IDLE_MONITORING") {
+                        pendingFallConfirmRunnable?.let { handler.removeCallbacks(it) }
+                        pendingFallConfirmRunnable = null
                         fusionPhase = "REJECTED_OFF_WRIST"
                         impactAtMs = 0L
                         Log.i(TAG, "4-Phase Fusion REJECTED: off-body == true (watch on table)")
@@ -490,8 +536,9 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     }
                 }
 
+                val now = System.currentTimeMillis()
                 fusionPhase = "PPG_AND_COUNTDOWN"
-                lastCountdownTriggerMs = nowMs
+                lastCountdownTriggerMs = now
                 recoveryStepsInCountdown = 0
                 WatchNativeBridgeBus.saveVitalsSnapshot(
                     context = applicationContext,
@@ -501,13 +548,46 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     fusionPhase = fusionPhase
                 )
                 vibrateAlertPattern()
-                dispatchBackgroundFallPacket(peakSvmG, tiltDeg, pendingFallType)
-                handler.postDelayed({
-                    if (fusionPhase == "PPG_AND_COUNTDOWN") {
+                // Phase 1 countdown (15s local alert before Cloud SOS so user/5-step walk can cancel safely)
+                val countdownPayload = mapOf(
+                    "sensorType" to "FALL_COUNTDOWN_STARTED",
+                    "fallType" to pendingFallType,
+                    "svmG" to peakSvmG,
+                    "tiltAngle" to tiltDeg,
+                    "gyroPeakDegPerSec" to peakGyroDeg,
+                    "baroAltitudeDeltaM" to impactBaroDropM,
+                    "heartRate" to lastHr,
+                    "timestamp" to now
+                )
+                WatchNativeBridgeBus.emitToFlutter(countdownPayload)
+                EmergencyAlarmHelper.showEmergencyFullScreenNotification(
+                    context = applicationContext,
+                    title = if (pendingFallType == "SOFT_SLUMP_STROKE_SUSPECT") "⚠️ NGHI GỤC MỀM · XÁC NHẬN AN TOÀN" else "⚠️ PHÁT HIỆN TÉ NGÃ · ĐẾM NGƯỢC 15S",
+                    body = "Chạm Tôi Ổn hoặc đứng dậy đi bộ 5 bước để hủy báo động (${"%.2f".format(peakSvmG)}g)",
+                    wearAction = "FALL_COUNTDOWN_STARTED",
+                    payloadJson = JSONObject(countdownPayload).toString()
+                )
+                val wakeIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra("safesolo_wear_action", "FALL_COUNTDOWN_STARTED")
+                    putExtra("safesolo_wear_packet", JSONObject(countdownPayload).toString())
+                }
+                try { startActivity(wakeIntent) } catch (_: Exception) {}
+
+                val capturedSvm = peakSvmG
+                val capturedTilt = tiltDeg
+                val capturedFallType = pendingFallType
+                pendingFallConfirmRunnable?.let { handler.removeCallbacks(it) }
+                val confirmRunnable = Runnable {
+                    pendingFallConfirmRunnable = null
+                    if (fusionPhase == "PPG_AND_COUNTDOWN" && !isOffWrist) {
+                        dispatchBackgroundFallPacket(capturedSvm, capturedTilt, capturedFallType)
                         fusionPhase = "IDLE_MONITORING"
                         WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
                     }
-                }, 16_000L)
+                }
+                pendingFallConfirmRunnable = confirmRunnable
+                handler.postDelayed(confirmRunnable, 15_000L)
             }
         }
     }
@@ -523,6 +603,8 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 abnormalHrStartMs = 0L
                 vibrateAlertPattern()
                 val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
+                val spo2 = snap.optInt("spO2", 0)
+                val resolvedDev = snap.optString("deviceId", "").ifBlank { "watch_r900_local" }
                 val packet = JSONObject().apply {
                     put("protocol", "SAFESOLO_WATCH_V1")
                     put("messageId", "bg_hr_${System.currentTimeMillis()}")
@@ -531,10 +613,10 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     put("type", "emergency")
                     put("action", "RESTING_HR_ANOMALY")
                     put("payload", JSONObject().apply {
-                        put("deviceId", snap.optString("deviceId", "watch_galaxy_5"))
+                        put("deviceId", resolvedDev)
                         put("userId", snap.optString("pairedUserId", ""))
                         put("heartRate", bpm)
-                        put("spO2", snap.optInt("spO2", 98))
+                        if (spo2 > 0) put("spO2", spo2)
                         put("isOffWrist", isOffWrist)
                         put("alert", "Nhịp tim khi nghỉ bất thường ($bpm BPM kéo dài >60s trên Galaxy Watch 5)")
                     })
@@ -549,6 +631,8 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
     private fun dispatchBackgroundFallPacket(peakG: Double, tiltDeg: Double, fallType: String) {
         val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
         val action = if (fallType == "SOFT_SLUMP_STROKE_SUSPECT") "SOFT_COLLAPSE_DETECTED" else "FALL_DETECTED"
+        val resolvedDev = snap.optString("deviceId", "").ifBlank { "watch_r900_local" }
+        val spo2 = snap.optInt("spO2", 0)
         val packet = JSONObject().apply {
             put("protocol", "SAFESOLO_WATCH_V1")
             put("messageId", "bg_fall_${System.currentTimeMillis()}")
@@ -557,7 +641,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             put("type", "emergency")
             put("action", action)
             put("payload", JSONObject().apply {
-                put("deviceId", snap.optString("deviceId", "watch_galaxy_5"))
+                put("deviceId", resolvedDev)
                 put("userId", snap.optString("pairedUserId", ""))
                 put("fallType", fallType)
                 put("svmG", (peakG * 100).toInt() / 100.0)
@@ -565,10 +649,10 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 put("baroAltitudeDeltaM", (impactBaroDropM * 100).toInt() / 100.0)
                 put("orientationDeltaDeg", (orientationDeltaDeg * 10).toInt() / 10.0)
                 put("tiltAngle", (tiltDeg * 10).toInt() / 10.0)
-                put("heartRate", lastHr)
-                put("spO2", snap.optInt("spO2", 98))
+                if (lastHr > 0) put("heartRate", lastHr)
+                if (spo2 > 0) put("spO2", spo2)
                 put("isOffWrist", isOffWrist)
-                put("fusionPhase", "PPG_AND_COUNTDOWN")
+                put("fusionPhase", "ESCALATED_AFTER_15S")
                 put("gForceWaveform", JSONArray(gWaveformBuffer.toList()))
                 put(
                     "alert",
@@ -583,20 +667,11 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
         EmergencyAlarmHelper.showEmergencyFullScreenNotification(
             context = applicationContext,
-            title = if (fallType == "SOFT_SLUMP_STROKE_SUSPECT") "🚨 PHÁT HIỆN GỤC MỀM / NGHI ĐỘT QUỴ" else "🚨 PHÁT HIỆN TÉ NGÃ 4 PHA",
-            body = "Đang đếm ngược xác nhận an toàn (${"%.2f".format(peakG)}g · HR=$lastHr BPM)",
+            title = if (fallType == "SOFT_SLUMP_STROKE_SUSPECT") "🚨 PHÁT HIỆN GỤC MỀM / NGHI ĐỘT QUỴ" else "🚨 ĐÃ PHÁT TÍN HIỆU TÉ NGÃ",
+            body = "Đã gửi cảnh báo khẩn cấp sau 15s không phản hồi (${"%.2f".format(peakG)}g)",
             wearAction = action,
             payloadJson = packet.toString()
         )
-
-        val wakeIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra("safesolo_wear_action", action)
-            putExtra("safesolo_wear_packet", packet.toString())
-        }
-        try {
-            startActivity(wakeIntent)
-        } catch (_: Exception) {}
     }
 
     private fun sendPacketWithCloudFallback(packetJson: String) {
@@ -620,12 +695,16 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             lastSyncMs = nowMs
             val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
             val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-            val bat = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 1..100 } ?: 85
+            val bat = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 1..100 } ?: 0
+            val resolvedDev = snap.optString("deviceId", "").ifBlank { "watch_r900_local" }
+            if (bat > 0) {
+                WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, battery = bat)
+            }
             WearDataLayerHelper.syncVitalsDataItem(
                 context = applicationContext,
-                deviceId = snap.optString("deviceId", "watch_galaxy_5"),
+                deviceId = resolvedDev,
                 heartRate = lastHr,
-                spO2 = snap.optInt("spO2", 98),
+                spO2 = snap.optInt("spO2", 0),
                 battery = bat,
                 steps = lastSteps,
                 isOffWrist = isOffWrist,
@@ -685,6 +764,9 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        isRunning = false
+        pendingFallConfirmRunnable?.let { handler.removeCallbacks(it) }
+        pendingFallConfirmRunnable = null
         sensorManager?.unregisterListener(this)
         super.onDestroy()
     }

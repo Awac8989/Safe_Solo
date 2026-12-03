@@ -46,13 +46,17 @@ class WatchSyncManager extends ChangeNotifier {
       const bool.fromEnvironment('flutter.testing') ||
       (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST'));
 
-  // Trạng thái ghép nối và thiết bị
+  // Trạng thái ghép nối và thiết bị (không gán giá trị giả lập)
   bool _isPaired = false;
   WatchConnectionType _connectionType = WatchConnectionType.disconnected;
-  String _deviceId = 'watch_galaxy_5';
+  String _deviceId = 'watch_r900_unpaired';
   String _deviceModel = 'Samsung Galaxy Watch 5 (SM-R900)';
-  String _pairingCode = '742-891';
-  int _latencyMs = 28;
+  String _pairingCode = '';
+  String? _qrPayload;
+  int _latencyMs = 0;
+  DateTime? _lastHeartbeatAt;
+  int _fallCountdownSecondsRemaining = 0;
+  Future<bool> Function()? _autoHandshakeInvoker;
 
   void setBleConnected({
     required String deviceId,
@@ -62,6 +66,7 @@ class WatchSyncManager extends ChangeNotifier {
     _deviceModel = deviceModel;
     _isPaired = true;
     _connectionType = WatchConnectionType.localBle;
+    _lastHeartbeatAt = DateTime.now();
     _latencyMs = 12;
     WearOsService.instance.setPaired(true);
     PedometerService.instance.setPaired(true);
@@ -69,9 +74,14 @@ class WatchSyncManager extends ChangeNotifier {
   }
   bool _isSyncing = false;
   bool _isCheckingStatus = false;
+  bool _isAutoLinking = false;
   String? _pairedUserId;
   String? _lastPairingError;
   String? get lastPairingError => _lastPairingError;
+  String? get qrPayload => _qrPayload;
+  DateTime? get lastHeartbeatAt => _lastHeartbeatAt;
+  int get fallCountdownSecondsRemaining => _fallCountdownSecondsRemaining;
+  bool get isAutoLinking => _isAutoLinking;
 
   static bool isPlaceholderUserId(String? userId) {
     final clean = userId?.trim() ?? '';
@@ -88,22 +98,27 @@ class WatchSyncManager extends ChangeNotifier {
   final List<String> _processedMessageOrder = <String>[];
   Timer? _cloudPollTimer;
 
-  // Hồ sơ y tế thực tế đồng bộ hai chiều (Real Medical Profile)
-  String _medicalFullName = 'Đoàn Minh Quân';
-  String _medicalBirthYear = '2003';
-  String _medicalCitizenId = '079203001234';
-  String _medicalBloodType = 'O+';
-  String _medicalAllergies = 'Penicillin';
-  String _medicalConditions = 'Tăng HA nhẹ';
-  String _medicalMedications = 'Amlodipine 5mg';
-  String _medicalEmergencyPhone = '0901112222';
-  String _medicalEmergencyName = 'Mẹ Lan (ICE)';
-  String _medicalInsuranceProvider = 'BHYT Quân Đội';
-  String _medicalInsuranceNumber = 'DN4791234567890';
+  // Hồ sơ y tế thực tế đồng bộ hai chiều (Real Medical Profile - trống khi chưa nhập)
+  String _medicalFullName = '';
+  String _medicalBirthYear = '';
+  String _medicalCitizenId = '';
+  String _medicalBloodType = '';
+  String _medicalAllergies = '';
+  String _medicalConditions = '';
+  String _medicalMedications = '';
+  String _medicalEmergencyPhone = '';
+  String _medicalEmergencyName = '';
+  String _medicalInsuranceProvider = '';
+  String _medicalInsuranceNumber = '';
 
   // Getters
   bool get isPaired => _isPaired;
-  bool get isConnected => _isPaired && _connectionType != WatchConnectionType.disconnected;
+  bool get isConnected =>
+      _isPaired &&
+      (_connectionType == WatchConnectionType.localBle ||
+          _connectionType == WatchConnectionType.inMemory ||
+          (_lastHeartbeatAt != null &&
+              DateTime.now().difference(_lastHeartbeatAt!).inSeconds < 45));
   int get heartRate => isConnected ? WearOsService.instance.heartRate : 0;
   WatchConnectionType get connectionType => _connectionType;
   String get deviceId => _deviceId;
@@ -129,16 +144,21 @@ class WatchSyncManager extends ChangeNotifier {
   String get medicalInsuranceNumber => _medicalInsuranceNumber;
 
   String get connectionStatusLabel {
-    switch (_connectionType) {
-      case WatchConnectionType.localBle:
-        return 'Bluetooth trực tiếp';
-      case WatchConnectionType.cloudRelay:
-        return 'Wi-Fi & Internet';
-      case WatchConnectionType.inMemory:
-        return 'Đang kết nối';
-      case WatchConnectionType.disconnected:
-        return 'Chưa kết nối';
+    if (!_isPaired) {
+      if (_wearNodeCount > 0 && _isWearDataLayerConnected) {
+        return 'Tìm thấy đồng hồ gần đây — Sẵn sàng tự ghép';
+      }
+      return 'Chưa ghép nối';
     }
+    if (_connectionType == WatchConnectionType.localBle && _isWearDataLayerConnected) {
+      return 'Bluetooth trực tiếp (<100ms)';
+    }
+    if (isConnected) {
+      return _connectionType == WatchConnectionType.localBle
+          ? 'Bluetooth trực tiếp'
+          : 'Cloud Azure 24/7';
+    }
+    return 'Đang chờ đồng hồ trực tuyến';
   }
 
   // Chế độ chạy: Trên Đồng hồ hay Điện thoại
@@ -230,10 +250,14 @@ class WatchSyncManager extends ChangeNotifier {
       bool? isPaired,
       DateTime? nextDeadline,
     })? tileSync,
+    Future<bool> Function()? autoHandshakeInvoker,
   }) {
     _wearDataLayerSender = sender;
     _wearNodeFinder = nodeFinder;
     _wearTileSync = tileSync;
+    if (autoHandshakeInvoker != null) {
+      _autoHandshakeInvoker = autoHandshakeInvoker;
+    }
   }
 
   Future<void> refreshWearConnectedNodes() async {
@@ -246,17 +270,94 @@ class WatchSyncManager extends ChangeNotifier {
           .map((n) => n['displayName']?.toString() ?? n['id']?.toString() ?? 'WearNode')
           .toList();
       _isWearDataLayerConnected = nodes.isNotEmpty;
-      if (_isWearDataLayerConnected && _connectionType == WatchConnectionType.disconnected) {
+      if (_isWearDataLayerConnected && _isPaired && _connectionType == WatchConnectionType.disconnected) {
         _connectionType = WatchConnectionType.localBle;
+        _lastHeartbeatAt = DateTime.now();
       }
       notifyListeners();
     } catch (_) {}
+  }
+
+  /// Ghép nối tự động không cần nhập mã/IP qua Wear Data Layer Bluetooth (Galaxy Watch 5)
+  Future<bool> tryAutoHandshakeWithConnectedWatch({
+    String? userId,
+    int? dailyStepGoal,
+  }) async {
+    if (_isAutoLinking) return false;
+    _isAutoLinking = true;
+    _lastPairingError = null;
+    notifyListeners();
+
+    try {
+      if (!isPlaceholderUserId(userId)) {
+        _pairedUserId = userId;
+      }
+      await refreshWearConnectedNodes();
+
+      if (_autoHandshakeInvoker != null && !_isRunningOnWatch) {
+        await _autoHandshakeInvoker!();
+      }
+
+      if (_wearDataLayerSender != null) {
+        final packet = WatchPacket.create(
+          sender: WatchSender.phone,
+          type: WatchPacketType.pairing,
+          action: WatchAction.autoHandshakeHello,
+          payload: {
+            if (!isPlaceholderUserId(_pairedUserId)) 'userId': _pairedUserId,
+            'backendBaseUrl': AppConstants.backendBaseUrl,
+            'dailyStepGoal': dailyStepGoal ?? PedometerService.instance.dailyGoal,
+            'medicalProfile': {
+              'fullName': _medicalFullName,
+              'birthYear': _medicalBirthYear,
+              'bloodType': _medicalBloodType,
+              'allergies': _medicalAllergies,
+              'conditions': _medicalConditions,
+              'medications': _medicalMedications,
+              'emergencyPhone': _medicalEmergencyPhone,
+              'emergencyName': _medicalEmergencyName,
+            },
+          },
+        );
+        final res = await _wearDataLayerSender!(
+          '/safesolo/handshake',
+          jsonEncode(packet.toJson()),
+        );
+        if (res['sent'] == true) {
+          _isWearDataLayerConnected = true;
+          _lastHeartbeatAt = DateTime.now();
+          if (_isPaired) {
+            _connectionType = WatchConnectionType.localBle;
+          }
+          notifyListeners();
+          return true;
+        }
+      }
+
+      // Fallback nếu chưa có Bluetooth Data Layer: thử tìm thiết bị Watch cùng user trên Cloud Relay
+      if (!kIsTesting && !isPlaceholderUserId(_pairedUserId)) {
+        final discovered = await _discoverAvailableWatchDeviceId();
+        if (discovered != null && discovered.isNotEmpty) {
+          return await quickPairDevice(userId: _pairedUserId, deviceId: discovered);
+        }
+      }
+      return false;
+    } catch (e) {
+      _lastPairingError = 'Không thể bắt tay tự động qua Bluetooth: $e';
+      return false;
+    } finally {
+      _isAutoLinking = false;
+      notifyListeners();
+    }
   }
 
   StreamSubscription<WatchPacket>? _packetSub;
 
   void initialize() {
     _packetSub ??= _packetController.stream.listen(_handleIncomingPacket);
+    PedometerService.instance.onDailyGoalChangedSync = (goal) {
+      sendStepGoalSync(goal);
+    };
     _ensureFusionWired();
     loadPersistedState().then((_) {
       if (!kIsTesting) {
@@ -526,7 +627,7 @@ class WatchSyncManager extends ChangeNotifier {
   void _startPeriodicHealthCheck() {
     _cloudPollTimer?.cancel();
     if (kIsTesting) return;
-    _cloudPollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    _cloudPollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       _fetchLatestVitals();
     });
   }
@@ -551,11 +652,12 @@ class WatchSyncManager extends ChangeNotifier {
 
         final vitals = data['vitals'] as Map<String, dynamic>?;
         final serverPaired = data['paired'] == true;
+        final isOnline = vitals?['isOnline'] == true;
         if (vitals != null && (serverPaired || _isRunningOnWatch)) {
-          final heartRate = vitals['heartRate'] as int?;
-          final spO2 = vitals['spO2'] as int?;
-          final steps = vitals['steps'] as int?;
-          final battery = vitals['battery'] as int?;
+          final heartRate = (vitals['heartRate'] as num?)?.toInt();
+          final spO2 = (vitals['spO2'] as num?)?.toInt();
+          final steps = (vitals['steps'] as num?)?.toInt();
+          final battery = (vitals['battery'] as num?)?.toInt();
           final isOffWrist = vitals['isOffWrist'] as bool?;
 
           WearOsService.instance.updateMetrics(
@@ -566,15 +668,22 @@ class WatchSyncManager extends ChangeNotifier {
             isOffWrist: isOffWrist,
             broadcast: false,
           );
-          PedometerService.instance.updateFromWatchSimulator(
-            steps: steps ?? PedometerService.instance.steps,
-            heartRate: heartRate ?? PedometerService.instance.heartRate,
-            spO2: spO2 ?? PedometerService.instance.spO2,
-            battery: battery ?? PedometerService.instance.battery,
-            isOffWrist: isOffWrist ?? false,
+          PedometerService.instance.updateFromWatch(
+            steps: steps,
+            heartRate: heartRate,
+            spO2: spO2,
+            battery: battery,
+            isOffWrist: isOffWrist,
           );
           if (_isPaired) {
-            _connectionType = WatchConnectionType.cloudRelay;
+            if (isOnline) {
+              _lastHeartbeatAt = DateTime.now();
+              if (!_isWearDataLayerConnected) {
+                _connectionType = WatchConnectionType.cloudRelay;
+              }
+            } else if (_connectionType != WatchConnectionType.localBle) {
+              _lastHeartbeatAt = null;
+            }
           }
         }
         notifyListeners();
@@ -612,15 +721,17 @@ class WatchSyncManager extends ChangeNotifier {
     _cloudPollTimer = null;
   }
 
-  /// 1. TẠO MÃ GHÉP NỐI TRÊN ĐỒNG HỒ
+  /// 1. TẠO MÃ GHÉP NỐI + QR THẬT TRÊN ĐỒNG HỒ
   Future<String> requestNewPairingCode({String? deviceId}) async {
     if (deviceId != null) _deviceId = deviceId;
     _isSyncing = true;
+    _lastPairingError = null;
     notifyListeners();
 
     if (kIsTesting) {
       final rnd = (100000 + DateTime.now().microsecond % 900000).toString();
       _pairingCode = '${rnd.substring(0, 3)}-${rnd.substring(3)}';
+      _qrPayload = 'safesolo://watch-pair?code=$rnd&deviceId=$_deviceId';
       _connectionType = WatchConnectionType.inMemory;
       _isSyncing = false;
       notifyListeners();
@@ -640,15 +751,18 @@ class WatchSyncManager extends ChangeNotifier {
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        final rawCode = data['code'] as String? ?? '123456';
-        _pairingCode = '${rawCode.substring(0, 3)}-${rawCode.substring(3)}';
-        _connectionType = WatchConnectionType.cloudRelay;
+        final rawCode = data['code']?.toString() ?? '';
+        if (rawCode.length >= 6) {
+          _pairingCode = '${rawCode.substring(0, 3)}-${rawCode.substring(3)}';
+          _qrPayload = data['qrPayload']?.toString() ??
+              'safesolo://watch-pair?code=$rawCode&deviceId=$_deviceId';
+          _connectionType = WatchConnectionType.cloudRelay;
+        }
+      } else {
+        _lastPairingError = 'Không thể cấp mã ghép nối (HTTP ${res.statusCode}).';
       }
-    } catch (_) {
-      // Fallback offline / in-memory code
-      final rnd = (100000 + DateTime.now().microsecond % 900000).toString();
-      _pairingCode = '${rnd.substring(0, 3)}-${rnd.substring(3)}';
-      _connectionType = WatchConnectionType.inMemory;
+    } catch (e) {
+      _lastPairingError = 'Không kết nối được máy chủ Azure để tạo mã QR/PIN.';
     } finally {
       _isSyncing = false;
       notifyListeners();
@@ -656,7 +770,7 @@ class WatchSyncManager extends ChangeNotifier {
     return _pairingCode;
   }
 
-  /// 2. ĐIỆN THOẠI XÁC NHẬN MÃ GHÉP NỐI TỪ ĐỒNG HỒ (RÀNG BUỘC 1-1)
+  /// 2. ĐIỆN THOẠI XÁC NHẬN MÃ GHÉP NỐI TỪ ĐỒNG HỒ (RÀNG BUỘC 1-1 NGHIÊM NGẶT)
   Future<bool> verifyPairingCode(String code, {required String userId}) async {
     _isSyncing = true;
     _lastPairingError = null;
@@ -666,6 +780,7 @@ class WatchSyncManager extends ChangeNotifier {
       _isPaired = true;
       _pairedUserId = userId;
       _connectionType = WatchConnectionType.inMemory;
+      _lastHeartbeatAt = DateTime.now();
       _pairingCode = code;
       WearOsService.instance.setPaired(true);
       PedometerService.instance.setPaired(true);
@@ -681,6 +796,13 @@ class WatchSyncManager extends ChangeNotifier {
     }
 
     final cleanCode = code.replaceAll('-', '').trim();
+    if (cleanCode.length != 6) {
+      _lastPairingError = 'Mã ghép nối phải gồm đúng 6 chữ số.';
+      _isSyncing = false;
+      notifyListeners();
+      return false;
+    }
+
     try {
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/verify-code');
       final res = await _client.post(
@@ -690,13 +812,14 @@ class WatchSyncManager extends ChangeNotifier {
           'code': cleanCode,
           'userId': userId,
         }),
-      ).timeout(const Duration(seconds: 4));
+      ).timeout(const Duration(seconds: 5));
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         _isPaired = true;
         _pairedUserId = userId;
         _connectionType = WatchConnectionType.cloudRelay;
+        _lastHeartbeatAt = DateTime.now();
         _deviceId = data['deviceId'] as String? ?? _deviceId;
         _latencyMs = 32;
 
@@ -718,44 +841,21 @@ class WatchSyncManager extends ChangeNotifier {
         return true;
       }
 
-      if (res.statusCode == 409 || res.statusCode == 403 || res.statusCode == 400) {
-        try {
-          final errData = jsonDecode(res.body) as Map<String, dynamic>;
-          _lastPairingError = errData['message'] as String? ?? 'Đồng hồ đã được ghép nối 1-1 với tài khoản khác.';
-        } catch (_) {
-          _lastPairingError = 'Không thể ghép nối với mã đã nhập.';
-        }
-        _isSyncing = false;
-        notifyListeners();
-        return false;
+      try {
+        final errData = jsonDecode(res.body) as Map<String, dynamic>;
+        _lastPairingError = errData['message'] as String? ?? 'Mã ghép nối không hợp lệ hoặc đã hết hạn.';
+      } catch (_) {
+        _lastPairingError = 'Mã ghép nối không hợp lệ hoặc đã hết hạn.';
       }
-    } catch (_) {
-      // Nếu không có mạng Backend hoặc test cục bộ:
-      _isPaired = true;
-      _pairedUserId = userId;
-      _connectionType = WatchConnectionType.inMemory;
-      _pairingCode = code;
-
-      WearOsService.instance.setPaired(true);
-      PedometerService.instance.setPaired(true);
-
-      _broadcastInternal(WatchPacket.create(
-        sender: WatchSender.phone,
-        type: WatchPacketType.pairing,
-        action: WatchAction.pairConfirmed,
-        payload: {'userId': userId, 'deviceId': _deviceId, 'offline': true},
-      ));
-
-      _savePersistedState();
       _isSyncing = false;
       notifyListeners();
-      _startPeriodicHealthCheck();
-      return true;
+      return false;
+    } catch (_) {
+      _lastPairingError = 'Không kết nối được máy chủ Azure để xác thực mã ghép nối.';
+      _isSyncing = false;
+      notifyListeners();
+      return false;
     }
-
-    _isSyncing = false;
-    notifyListeners();
-    return false;
   }
 
   /// Tự động tìm deviceId đồng hồ thật đang phát OTP / online để ghép nối chính xác 1-1
@@ -795,12 +895,13 @@ class WatchSyncManager extends ChangeNotifier {
     notifyListeners();
 
     if (deviceId != null) _deviceId = deviceId;
-    final uId = userId ?? 'user_default';
+    final uId = userId ?? _pairedUserId ?? 'user_default';
     _pairedUserId = uId;
 
     if (kIsTesting) {
       _isPaired = true;
       _connectionType = WatchConnectionType.inMemory;
+      _lastHeartbeatAt = DateTime.now();
       WearOsService.instance.setPaired(true);
       PedometerService.instance.setPaired(true);
       _isSyncing = false;
@@ -819,6 +920,11 @@ class WatchSyncManager extends ChangeNotifier {
       final discovered = await _discoverAvailableWatchDeviceId();
       if (discovered != null && discovered.isNotEmpty) {
         _deviceId = discovered;
+      } else {
+        _lastPairingError = 'Không tìm thấy Galaxy Watch 5 trực tuyến hoặc Bluetooth để ghép nối.';
+        _isSyncing = false;
+        notifyListeners();
+        return false;
       }
     }
 
@@ -832,30 +938,39 @@ class WatchSyncManager extends ChangeNotifier {
           'deviceModel': _deviceModel,
           'userId': uId,
         }),
-      ).timeout(const Duration(seconds: 4));
+      ).timeout(const Duration(seconds: 5));
 
       if (res.statusCode == 200) {
         _isPaired = true;
-        _connectionType = WatchConnectionType.cloudRelay;
-        _latencyMs = 24;
-      } else if (res.statusCode == 409 || res.statusCode == 403) {
+        _lastHeartbeatAt = DateTime.now();
+        _connectionType = _isWearDataLayerConnected
+            ? WatchConnectionType.localBle
+            : WatchConnectionType.cloudRelay;
+        _latencyMs = _isWearDataLayerConnected ? 18 : 24;
+      } else {
         try {
           final errData = jsonDecode(res.body) as Map<String, dynamic>;
-          _lastPairingError = errData['message'] as String? ?? 'Đồng hồ đã được ghép nối 1-1 với tài khoản khác.';
+          _lastPairingError = errData['message'] as String? ?? 'Không thể ghép nối đồng hồ (HTTP ${res.statusCode}).';
         } catch (_) {
-          _lastPairingError = 'Đồng hồ đã thuộc tài khoản khác.';
+          _lastPairingError = 'Không thể ghép nối đồng hồ với tài khoản hiện tại.';
         }
         _isPaired = false;
         _isSyncing = false;
         notifyListeners();
         return false;
-      } else {
-        _isPaired = true;
-        _connectionType = WatchConnectionType.inMemory;
       }
     } catch (_) {
-      _isPaired = true;
-      _connectionType = WatchConnectionType.inMemory;
+      // Nếu Bluetooth Data Layer đang kết nối thật thì vẫn cho phép đồng bộ cục bộ
+      if (_isWearDataLayerConnected) {
+        _isPaired = true;
+        _connectionType = WatchConnectionType.localBle;
+        _lastHeartbeatAt = DateTime.now();
+      } else {
+        _lastPairingError = 'Không kết nối được máy chủ Azure hoặc Bluetooth đồng hồ.';
+        _isSyncing = false;
+        notifyListeners();
+        return false;
+      }
     }
 
     WearOsService.instance.setPaired(true);
@@ -1021,6 +1136,22 @@ class WatchSyncManager extends ChangeNotifier {
       return;
     }
 
+    if (sensorType == 'AUTO_HANDSHAKE_RECEIVED') {
+      final watchDevId = event['deviceId']?.toString() ?? '';
+      final uId = event['userId']?.toString();
+      if (watchDevId.isNotEmpty) _deviceId = watchDevId;
+      if (!isPlaceholderUserId(uId)) _pairedUserId = uId;
+      _isPaired = true;
+      _isWearDataLayerConnected = true;
+      _connectionType = WatchConnectionType.localBle;
+      _lastHeartbeatAt = DateTime.now();
+      WearOsService.instance.setPaired(true);
+      PedometerService.instance.setPaired(true);
+      _savePersistedState();
+      notifyListeners();
+      return;
+    }
+
     final payloadJson = event['payloadJson'] as String?;
     if (payloadJson == null || payloadJson.isEmpty) return;
 
@@ -1031,6 +1162,7 @@ class WatchSyncManager extends ChangeNotifier {
 
       _isWearDataLayerConnected = true;
       _connectionType = WatchConnectionType.localBle;
+      _lastHeartbeatAt = DateTime.now();
       final rawTs = event['timestamp'] as int?;
       if (rawTs != null) {
         _latencyMs = (DateTime.now().millisecondsSinceEpoch - rawTs).clamp(1, 200);
@@ -1195,23 +1327,21 @@ class WatchSyncManager extends ChangeNotifier {
       // Nhận kết quả đo chuẩn xác từ đồng hồ
       case WatchAction.precisionMeasureResult:
         final p = packet.payload;
-        final bpm = p['heartRate'] as int?;
-        final spo2 = p['spO2'] as int?;
+        final bpm = (p['heartRate'] as num?)?.toInt();
+        final spo2 = (p['spO2'] as num?)?.toInt();
         if (bpm != null || spo2 != null) {
           wearOs.updateMetrics(
             heartRate: bpm,
             spO2: spo2,
             broadcast: false,
           );
-          PedometerService.instance.updateFromWatchSimulator(
-            steps: PedometerService.instance.steps,
-            heartRate: bpm ?? PedometerService.instance.heartRate,
-            spO2: spo2 ?? PedometerService.instance.spO2,
-            battery: PedometerService.instance.battery,
+          PedometerService.instance.updateFromWatch(
+            heartRate: bpm,
+            spO2: spo2,
             isOffWrist: false,
           );
         }
-        onPrecisionMeasureResultReceived?.call(bpm ?? 72, spo2 ?? 98);
+        onPrecisionMeasureResultReceived?.call(bpm ?? 0, spo2 ?? 0);
         debugPrint('[WatchSyncManager] Received PRECISION_MEASURE_RESULT: BPM=$bpm, SpO2=$spo2%');
         break;
 
@@ -1326,12 +1456,14 @@ class WatchSyncManager extends ChangeNotifier {
           break; // Bỏ qua gói tin do chính đồng hồ vừa phát ra nếu đang chạy trên đồng hồ
         }
         final p = packet.payload;
-        final hr = p['heartRate'] as int?;
-        final spo2 = p['spO2'] as int?;
-        final st = p['steps'] as int?;
-        final bat = p['battery'] as int?;
+        final hr = (p['heartRate'] as num?)?.toInt();
+        final spo2 = (p['spO2'] as num?)?.toInt();
+        final st = (p['steps'] as num?)?.toInt();
+        final bat = (p['battery'] as num?)?.toInt();
         final off = p['isOffWrist'] as bool?;
         final svmVal = (p['svmG'] as num?)?.toDouble();
+
+        _lastHeartbeatAt = DateTime.now();
 
         BlackboxService.instance.recordSensorSnapshot(
           svmG: svmVal,
@@ -1348,13 +1480,107 @@ class WatchSyncManager extends ChangeNotifier {
           isOffWrist: off,
           broadcast: false,
         );
-        PedometerService.instance.updateFromWatchSimulator(
-          steps: st ?? PedometerService.instance.steps,
-          heartRate: hr ?? PedometerService.instance.heartRate,
-          spO2: spo2 ?? PedometerService.instance.spO2,
-          battery: bat ?? PedometerService.instance.battery,
-          isOffWrist: off ?? PedometerService.instance.isOffWrist,
+        PedometerService.instance.updateFromWatch(
+          steps: st,
+          heartRate: hr,
+          spO2: spo2,
+          battery: bat,
+          isOffWrist: off,
         );
+        break;
+
+      // Đếm ngược té ngã 15s trên đồng hồ trước khi phát SOS thật
+      case WatchAction.fallCountdownStarted:
+        _fallCountdownSecondsRemaining =
+            (packet.payload['countdownSec'] as num?)?.toInt() ?? 15;
+        notifyListeners();
+        break;
+
+      // Đồng bộ mục tiêu bước chân Phone <-> Watch 5
+      case WatchAction.stepGoalSync:
+        final goal = (packet.payload['dailyGoal'] as num?)?.toInt();
+        if (goal != null && goal >= 500) {
+          PedometerService.instance.setDailyGoal(goal, syncToWatch: false);
+        }
+        break;
+
+      // Bắt tay không chạm: Watch nhận HELLO từ Phone -> tự đăng ký & gửi ACK
+      case WatchAction.autoHandshakeHello:
+        if (_isRunningOnWatch) {
+          final incomingUid = packet.payload['userId']?.toString();
+          if (!isPlaceholderUserId(incomingUid)) {
+            _pairedUserId = incomingUid;
+            _isPaired = true;
+            _connectionType = WatchConnectionType.localBle;
+            _lastHeartbeatAt = DateTime.now();
+            WearOsService.instance.setPaired(true);
+            PedometerService.instance.setPaired(true);
+          }
+          final incomingGoal = (packet.payload['dailyStepGoal'] as num?)?.toInt();
+          if (incomingGoal != null && incomingGoal >= 500) {
+            PedometerService.instance.setDailyGoal(incomingGoal, syncToWatch: false);
+          }
+          if (packet.payload['medicalProfile'] is Map) {
+            _updateMedicalProfileFromMap(
+              Map<String, dynamic>.from(packet.payload['medicalProfile'] as Map),
+            );
+          }
+          _savePersistedState();
+          sendPacket(WatchPacket.create(
+            sender: WatchSender.watch,
+            type: WatchPacketType.pairing,
+            action: WatchAction.autoHandshakeAck,
+            payload: {
+              'deviceId': _deviceId,
+              'deviceModel': _deviceModel,
+              if (!isPlaceholderUserId(_pairedUserId)) 'userId': _pairedUserId,
+              'steps': PedometerService.instance.steps,
+              'heartRate': WearOsService.instance.heartRate,
+              'spO2': WearOsService.instance.spO2,
+              'battery': WearOsService.instance.battery,
+              'isOffWrist': WearOsService.instance.isOffWrist,
+            },
+          ));
+        }
+        break;
+
+      // Bắt tay không chạm: Phone nhận ACK từ Watch 5 -> xác nhận ghép nối & đăng ký Cloud 1-1
+      case WatchAction.autoHandshakeAck:
+        if (!_isRunningOnWatch) {
+          final p = packet.payload;
+          final watchDevId = p['deviceId']?.toString();
+          final watchModel = p['deviceModel']?.toString();
+          final watchSteps = (p['steps'] as num?)?.toInt();
+          final watchHr = (p['heartRate'] as num?)?.toInt();
+          final watchSpo2 = (p['spO2'] as num?)?.toInt();
+          final watchBat = (p['battery'] as num?)?.toInt();
+          final watchOff = p['isOffWrist'] as bool?;
+
+          if (watchDevId != null && watchDevId.isNotEmpty) {
+            _deviceId = watchDevId;
+          }
+          if (watchModel != null && watchModel.isNotEmpty) {
+            _deviceModel = watchModel;
+          }
+          _isPaired = true;
+          _isWearDataLayerConnected = true;
+          _connectionType = WatchConnectionType.localBle;
+          _lastHeartbeatAt = DateTime.now();
+          WearOsService.instance.setPaired(true);
+          PedometerService.instance.setPaired(true);
+          PedometerService.instance.updateFromWatch(
+            steps: watchSteps,
+            heartRate: watchHr,
+            spO2: watchSpo2,
+            battery: watchBat,
+            isOffWrist: watchOff,
+          );
+          _savePersistedState();
+          if (!kIsTesting && !isPlaceholderUserId(_pairedUserId) && _deviceId != 'watch_r900_unpaired') {
+            quickPairDevice(userId: _pairedUserId, deviceId: _deviceId);
+          }
+          notifyListeners();
+        }
         break;
 
       // Nhận lệnh hủy cảnh báo ("Tôi ổn")
@@ -1924,6 +2150,40 @@ class WatchSyncManager extends ChangeNotifier {
         'inventory': inventory,
       },
     ));
+  }
+
+  /// Đồng bộ mục tiêu bước chân hằng ngày giữa Phone & Watch 5
+  void sendStepGoalSync(int dailyGoal) {
+    sendPacket(WatchPacket.create(
+      sender: _isRunningOnWatch ? WatchSender.watch : WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.stepGoalSync,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'dailyGoal': dailyGoal,
+      },
+    ));
+  }
+
+  /// Watch phát thông báo bắt đầu đếm ngược 15s xác nhận té ngã (chưa gửi SOS)
+  void emitFallCountdownStarted({
+    required int countdownSec,
+    required double peakSvmG,
+  }) {
+    _fallCountdownSecondsRemaining = countdownSec;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.telemetry,
+      action: WatchAction.fallCountdownStarted,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'countdownSec': countdownSec,
+        'peakSvmG': peakSvmG,
+      },
+    ));
+    notifyListeners();
   }
 
   @override

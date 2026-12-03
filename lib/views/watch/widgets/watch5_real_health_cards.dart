@@ -181,23 +181,26 @@ class Watch5HrvAndSleepShieldCard extends StatelessWidget {
                         final pillTime = provider.automation.pillTime.isNotEmpty
                             ? provider.automation.pillTime
                             : '08:00';
-                        final toSync = rawMeds.isNotEmpty
-                            ? rawMeds.asMap().entries.map((entry) => {
+                        if (rawMeds.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              backgroundColor: Color(0xFFF59E0B),
+                              content: Text('Chưa có thuốc trong Hồ sơ Y tế. Hãy thêm thuốc trước khi đồng bộ sang Watch 5.'),
+                            ),
+                          );
+                          return;
+                        }
+                        final toSync = rawMeds
+                            .asMap()
+                            .entries
+                            .map((entry) => {
                                   'id': 'med_watch_${entry.key}',
                                   'name': entry.value,
                                   'dosage': 'Theo đơn',
                                   'timeHHmm': pillTime,
                                   'takenDates': const [],
-                                }).toList()
-                            : [
-                                {
-                                  'id': 'med_default_morning',
-                                  'name': 'Thuốc huyết áp / Vitamin',
-                                  'dosage': '1 viên',
-                                  'timeHHmm': pillTime,
-                                  'takenDates': const [],
-                                },
-                              ];
+                                })
+                            .toList();
                         SoloHealthGuardianService.instance.setMedicationsFromJsonList(toSync);
                         WatchSyncManager.instance.emitMedicationSync(toSync);
                         ScaffoldMessenger.of(context).showSnackBar(

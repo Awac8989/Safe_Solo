@@ -220,22 +220,11 @@ class _WatchAccidentAlertDialogState extends State<WatchAccidentAlertDialog>
     }
   }
 
-  void _simulateVoiceInput(String spokenText) {
+  void _confirmSafeVoiceTap() {
     setState(() {
-      _lastVoiceTranscript = spokenText;
+      _lastVoiceTranscript = 'Tôi ổn';
     });
-
-    if (_ai.matchSafeVoiceKeyword(spokenText)) {
-      _handleDismissSafe();
-    } else if (_ai.matchEmergencyVoiceKeyword(spokenText)) {
-      _handleTriggerSosNow();
-    } else {
-      TopToast.show(
-        context,
-        message: 'Chưa nhận diện được: "$spokenText". Hãy nói "Tôi ổn" hoặc bấm nút.',
-        icon: Icons.mic_none_rounded,
-      );
-    }
+    _handleDismissSafe();
   }
 
   @override
@@ -243,15 +232,11 @@ class _WatchAccidentAlertDialogState extends State<WatchAccidentAlertDialog>
     final progress =
         (_remainingSeconds / widget.initialSeconds).clamp(0.0, 1.0);
 
-    // Dữ liệu cảm biến thời gian thực
-    final svm = widget.payload['svm'] ??
-        widget.payload['svmG'] ??
-        (widget.signalType.contains('ACCIDENT') ? 6.5 : 4.8);
-    final tilt = widget.payload['tilt'] ??
-        widget.payload['tiltAngle'] ??
-        (widget.signalType.contains('ACCIDENT') ? 78.0 : 72.0);
-    final hr = widget.payload['heartRate'] ?? 138;
-    final spo2 = widget.payload['spO2'] ?? 86;
+    // Dữ liệu cảm biến thời gian thực (không dùng số giả)
+    final svm = widget.payload['svm'] ?? widget.payload['svmG'] ?? 0.0;
+    final tilt = widget.payload['tilt'] ?? widget.payload['tiltAngle'] ?? 0.0;
+    final hr = (widget.payload['heartRate'] as num?)?.toInt() ?? 0;
+    final spo2 = (widget.payload['spO2'] as num?)?.toInt() ?? 0;
 
     final isAccidentCrash = widget.signalType.contains('ACCIDENT') ||
         widget.signalType.contains('CRASH');
@@ -388,13 +373,13 @@ class _WatchAccidentAlertDialogState extends State<WatchAccidentAlertDialog>
                     _buildTelemetryTile(
                       icon: Icons.favorite_rounded,
                       label: 'Nhịp tim',
-                      value: '$hr bpm',
+                      value: hr > 0 ? '$hr bpm' : '--',
                       color: const Color(0xFFEC4899),
                     ),
                     _buildTelemetryTile(
                       icon: Icons.air_rounded,
                       label: 'SpO2',
-                      value: '$spo2%',
+                      value: spo2 > 0 ? '$spo2%' : '--',
                       color: const Color(0xFF38BDF8),
                     ),
                   ],
@@ -463,10 +448,10 @@ class _WatchAccidentAlertDialogState extends State<WatchAccidentAlertDialog>
               ),
               const SizedBox(height: 12),
 
-              // NHẬN DIỆN GIỌNG NÓI RẢNH TAY
+              // XÁC NHẬN AN TOÀN 1-CHẠM
               InkWell(
                 borderRadius: BorderRadius.circular(12),
-                onTap: () => _simulateVoiceInput('Tôi ổn'),
+                onTap: _confirmSafeVoiceTap,
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(

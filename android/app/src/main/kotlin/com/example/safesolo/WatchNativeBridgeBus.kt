@@ -6,11 +6,15 @@ import android.os.Looper
 import io.flutter.plugin.common.EventChannel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Shared state + event bus bridging background Android services (WearableListenerService,
  * WatchSensorForegroundService, SafeSoloTileService) and active Flutter EventChannel.
+ * Includes persistent daily step counter (midnight rollover + mid-day reboot protection + 24h/7d).
  */
 object WatchNativeBridgeBus {
     private const val PREFS_NAME = "safesolo_watch_state"
@@ -18,6 +22,14 @@ object WatchNativeBridgeBus {
     private const val KEY_SPO2 = "spo2"
     private const val KEY_BATTERY = "battery"
     private const val KEY_STEPS = "steps"
+    private const val KEY_STEP_DAY = "step_day_key"
+    private const val KEY_STEP_BASELINE = "step_day_baseline"
+    private const val KEY_STEP_CARRIED = "step_day_carried"
+    private const val KEY_STEP_DAILY_TOTAL = "step_day_total"
+    private const val KEY_STEP_LAST_HOURLY_TOTAL = "step_last_hourly_total"
+    private const val KEY_STEP_HOURLY_JSON = "step_hourly_json"
+    private const val KEY_STEP_HISTORY_7D = "step_history_7d_json"
+    private const val KEY_STEP_GOAL = "step_daily_goal"
     private const val KEY_OFF_WRIST = "is_off_wrist"
     private const val KEY_SVM_G = "svm_g"
     private const val KEY_GYRO_PEAK = "gyro_peak_deg_s"
@@ -132,13 +144,137 @@ object WatchNativeBridgeBus {
         ed.apply()
     }
 
+    private fun currentDayKey(): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    }
+
+    private fun currentHourIndex(): Int {
+        return java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY).coerceIn(0, 23)
+    }
+
+    @Synchronized
+    fun recordHardwareStepCounter(context: Context, rawCounter: Int): Int {
+        if (rawCounter < 0) return 0
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = currentDayKey()
+        val storedDay = prefs.getString(KEY_STEP_DAY, "") ?: ""
+        var baseline = prefs.getInt(KEY_STEP_BASELINE, -1)
+        var carried = prefs.getInt(KEY_STEP_CARRIED, 0)
+        var dailyTotal = prefs.getInt(KEY_STEP_DAILY_TOTAL, 0)
+        var lastHourlyTotal = prefs.getInt(KEY_STEP_LAST_HOURLY_TOTAL, 0)
+        val hourly = IntArray(24)
+
+        try {
+            val hArr = JSONArray(prefs.getString(KEY_STEP_HOURLY_JSON, "[]") ?: "[]")
+            for (i in 0 until minOf(24, hArr.length())) {
+                hourly[i] = maxOf(0, hArr.optInt(i, 0))
+            }
+        } catch (_: Exception) {}
+
+        val historyArr = try {
+            JSONArray(prefs.getString(KEY_STEP_HISTORY_7D, "[]") ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+
+        if (storedDay != today) {
+            // Archive yesterday if present
+            if (storedDay.isNotEmpty() && dailyTotal > 0) {
+                val archived = JSONObject().apply {
+                    put("dayKey", storedDay)
+                    put("steps", dailyTotal)
+                }
+                val nextHist = JSONArray().apply { put(archived) }
+                for (i in 0 until minOf(6, historyArr.length())) {
+                    val item = historyArr.optJSONObject(i) ?: continue
+                    if (item.optString("dayKey") != storedDay) nextHist.put(item)
+                }
+                prefs.edit().putString(KEY_STEP_HISTORY_7D, nextHist.toString()).apply()
+            }
+            baseline = rawCounter
+            carried = 0
+            dailyTotal = 0
+            lastHourlyTotal = 0
+            for (i in 0 until 24) hourly[i] = 0
+        } else if (baseline < 0) {
+            baseline = rawCounter
+        } else if (rawCounter < baseline) {
+            // Device rebooted mid-day: preserve accumulated steps before reboot
+            carried = dailyTotal
+            baseline = rawCounter
+        }
+
+        val computed = maxOf(dailyTotal, carried + maxOf(0, rawCounter - baseline))
+        val deltaSteps = maxOf(0, computed - lastHourlyTotal)
+        if (deltaSteps > 0) {
+            val hIdx = currentHourIndex()
+            hourly[hIdx] += deltaSteps
+            lastHourlyTotal = computed
+        }
+
+        val hourlyJson = JSONArray()
+        for (v in hourly) hourlyJson.put(v)
+
+        prefs.edit().apply {
+            putString(KEY_STEP_DAY, today)
+            putInt(KEY_STEP_BASELINE, baseline)
+            putInt(KEY_STEP_CARRIED, carried)
+            putInt(KEY_STEP_DAILY_TOTAL, computed)
+            putInt(KEY_STEP_LAST_HOURLY_TOTAL, lastHourlyTotal)
+            putString(KEY_STEP_HOURLY_JSON, hourlyJson.toString())
+            putInt(KEY_STEPS, computed)
+            putLong(KEY_LAST_ACTIVE_MOVE_MS, System.currentTimeMillis())
+        }.apply()
+
+        return computed
+    }
+
+    fun setDailyStepGoal(context: Context, goal: Int) {
+        val clean = goal.coerceIn(1000, 50000)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_STEP_GOAL, clean)
+            .apply()
+    }
+
+    fun getDailyStepsState(context: Context): Map<String, Any> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = currentDayKey()
+        val storedDay = prefs.getString(KEY_STEP_DAY, "") ?: ""
+        val isToday = storedDay == today
+        val steps = if (isToday) prefs.getInt(KEY_STEP_DAILY_TOTAL, 0) else 0
+        val hourlyList = mutableListOf<Int>()
+        if (isToday) {
+            try {
+                val arr = JSONArray(prefs.getString(KEY_STEP_HOURLY_JSON, "[]") ?: "[]")
+                for (i in 0 until minOf(24, arr.length())) {
+                    hourlyList.add(maxOf(0, arr.optInt(i, 0)))
+                }
+            } catch (_: Exception) {}
+        }
+        while (hourlyList.size < 24) hourlyList.add(0)
+
+        return mapOf(
+            "dayKey" to today,
+            "steps" to steps,
+            "dailyGoal" to prefs.getInt(KEY_STEP_GOAL, 6000),
+            "hourlyBuckets" to hourlyList,
+            "historyJson" to (prefs.getString(KEY_STEP_HISTORY_7D, "[]") ?: "[]"),
+            "lastMovementMs" to prefs.getLong(KEY_LAST_ACTIVE_MOVE_MS, 0L)
+        )
+    }
+
     fun readSnapshot(context: Context): JSONObject {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = currentDayKey()
+        val storedDay = prefs.getString(KEY_STEP_DAY, "") ?: ""
+        val dailySteps = if (storedDay == today) prefs.getInt(KEY_STEP_DAILY_TOTAL, prefs.getInt(KEY_STEPS, 0)) else 0
         return JSONObject().apply {
-            put("heartRate", prefs.getInt(KEY_HEART_RATE, 76))
-            put("spO2", prefs.getInt(KEY_SPO2, 98))
-            put("battery", prefs.getInt(KEY_BATTERY, 85))
-            put("steps", prefs.getInt(KEY_STEPS, 0))
+            put("heartRate", prefs.getInt(KEY_HEART_RATE, 0))
+            put("spO2", prefs.getInt(KEY_SPO2, 0))
+            put("battery", prefs.getInt(KEY_BATTERY, -1))
+            put("steps", dailySteps)
+            put("dailyGoal", prefs.getInt(KEY_STEP_GOAL, 6000))
             put("isOffWrist", prefs.getBoolean(KEY_OFF_WRIST, false))
             put("svmG", prefs.getFloat(KEY_SVM_G, 1.0f).toDouble())
             put("gyroPeakDegPerSec", prefs.getFloat(KEY_GYRO_PEAK, 0.0f).toDouble())
@@ -151,14 +287,14 @@ object WatchNativeBridgeBus {
             put("skinTempC", prefs.getFloat(KEY_SKIN_TEMP_C, 0.0f).toDouble())
             put("irregularRhythm", prefs.getBoolean(KEY_IRREGULAR_RHYTHM, false))
             put("sleepShieldActive", prefs.getBoolean(KEY_SLEEP_SHIELD, false))
-            put("lastActiveMovementMs", prefs.getLong(KEY_LAST_ACTIVE_MOVE_MS, System.currentTimeMillis()))
+            put("lastActiveMovementMs", prefs.getLong(KEY_LAST_ACTIVE_MOVE_MS, 0L))
             put("fallSensitivity", prefs.getString(KEY_FALL_SENSITIVITY, "STANDARD") ?: "STANDARD")
-            put("userName", prefs.getString(KEY_USER_NAME, "SafeSolo User") ?: "SafeSolo User")
+            put("userName", prefs.getString(KEY_USER_NAME, "") ?: "")
             put("isPaired", prefs.getBoolean(KEY_IS_PAIRED, false))
             put("nextDeadlineMs", prefs.getLong(KEY_NEXT_DEADLINE_MS, 0L))
             put("lastCheckinMs", prefs.getLong(KEY_LAST_CHECKIN_MS, 0L))
             put("fusionPhase", prefs.getString(KEY_FUSION_PHASE, "IDLE_MONITORING") ?: "IDLE_MONITORING")
-            put("deviceId", prefs.getString(KEY_DEVICE_ID, "watch_galaxy_5") ?: "watch_galaxy_5")
+            put("deviceId", prefs.getString(KEY_DEVICE_ID, "") ?: "")
             put("pairedUserId", prefs.getString(KEY_PAIRED_USER_ID, "") ?: "")
         }
     }

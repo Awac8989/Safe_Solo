@@ -16,7 +16,7 @@ import '../../services/safe_call_service.dart';
 import '../../services/watch_sync_manager.dart';
 import 'friends_hub_page.dart';
 
-enum SafeSoloQrKind { connectFriend, serverConfig, safeTagIce, externalLink, unknown }
+enum SafeSoloQrKind { connectFriend, watchPair, serverConfig, safeTagIce, externalLink, unknown }
 
 class ParsedSafeSoloQr {
   const ParsedSafeSoloQr({
@@ -38,6 +38,9 @@ class SafeSoloQrRouter {
     }
     final lower = raw.toLowerCase();
 
+    if (lower.startsWith('safesolo://watch-pair') || lower.contains('safesolo://watch-pair?')) {
+      return ParsedSafeSoloQr(kind: SafeSoloQrKind.watchPair, raw: raw, value: raw);
+    }
     if (lower.startsWith('safesolo://server') || lower.contains('safesolo://server?')) {
       return ParsedSafeSoloQr(kind: SafeSoloQrKind.serverConfig, raw: raw, value: raw);
     }
@@ -256,6 +259,41 @@ class _UniversalQrScannerScreenState extends State<UniversalQrScannerScreen>
           );
           if (!mounted) return;
           await _showFoundUserSheet(lookup, viaCameraQr: viaCameraQr);
+          break;
+
+        case SafeSoloQrKind.watchPair:
+          final pairUri = Uri.tryParse(parsed.raw);
+          final pairCode = (pairUri?.queryParameters['code'] ?? '').trim();
+          final uId = app.user?.id ?? '';
+          if (pairCode.isEmpty || uId.isEmpty) {
+            if (mounted) {
+              TopToast.show(
+                context,
+                message: uId.isEmpty
+                    ? 'Vui lòng đăng nhập để ghép nối Galaxy Watch 5.'
+                    : 'Mã QR đồng hồ thiếu mã ghép nối hợp lệ.',
+                icon: Icons.watch_rounded,
+              );
+            }
+            break;
+          }
+          final ok = await WatchSyncManager.instance.verifyPairingCode(pairCode, userId: uId);
+          if (!mounted) return;
+          if (ok) {
+            TopToast.show(
+              context,
+              message: '⌚ Đã ghép nối Galaxy Watch 5 thành công qua QR!',
+              icon: Icons.watch_rounded,
+            );
+            Navigator.of(context).pop(true);
+            return;
+          } else {
+            TopToast.show(
+              context,
+              message: WatchSyncManager.instance.lastPairingError ?? 'Mã QR ghép nối đồng hồ không hợp lệ hoặc đã hết hạn.',
+              icon: Icons.error_outline_rounded,
+            );
+          }
           break;
 
         case SafeSoloQrKind.serverConfig:

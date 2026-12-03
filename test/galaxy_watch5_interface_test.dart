@@ -42,15 +42,16 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      // Native Watch Face displays athletic clock & instant checkin button
-      expect(find.text('14:32 đến hạn'), findsOneWidget);
-      expect(find.text('TÔI\nAN TOÀN'), findsOneWidget);
+      // Redesigned Watch Face displays honest Dead-man status, 1-touch "TÔI ỔN" & "SOS", zero fake "14:32 đến hạn"
+      expect(find.text('14:32 đến hạn'), findsNothing);
+      expect(find.text('TÔI ỔN'), findsOneWidget);
+      expect(find.text('SOS'), findsOneWidget);
 
       // Perform 1-touch instant checkin
-      await tester.tap(find.text('TÔI\nAN TOÀN'));
+      await tester.tap(find.text('TÔI ỔN'));
       await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('ĐÃ ĐIỂM DANH AN TOÀN'), findsOneWidget);
+      expect(find.text('Đã điểm danh an toàn!'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
@@ -77,20 +78,16 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      // Swipe left to navigate to Tile 2: Dashboard
-      await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-120, 0));
+      // Navigate across the 5 clean Watch tiles using next chevron
+      await tester.tap(find.byTooltip('Tiếp'));
       await tester.pumpAndSettle();
 
-      expect(find.text('ĐẾN HẠN ĐIỂM DANH'), findsOneWidget);
-      expect(find.text('ĐIỂM DANH'), findsOneWidget);
-      expect(find.text('SOS KHẨN'), findsOneWidget);
+      expect(find.text('Bước chân hôm nay'), findsOneWidget);
 
-      // Swipe left to navigate to Tile 3: Check-in
-      await tester.drag(find.byKey(const Key('watch_gesture_detector')), const Offset(-120, 0));
+      await tester.tap(find.byTooltip('Tiếp'));
       await tester.pumpAndSettle();
 
-      expect(find.text('CẢM XÚC HÔM NAY?'), findsOneWidget);
-      expect(find.text('Tuyệt vời'), findsOneWidget);
+      expect(find.text('Sinh tồn cổ tay'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
@@ -167,19 +164,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      // Confirms phone app header
-      expect(find.text('Thiết bị đeo & Đồng hồ'), findsOneWidget);
-      expect(find.text('Samsung Galaxy Watch 5 · Sẵn sàng bảo vệ'), findsOneWidget);
+      // Confirms phone app header (Zero fake watch bezel or "Sẵn sàng" badge)
+      expect(find.text('Galaxy Watch 5 & Sức khỏe'), findsOneWidget);
+      expect(find.text('Chưa ghép nối'), findsOneWidget);
 
       // Confirms NO virtual watch bezel simulator exists
       expect(find.text('SAMSUNG GALAXY WATCH 5 · SAFE-SOLO'), findsNothing);
       expect(find.text('XEM MÀN HÌNH ĐỒNG HỒ'), findsNothing);
-
-      // Confirms Real Watch Tasks section is displayed
-      expect(find.text('TÁC VỤ ĐỘC LẬP TRÊN ĐỒNG HỒ THẬT'), findsOneWidget);
-      expect(find.textContaining('BioActive PPG'), findsOneWidget);
-      expect(find.textContaining('Phát hiện Té ngã'), findsOneWidget);
-      expect(find.textContaining('Bộ đếm Điểm danh'), findsOneWidget);
+      expect(find.text('THỬ NGHIỆM TÍNH NĂNG BÁO NGÃ'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

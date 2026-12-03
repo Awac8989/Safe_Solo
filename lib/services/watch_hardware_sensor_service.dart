@@ -61,10 +61,13 @@ class WatchHardwareSensorService extends ChangeNotifier {
   int? _spO2;
   final List<int> _spO2Buffer = [];
 
-  int _batteryLevel = 100;
+  int _batteryLevel = 0;
   bool _isOffWrist = false;
   DateTime? _lastReadingTime;
   bool _backgroundSensorServiceStarted = false;
+
+  bool get _isWatchDevice =>
+      _isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch;
 
   // Getters
   bool get isHardwareAvailable => _isHardwareAvailable;
@@ -114,18 +117,18 @@ class WatchHardwareSensorService extends ChangeNotifier {
             ? 'Samsung Galaxy Watch 5 (SM-R900)'
             : (info['model'] as String? ?? 'Wear OS Device');
         _deviceManufacturer = info['manufacturer'] as String? ?? 'Samsung';
-        _isHardwareAvailable = true;
+        _isHardwareAvailable = isWatch || smR900Match;
 
         if (isWatch || smR900Match) {
           WatchSyncManager.instance.configureHardwareIdentity(
-            deviceId: (hwDeviceId != null && hwDeviceId.isNotEmpty) ? hwDeviceId : 'watch_galaxy_5',
+            deviceId: (hwDeviceId != null && hwDeviceId.isNotEmpty) ? hwDeviceId : 'watch_r900_local',
             deviceModel: _deviceModel,
             isWatch: true,
           );
           await startWatchBackgroundService();
         }
 
-        debugPrint('[WatchHardwareSensorService] Khởi tạo thiết bị: $_deviceModel (SM-R900=$smR900Match, hwId=$hwDeviceId)');
+        debugPrint('[WatchHardwareSensorService] Khởi tạo thiết bị: $_deviceModel (isWatch=$isWatch, SM-R900=$smR900Match, hwId=$hwDeviceId)');
       }
 
       WatchSyncManager.instance.registerWearBridgeHandlers(
@@ -141,21 +144,23 @@ class WatchHardwareSensorService extends ChangeNotifier {
             ),
       );
 
-      // 2. Yêu cầu cấp quyền cảm biến nếu cần (đồng hồ)
-      if (_isSamsungWatch5 || _isSmR900) {
+      // 2. Chỉ xin quyền & đọc pin/cảm biến đồng hồ khi đang chạy trên Watch thật
+      if (_isWatchDevice) {
         await _methodChannel.invokeMethod('requestSensorPermissions');
+        final bat = await _methodChannel.invokeMethod<int>('getBatteryLevel');
+        if (bat != null && bat > 0) {
+          _batteryLevel = bat;
+        }
+        final dailyState = await getNativeDailyStepsState();
+        final nativeSteps = (dailyState['steps'] as num?)?.toInt() ?? 0;
+        if (nativeSteps > _steps) {
+          _steps = nativeSteps;
+        }
+        unawaited(fetchHardwareSensorInventory());
       }
 
-      // 3. Đọc mức pin hiện tại
-      final bat = await _methodChannel.invokeMethod<int>('getBatteryLevel');
-      if (bat != null && bat > 0) {
-        _batteryLevel = bat;
-      }
-
-      // 4. Bắt đầu lắng nghe dòng dữ liệu thời gian thực từ EventChannel (gồm cả Wear Data Layer Bluetooth)
+      // 4. Bắt đầu lắng nghe EventChannel (Watch: cảm biến + BT; Phone: cầu nối Wear Data Layer BT)
       _startSensorStream();
-      // Kiểm tra danh sách phần cứng cảm biến thật trên Galaxy Watch 5
-      unawaited(fetchHardwareSensorInventory());
       // Kiểm tra các Wear Node Bluetooth đã ghép sẵn
       await WatchSyncManager.instance.refreshWearConnectedNodes();
     } catch (e) {
@@ -240,6 +245,38 @@ class WatchHardwareSensorService extends ChangeNotifier {
     return const {'sent': false, 'nodeCount': 0};
   }
 
+  Future<Map<String, dynamic>> sendWearHandshake(String payloadJson) async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) {
+      return const {'sent': false, 'nodeCount': 0};
+    }
+    try {
+      final raw = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>(
+        'sendWearHandshake',
+        {'payloadJson': payloadJson},
+      );
+      if (raw != null) return Map<String, dynamic>.from(raw);
+    } catch (_) {}
+    return const {'sent': false, 'nodeCount': 0};
+  }
+
+  Future<Map<String, dynamic>> getNativeDailyStepsState() async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) {
+      return const {};
+    }
+    try {
+      final raw = await _methodChannel.invokeMethod<Map<dynamic, dynamic>>('getDailyStepsState');
+      if (raw != null) return Map<String, dynamic>.from(raw);
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<void> setNativeDailyStepGoal(int goal) async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('setDailyStepGoal', {'goal': goal});
+    } catch (_) {}
+  }
+
   /// Liệt kê các thiết bị Wear OS đang kết nối Bluetooth trực tiếp
   Future<List<Map<String, dynamic>>> getWearConnectedNodes() async {
     if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) {
@@ -308,6 +345,7 @@ class WatchHardwareSensorService extends ChangeNotifier {
 
     switch (type) {
       case 'HEART_RATE':
+        if (!_isWatchDevice) break;
         _processHeartRate(
           rawBpm: map['value'] as int? ?? 0,
           accuracy: map['accuracy'] as int? ?? 3,
@@ -315,22 +353,35 @@ class WatchHardwareSensorService extends ChangeNotifier {
         break;
 
       case 'HEART_RATE_ACCURACY':
+        if (!_isWatchDevice) break;
         _heartRateAccuracy = map['accuracy'] as int? ?? 3;
         notifyListeners();
         break;
 
       case 'STEP_COUNTER':
-        _processCumulativeSteps(map['value'] as int? ?? 0);
-        break;
-
-      case 'STEP_DETECTOR':
-        _processStepDetector();
-        if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
-          FallFusionEngine.instance.ingestStepDetected();
+        if (!_isWatchDevice) break;
+        if (map.containsKey('rawValue')) {
+          _rawCumulativeSteps = map['rawValue'] as int?;
+          final daily = map['value'] as int? ?? 0;
+          if (daily >= 0 && daily < 200000) {
+            _steps = daily;
+            _syncToSubsystems();
+            notifyListeners();
+          }
+        } else {
+          _processCumulativeSteps(map['value'] as int? ?? 0);
         }
         break;
 
+      case 'STEP_DETECTOR':
+        if (!_isWatchDevice) break;
+        // Chỉ dùng STEP_DETECTOR cho cadence & tự hủy ngã (không cộng trùng với STEP_COUNTER)
+        FallFusionEngine.instance.ingestStepDetected();
+        PedometerService.instance.recordWatchCadenceStep();
+        break;
+
       case 'SPO2':
+        if (!_isWatchDevice) break;
         _processSpO2(
           rawSpo2: map['value'] as int? ?? 0,
           accuracy: map['accuracy'] as int? ?? 3,
@@ -338,7 +389,24 @@ class WatchHardwareSensorService extends ChangeNotifier {
         break;
 
       case 'OFFBODY':
+        if (!_isWatchDevice) break;
         _processOffBody(map['isOffWrist'] as bool? ?? false);
+        break;
+
+      case 'BATTERY':
+        if (!_isWatchDevice) break;
+        final bat = map['level'] as int? ?? _batteryLevel;
+        if (bat > 0 && bat <= 100) {
+          _batteryLevel = bat;
+          _syncToSubsystems();
+          notifyListeners();
+        }
+        break;
+
+      case 'FALL_COUNTDOWN_STARTED':
+      case 'FALL_FUSION_CANCELLED':
+        if (!_isWatchDevice) break;
+        WatchSyncManager.instance.handleNativeWearBridgeEvent(map);
         break;
 
       case 'ACCELEROMETER':
@@ -397,6 +465,7 @@ class WatchHardwareSensorService extends ChangeNotifier {
         break;
 
       case 'HEART_BEAT':
+        if (!_isWatchDevice) break;
         final ibiMs = (map['ibiMs'] as num?)?.toDouble() ?? 0.0;
         if (ibiMs >= 300 && ibiMs <= 1800 && !_isOffWrist) {
           StrokeDefenseService.instance.ingestRealBeatIntervalMs(
@@ -407,18 +476,10 @@ class WatchHardwareSensorService extends ChangeNotifier {
         break;
 
       case 'SKIN_TEMP':
+        if (!_isWatchDevice) break;
         final tempC = (map['tempC'] as num?)?.toDouble() ?? 0.0;
         if (tempC >= 24.0 && tempC <= 44.0) {
           SoloHealthGuardianService.instance.updateSkinTemp(tempC);
-        }
-        break;
-
-      case 'BATTERY':
-        final bat = map['level'] as int? ?? _batteryLevel;
-        if (bat > 0 && bat <= 100) {
-          _batteryLevel = bat;
-          _syncToSubsystems();
-          notifyListeners();
         }
         break;
 
@@ -549,6 +610,7 @@ class WatchHardwareSensorService extends ChangeNotifier {
   }
 
   void _syncToSubsystems() {
+    if (!_isWatchDevice && !WatchSyncManager.kIsTesting) return;
     WearOsService.instance.updateMetrics(
       heartRate: _heartRate,
       spO2: _spO2,
@@ -558,7 +620,7 @@ class WatchHardwareSensorService extends ChangeNotifier {
       broadcast: true,
     );
 
-    PedometerService.instance.updateFromWatchSimulator(
+    PedometerService.instance.updateFromWatch(
       steps: _steps,
       heartRate: _heartRate ?? PedometerService.instance.heartRate,
       spO2: _spO2 ?? PedometerService.instance.spO2,
@@ -581,6 +643,8 @@ class WatchHardwareSensorService extends ChangeNotifier {
     int? battery,
     bool? isOffWrist,
   }) {
+    _isSmR900 = true;
+    _isHardwareAvailable = true;
     if (isOffWrist != null) _processOffBody(isOffWrist);
     if (heartRate != null) _processHeartRate(rawBpm: heartRate, accuracy: 3);
     if (steps != null) _steps = steps;

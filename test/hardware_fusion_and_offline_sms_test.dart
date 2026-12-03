@@ -55,7 +55,9 @@ void main() {
       fusion.onConfirmedFall = (e) => confirmedEvent = e;
       fusion.onPhase3CountdownStarted = (sec, _, __) => countdownSecs = sec;
 
-      fusion.updateVitals(heartRate: 138, spO2: 89, isOffWrist: false);
+      for (int i = 0; i < 5; i++) {
+        fusion.updateVitals(heartRate: 134 + i, spO2: 89, isOffWrist: false);
+      }
 
       // Pha 1: Té ngã va chạm 3.8G khi đeo trên cổ tay
       fusion.ingestAccelerometer(axG: 3.7, ayG: 0.6, azG: 0.6, timestamp: fakeNow);

@@ -263,6 +263,12 @@ class MainActivity : FlutterActivity() {
                         val isSmR900 = model.contains("SM-R900", ignoreCase = true) ||
                                        model.contains("Watch5", ignoreCase = true)
                         val hardwareDeviceId = buildStableHardwareDeviceId(model, isWatch, isSmR900)
+                        if (isWatch || isSmR900) {
+                            WatchNativeBridgeBus.saveVitalsSnapshot(
+                                context = applicationContext,
+                                deviceId = hardwareDeviceId
+                            )
+                        }
                         val info = mapOf(
                             "model" to model,
                             "manufacturer" to manufacturer,
@@ -326,6 +332,20 @@ class MainActivity : FlutterActivity() {
                             mainHandler.post { result.success(info) }
                         }
                     }
+                    "sendWearHandshake" -> {
+                        val payloadJson = call.argument<String>("payloadJson") ?: "{}"
+                        WearDataLayerHelper.sendHandshake(this, payloadJson) { info ->
+                            mainHandler.post { result.success(info) }
+                        }
+                    }
+                    "getDailyStepsState" -> {
+                        result.success(WatchNativeBridgeBus.getDailyStepsState(applicationContext))
+                    }
+                    "setDailyStepGoal" -> {
+                        val goal = call.argument<Int>("goal") ?: 6000
+                        WatchNativeBridgeBus.setDailyStepGoal(applicationContext, goal)
+                        result.success(true)
+                    }
                     "getWearConnectedNodes" -> {
                         WearDataLayerHelper.getConnectedNodes(this) { nodes ->
                             mainHandler.post { result.success(nodes) }
@@ -368,9 +388,9 @@ class MainActivity : FlutterActivity() {
                             WearDataLayerHelper.syncVitalsDataItem(
                                 context = applicationContext,
                                 deviceId = deviceId,
-                                heartRate = heartRate ?: 76,
-                                spO2 = spO2 ?: 98,
-                                battery = battery ?: 85,
+                                heartRate = heartRate ?: 0,
+                                spO2 = spO2 ?: 0,
+                                battery = battery ?: 0,
                                 steps = steps ?: 0,
                                 isOffWrist = isOff ?: false,
                                 svmG = svmG ?: 1.0,
@@ -492,10 +512,10 @@ class MainActivity : FlutterActivity() {
                     }
                     "startBleMeshBroadcast" -> {
                         val victimId = call.argument<String>("victimId") ?: "safesolo_user"
-                        val lat = call.argument<Double>("lat") ?: 10.7769
-                        val lng = call.argument<Double>("lng") ?: 106.7009
-                        val hr = call.argument<Int>("heartRate") ?: 76
-                        val spo2 = call.argument<Int>("spO2") ?: 98
+                        val lat = call.argument<Double>("lat") ?: 0.0
+                        val lng = call.argument<Double>("lng") ?: 0.0
+                        val hr = call.argument<Int>("heartRate") ?: 0
+                        val spo2 = call.argument<Int>("spO2") ?: 0
                         val ttl = call.argument<Int>("ttl") ?: 5
                         val incidentCode = call.argument<Int>("incidentCode") ?: 1
                         val fullJson = call.argument<String>("fullPayloadJson") ?: "{}"
@@ -526,7 +546,14 @@ class MainActivity : FlutterActivity() {
                         val durationMs = (call.argument<Number>("durationMs"))?.toInt() ?: 4000
                         if (!WatchVoiceCheckHelper.hasRecordPermission(this)) {
                             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1006)
-                            result.success(mapOf("success" to false, "error" to "PERMISSION_REQUESTED", "hasVoice" to false))
+                            result.success(
+                                mapOf(
+                                    "success" to false,
+                                    "code" to "PERMISSION_REQUIRED",
+                                    "error" to "Cần cấp quyền Micro để kiểm tra giọng nói BE-FAST.",
+                                    "hasVoice" to false
+                                )
+                            )
                         } else {
                             WatchVoiceCheckHelper.recordAndAnalyze(this, durationMs) { payload ->
                                 mainHandler.post { result.success(payload) }
@@ -767,7 +794,7 @@ class MainActivity : FlutterActivity() {
         return if (level >= 0 && scale > 0) {
             ((level / scale.toFloat()) * 100).toInt()
         } else {
-            85
+            -1
         }
     }
 
@@ -804,12 +831,14 @@ class MainActivity : FlutterActivity() {
 
     private fun startSensorListening() {
         val sm = sensorManager ?: return
-
-        sendEvent(mapOf(
-            "sensorType" to "BATTERY",
-            "level" to getBatteryLevel(),
-            "timestamp" to System.currentTimeMillis()
-        ))
+        val bat = getBatteryLevel()
+        if (bat >= 0) {
+            sendEvent(mapOf(
+                "sensorType" to "BATTERY",
+                "level" to bat,
+                "timestamp" to System.currentTimeMillis()
+            ))
+        }
 
         batteryReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -831,6 +860,13 @@ class MainActivity : FlutterActivity() {
             registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         } catch (_: Exception) {}
 
+        // Avoid duplicate 10 SensorEventListeners on Watch 5 when ForegroundService is already streaming
+        val isWatch = packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
+        if (isWatch && WatchSensorForegroundService.isRunning) {
+            Log.i("MainActivity", "WatchSensorForegroundService active; reusing single sensor pipeline")
+            return
+        }
+
         sensorEventListener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent?) {
                 event ?: return
@@ -839,7 +875,6 @@ class MainActivity : FlutterActivity() {
                 when (event.sensor.type) {
                     Sensor.TYPE_HEART_RATE -> {
                         val bpm = event.values[0].toInt()
-                        Log.i("MainActivity", "HEART_RATE onSensorChanged: bpm=$bpm, accuracy=${event.accuracy}")
                         if (bpm > 0) {
                             WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, heartRate = bpm)
                             sendEvent(mapOf(
@@ -851,11 +886,12 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     Sensor.TYPE_STEP_COUNTER -> {
-                        val steps = event.values[0].toInt()
-                        WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, steps = steps)
+                        val raw = event.values[0].toInt()
+                        val daily = WatchNativeBridgeBus.recordHardwareStepCounter(applicationContext, raw)
                         sendEvent(mapOf(
                             "sensorType" to "STEP_COUNTER",
-                            "value" to steps,
+                            "value" to daily,
+                            "rawValue" to raw,
                             "accuracy" to event.accuracy,
                             "timestamp" to now
                         ))

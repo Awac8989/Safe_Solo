@@ -25,18 +25,11 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    // Verify Title and Device Info
-    expect(find.text('Thiết bị đeo & Đồng hồ'), findsOneWidget);
-    expect(find.text('Samsung Galaxy Watch 5'), findsWidgets);
-    expect(find.text('CHƯA KẾT NỐI'), findsOneWidget);
-
-    // Verify Tab 1 Telemetry Headers
-    expect(find.text('CHỈ SỐ SỨC KHỎE TRỰC TIẾP'), findsOneWidget);
-    expect(find.text('Nhịp tim'), findsOneWidget);
-    expect(find.text('Oxy máu (SpO2)'), findsOneWidget);
-    expect(find.text('Pin đồng hồ'), findsWidgets);
-
-    // Verify Real Watch Tasks Section
-    expect(find.text('TÁC VỤ ĐỘC LẬP TRÊN ĐỒNG HỒ THẬT'), findsOneWidget);
+    // Verify Redesigned Watch Companion Title and Clean 3 Tabs
+    expect(find.text('Galaxy Watch 5 & Sức khỏe'), findsOneWidget);
+    expect(find.text('Bước & Sinh tồn'), findsOneWidget);
+    expect(find.text('Té ngã & Đột quỵ'), findsOneWidget);
+    expect(find.text('Kết nối & Cảm biến'), findsOneWidget);
+    expect(find.text('Chưa ghép nối'), findsOneWidget);
   });
 }
