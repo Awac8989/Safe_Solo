@@ -583,7 +583,6 @@ async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) 
     if (resolvedUserId) {
       io.to(`user:${resolvedUserId}`).emit('watch:vitals', vitals);
     }
-    io.to('admin_toc').emit('watch:vitals', vitals);
 
     if (vitals.spO2 < 92 || vitals.heartRate > 130 || vitals.isOffWrist || vitals.svmG >= 2.5) {
       const sigType = vitals.isOffWrist
@@ -600,7 +599,6 @@ async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) 
       };
       if (resolvedUserId) {
         io.to(`user:${resolvedUserId}`).emit('DEVICE_SIGNAL_UPDATE', signalPayload);
-        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
         if (sigType !== 'WATCH_OFF_WRIST') {
           const { resolveGuardiansForUser } = require('../services/guardianResolverService');
           resolveGuardiansForUser(resolvedUserId)
@@ -613,8 +611,6 @@ async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) 
             })
             .catch(() => { });
         }
-      } else {
-        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
       }
     }
   } catch (_) { }
@@ -1042,7 +1038,6 @@ router.post('/packet', async (req, res) => {
     if (resolvedUserId) {
       io.to(`user:${resolvedUserId}`).emit('watch:packet', packet);
     }
-    io.to('admin_toc').emit('watch:packet', packet);
 
     if (
       packet.action === 'FALL_DETECTED' ||
@@ -1067,10 +1062,9 @@ router.post('/packet', async (req, res) => {
         payload: packet.payload || {},
         timestamp: new Date(),
       };
-      // Chỉ gửi tới đúng chủ thiết bị, Người bảo hộ thật và phòng TOC (không broadcast lộ sang người lạ)
+      // Đồng hồ chỉ gửi tới đúng chủ thiết bị (điện thoại) và Người bảo hộ thật khi khẩn cấp — không đẩy sang Web Admin TOC
       if (resolvedUserId) {
         io.to(`user:${resolvedUserId}`).emit('DEVICE_SIGNAL_UPDATE', signalPayload);
-        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
         const { resolveGuardiansForUser } = require('../services/guardianResolverService');
         resolveGuardiansForUser(resolvedUserId)
           .then((guardians) => {
@@ -1081,8 +1075,6 @@ router.post('/packet', async (req, res) => {
             }
           })
           .catch(() => { });
-      } else {
-        io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', signalPayload);
       }
     }
   } catch (_) { }
@@ -1356,7 +1348,6 @@ async function enqueueWatchCommand({
     if (targetUid) {
       io.to(`user:${targetUid}`).emit('watch:packet', packet);
     }
-    io.to('admin_toc').emit('watch:packet', packet);
   } catch (_) { }
 
   broadcastWatchEvent('WATCH_COMMAND_ENQUEUED', packet);

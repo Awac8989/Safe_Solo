@@ -17,7 +17,7 @@ import { DefenseDemoModal } from "@/components/DefenseDemoModal";
 
 const QUICK_ROUTES = [
   { title: "Trung tâm điều phối SOS (TOC)", path: "/", keywords: "sos dieu phoi toc ban do", core: true },
-  { title: "Sinh tồn & Galaxy Watch 5", path: "/vitals", keywords: "sinh ton spo2 nhip tim watch", core: true },
+  { title: "Phân loại Y tế & Điều phối 115", path: "/vitals", keywords: "y te cap cuu 115 triage ice spo2", core: true },
   { title: "Bản đồ hiểm họa & Geofence", path: "/hazards", keywords: "hiem hoa ngap lut geofence", core: true },
   { title: "Người dùng & Bước chân", path: "/users", keywords: "nguoi dung check in buoc chan guardian", core: true },
   { title: "Đội ngũ Hiệp sĩ cứu hộ", path: "/heroes", keywords: "hiep si doi ngu dieu dong", core: true },

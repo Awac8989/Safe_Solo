@@ -21,7 +21,6 @@ const DeviceSignal = require('../models/DeviceSignal');
 const EmergencyEvidence = require('../models/EmergencyEvidence');
 const SafePointAsset = require('../models/SafePointAsset');
 const ShiftHandoverLog = require('../models/ShiftHandoverLog');
-const WatchDeviceBinding = require('../models/WatchDeviceBinding');
 const { mapUserDoc, toIso } = require('../lib/mongoCore');
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
 const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
@@ -52,79 +51,42 @@ function resolveUploadOrFallback(rawUrl, fallbackFn) {
 
 function deriveUniqueVitals(seedId, severity = 3, signalSnapshot = null) {
   const isCrit = Number(severity || 3) >= 3;
-  const hasRealSignal = Boolean(
-    signalSnapshot &&
-      (Number(signalSnapshot.heartRate || 0) > 0 ||
-        Number(signalSnapshot.spo2 || 0) > 0 ||
-        signalSnapshot.watchPaired ||
-        signalSnapshot.watchDeviceId),
-  );
   const heartRate = Number(signalSnapshot?.heartRate || 0);
   const spo2 = Number(signalSnapshot?.spo2 || 0);
   const hrvRmssd = Number(signalSnapshot?.hrvRmssd || 0);
-  const battery =
-    signalSnapshot?.battery !== undefined && signalSnapshot?.battery !== null
-      ? Number(signalSnapshot.battery)
-      : -1;
+  const hasRealSignal = heartRate > 0 || spo2 > 0;
   const svmG = signalSnapshot?.svmG !== undefined ? Number(signalSnapshot.svmG) : undefined;
-  const isOffWrist = Boolean(signalSnapshot?.isOffWrist);
-  const isOnline = Boolean(signalSnapshot?.isOnline);
   const fallDetected = Boolean(signalSnapshot?.fallDetected || (svmG !== undefined && svmG >= 2.5));
-  const strokeRisk = isOffWrist
-    ? 'THÁO ĐỒNG HỒ'
-    : (spo2 > 0 && spo2 < 92) || heartRate > 125
+  const strokeRisk =
+    (spo2 > 0 && spo2 < 92) || heartRate > 125
       ? 'NGUY CƠ CAO (Bất thường nhịp tim / SpO2)'
       : heartRate > 0
         ? 'ỔN ĐỊNH'
-        : 'Chưa có tín hiệu cảm biến';
-
-  const gForceWaveform =
-    Array.isArray(signalSnapshot?.gForceWaveform) && signalSnapshot.gForceWaveform.length > 0
-      ? signalSnapshot.gForceWaveform
-      : [];
-  const ppgWaveform =
-    Array.isArray(signalSnapshot?.ppgWaveform) && signalSnapshot.ppgWaveform.length > 0
-      ? signalSnapshot.ppgWaveform
-      : [];
-  const fusion = signalSnapshot?.fusion || {
-    phase: fallDetected ? 'PPG_AND_COUNTDOWN' : 'IDLE_MONITORING',
-    peakSvmG: svmG ?? 1.0,
-    isOffWrist,
-    stillnessRatio: fallDetected ? 0.92 : 0.0,
-    ppgAnomalyReason: strokeRisk,
-    confidence: fallDetected ? 0.88 : 0.0,
-    falseAlarmsBlockedCount: 0,
-  };
+        : 'Chưa có dữ liệu sinh hiệu kèm SOS';
 
   return {
     spo2,
     heartRate,
-    device:
-      signalSnapshot?.device ||
-      (signalSnapshot?.watchDeviceId ? 'Samsung Galaxy Watch 5 (SM-R900)' : 'Chưa kết nối đồng hồ'),
-    battery,
-    status: isOffWrist
-      ? 'THÁO ĐỒNG HỒ KHỎI CỔ TAY'
-      : !hasRealSignal
-        ? 'CHƯA CÓ TÍN HIỆU'
-        : !isOnline
-          ? 'NGOẠI TUYẾN'
-          : isCrit
-            ? 'CẢNH BÁO NGUY HIỂM'
-            : 'ĐANG THEO DÕI',
-    syncTime: signalSnapshot?.syncTime || (hasRealSignal ? 'Dữ liệu gần nhất' : 'Chưa đồng bộ'),
+    device: 'Ứng dụng SafeSolo (Điện thoại)',
+    battery: -1,
+    status: !hasRealSignal
+      ? 'CHƯA CÓ DỮ LIỆU SINH HIỆU'
+      : isCrit
+        ? 'CẢNH BÁO NGUY HIỂM'
+        : 'ĐANG THEO DÕI',
+    syncTime: hasRealSignal ? 'Ghi nhận từ báo cáo SOS' : 'Chưa có dữ liệu',
     hrvRmssd,
     strokeRisk,
-    isOffWrist,
-    isOnline,
+    isOffWrist: false,
+    isOnline: false,
     svmG: svmG ?? 1.0,
     steps: Number(signalSnapshot?.steps ?? 0),
     fallDetected,
-    watchPaired: Boolean(signalSnapshot?.watchPaired),
-    watchDeviceId: signalSnapshot?.watchDeviceId || null,
-    gForceWaveform,
-    ppgWaveform,
-    fusion,
+    watchPaired: false,
+    watchDeviceId: null,
+    gForceWaveform: [],
+    ppgWaveform: [],
+    fusion: null,
   };
 }
 
@@ -372,7 +334,7 @@ async function getMongoUsers() {
   return users.map(mapUserDoc);
 }
 
-function unifyUser(mongoUser, pairedWatchDeviceId = null) {
+function unifyUser(mongoUser) {
   const isHero =
     Boolean(mongoUser.isKycVerified) ||
     String(mongoUser.role || '').toLowerCase() === 'hero' ||
@@ -406,7 +368,6 @@ function unifyUser(mongoUser, pairedWatchDeviceId = null) {
     lastDebriefStressScore: mongoUser.lastDebriefStressScore ?? null,
     dailyStepGoal: Number(mongoUser.dailyStepGoal || 6000),
     dailyStepsHistory: Array.isArray(mongoUser.dailyStepsHistory) ? mongoUser.dailyStepsHistory : [],
-    pairedWatchDeviceId: pairedWatchDeviceId || null,
     createdAt: mongoUser.createdAt,
     updatedAt: mongoUser.updatedAt,
   };
@@ -865,39 +826,7 @@ async function buildMedicalAndSignalMaps(userIds = []) {
     signalMap.set(uid, cur);
   }
 
-  // Merge live real-time Watch 5 telemetry cache from watchRoutes
-  try {
-    const watchRoutes = require('../routes/watchRoutes');
-    if (typeof watchRoutes.getLatestWatchVitalsByUserId === 'function') {
-      for (const uid of uniqueIds) {
-        const live = watchRoutes.getLatestWatchVitalsByUserId(uid);
-        if (live) {
-          const cur = signalMap.get(uid) || {};
-          const updatedMs = Number(live.updatedAt || (live.timestamp ? new Date(live.timestamp).getTime() : 0));
-          const isOnline = updatedMs > 0 && Date.now() - updatedMs < 90000;
-          signalMap.set(uid, {
-            ...cur,
-            heartRate: live.heartRate ?? cur.heartRate,
-            spo2: live.spO2 ?? cur.spo2,
-            battery: live.battery ?? cur.battery,
-            steps: live.steps ?? cur.steps,
-            isOffWrist: Boolean(live.isOffWrist),
-            isOnline,
-            svmG: live.svmG ?? cur.svmG ?? 1.0,
-            fallDetected: Number(live.svmG || 1.0) >= 2.5,
-            device: live.device || 'Samsung Galaxy Watch 5 (SM-R900)',
-            watchDeviceId: live.deviceId,
-            watchPaired: Boolean(live.paired),
-            syncTime: isOnline ? 'Watch 5 Live Stream' : 'Đồng bộ gần nhất',
-            ...(Array.isArray(live.gForceWaveform) && live.gForceWaveform.length > 0 ? { gForceWaveform: live.gForceWaveform } : {}),
-            ...(Array.isArray(live.ppgWaveform) && live.ppgWaveform.length > 0 ? { ppgWaveform: live.ppgWaveform } : {}),
-            ...(live.fusion ? { fusion: live.fusion } : {}),
-          });
-        }
-      }
-    }
-  } catch (_) { }
-
+  // Galaxy Watch 5 chỉ kết nối với điện thoại người dùng, KHÔNG đẩy luồng live trực tiếp lên Web Admin TOC.
   return { medMap, signalMap };
 }
 
@@ -994,17 +923,8 @@ class AdminPortalService {
     if (mongoose.connection.readyState !== 1) {
       return [];
     }
-    const [rawUsers, bindings] = await Promise.all([
-      getMongoUsers(),
-      WatchDeviceBinding.find({ paired: true, pairedUserId: { $ne: null } }).lean().catch(() => []),
-    ]);
-    const watchByUser = new Map();
-    for (const b of bindings || []) {
-      if (b.pairedUserId && b.deviceId) {
-        watchByUser.set(String(b.pairedUserId), String(b.deviceId));
-      }
-    }
-    const mongoUsers = rawUsers.map((u) => unifyUser(u, watchByUser.get(String(u._id)) || null));
+    const rawUsers = await getMongoUsers();
+    const mongoUsers = rawUsers.map(unifyUser);
     return mongoUsers.sort((a, b) =>
       String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')),
     );
@@ -2556,26 +2476,23 @@ class AdminPortalService {
           hrvRmssd: hrv,
           strokeRisk:
             inc.vitals?.strokeRisk ||
-            (hasWatchSignal ? 'ỔN ĐỊNH' : 'Chưa có tín hiệu cảm biến'),
+            (hr > 0 || spo2 > 0 ? 'ỔN ĐỊNH' : 'Chưa có dữ liệu sinh hiệu kèm SOS'),
           fallDetected: Boolean(inc.vitals?.fallDetected),
-          isOffWrist: Boolean(inc.vitals?.isOffWrist),
-          isOnline,
+          isOffWrist: false,
+          isOnline: false,
           svmG: inc.vitals?.svmG ?? 1.0,
           steps: Number(inc.vitals?.steps ?? 0),
-          battery,
-          device: inc.vitals?.device || 'Chưa kết nối đồng hồ',
-          watchPaired: Boolean(inc.vitals?.watchPaired),
-          watchDeviceId: inc.vitals?.watchDeviceId || null,
-          status: inc.vitals?.isOffWrist
-            ? 'CẢNH BÁO THÁO ĐỒNG HỒ'
-            : !hasWatchSignal
-              ? 'CHƯA CÓ TÍN HIỆU'
-              : !isOnline
-                ? 'NGOẠI TUYẾN'
-                : isCritical
-                  ? 'CẢNH BÁO NGUY HIỂM'
-                  : 'ĐANG THEO DÕI',
-          syncTime: inc.vitals?.syncTime || 'Chưa đồng bộ',
+          battery: -1,
+          device: 'Ứng dụng SafeSolo (Điện thoại)',
+          watchPaired: false,
+          watchDeviceId: null,
+          status:
+            hr <= 0 && spo2 <= 0
+              ? 'CHƯA CÓ DỮ LIỆU SINH HIỆU'
+              : isCritical
+                ? 'CẢNH BÁO NGUY HIỂM'
+                : 'ĐANG THEO DÕI',
+          syncTime: hr > 0 || spo2 > 0 ? 'Ghi nhận từ báo cáo SOS' : 'Chưa có dữ liệu',
         },
         iceProfile: {
           bloodGroup: inc.blood && inc.blood !== 'Chưa rõ' ? inc.blood : 'Chưa cập nhật',
@@ -2674,28 +2591,6 @@ class AdminPortalService {
       });
     } catch (_) { }
 
-    // Sync bi-directional dispatch confirmation straight to Victim's Galaxy Watch 5
-    let watchNotification = 'NO_WATCH_LINKED';
-    try {
-      const watchRoutes = require('../routes/watchRoutes');
-      if (typeof watchRoutes.enqueueWatchCommand === 'function' && (incident?.userId || incident?.id)) {
-        const cmdRes = await watchRoutes.enqueueWatchCommand({
-          userId: incident?.userId || undefined,
-          action: 'TOC_DISPATCH_ACK',
-          payload: {
-            dispatchId,
-            ambulanceUnit,
-            targetSop,
-            incidentId: incident?.id,
-            incidentName: incident?.name,
-          },
-          issuedBy: 'Web Admin TOC (Dispatch STAT)',
-          sender: 'toc',
-        });
-        watchNotification = `ENQUEUED:${cmdRes.deviceId}`;
-      }
-    } catch (_) { }
-
     return {
       dispatchId,
       dispatchedAt: timestamp,
@@ -2703,7 +2598,6 @@ class AdminPortalService {
       victimName: incident.name,
       ambulanceUnit,
       telegramStatus,
-      watchNotification,
       sbarSummary,
     };
   }

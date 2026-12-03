@@ -160,31 +160,32 @@ export function IncidentDossierModal({ incidentId, onClose }: IncidentDossierMod
                   </div>
                 </div>
 
-                {/* WearOS Telemetry Snapshot */}
+                {/* Thông số y tế ghi nhận thời điểm sự cố SOS */}
                 <div className="rounded-xl border border-border bg-card/60 p-4 space-y-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                    <Activity className="h-3.5 w-3.5 text-rose-400" /> THÔNG SỐ SINH TỒN THỜI ĐIỂM SỰ CỐ
+                    <Activity className="h-3.5 w-3.5 text-rose-400" /> THÔNG SỐ Y TẾ THỜI ĐIỂM SỰ CỐ
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div>
-                      <span className="text-muted-foreground">Thiết bị đo:</span>
-                      <div className="font-semibold">{dossier.vitalsTelemetry.device}</div>
+                      <span className="text-muted-foreground">Nguồn báo cáo:</span>
+                      <div className="font-semibold">{dossier.vitalsTelemetry.device || "Ứng dụng SafeSolo"}</div>
                     </div>
                     <div>
-                      <span className="text-muted-foreground">Tình trạng pin:</span>
-                      <div className="font-bold text-emerald-400">{dossier.vitalsTelemetry.battery}%</div>
+                      <span className="text-muted-foreground">Đánh giá:</span>
+                      <div className="font-semibold text-amber-400">{dossier.vitalsTelemetry.strokeRisk || "--"}</div>
                     </div>
                     <div>
                       <span className="text-muted-foreground">Nhịp tim (BPM):</span>
-                      <div className="font-black text-rose-400 text-sm">{dossier.vitalsTelemetry.heartRate} bpm</div>
+                      <div className="font-black text-rose-400 text-sm">
+                        {dossier.vitalsTelemetry.heartRate > 0 ? `${dossier.vitalsTelemetry.heartRate} bpm` : "--"}
+                      </div>
                     </div>
                     <div>
                       <span className="text-muted-foreground">Nồng độ SpO2:</span>
-                      <div className="font-black text-sky-400 text-sm">{dossier.vitalsTelemetry.spo2}%</div>
+                      <div className="font-black text-sky-400 text-sm">
+                        {dossier.vitalsTelemetry.spo2 > 0 ? `${dossier.vitalsTelemetry.spo2}%` : "--"}
+                      </div>
                     </div>
-                  </div>
-                  <div className="text-xs pt-1 border-t border-border/50 text-rose-400 font-bold">
-                    Cảnh báo: {dossier.vitalsTelemetry.strokeRisk} (Phát hiện té ngã: CÓ)
                   </div>
                 </div>
               </div>

@@ -214,27 +214,21 @@ export function HitlDispatchPanel({ incident, onAction, isPending }: HitlDispatc
             <span>Phân tích lâm sàng & Đề xuất AI</span>
           </div>
           <p className="mt-1 text-xs text-foreground/90 leading-relaxed">
-            {hitl?.aiSummary || "Nghi ngờ Đột quỵ cấp / Nguy kịch (Rung nhĩ AFib, SpO2 91%, Nhịp tim 124 bpm) kèm ngã chấn thương."}
+            {hitl?.aiSummary || "Cảnh báo SOS khẩn cấp mức độ cao, yêu cầu xác minh hiện trường và điều phối hỗ trợ."}
           </p>
           <div className="mt-1 text-[11px] text-sky-300/80 font-medium">
-            Khuyến nghị: <strong>{hitl?.recommendedAction || "Điều 115 Cấp cứu & 2 Hiệp sĩ SafeSolo (<850m)"}</strong>
+            Khuyến nghị: <strong>{hitl?.recommendedAction || "Điều 115 Cấp cứu & 2 Hiệp sĩ SafeSolo gần nhất"}</strong>
           </div>
         </div>
 
-        {/* Real-time Dynamic ECG, G-Force 3-Phase Fusion & WearOS Telemetry */}
+        {/* Tóm tắt thông tin y tế ghi nhận từ sự cố SOS */}
         <LiveVitalsTelemetry
-          heartRate={incident.vitals?.heartRate ?? 124}
-          spo2={incident.vitals?.spo2 ?? 91}
-          hrvRmssd={incident.vitals?.hrvRmssd ?? 18}
-          strokeRisk={incident.vitals?.strokeRisk ?? "NGUY CƠ CAO (Rung nhĩ AFib)"}
-          battery={incident.vitals?.battery ?? 78}
-          device={incident.vitals?.device ?? "Samsung Galaxy Watch 5 (WearOS)"}
-          isAlert={Boolean(incident.vitals?.spo2 && incident.vitals.spo2 < 92)}
-          svmG={(incident.vitals as any)?.svmG}
-          isOffWrist={(incident.vitals as any)?.isOffWrist}
-          gForceWaveform={(incident.vitals as any)?.gForceWaveform}
-          ppgWaveform={(incident.vitals as any)?.ppgWaveform}
-          fusion={(incident.vitals as any)?.fusion}
+          heartRate={incident.vitals?.heartRate ?? 0}
+          spo2={incident.vitals?.spo2 ?? 0}
+          hrvRmssd={incident.vitals?.hrvRmssd ?? 0}
+          strokeRisk={incident.vitals?.strokeRisk ?? "Chưa có dữ liệu sinh hiệu kèm SOS"}
+          isAlert={Boolean(incident.vitals?.spo2 && incident.vitals.spo2 > 0 && incident.vitals.spo2 < 92)}
+          fallDetected={Boolean(incident.vitals?.fallDetected)}
         />
       </div>
 
@@ -538,8 +532,8 @@ export function HitlDispatchPanel({ incident, onAction, isPending }: HitlDispatc
         onClose={() => setShowNews2Modal(false)}
         incidentName={incident.name}
         incidentId={incident.id}
-        initialHeartRate={incident.vitals?.heartRate ?? 124}
-        initialSpo2={incident.vitals?.spo2 ?? 91}
+        initialHeartRate={incident.vitals?.heartRate && incident.vitals.heartRate > 0 ? incident.vitals.heartRate : 80}
+        initialSpo2={incident.vitals?.spo2 && incident.vitals.spo2 > 0 ? incident.vitals.spo2 : 98}
         onApplyTriageToDispatch={(score, riskLevel, actionPlan) => {
           void onAction({
             action: "NEWS2_TRIAGE_APPLIED",

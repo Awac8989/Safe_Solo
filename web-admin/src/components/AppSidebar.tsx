@@ -42,7 +42,7 @@ import {
 
 const operationItems = [
   { title: "Trung tâm điều phối", url: "/", icon: Radio },
-  { title: "Sinh tồn & Watch 5", url: "/vitals", icon: HeartPulse },
+  { title: "Phân loại Y tế & 115", url: "/vitals", icon: HeartPulse },
   { title: "Bản đồ hiểm họa", url: "/hazards", icon: AlertTriangle },
 ];
 

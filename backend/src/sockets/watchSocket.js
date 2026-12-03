@@ -154,7 +154,6 @@ function initializeWatchSocket(io) {
           if (socket.userId) {
             io.to(`user:${socket.userId}`).emit('DEVICE_SIGNAL_UPDATE', sigPayload);
           }
-          io.to('admin_toc').emit('DEVICE_SIGNAL_UPDATE', sigPayload);
         }
       } catch (err) {
         console.error('[WatchSocket] Error processing watch packet:', err);

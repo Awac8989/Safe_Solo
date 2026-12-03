@@ -109,7 +109,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
       window.dispatchEvent(new CustomEvent("safesolo:admin-unauthorized", { detail: data }));
-    } catch {}
+    } catch { }
   }
   if (!response.ok) {
     throw new Error(data?.error || data?.message || `Request failed: ${response.status}`);
@@ -289,13 +289,13 @@ export type NearestHospital = {
 
 export type HitlActionPayload = {
   action:
-    | "INSTANT_DISPATCH"
-    | "CANCEL_FALSE_ALARM"
-    | "PAUSE_COUNTDOWN"
-    | "RESUME_COUNTDOWN"
-    | "AUTO_DISPATCH_TIMEOUT"
-    | "TIER3_AMBULANCE_DISPATCH"
-    | "NEWS2_TRIAGE_APPLIED";
+  | "INSTANT_DISPATCH"
+  | "CANCEL_FALSE_ALARM"
+  | "PAUSE_COUNTDOWN"
+  | "RESUME_COUNTDOWN"
+  | "AUTO_DISPATCH_TIMEOUT"
+  | "TIER3_AMBULANCE_DISPATCH"
+  | "NEWS2_TRIAGE_APPLIED";
   reason?: string;
   supervisorName?: string;
   supervisorId?: string;
@@ -413,7 +413,6 @@ export type AdminUser = {
     source?: string;
     updatedAt?: string | null;
   }>;
-  pairedWatchDeviceId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -907,101 +906,6 @@ export const instantDispatchVictim = async (
       sbarSummary: string;
     };
   }>(`/admin/vitals/${incidentId}/instant-dispatch`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-};
-
-// Galaxy Watch 5 <-> Web Admin Bi-directional Bridge APIs
-export type WatchDeviceSnapshot = {
-  deviceId: string;
-  deviceModel: string;
-  paired: boolean;
-  pairedAt: string | null;
-  userId: string | null;
-  userName: string;
-  userPhone: string | null;
-  userStatus: string | null;
-  pendingWatchCommands: number;
-  vitals: {
-    heartRate: number;
-    spO2: number;
-    battery: number;
-    steps: number;
-    isOffWrist: boolean;
-    svmG: number;
-    tiltAngle: number;
-    updatedAt: number;
-  } | null;
-};
-
-export type WatchEventEntry = {
-  id: string;
-  timestamp: string;
-  type: string;
-  sender: string;
-  deviceId: string;
-  userId?: string | null;
-  note?: string;
-  payload?: Record<string, unknown>;
-};
-
-export type WatchDevicesResponse = {
-  devices: WatchDeviceSnapshot[];
-  recentEvents: WatchEventEntry[];
-  sseClientCount: number;
-};
-
-export const getWatchStreamUrl = () =>
-  `${API_BASE_URL}/watch/stream?api_key=default-public-api-key-123`;
-
-export const fetchWatchDevices = async () => {
-  return request<{ success: true; data: WatchDevicesResponse }>("/watch/devices");
-};
-
-export const quickPairWatchToUser = async (payload: {
-  deviceId?: string;
-  deviceModel?: string;
-  userId: string;
-  forceReassign?: boolean;
-}) => {
-  return request<{
-    success: true;
-    paired: boolean;
-    deviceId: string;
-    deviceModel: string;
-    userId: string;
-  }>("/watch/pair/auto-pair", {
-    method: "POST",
-    body: JSON.stringify({ forceReassign: true, ...payload }),
-  });
-};
-
-export const sendWatchCommand = async (payload: {
-  deviceId?: string;
-  userId?: string | null;
-  action:
-    | "FIND_WATCH_PING"
-    | "INSTANT_MEASURE_REQ"
-    | "TOC_DISPATCH_ACK"
-    | "TIMER_SYNC"
-    | "ALERT_CANCELLED";
-  payload?: Record<string, unknown>;
-  issuedBy?: string;
-}) => {
-  return request<{
-    success: true;
-    data: {
-      deviceId: string;
-      userId: string | null;
-      pendingWatchQueueSize: number;
-      packet: {
-        messageId: string;
-        action: string;
-        timestamp: string;
-      };
-    };
-  }>("/watch/command", {
     method: "POST",
     body: JSON.stringify(payload),
   });

@@ -41,8 +41,6 @@ import {
   ChevronRight,
   Shield,
   FileCheck,
-  Vibrate,
-  Watch,
 } from "lucide-react";
 import { Tag } from "@/components/Badge";
 import { IncidentMap } from "@/components/IncidentMap";
@@ -54,7 +52,7 @@ import { IncidentPlaybackModal } from "@/components/IncidentPlaybackModal";
 import { AiIncidentCopilotDrawer } from "@/components/AiIncidentCopilotDrawer";
 import { News2ClinicalTriageModal } from "@/components/News2ClinicalTriageModal";
 import { OfflineQrCode } from "@/components/OfflineQrCode";
-import { fetchAdminOverview, fetchHealthInfo, openVaultBreakGlassApi, resolveIncident, resolvePublicWebOrigin, submitHitlAction, runClinicalSop, sendWatchCommand, getWatchStreamUrl } from "@/lib/api";
+import { fetchAdminOverview, fetchHealthInfo, openVaultBreakGlassApi, resolveIncident, resolvePublicWebOrigin, submitHitlAction, runClinicalSop } from "@/lib/api";
 import type { BreakGlassVaultResult, HitlActionPayload } from "@/lib/api";
 import { exportWorkbook } from "@/lib/excel";
 import { audioAlarm } from "@/lib/audioAlarm";
@@ -191,37 +189,6 @@ function DispatchCenter() {
       await queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
     },
   });
-
-  const [watchNotice, setWatchNotice] = useState<string | null>(null);
-  const watchRemoteMutation = useMutation({
-    mutationFn: ({
-      userId,
-      action,
-      incidentId,
-    }: {
-      userId?: string | null;
-      action: "FIND_WATCH_PING" | "INSTANT_MEASURE_REQ" | "TOC_DISPATCH_ACK";
-      incidentId: string;
-    }) =>
-      sendWatchCommand({
-        userId,
-        action,
-        payload: { incidentId },
-        issuedBy: operatorName,
-      }),
-    onSuccess: (res, vars) => {
-      setWatchNotice(`Đã gửi ${vars.action} -> ${res.data.deviceId}`);
-      setTimeout(() => setWatchNotice(null), 4000);
-    },
-  });
-
-  useEffect(() => {
-    const es = new EventSource(getWatchStreamUrl());
-    es.addEventListener("watch", () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
-    });
-    return () => es.close();
-  }, [queryClient]);
 
   // Countdown tick
   useEffect(() => {
@@ -937,77 +904,15 @@ function DispatchCenter() {
                 {/* TAB 2: SINH TỒN & QUY TRÌNH LÂM SÀNG SBAR */}
                 {activeTab === "clinical" && (
                   <div className="space-y-3">
-                    {/* WearOS Telemetry & Live ECG */}
+                    {/* Tóm tắt thông tin y tế & sinh hiệu kèm theo báo cáo SOS */}
                     <LiveVitalsTelemetry
-                      heartRate={selected.vitals?.heartRate ?? 124}
-                      spo2={selected.vitals?.spo2 ?? 91}
-                      hrvRmssd={selected.vitals?.hrvRmssd ?? 18}
-                      strokeRisk={selected.vitals?.strokeRisk ?? "Rung nhĩ AFib (Nguy cơ cao)"}
-                      battery={selected.vitals?.battery ?? 78}
-                      device={selected.vitals?.device ?? "Samsung Galaxy Watch 5 (WearOS)"}
-                      isAlert={Boolean(selected.vitals?.spo2 && selected.vitals.spo2 < 92)}
-                      svmG={selected.vitals?.svmG}
-                      isOffWrist={selected.vitals?.isOffWrist}
-                      gForceWaveform={selected.vitals?.gForceWaveform}
-                      ppgWaveform={selected.vitals?.ppgWaveform}
-                      fusion={selected.vitals?.fusion}
+                      heartRate={selected.vitals?.heartRate ?? 0}
+                      spo2={selected.vitals?.spo2 ?? 0}
+                      hrvRmssd={selected.vitals?.hrvRmssd ?? 0}
+                      strokeRisk={selected.vitals?.strokeRisk ?? "Chưa có dữ liệu sinh hiệu kèm SOS"}
+                      isAlert={Boolean(selected.vitals?.spo2 && selected.vitals.spo2 > 0 && selected.vitals.spo2 < 92)}
+                      fallDetected={Boolean(selected.vitals?.fallDetected)}
                     />
-
-                    {/* Điều khiển hai chiều Galaxy Watch 5 trực tiếp từ Dispatch Drawer */}
-                    <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 p-2.5 space-y-2">
-                      <div className="flex items-center justify-between text-[11px] font-bold text-sky-300">
-                        <span className="flex items-center gap-1.5">
-                          <Watch className="h-3.5 w-3.5" /> ĐIỀU KHIỂN GALAXY WATCH 5 HAI CHIỀU
-                        </span>
-                        {watchNotice && (
-                          <span className="font-mono text-[10px] text-emerald-400">{watchNotice}</span>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            watchRemoteMutation.mutate({
-                              userId: selected.userId,
-                              action: "INSTANT_MEASURE_REQ",
-                              incidentId: selected.id,
-                            })
-                          }
-                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 py-1.5 px-2 font-semibold text-sky-300 transition cursor-pointer"
-                        >
-                          <HeartPulse className="h-3.5 w-3.5 shrink-0" />
-                          <span>Đo PPG Live</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            watchRemoteMutation.mutate({
-                              userId: selected.userId,
-                              action: "FIND_WATCH_PING",
-                              incidentId: selected.id,
-                            })
-                          }
-                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 py-1.5 px-2 font-semibold text-amber-300 transition cursor-pointer"
-                        >
-                          <Vibrate className="h-3.5 w-3.5 shrink-0" />
-                          <span>Rung Watch 5</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            watchRemoteMutation.mutate({
-                              userId: selected.userId,
-                              action: "TOC_DISPATCH_ACK",
-                              incidentId: selected.id,
-                            })
-                          }
-                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 py-1.5 px-2 font-semibold text-emerald-300 transition cursor-pointer"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                          <span>Báo Cứu Hộ</span>
-                        </button>
-                      </div>
-                    </div>
 
                     {/* Tiến trình cứu hộ 4 bước */}
                     <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">

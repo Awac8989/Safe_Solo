@@ -179,9 +179,9 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                     <Activity className="h-4 w-4" />
                   </div>
                   <div>
-                    <div className="text-xs font-semibold text-white">Giám sát SOS &amp; Sinh hiệu thời gian thực</div>
+                    <div className="text-xs font-semibold text-white">Giám sát SOS &amp; Bản đồ thời gian thực</div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      Kết nối trực tiếp dữ liệu định vị, Galaxy Watch 5 và cảnh báo Telegram / Gmail.
+                      Kết nối trực tiếp sự cố SOS, định vị GPS, hồ sơ y tế ICE và cảnh báo Telegram / Gmail.
                     </div>
                   </div>
                 </div>

@@ -161,7 +161,7 @@ export function News2ClinicalTriageModal({
       bg: "bg-emerald-500/10",
       responseTime: "THEO DÕI 4 - 6 GIỜ",
       actionPlan:
-        "Bệnh nhân trong tầm kiểm soát an toàn. Bật chế độ DeadMan giám sát sinh tồn từ xa qua Samsung Galaxy Watch 5, cảnh báo người nhà theo dõi.",
+        "Bệnh nhân trong tầm kiểm soát an toàn. Tiếp tục theo dõi định kỳ qua ứng dụng SafeSolo và thông báo cho người thân.",
     };
   }, [totalNews2Score, hasExtremeSingleScore]);
 
@@ -231,7 +231,7 @@ export function News2ClinicalTriageModal({
                 Ma trận 7 Thông Số Sinh Trắc Đo Lường
               </h3>
               <span className="text-[11px] text-muted-foreground font-medium">
-                Dữ liệu đo tự động từ cảm biến BioActive PPG & IMU Galaxy Watch 5
+                Điều chỉnh thông số lâm sàng theo báo cáo SOS / nhân viên y tế hiện trường
               </span>
             </div>
 
@@ -358,7 +358,7 @@ export function News2ClinicalTriageModal({
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-2xl font-black text-white">{heartRate}</span>
-                  <span className="text-xs text-muted-foreground">bpm (Galaxy Watch 5)</span>
+                  <span className="text-xs text-muted-foreground">bpm (nhịp/phút)</span>
                 </div>
                 <input
                   type="range"

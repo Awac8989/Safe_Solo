@@ -55,9 +55,9 @@ const SCENARIO_CARDS: Array<{
   },
   {
     key: "WATCH_CLOUD_FALLBACK",
-    badge: "NHÓM 7",
-    title: "Watch 5 Direct Cloud Fallback (FIFO)",
-    desc: "Bơm gói telemetry HR 146 BPM, SpO2 88%, SVM 4.12G thẳng lên /vitals qua SSE khi mất Bluetooth.",
+    badge: "Y TẾ P1",
+    title: "Cảnh Báo Y Tế Nguy Kịch (SpO2 / Nhịp Tim)",
+    desc: "Tạo nhanh dữ liệu sự cố y tế nguy kịch HR 146 BPM, SpO2 88% để kiểm thử luồng phân loại 115 trên /vitals.",
     targetRoute: "/vitals",
     accent: "border-sky-500/40 bg-sky-950/20 text-sky-300",
   },
@@ -396,7 +396,7 @@ export function DefenseDemoModal({
                 className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-700 cursor-pointer"
               >
                 <Activity className="h-3 w-3 text-emerald-400" />
-                Watch 5 /vitals
+                Phân loại 115 /vitals
               </button>
               <button
                 type="button"

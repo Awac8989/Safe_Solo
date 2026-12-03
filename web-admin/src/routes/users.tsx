@@ -16,7 +16,6 @@ import {
   Hourglass,
   Send,
   Footprints,
-  Watch,
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
@@ -112,7 +111,6 @@ function UsersPage() {
           "False alert grace (phút)": user.falseAlertGraceMinutes,
           "Mục tiêu bước/ngày": user.dailyStepGoal ?? 6000,
           "Bước hôm nay": user.dailyStepsHistory?.[0]?.steps ?? 0,
-          "Watch 5 liên kết": user.pairedWatchDeviceId || "Chưa ghép",
           "Check-in cuối": user.lastCheckInAt,
           "Deadline tiếp theo": user.nextCheckinDeadline,
           "Cập nhật cuối": user.updatedAt,
@@ -345,22 +343,15 @@ function UsersPage() {
                 </div>
               )}
 
-              {/* Real Daily Steps & Galaxy Watch 5 Link Panel */}
+              {/* Real Daily Steps Panel (Synced from SafeSolo Phone App) */}
               <div className="mx-4 mt-4 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
                     <Footprints className="h-4 w-4 text-emerald-400" />
-                    Bước chân thực tế &amp; Galaxy Watch 5
+                    Bước chân hằng ngày (App SafeSolo)
                   </div>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-mono font-bold ${
-                      selected.pairedWatchDeviceId
-                        ? "bg-sky-500/20 text-sky-300 border border-sky-500/35"
-                        : "bg-slate-800 text-slate-400 border border-slate-700"
-                    }`}
-                  >
-                    <Watch className="h-3 w-3" />
-                    {selected.pairedWatchDeviceId ? selected.pairedWatchDeviceId : "Chưa ghép Watch"}
+                  <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-mono font-semibold text-emerald-300">
+                    Mục tiêu {(selected.dailyStepGoal || 6000).toLocaleString("vi-VN")} bước
                   </span>
                 </div>
                 {(() => {
@@ -421,7 +412,7 @@ function UsersPage() {
                         </div>
                       ) : (
                         <p className="text-[11px] text-muted-foreground">
-                          Chưa có dữ liệu bước chân đồng bộ từ cảm biến điện thoại hoặc Galaxy Watch 5.
+                          Chưa có dữ liệu bước chân đồng bộ từ ứng dụng SafeSolo.
                         </p>
                       )}
                     </div>

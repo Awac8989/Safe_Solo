@@ -145,26 +145,29 @@ function PublicTrackingPage() {
                 </div>
               </div>
 
-              {/* Vitals Watch 5 */}
+              {/* Thông số sinh hiệu kèm theo báo cáo SOS (nếu có) */}
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
                   <div className="flex items-center gap-1 text-[11px] text-rose-400 font-semibold">
                     <HeartPulse className="h-3.5 w-3.5" /> Nhịp tim
                   </div>
                   <div className="mt-1 text-lg font-black text-white">
-                    {data?.vitals?.heartRate ?? "--"} <span className="text-xs font-normal text-slate-400">bpm</span>
+                    {data?.vitals?.heartRate ? data.vitals.heartRate : "--"}{" "}
+                    <span className="text-xs font-normal text-slate-400">bpm</span>
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
                   <div className="text-[11px] text-sky-400 font-semibold">SpO2</div>
                   <div className="mt-1 text-lg font-black text-white">
-                    {data?.vitals?.spO2 ?? "--"} <span className="text-xs font-normal text-slate-400">%</span>
+                    {data?.vitals?.spO2 ? data.vitals.spO2 : "--"}{" "}
+                    <span className="text-xs font-normal text-slate-400">%</span>
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
                   <div className="text-[11px] text-emerald-400 font-semibold">Pin thiết bị</div>
                   <div className="mt-1 text-lg font-black text-white">
-                    {data?.vitals?.battery ?? "--"} <span className="text-xs font-normal text-slate-400">%</span>
+                    {data?.vitals?.battery != null && data.vitals.battery >= 0 ? data.vitals.battery : "--"}{" "}
+                    <span className="text-xs font-normal text-slate-400">%</span>
                   </div>
                 </div>
               </div>
