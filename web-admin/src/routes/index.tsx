@@ -54,7 +54,7 @@ import { IncidentPlaybackModal } from "@/components/IncidentPlaybackModal";
 import { AiIncidentCopilotDrawer } from "@/components/AiIncidentCopilotDrawer";
 import { News2ClinicalTriageModal } from "@/components/News2ClinicalTriageModal";
 import { OfflineQrCode } from "@/components/OfflineQrCode";
-import { fetchAdminOverview, fetchHealthInfo, openVaultBreakGlassApi, resolveIncident, submitHitlAction, runClinicalSop, sendWatchCommand, getWatchStreamUrl } from "@/lib/api";
+import { fetchAdminOverview, fetchHealthInfo, openVaultBreakGlassApi, resolveIncident, resolvePublicWebOrigin, submitHitlAction, runClinicalSop, sendWatchCommand, getWatchStreamUrl } from "@/lib/api";
 import type { BreakGlassVaultResult, HitlActionPayload } from "@/lib/api";
 import { exportWorkbook } from "@/lib/excel";
 import { audioAlarm } from "@/lib/audioAlarm";
@@ -767,14 +767,7 @@ function DispatchCenter() {
 
                     {/* Thẻ Cổng Theo Dõi Công Khai & Guardian 1-Tap ACK (/track/:token) */}
                     {selected.shareToken && (() => {
-                      const lanHost =
-                        healthQuery.data?.lanIps?.[0] ||
-                        (typeof window !== "undefined" ? window.location.hostname : "127.0.0.1");
-                      const portSuffix =
-                        typeof window !== "undefined" && window.location.port
-                          ? `:${window.location.port}`
-                          : ":5173";
-                      const lanTrackUrl = `http://${lanHost}${portSuffix}/track/${selected.shareToken}`;
+                      const lanTrackUrl = `${resolvePublicWebOrigin(healthQuery.data?.lanIps)}/track/${selected.shareToken}`;
                       const ack = selected.guardianAckStatus || "PENDING";
                       const ackBadge =
                         ack === "ACK_EN_ROUTE"

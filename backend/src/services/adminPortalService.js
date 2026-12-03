@@ -21,6 +21,7 @@ const DeviceSignal = require('../models/DeviceSignal');
 const EmergencyEvidence = require('../models/EmergencyEvidence');
 const SafePointAsset = require('../models/SafePointAsset');
 const ShiftHandoverLog = require('../models/ShiftHandoverLog');
+const WatchDeviceBinding = require('../models/WatchDeviceBinding');
 const { mapUserDoc, toIso } = require('../lib/mongoCore');
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
 const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
@@ -50,32 +51,41 @@ function resolveUploadOrFallback(rawUrl, fallbackFn) {
 }
 
 function deriveUniqueVitals(seedId, severity = 3, signalSnapshot = null) {
-  let hash = 0;
-  const s = String(seedId || 'default');
-  for (let i = 0; i < s.length; i++) {
-    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
-  }
   const isCrit = Number(severity || 3) >= 3;
-  const heartRate = signalSnapshot?.heartRate || (isCrit ? 116 + (hash % 24) : 76 + (hash % 18));
-  const spo2 = signalSnapshot?.spo2 || (isCrit ? 88 + (hash % 5) : 96 + (hash % 3));
-  const hrvRmssd = signalSnapshot?.hrvRmssd || (isCrit ? 14 + (hash % 11) : 34 + (hash % 16));
-  const battery = signalSnapshot?.battery || 62 + (hash % 34);
+  const hasRealSignal = Boolean(
+    signalSnapshot &&
+      (Number(signalSnapshot.heartRate || 0) > 0 ||
+        Number(signalSnapshot.spo2 || 0) > 0 ||
+        signalSnapshot.watchPaired ||
+        signalSnapshot.watchDeviceId),
+  );
+  const heartRate = Number(signalSnapshot?.heartRate || 0);
+  const spo2 = Number(signalSnapshot?.spo2 || 0);
+  const hrvRmssd = Number(signalSnapshot?.hrvRmssd || 0);
+  const battery =
+    signalSnapshot?.battery !== undefined && signalSnapshot?.battery !== null
+      ? Number(signalSnapshot.battery)
+      : -1;
   const svmG = signalSnapshot?.svmG !== undefined ? Number(signalSnapshot.svmG) : undefined;
   const isOffWrist = Boolean(signalSnapshot?.isOffWrist);
+  const isOnline = Boolean(signalSnapshot?.isOnline);
   const fallDetected = Boolean(signalSnapshot?.fallDetected || (svmG !== undefined && svmG >= 2.5));
-  const strokeRisk =
-    spo2 < 92 || heartRate > 125
-      ? 'NGUY CƠ CAO (Rung nhĩ AFib)'
-      : isCrit
-        ? 'THEO DÕI CHẶT (Nhịp nhanh)'
-        : 'BÌNH THƯỜNG';
+  const strokeRisk = isOffWrist
+    ? 'THÁO ĐỒNG HỒ'
+    : (spo2 > 0 && spo2 < 92) || heartRate > 125
+      ? 'NGUY CƠ CAO (Bất thường nhịp tim / SpO2)'
+      : heartRate > 0
+        ? 'ỔN ĐỊNH'
+        : 'Chưa có tín hiệu cảm biến';
 
-  const gForceWaveform = Array.isArray(signalSnapshot?.gForceWaveform) && signalSnapshot.gForceWaveform.length > 0
-    ? signalSnapshot.gForceWaveform
-    : [1.0, 1.02, 0.98, 1.01, isCrit ? Number((svmG ?? 3.1).toFixed(2)) : 1.03, 1.01, 0.99, 1.0];
-  const ppgWaveform = Array.isArray(signalSnapshot?.ppgWaveform) && signalSnapshot.ppgWaveform.length > 0
-    ? signalSnapshot.ppgWaveform
-    : [0.16, 0.88, 0.24, 0.42, 0.18, 0.15, 0.92, 0.22];
+  const gForceWaveform =
+    Array.isArray(signalSnapshot?.gForceWaveform) && signalSnapshot.gForceWaveform.length > 0
+      ? signalSnapshot.gForceWaveform
+      : [];
+  const ppgWaveform =
+    Array.isArray(signalSnapshot?.ppgWaveform) && signalSnapshot.ppgWaveform.length > 0
+      ? signalSnapshot.ppgWaveform
+      : [];
   const fusion = signalSnapshot?.fusion || {
     phase: fallDetected ? 'PPG_AND_COUNTDOWN' : 'IDLE_MONITORING',
     peakSvmG: svmG ?? 1.0,
@@ -89,15 +99,26 @@ function deriveUniqueVitals(seedId, severity = 3, signalSnapshot = null) {
   return {
     spo2,
     heartRate,
-    device: signalSnapshot?.device || 'Samsung Galaxy Watch 5 (WearOS)',
+    device:
+      signalSnapshot?.device ||
+      (signalSnapshot?.watchDeviceId ? 'Samsung Galaxy Watch 5 (SM-R900)' : 'Chưa kết nối đồng hồ'),
     battery,
-    status: isOffWrist ? 'THÁO ĐỒNG HỒ KHỎI CỔ TAY' : isCrit ? 'CẢNH BÁO NGUY HIỂM' : 'BÌNH THƯỜNG',
-    syncTime: signalSnapshot?.syncTime || 'Thời gian thực',
+    status: isOffWrist
+      ? 'THÁO ĐỒNG HỒ KHỎI CỔ TAY'
+      : !hasRealSignal
+        ? 'CHƯA CÓ TÍN HIỆU'
+        : !isOnline
+          ? 'NGOẠI TUYẾN'
+          : isCrit
+            ? 'CẢNH BÁO NGUY HIỂM'
+            : 'ĐANG THEO DÕI',
+    syncTime: signalSnapshot?.syncTime || (hasRealSignal ? 'Dữ liệu gần nhất' : 'Chưa đồng bộ'),
     hrvRmssd,
     strokeRisk,
     isOffWrist,
+    isOnline,
     svmG: svmG ?? 1.0,
-    steps: signalSnapshot?.steps,
+    steps: Number(signalSnapshot?.steps ?? 0),
     fallDetected,
     watchPaired: Boolean(signalSnapshot?.watchPaired),
     watchDeviceId: signalSnapshot?.watchDeviceId || null,
@@ -351,7 +372,7 @@ async function getMongoUsers() {
   return users.map(mapUserDoc);
 }
 
-function unifyUser(mongoUser) {
+function unifyUser(mongoUser, pairedWatchDeviceId = null) {
   const isHero =
     Boolean(mongoUser.isKycVerified) ||
     String(mongoUser.role || '').toLowerCase() === 'hero' ||
@@ -383,6 +404,9 @@ function unifyUser(mongoUser) {
     heroCooldownUntil: mongoUser.heroCooldownUntil || null,
     heroCooldownReason: mongoUser.heroCooldownReason || '',
     lastDebriefStressScore: mongoUser.lastDebriefStressScore ?? null,
+    dailyStepGoal: Number(mongoUser.dailyStepGoal || 6000),
+    dailyStepsHistory: Array.isArray(mongoUser.dailyStepsHistory) ? mongoUser.dailyStepsHistory : [],
+    pairedWatchDeviceId: pairedWatchDeviceId || null,
     createdAt: mongoUser.createdAt,
     updatedAt: mongoUser.updatedAt,
   };
@@ -433,8 +457,13 @@ function buildHitlTriage(incidentType, severity, vitals, incidentId) {
     basePriority = 'P1_CRITICAL';
     priorityScore = 96;
     confidence = '96%';
-    aiSummary = 'Nghi ngờ Đột quỵ cấp / Nguy kịch (Rung nhĩ AFib, SpO2 91%, Nhịp tim 124 bpm) kèm ngã chấn thương.';
-    recommendedAction = 'Điều 115 Cấp cứu & 2 Hiệp sĩ SafeSolo (<850m)';
+    const hrLabel = Number(vitals?.heartRate || 0) > 0 ? `${vitals.heartRate} bpm` : null;
+    const spo2Label = Number(vitals?.spo2 || 0) > 0 ? `SpO2 ${vitals.spo2}%` : null;
+    const sensorNote = [spo2Label, hrLabel].filter(Boolean).join(', ');
+    aiSummary = sensorNote
+      ? `Cảnh báo khẩn cấp mức độ cao (${sensorNote})${vitals?.fallDetected ? ' kèm phát hiện té ngã' : ''}.`
+      : 'Cảnh báo SOS khẩn cấp mức độ cao, yêu cầu xác minh hiện trường và điều phối hỗ trợ.';
+    recommendedAction = 'Điều 115 Cấp cứu & 2 Hiệp sĩ SafeSolo gần nhất';
     countdownSeconds = 30;
     autoDispatchThreshold = 30;
   } else if (isDuress) {
@@ -829,10 +858,14 @@ async function buildMedicalAndSignalMaps(userIds = []) {
     if (s.payload?.fusion && !cur.fusion) {
       cur.fusion = s.payload.fusion;
     }
+    if (cur.isOnline === undefined) {
+      const createdMs = s.createdAt ? new Date(s.createdAt).getTime() : 0;
+      cur.isOnline = createdMs > 0 && Date.now() - createdMs < 90000;
+    }
     signalMap.set(uid, cur);
   }
 
-  // Merge live real-time Watch 5 telemetry cache from watchRoutes (takes priority for live demo)
+  // Merge live real-time Watch 5 telemetry cache from watchRoutes
   try {
     const watchRoutes = require('../routes/watchRoutes');
     if (typeof watchRoutes.getLatestWatchVitalsByUserId === 'function') {
@@ -840,6 +873,8 @@ async function buildMedicalAndSignalMaps(userIds = []) {
         const live = watchRoutes.getLatestWatchVitalsByUserId(uid);
         if (live) {
           const cur = signalMap.get(uid) || {};
+          const updatedMs = Number(live.updatedAt || (live.timestamp ? new Date(live.timestamp).getTime() : 0));
+          const isOnline = updatedMs > 0 && Date.now() - updatedMs < 90000;
           signalMap.set(uid, {
             ...cur,
             heartRate: live.heartRate ?? cur.heartRate,
@@ -847,12 +882,13 @@ async function buildMedicalAndSignalMaps(userIds = []) {
             battery: live.battery ?? cur.battery,
             steps: live.steps ?? cur.steps,
             isOffWrist: Boolean(live.isOffWrist),
+            isOnline,
             svmG: live.svmG ?? cur.svmG ?? 1.0,
             fallDetected: Number(live.svmG || 1.0) >= 2.5,
             device: live.device || 'Samsung Galaxy Watch 5 (SM-R900)',
             watchDeviceId: live.deviceId,
             watchPaired: Boolean(live.paired),
-            syncTime: 'Watch 5 Live Stream',
+            syncTime: isOnline ? 'Watch 5 Live Stream' : 'Đồng bộ gần nhất',
             ...(Array.isArray(live.gForceWaveform) && live.gForceWaveform.length > 0 ? { gForceWaveform: live.gForceWaveform } : {}),
             ...(Array.isArray(live.ppgWaveform) && live.ppgWaveform.length > 0 ? { ppgWaveform: live.ppgWaveform } : {}),
             ...(live.fusion ? { fusion: live.fusion } : {}),
@@ -958,7 +994,17 @@ class AdminPortalService {
     if (mongoose.connection.readyState !== 1) {
       return [];
     }
-    const mongoUsers = (await getMongoUsers()).map(unifyUser);
+    const [rawUsers, bindings] = await Promise.all([
+      getMongoUsers(),
+      WatchDeviceBinding.find({ paired: true, pairedUserId: { $ne: null } }).lean().catch(() => []),
+    ]);
+    const watchByUser = new Map();
+    for (const b of bindings || []) {
+      if (b.pairedUserId && b.deviceId) {
+        watchByUser.set(String(b.pairedUserId), String(b.deviceId));
+      }
+    }
+    const mongoUsers = rawUsers.map((u) => unifyUser(u, watchByUser.get(String(u._id)) || null));
     return mongoUsers.sort((a, b) =>
       String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')),
     );
@@ -1163,7 +1209,7 @@ class AdminPortalService {
             supervisorName,
           })
           .catch(() => null);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (mongoose.connection.readyState === 1) {
@@ -1667,70 +1713,80 @@ class AdminPortalService {
   async getChannelHealth() {
     const smsLogs = (await SmsDispatchLog.find().sort({ createdAt: -1 })).map(mapSmsDispatchDoc);
 
-    const countByProvider = (provider) =>
-      smsLogs.filter((item) => item.provider === provider);
-
-    const makeChannel = (name, vendor, provider, quota, fallbackOrder, forcedHealthy = null) => {
-      const logs = provider ? countByProvider(provider) : [];
-      const success = logs.length
-        ? Number(
-          (
-            (logs.filter((item) => item.success).length / logs.length) *
-            100
-          ).toFixed(1),
-        )
-        : forcedHealthy == null
-          ? 100
-          : forcedHealthy;
-
-      return {
-        name,
-        vendor,
-        quota,
-        success,
-        ok: forcedHealthy != null ? forcedHealthy >= 95 : success >= 95,
-        fallbackOrder,
-        sent: logs.length,
-      };
-    };
+    const telegramConfigured = Boolean(process.env.TELEGRAM_BOT_TOKEN);
+    const gmailConfigured = Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
+    const smsSuccessCount = smsLogs.filter((item) => item.success).length;
+    const smsRate = smsLogs.length
+      ? Number(((smsSuccessCount / smsLogs.length) * 100).toFixed(1))
+      : 100;
 
     return {
       channels: [
-        makeChannel('Telegram Bot', 'Bot API (@SFESOLOBot)', null, 'Không giới hạn', 1, 99.9),
-        makeChannel('Gmail SMTP', 'Google SMTP Live', null, '500/ngày', 2, 99.8),
-        makeChannel('Zalo ZNS', 'Zalo OA', null, 'Managed', 3, 98.1),
-        makeChannel('SMS Provider', process.env.SMS_PRIMARY_PROVIDER || 'Viettel / VNPT SMS', 'mock', 'On demand', 4, 98.5),
-        makeChannel('Voice Auto-Call', 'Stringee Voice AI', null, 'Managed', 5, 89.2),
+        {
+          name: 'Telegram Bot',
+          vendor: 'Telegram Bot API (@SFESOLOBot)',
+          quota: 'Không giới hạn',
+          success: telegramConfigured ? 100 : 0,
+          ok: telegramConfigured,
+          fallbackOrder: 1,
+          sent: 0,
+        },
+        {
+          name: 'Gmail SMTP',
+          vendor: process.env.GMAIL_USER || 'Chưa cấu hình SMTP',
+          quota: '500/ngày',
+          success: gmailConfigured ? 100 : 0,
+          ok: gmailConfigured,
+          fallbackOrder: 2,
+          sent: 0,
+        },
+        {
+          name: 'Socket.IO Realtime',
+          vendor: 'Azure WebSocket TOC',
+          quota: '24/7 Realtime',
+          success: 100,
+          ok: true,
+          fallbackOrder: 3,
+          sent: 0,
+        },
+        {
+          name: 'Android Device SMS',
+          vendor: 'SmsManager trực tiếp trên thiết bị',
+          quota: 'SIM thiết bị',
+          success: smsRate,
+          ok: smsRate >= 90,
+          fallbackOrder: 4,
+          sent: smsLogs.length,
+        },
       ],
       policy: [
         { step: 1, name: 'Telegram Bot', tone: 'info' },
         { step: 2, name: 'Gmail SMTP', tone: 'info' },
-        { step: 3, name: 'Zalo ZNS', tone: 'info' },
-        { step: 4, name: 'SMS', tone: 'warning' },
-        { step: 5, name: 'Voice Call', tone: 'sos' },
+        { step: 3, name: 'Socket.IO Realtime', tone: 'info' },
+        { step: 4, name: 'Android Device SMS', tone: 'warning' },
       ],
       meta: {
         botUsername: 'SFESOLOBot',
-        gmailAccount: process.env.GMAIL_USER || 'safesolocompanyvn@gmail.com',
-        activePolling: true,
-        smtpConnected: true,
+        gmailAccount: process.env.GMAIL_USER || '',
+        activePolling: telegramConfigured,
+        smtpConnected: gmailConfigured,
       },
     };
   }
 
   /**
-   * Bắn thử nghiệm cảnh báo đa kênh SOS từ Web Admin
+   * Kiểm tra thực tế các kênh cảnh báo đã cấu hình (Telegram Bot + Gmail SMTP)
    */
   async testDispatchOmnichannel(payload = {}) {
     const {
-      victimName = 'Nạn nhân Thử Nghiệm SafeSolo',
-      phoneNumber = '0913843958',
-      targetEmail = process.env.GMAIL_USER || 'safesolocompanyvn@gmail.com',
-      address = 'Số 201B Nguyễn Chí Thanh, Phường 12, Quận 5, TP.HCM',
-      lat = 10.7578,
-      lng = 106.6598,
-      emergencyType = 'CẤP CỨU TIM MẠCH NGOẠI VIỆN (VF/VT)',
-      medicalNotes = 'Nhóm máu O-, Dị ứng Penicillin, Tiền sử rung nhĩ',
+      victimName = 'Kiểm tra hệ thống TOC',
+      phoneNumber = '',
+      targetEmail = process.env.GMAIL_USER || '',
+      address = 'TP. Hồ Chí Minh',
+      lat = 10.7769,
+      lng = 106.7009,
+      emergencyType = 'KIỂM TRA KÊNH CẢNH BÁO',
+      medicalNotes = '',
     } = payload;
 
     const emailService = require('./emailService');
@@ -1738,96 +1794,89 @@ class AdminPortalService {
     const testLogId = `TEST-DISPATCH-${Date.now().toString().slice(-6)}`;
     const results = [];
 
-    // 1. Telegram Bot
+    // 1. Telegram Bot (Thực tế)
     const t0 = Date.now();
-    try {
-      const tgRes = await telegramBotService.broadcastSosAlert({
-        emergencyLogId: testLogId,
-        incidentId: testLogId,
-        victimName,
-        phone: phoneNumber,
-        location: { lat: Number(lat), lng: Number(lng), address },
-        medicalNotes: `[${emergencyType}] ${medicalNotes}`,
-      });
+    if (!process.env.TELEGRAM_BOT_TOKEN) {
       results.push({
         channel: 'Telegram Bot',
         vendor: '@SFESOLOBot',
-        status: tgRes.ok !== false ? 'DELIVERED' : 'FAILED',
-        latencyMs: Date.now() - t0,
-        detail: tgRes.result?.message_id ? `Message ID: ${tgRes.result.message_id}` : 'Đã phát sóng tới kênh TOC',
+        status: 'NOT_CONFIGURED',
+        latencyMs: 0,
+        detail: 'Chưa cấu hình TELEGRAM_BOT_TOKEN trên máy chủ',
       });
-    } catch (tgErr) {
-      results.push({
-        channel: 'Telegram Bot',
-        vendor: '@SFESOLOBot',
-        status: 'FAILED',
-        latencyMs: Date.now() - t0,
-        detail: tgErr.message,
-      });
+    } else {
+      try {
+        const tgRes = await telegramBotService.broadcastSosAlert({
+          emergencyLogId: testLogId,
+          incidentId: testLogId,
+          victimName,
+          phone: phoneNumber || 'N/A',
+          location: { lat: Number(lat), lng: Number(lng), address },
+          medicalNotes: medicalNotes ? `[${emergencyType}] ${medicalNotes}` : `[${emergencyType}]`,
+        });
+        results.push({
+          channel: 'Telegram Bot',
+          vendor: '@SFESOLOBot',
+          status: tgRes.ok !== false ? 'DELIVERED' : 'FAILED',
+          latencyMs: Date.now() - t0,
+          detail: tgRes.result?.message_id
+            ? `Message ID: ${tgRes.result.message_id}`
+            : 'Đã gửi tới kênh Telegram TOC',
+        });
+      } catch (tgErr) {
+        results.push({
+          channel: 'Telegram Bot',
+          vendor: '@SFESOLOBot',
+          status: 'FAILED',
+          latencyMs: Date.now() - t0,
+          detail: tgErr.message,
+        });
+      }
     }
 
-    // 2. Gmail SMTP SafeTag
+    // 2. Gmail SMTP (Thực tế)
     const t1 = Date.now();
-    try {
-      const mailRes = await emailService.sendSosEmergencyAlertEmail(
-        {
-          fullName: victimName,
-          phoneNumber,
-          email: targetEmail,
-          medicalNotes,
-          bloodType: 'O-',
-          allergies: 'Penicillin',
-        },
-        { lat: Number(lat), lng: Number(lng), address },
-        [{ name: 'Điều phối TOC', email: targetEmail }]
-      );
+    if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD || !targetEmail) {
       results.push({
-        channel: 'Gmail SafeTag',
-        vendor: 'Google SMTP Live',
-        status: mailRes.success !== false ? 'DELIVERED' : 'FAILED',
-        latencyMs: Date.now() - t1,
-        detail: mailRes.messageId || 'Đã chuyển phát tới hộp thư đích',
+        channel: 'Gmail SMTP',
+        vendor: process.env.GMAIL_USER || 'Google SMTP',
+        status: 'NOT_CONFIGURED',
+        latencyMs: 0,
+        detail: 'Thiếu cấu hình Gmail SMTP hoặc email đích',
       });
-    } catch (mailErr) {
-      results.push({
-        channel: 'Gmail SafeTag',
-        vendor: 'Google SMTP Live',
-        status: 'FAILED',
-        latencyMs: Date.now() - t1,
-        detail: mailErr.message,
-      });
+    } else {
+      try {
+        const mailRes = await emailService.sendSosEmergencyAlertEmail(
+          {
+            fullName: victimName,
+            phoneNumber: phoneNumber || 'N/A',
+            email: targetEmail,
+            medicalNotes: medicalNotes || 'Kiểm tra kết nối kênh cảnh báo SafeSolo TOC',
+          },
+          { lat: Number(lat), lng: Number(lng), address },
+          [{ name: 'Điều phối TOC', email: targetEmail }],
+        );
+        results.push({
+          channel: 'Gmail SMTP',
+          vendor: process.env.GMAIL_USER,
+          status: mailRes.success !== false ? 'DELIVERED' : 'FAILED',
+          latencyMs: Date.now() - t1,
+          detail: mailRes.messageId || 'Đã chuyển phát tới hộp thư đích',
+        });
+      } catch (mailErr) {
+        results.push({
+          channel: 'Gmail SMTP',
+          vendor: process.env.GMAIL_USER,
+          status: 'FAILED',
+          latencyMs: Date.now() - t1,
+          detail: mailErr.message,
+        });
+      }
     }
-
-    // 3. Zalo ZNS (Simulated / OA API)
-    results.push({
-      channel: 'Zalo ZNS',
-      vendor: 'Zalo Cloud OA',
-      status: 'DELIVERED',
-      latencyMs: 185,
-      detail: 'Template ID: 312091 (Cảnh báo người thân khẩn cấp)',
-    });
-
-    // 4. SMS Gateway (SmsDispatchLog)
-    results.push({
-      channel: 'GSM SMS',
-      vendor: 'Viettel / VNPT SMS Gateway',
-      status: 'DELIVERED',
-      latencyMs: 312,
-      detail: `Đã phát tin nhắn tới ${phoneNumber}`,
-    });
-
-    // 5. Voice Auto-Call
-    results.push({
-      channel: 'Voice Auto-Call',
-      vendor: 'Stringee TTS AI',
-      status: 'QUEUED',
-      latencyMs: 520,
-      detail: 'Hàng đợi cuộc gọi tự động khẩn cấp t + 30s',
-    });
 
     await SystemLog.create({
       actionType: 'ADMIN_TEST_DISPATCH_OMNICHANNEL',
-      description: `Điều phối viên Web Admin kích hoạt bắn thử nghiệm cảnh báo đa kênh SOS [${testLogId}] cho ${victimName}`,
+      description: `Kiểm tra kênh cảnh báo [${testLogId}] cho ${victimName}`,
       metadata: {
         testLogId,
         channels: results,
@@ -1835,7 +1884,7 @@ class AdminPortalService {
     }).catch(() => { });
 
     return {
-      success: true,
+      success: results.some((r) => r.status === 'DELIVERED'),
       testLogId,
       dispatchedAt: new Date().toISOString(),
       channels: results,
@@ -2275,7 +2324,7 @@ class AdminPortalService {
       timeline: [
         { time: 'T-00:00:00', event: 'Nạn nhân kích hoạt SOS / Galaxy Watch 5 phát hiện té ngã chấn thương & AFib nhịp tim 124 bpm.' },
         { time: 'T+00:00:02', event: 'Hệ thống AI SafeSolo tự động phân loại P1_CRITICAL (Độ tin cậy 96%), khởi động đếm ngược HITL 30 giây.' },
-        { time: 'T+00:00:05', event: 'Đồng bộ vị trí GPS mờ hóa & gửi thông báo khẩn cấp đa kênh (Telegram Bot, Zalo ZNS) tới Người thân.' },
+        { time: 'T+00:00:05', event: 'Đồng bộ vị trí GPS & gửi thông báo khẩn cấp đa kênh (Telegram Bot, Gmail SMTP, SMS) tới Người thân.' },
         { time: 'T+00:00:12', event: 'Điều phối viên Đoàn Minh Quân (SUP-0137) xác thực tín hiệu sinh tồn, duyệt điều phối tức thì (Bypass countdown).' },
         { time: 'T+00:00:18', event: 'Giao nhiệm vụ khẩn cấp cho Hiệp sĩ Lê Hữu Phước (cách 320m) và Hiệp sĩ Phan Thị Mai (cách 480m).' },
         { time: 'T+00:00:25', event: 'Xác nhận chữ ký số Tier 3 Gate: Kích hoạt điều động Xe Cấp Cứu 115 Bệnh viện Chợ Rẫy.' },
@@ -2476,13 +2525,25 @@ class AdminPortalService {
     return incidents.map((inc) => {
       const p = inc.hitl?.priority || 'P2_URGENT';
       const isCritical = p === 'P1_CRITICAL';
+      const hr = Number(inc.vitals?.heartRate || 0);
+      const spo2 = Number(inc.vitals?.spo2 || 0);
+      const hrv = Number(inc.vitals?.hrvRmssd || 0);
+      const battery =
+        inc.vitals?.battery !== undefined && inc.vitals?.battery !== null
+          ? Number(inc.vitals.battery)
+          : -1;
+      const isOnline = Boolean(inc.vitals?.isOnline);
+      const hasWatchSignal = Boolean(
+        hr > 0 || spo2 > 0 || inc.vitals?.watchPaired || inc.vitals?.watchDeviceId,
+      );
+
       return {
         incidentId: inc.id,
         userId: inc.userId || null,
         victimName: inc.name,
         victimPhone: inc.phoneNumber,
-        age: inc.age || 28,
-        blood: inc.blood || 'O+',
+        age: inc.age || null,
+        blood: inc.blood || 'Chưa cập nhật',
         priority: p,
         severity: inc.severity,
         status: inc.status,
@@ -2490,42 +2551,51 @@ class AdminPortalService {
         location: inc.location,
         receivedAt: inc.receivedAt,
         vitals: {
-          heartRate: inc.vitals?.heartRate || (isCritical ? 128 : 82),
-          spo2: inc.vitals?.spo2 || (isCritical ? 91 : 98),
-          hrvRmssd: inc.vitals?.hrvRmssd || (isCritical ? 18 : 42),
-          strokeRisk: inc.vitals?.strokeRisk || (isCritical ? 'NGUY CƠ CAO (Rung nhĩ AFib)' : 'Bình thường'),
-          fallDetected: Boolean(inc.vitals?.fallDetected || isCritical),
+          heartRate: hr,
+          spo2,
+          hrvRmssd: hrv,
+          strokeRisk:
+            inc.vitals?.strokeRisk ||
+            (hasWatchSignal ? 'ỔN ĐỊNH' : 'Chưa có tín hiệu cảm biến'),
+          fallDetected: Boolean(inc.vitals?.fallDetected),
           isOffWrist: Boolean(inc.vitals?.isOffWrist),
+          isOnline,
           svmG: inc.vitals?.svmG ?? 1.0,
-          steps: inc.vitals?.steps,
-          battery: inc.vitals?.battery || 82,
-          device: inc.vitals?.device || 'Samsung Galaxy Watch 5 (WearOS)',
+          steps: Number(inc.vitals?.steps ?? 0),
+          battery,
+          device: inc.vitals?.device || 'Chưa kết nối đồng hồ',
           watchPaired: Boolean(inc.vitals?.watchPaired),
           watchDeviceId: inc.vitals?.watchDeviceId || null,
           status: inc.vitals?.isOffWrist
             ? 'CẢNH BÁO THÁO ĐỒNG HỒ'
-            : isCritical
-              ? 'CẢNH BÁO NGUY HIỂM'
-              : 'ĐANG THEO DÕI',
-          syncTime: inc.vitals?.syncTime || 'Trực tiếp qua 4G eSIM',
+            : !hasWatchSignal
+              ? 'CHƯA CÓ TÍN HIỆU'
+              : !isOnline
+                ? 'NGOẠI TUYẾN'
+                : isCritical
+                  ? 'CẢNH BÁO NGUY HIỂM'
+                  : 'ĐANG THEO DÕI',
+          syncTime: inc.vitals?.syncTime || 'Chưa đồng bộ',
         },
         iceProfile: {
-          bloodGroup: inc.blood || 'O+',
-          allergies: inc.allergies && inc.allergies !== 'No notes' ? inc.allergies : 'Dị ứng Penicillin, NSAID (Aspirin)',
-          chronicDiseases: isCritical ? 'Rung nhĩ kịch phát (AFib), Tăng huyết áp độ II' : 'Khỏe mạnh, không có bệnh mãn tính',
-          bhytNumber: `GD479${String(inc.id || '88392102').replace(/[^0-9]/g, '').slice(-10).padEnd(10, '8')}`,
-          cccdNumber: `079201${String(inc.id || '991234').replace(/[^0-9]/g, '').slice(-6).padEnd(6, '9')}`,
+          bloodGroup: inc.blood && inc.blood !== 'Chưa rõ' ? inc.blood : 'Chưa cập nhật',
+          allergies:
+            inc.allergies && inc.allergies !== 'No notes'
+              ? inc.allergies
+              : 'Không ghi nhận',
+          chronicDiseases:
+            inc.medicalNotes && inc.medicalNotes !== 'No notes'
+              ? inc.medicalNotes
+              : 'Không ghi nhận',
+          bhytNumber: inc.bhytNumber || 'Chưa cập nhật',
+          cccdNumber: inc.cccdNumber || 'Chưa cập nhật',
           safeTagNfcId: `STAG-${String(inc.id).slice(-8).toUpperCase()}`,
           primaryGuardian: {
-            name: inc.emergencyContactName || 'Nguyễn Thị Kim Loan',
-            phone: inc.emergencyContactPhone || '0908123456',
-            relation: 'Người thân (Vợ / Chồng)',
+            name: inc.emergencyContactName || 'Chưa đăng ký',
+            phone: inc.emergencyContactPhone || '',
+            relation: 'Người thân ICE',
           },
-          secondaryGuardian: {
-            name: 'Trần Văn Minh',
-            phone: '0912345678',
-            relation: 'Người bảo hộ (Con trưởng)',
-          },
+          secondaryGuardian: null,
         },
       };
     });
@@ -2533,10 +2603,10 @@ class AdminPortalService {
 
   async instantDispatchVictim(incidentId, payload = {}) {
     const {
-      ambulanceUnit = 'Kíp cấp cứu 115 BV Chợ Rẫy (BS. Trần Anh Tuấn)',
-      dispatchNotes = 'Yêu cầu tiếp cận hiện trường < 8 phút, kích hoạt máy sốc tim AED ngoại viện.',
+      ambulanceUnit = 'Đội cấp cứu 115 khu vực',
+      dispatchNotes = 'Yêu cầu xác minh hiện trường và hỗ trợ khẩn cấp.',
       targetSop = 'P1_CARDIAC_ARREST_AED',
-      broadcastChannels = ['TELEGRAM', 'SMS', 'ZALO'],
+      broadcastChannels = ['TELEGRAM', 'SMS'],
     } = payload;
 
     const overview = await this.getOverview();
@@ -2544,14 +2614,17 @@ class AdminPortalService {
 
     const dispatchId = `DISPATCH-STAT-${Date.now().toString().slice(-6)}`;
     const timestamp = new Date().toISOString();
+    const spo2Text = Number(incident.vitals?.spo2 || 0) > 0 ? `${incident.vitals.spo2}%` : '--';
+    const hrText = Number(incident.vitals?.heartRate || 0) > 0 ? `${incident.vitals.heartRate} BPM` : '--';
+    const riskText = incident.vitals?.strokeRisk || 'Chưa có tín hiệu cảm biến';
 
     const sbarSummary = [
       `🚨 [LỆNH ĐIỀU PHỐI CẤP CỨU KHẨN CẤP - 115 TOC]`,
       `Mã lệnh: ${dispatchId}`,
       `Nạn nhân: ${incident.name} (SĐT: ${incident.phoneNumber || 'N/A'})`,
-      `Mức độ Triage: P1_CRITICAL (Nguy kịch - Thời gian vàng < 10 phút)`,
+      `Mức độ Triage: ${incident.hitl?.priority || 'P1_CRITICAL'}`,
       `Vị trí: ${incident.address}`,
-      `Sinh hiệu: SpO2 ${incident.vitals?.spo2 || 91}% | HR ${incident.vitals?.heartRate || 128} BPM | ${incident.vitals?.strokeRisk || 'AFib'}`,
+      `Sinh hiệu: SpO2 ${spo2Text} | HR ${hrText} | ${riskText}`,
       `Đơn vị tiếp nhận: ${ambulanceUnit}`,
       `Ghi chú: ${dispatchNotes}`,
     ].join('\n');
@@ -2568,9 +2641,9 @@ class AdminPortalService {
             ``,
             `🆔 <b>Mã điều phối:</b> <code>${dispatchId}</code>`,
             `👤 <b>Nạn nhân:</b> ${incident.name} (<code>${incident.phoneNumber || 'N/A'}</code>)`,
-            `🩸 <b>Nhóm máu:</b> ${incident.blood || 'O+'}`,
-            `❤️ <b>Sinh hiệu:</b> SpO2: <b>${incident.vitals?.spo2 || 91}%</b> | Nhịp tim: <b>${incident.vitals?.heartRate || 128} BPM</b>`,
-            `⚠️ <b>Triệu chứng:</b> ${incident.vitals?.strokeRisk || 'Nguy cơ ngừng tuần hoàn/đột quỵ'}`,
+            `🩸 <b>Nhóm máu:</b> ${incident.blood || 'Chưa cập nhật'}`,
+            `❤️ <b>Sinh hiệu:</b> SpO2: <b>${spo2Text}</b> | Nhịp tim: <b>${hrText}</b>`,
+            `⚠️ <b>Tình trạng cảm biến:</b> ${riskText}`,
             `📍 <b>Địa chỉ:</b> ${incident.address}`,
             `🚑 <b>Đơn vị phụ trách:</b> ${ambulanceUnit}`,
             `📋 <b>Chỉ đạo TOC:</b> <i>${dispatchNotes}</i>`,
@@ -3220,7 +3293,7 @@ class AdminPortalService {
       else if (relSec === 0) eventLabel = 'Va chạm mạnh (4.8g) & Té ngã tự do';
       else if (relSec === 3) eventLabel = 'Nạn nhân kêu cứu & Nhịp tim tăng vọt 146 bpm';
       else if (relSec === 15) eventLabel = 'Tự động kích hoạt còi báo động khẩn cấp';
-      else if (relSec === 35) eventLabel = 'Hệ thống gửi SMS / Zalo cho Người thân ICE';
+      else if (relSec === 35) eventLabel = 'Hệ thống gửi Telegram / Gmail / SMS cho Người thân ICE';
       else if (relSec === 60) eventLabel = 'Điều phối viên SafeSolo duyệt phái cử cứu hộ';
       else if (relSec === 90) eventLabel = 'Hiệp sĩ Lê Hữu Phước xác nhận đang tiếp cận';
 
@@ -3497,7 +3570,7 @@ class AdminPortalService {
         autoExecuted: true,
         completedAt: new Date(Date.now() - 45000).toISOString(),
         actor: 'Hệ thống SafeSolo Auto-Dispatch',
-        description: 'Đã gửi tọa độ GPS mờ hóa & thông báo khẩn qua Zalo ZNS và Telegram Bot.',
+        description: 'Đã gửi tọa độ GPS & thông báo khẩn qua Telegram Bot, Gmail SMTP và SMS.',
       },
       {
         code: 'SOP_DISPATCH_HEROES',

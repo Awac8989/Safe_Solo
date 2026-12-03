@@ -1,29 +1,36 @@
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { Bell, Search, ShieldAlert, X, ArrowRight, Radio, Wifi, Copy, Check, Sparkles } from "lucide-react";
+import { Bell, Search, ShieldAlert, X, ArrowRight, Radio, Wifi, Copy, Check, Sparkles, Cloud } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { fetchAdminOverview, fetchHealthInfo } from "@/lib/api";
+import {
+  fetchAdminOverview,
+  fetchHealthInfo,
+  filterRoutableLanIps,
+  isCloudOrigin,
+  resolvePublicApiUrl,
+} from "@/lib/api";
+import { useDemoMode } from "@/lib/demoMode";
 import { canAccessPath, getRoleLabel } from "@/lib/rbac";
 import { DefenseDemoModal } from "@/components/DefenseDemoModal";
 
 const QUICK_ROUTES = [
-  { title: "Trung tâm điều phối SOS (TOC)", path: "/", keywords: "sos dieu phoi toc ban do" },
-  { title: "Trạm cứu hộ SafePoint & AED", path: "/safepoints", keywords: "aed tram cuu ho totp tu so cuu" },
-  { title: "Ngân hàng máu SafeBlood STAT", path: "/bloodrelay", keywords: "mau safeblood cho ray hien mau" },
-  { title: "Bản đồ hiểm họa & TimeMark", path: "/hazards", keywords: "hiem hoa ngap lut timemark geofence" },
-  { title: "Sinh tồn đa nạn nhân & Watch 5", path: "/vitals", keywords: "sinh ton ecg spo2 nhip tim watch" },
-  { title: "Thảm họa Đa nạn nhân (START Triage)", path: "/mci", keywords: "mci tham hoa start triage so tan" },
-  { title: "Đội ngũ Hiệp sĩ cứu hộ", path: "/heroes", keywords: "hiep si doi ngu dieu dong" },
-  { title: "Phúc lợi & Bảo hiểm HeroShield", path: "/heroshield", keywords: "heroshield bao hiem voucher pep sbar" },
-  { title: "Cổng doanh nghiệp B2B", path: "/b2b", keywords: "b2b doanh nghiep lone worker iso" },
-  { title: "Thẩm định KYC & CCCD Hiệp sĩ", path: "/kyc", keywords: "kyc cccd van bang tham dinh" },
-  { title: "Phân tích dữ liệu & Cấp cứu 115", path: "/analytics", keywords: "phan tich bao cao thong ke 115" },
-  { title: "Người dùng ứng dụng SafeSolo", path: "/users", keywords: "nguoi dung check in guardian" },
-  { title: "Kênh liên lạc & Telegram Bot", path: "/omnichannel", keywords: "omnichannel telegram gmail sms voice" },
-  { title: "Doanh thu & Bệnh viện đối tác", path: "/revenue", keywords: "doanh thu vinmec fv benh vien hoa hong" },
-  { title: "Nhật ký kiểm toán SHA-256", path: "/audit", keywords: "audit nhat ky kiem toan sha256" },
+  { title: "Trung tâm điều phối SOS (TOC)", path: "/", keywords: "sos dieu phoi toc ban do", core: true },
+  { title: "Sinh tồn & Galaxy Watch 5", path: "/vitals", keywords: "sinh ton spo2 nhip tim watch", core: true },
+  { title: "Bản đồ hiểm họa & Geofence", path: "/hazards", keywords: "hiem hoa ngap lut geofence", core: true },
+  { title: "Người dùng & Bước chân", path: "/users", keywords: "nguoi dung check in buoc chan guardian", core: true },
+  { title: "Đội ngũ Hiệp sĩ cứu hộ", path: "/heroes", keywords: "hiep si doi ngu dieu dong", core: true },
+  { title: "Thẩm định KYC & CCCD Hiệp sĩ", path: "/kyc", keywords: "kyc cccd van bang tham dinh", core: true },
+  { title: "Phân tích dữ liệu & Cấp cứu 115", path: "/analytics", keywords: "phan tich bao cao thong ke 115", core: true },
+  { title: "Nhật ký kiểm toán hệ thống", path: "/audit", keywords: "audit nhat ky kiem toan sha256", core: true },
+  { title: "Trạm cứu hộ SafePoint & AED", path: "/safepoints", keywords: "aed tram cuu ho totp tu so cuu", core: false },
+  { title: "Ngân hàng máu SafeBlood STAT", path: "/bloodrelay", keywords: "mau safeblood cho ray hien mau", core: false },
+  { title: "Thảm họa Đa nạn nhân (START Triage)", path: "/mci", keywords: "mci tham hoa start triage so tan", core: false },
+  { title: "Phúc lợi & Bảo hiểm HeroShield", path: "/heroshield", keywords: "heroshield bao hiem voucher pep sbar", core: false },
+  { title: "Cổng doanh nghiệp B2B", path: "/b2b", keywords: "b2b doanh nghiep lone worker iso", core: false },
+  { title: "Kênh cảnh báo & Kiểm thử", path: "/omnichannel", keywords: "omnichannel telegram gmail sms", core: false },
+  { title: "Doanh thu & Bệnh viện đối tác", path: "/revenue", keywords: "doanh thu vinmec fv benh vien hoa hong", core: false },
 ];
 
 export function Topbar({ title, subtitle }: { title: string; subtitle?: string }) {
@@ -37,6 +44,7 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
   const { adminUser } = useAdminAuth();
+  const { demoMode } = useDemoMode();
   const navigate = useNavigate();
 
   const overviewQuery = useQuery({
@@ -65,6 +73,7 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
     const q = searchTerm.trim().toLowerCase();
     const matchedRoutes = QUICK_ROUTES.filter(
       (r) =>
+        (r.core || demoMode) &&
         canAccessPath(adminUser?.role, r.path) &&
         (!q || r.title.toLowerCase().includes(q) || r.keywords.includes(q)),
     ).slice(0, 5);
@@ -81,9 +90,22 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
       : [];
 
     return { matchedRoutes, matchedIncidents };
-  }, [searchTerm, adminUser?.role, activeIncidents]);
+  }, [searchTerm, adminUser?.role, activeIncidents, demoMode]);
 
-  const canControlDemo = adminUser?.role === "superadmin" || adminUser?.role === "dispatcher";
+  const canControlDemo =
+    demoMode && (adminUser?.role === "superadmin" || adminUser?.role === "dispatcher");
+  const cloudMode = isCloudOrigin();
+  const routableLanIps = useMemo(
+    () => filterRoutableLanIps(healthQuery.data?.lanIps),
+    [healthQuery.data?.lanIps],
+  );
+  const connectionUrls = useMemo(() => {
+    if (cloudMode) {
+      return [resolvePublicApiUrl(routableLanIps)];
+    }
+    const lanUrls = routableLanIps.map((ip) => `http://${ip}:4000/api`);
+    return [...new Set([...lanUrls, "http://127.0.0.1:4000/api"])];
+  }, [cloudMode, routableLanIps]);
 
   return (
     <>
@@ -177,7 +199,7 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
           {mounted && time ? time.toLocaleTimeString("vi-VN") : "--:--:--"}
         </div>
 
-        {/* Defense Stage Presenter Console */}
+        {/* Presentation Console (Hidden unless demoMode is unlocked) */}
         {canControlDemo && (
           <button
             type="button"
@@ -189,14 +211,14 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
               setSearchOpen(false);
             }}
             className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
-            title="Bảng Điều Khiển Trình Diễn Bảo Vệ Hội Đồng"
+            title="Bảng Điều Khiển Diễn Tập & Trình Chiếu"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Demo Hội Đồng</span>
+            <span className="hidden lg:inline">Diễn tập TOC</span>
           </button>
         )}
 
-        {/* Dynamic LAN IP & Mobile Connection Helper */}
+        {/* Cloud 24/7 or LAN Backend Connection Helper */}
         <div className="relative">
           <button
             type="button"
@@ -206,12 +228,16 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
               setAlertsOpen(false);
               setSearchOpen(false);
             }}
-            className="flex items-center gap-1.5 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-400 hover:bg-sky-500/20 cursor-pointer"
-            title="Địa chỉ IP LAN kết nối 3 máy Mobile/Watch"
+            className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+              cloudMode
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
+                : "border-sky-500/35 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20"
+            }`}
+            title={cloudMode ? "Máy chủ Cloud HTTPS 24/7" : "Địa chỉ LAN kết nối ứng dụng di động"}
           >
-            <Wifi className="h-3.5 w-3.5" />
+            {cloudMode ? <Cloud className="h-3.5 w-3.5" /> : <Wifi className="h-3.5 w-3.5" />}
             <span className="hidden sm:inline font-mono">
-              {healthQuery.data?.lanIps?.[0] || "LAN IP"}
+              {cloudMode ? "Cloud 24/7" : routableLanIps[0] || "LAN IP"}
             </span>
           </button>
 
@@ -219,8 +245,8 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
             <div className="absolute right-0 mt-1.5 w-96 rounded-xl border border-border bg-card p-3 shadow-2xl z-50 space-y-2.5">
               <div className="flex items-center justify-between border-b border-border pb-2">
                 <span className="text-xs font-bold flex items-center gap-1.5 text-sky-400">
-                  <Wifi className="h-4 w-4" />
-                  KẾT NỐI ĐỘNG LAN / MOBILE ({healthQuery.data?.lanIps?.length ?? 0} IP)
+                  {cloudMode ? <Cloud className="h-4 w-4 text-emerald-400" /> : <Wifi className="h-4 w-4" />}
+                  {cloudMode ? "KẾT NỐI MÁY CHỦ CLOUD (HTTPS)" : `KẾT NỐI MẠNG LAN (${routableLanIps.length} IP)`}
                 </span>
                 <button
                   type="button"
@@ -232,10 +258,10 @@ export function Topbar({ title, subtitle }: { title: string; subtitle?: string }
               </div>
               <p className="text-[11px] text-muted-foreground leading-relaxed">
                 Dán URL hoặc chuỗi <code className="text-sky-400">safesolo://server?url=...</code> vào
-                <strong> Cài đặt &rarr; Máy chủ Backend</strong> trên A71/A53 khi đổi mạng Wi-Fi (không cần build lại APK).
+                <strong> Cài đặt &rarr; Máy chủ Backend</strong> trên ứng dụng di động khi cần cấu hình máy chủ.
               </p>
               <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                {[...(healthQuery.data?.networkUrls ?? []), "http://127.0.0.1:4000/api"].map((url) => {
+                {connectionUrls.map((url) => {
                   const deepLink = `safesolo://server?url=${encodeURIComponent(url)}`;
                   return (
                     <div

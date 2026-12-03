@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   Radio,
@@ -19,8 +20,11 @@ import {
   Globe,
   ExternalLink,
   Layers,
+  EyeOff,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { isCloudOrigin } from "@/lib/api";
+import { useDemoMode } from "@/lib/demoMode";
 import { canAccessPath } from "@/lib/rbac";
 import {
   Sidebar,
@@ -38,26 +42,29 @@ import {
 
 const operationItems = [
   { title: "Trung tâm điều phối", url: "/", icon: Radio },
-  { title: "Trạm cứu hộ SafePoint", url: "/safepoints", icon: Compass },
-  { title: "Ngân hàng máu SafeBlood", url: "/bloodrelay", icon: Droplets },
+  { title: "Sinh tồn & Watch 5", url: "/vitals", icon: HeartPulse },
   { title: "Bản đồ hiểm họa", url: "/hazards", icon: AlertTriangle },
-  { title: "Sinh tồn đa nạn nhân", url: "/vitals", icon: HeartPulse },
-  { title: "Thảm họa Đa nạn nhân", url: "/mci", icon: Layers },
 ];
 
-const fleetAndB2bItems = [
+const peopleAndFleetItems = [
+  { title: "Người dùng & Bước chân", url: "/users", icon: Smartphone },
   { title: "Đội ngũ hiệp sĩ", url: "/heroes", icon: ShieldCheck },
+  { title: "Thẩm định KYC", url: "/kyc", icon: Users },
+];
+
+const reportAndAuditItems = [
+  { title: "Phân tích & Cấp cứu 115", url: "/analytics", icon: BarChart3 },
+  { title: "Nhật ký hệ thống", url: "/audit", icon: ScrollText },
+];
+
+const extendedDemoItems = [
+  { title: "Trạm cứu hộ SafePoint", url: "/safepoints", icon: Compass },
+  { title: "Thảm họa Đa nạn nhân", url: "/mci", icon: Layers },
+  { title: "Kênh cảnh báo & Test", url: "/omnichannel", icon: Network },
+  { title: "Ngân hàng máu SafeBlood", url: "/bloodrelay", icon: Droplets },
   { title: "Phúc lợi HeroShield", url: "/heroshield", icon: Scale },
   { title: "Cổng doanh nghiệp B2B", url: "/b2b", icon: Briefcase },
-  { title: "Người dùng & KYC", url: "/kyc", icon: Users },
-];
-
-const systemItems = [
-  { title: "Phân tích dữ liệu", url: "/analytics", icon: BarChart3 },
-  { title: "Người dùng ứng dụng", url: "/users", icon: Smartphone },
-  { title: "Kênh liên lạc & PTT", url: "/omnichannel", icon: Network },
   { title: "Doanh thu & Đối tác", url: "/revenue", icon: DollarSign },
-  { title: "Nhật ký hệ thống", url: "/audit", icon: ScrollText },
 ];
 
 export function AppSidebar() {
@@ -65,11 +72,27 @@ export function AppSidebar() {
   const collapsed = state === "collapsed";
   const path = useRouterState({ select: (s) => s.location.pathname });
   const { adminUser, logout } = useAdminAuth();
+  const { demoMode, setDemoMode, toggleDemoMode } = useDemoMode();
+  const tapHistoryRef = useRef<number[]>([]);
+
+  const handleSecretLogoTap = () => {
+    const now = Date.now();
+    tapHistoryRef.current = [...tapHistoryRef.current.filter((t) => now - t < 2500), now];
+    if (tapHistoryRef.current.length >= 5) {
+      tapHistoryRef.current = [];
+      toggleDemoMode();
+    }
+  };
+
+  const cloudMode = isCloudOrigin();
 
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader className="border-b border-sidebar-border">
-        <div className="flex items-center gap-2.5 px-3 py-3">
+        <div
+          onClick={handleSecretLogoTap}
+          className="flex items-center gap-2.5 px-3 py-3 select-none cursor-default"
+        >
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/10 text-rose-500 border border-rose-500/20">
             <ShieldAlert className="h-4 w-4" />
           </div>
@@ -84,7 +107,7 @@ export function AppSidebar() {
         </div>
       </SidebarHeader>
       <SidebarContent>
-        {/* Group 1: Tác chiến */}
+        {/* Group 1: Tác chiến khẩn cấp */}
         <SidebarGroup>
           <SidebarGroupLabel>Tác chiến khẩn cấp</SidebarGroupLabel>
           <SidebarGroupContent>
@@ -92,101 +115,135 @@ export function AppSidebar() {
               {operationItems
                 .filter((item) => canAccessPath(adminUser?.role, item.url))
                 .map((item) => (
-                <SidebarMenuItem key={item.url}>
-                  <SidebarMenuButton asChild isActive={path === item.url}>
-                    <Link to={item.url} className="flex items-center gap-2">
-                      <item.icon className="h-4 w-4" />
-                      {!collapsed && <span>{item.title}</span>}
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
+                  <SidebarMenuItem key={item.url}>
+                    <SidebarMenuButton asChild isActive={path === item.url}>
+                      <Link to={item.url} className="flex items-center gap-2">
+                        <item.icon className="h-4 w-4" />
+                        {!collapsed && <span>{item.title}</span>}
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* Group 2: Lực lượng & Doanh nghiệp */}
+        {/* Group 2: Người dùng & Lực lượng */}
         <SidebarGroup>
-          <SidebarGroupLabel>Lực lượng & Doanh nghiệp</SidebarGroupLabel>
+          <SidebarGroupLabel>Người dùng &amp; Lực lượng</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {fleetAndB2bItems
+              {peopleAndFleetItems
                 .filter((item) => canAccessPath(adminUser?.role, item.url))
                 .map((item) => (
-                <SidebarMenuItem key={item.url}>
-                  <SidebarMenuButton asChild isActive={path === item.url}>
-                    <Link to={item.url} className="flex items-center gap-2">
-                      <item.icon className="h-4 w-4" />
-                      {!collapsed && <span>{item.title}</span>}
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
+                  <SidebarMenuItem key={item.url}>
+                    <SidebarMenuButton asChild isActive={path === item.url}>
+                      <Link to={item.url} className="flex items-center gap-2">
+                        <item.icon className="h-4 w-4" />
+                        {!collapsed && <span>{item.title}</span>}
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* Group 3: Hệ thống & Báo cáo */}
+        {/* Group 3: Thống kê & Kiểm toán */}
         <SidebarGroup>
-          <SidebarGroupLabel>Hệ thống & Báo cáo</SidebarGroupLabel>
+          <SidebarGroupLabel>Thống kê &amp; Kiểm toán</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {systemItems
+              {reportAndAuditItems
                 .filter((item) => canAccessPath(adminUser?.role, item.url))
                 .map((item) => (
-                <SidebarMenuItem key={item.url}>
-                  <SidebarMenuButton asChild isActive={path === item.url}>
-                    <Link to={item.url} className="flex items-center gap-2">
-                      <item.icon className="h-4 w-4" />
-                      {!collapsed && <span>{item.title}</span>}
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
+                  <SidebarMenuItem key={item.url}>
+                    <SidebarMenuButton asChild isActive={path === item.url}>
+                      <Link to={item.url} className="flex items-center gap-2">
+                        <item.icon className="h-4 w-4" />
+                        {!collapsed && <span>{item.title}</span>}
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* Group 4: Cổng thông tin & Phác đồ */}
-        <SidebarGroup>
-          <SidebarGroupLabel>Showcase & Tài liệu</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild>
-                  <a
-                    href="https://awac8989.github.io/Safe_Solo/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-2 text-rose-400 hover:text-rose-300"
-                  >
-                    <Globe className="h-4 w-4 text-rose-500" />
-                    {!collapsed && <span>Cổng Showcase Đề Tài</span>}
-                    {!collapsed && <ExternalLink className="h-3 w-3 ml-auto opacity-70" />}
-                  </a>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild>
-                  <a
-                    href="https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-2 text-cyan-400 hover:text-cyan-300"
-                  >
-                    <ScrollText className="h-4 w-4 text-cyan-500" />
-                    {!collapsed && <span>Slide Bảo Vệ F11</span>}
-                    {!collapsed && <ExternalLink className="h-3 w-3 ml-auto opacity-70" />}
-                  </a>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {/* Hidden Extended & Showcase Groups (only visible when demoMode is enabled) */}
+        {demoMode && (
+          <>
+            <SidebarGroup>
+              <SidebarGroupLabel>Mở rộng &amp; Diễn tập</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {extendedDemoItems
+                    .filter((item) => canAccessPath(adminUser?.role, item.url))
+                    .map((item) => (
+                      <SidebarMenuItem key={item.url}>
+                        <SidebarMenuButton asChild isActive={path === item.url}>
+                          <Link to={item.url} className="flex items-center gap-2">
+                            <item.icon className="h-4 w-4" />
+                            {!collapsed && <span>{item.title}</span>}
+                          </Link>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+
+            <SidebarGroup>
+              <SidebarGroupLabel>Tài liệu &amp; Trình chiếu</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton asChild>
+                      <a
+                        href="https://awac8989.github.io/Safe_Solo/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-2 text-rose-400 hover:text-rose-300"
+                      >
+                        <Globe className="h-4 w-4 text-rose-500" />
+                        {!collapsed && <span>Cổng Showcase Đề Tài</span>}
+                        {!collapsed && <ExternalLink className="h-3 w-3 ml-auto opacity-70" />}
+                      </a>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton asChild>
+                      <a
+                        href="https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-2 text-cyan-400 hover:text-cyan-300"
+                      >
+                        <ScrollText className="h-4 w-4 text-cyan-500" />
+                        {!collapsed && <span>Slide Bảo Vệ F11</span>}
+                        {!collapsed && <ExternalLink className="h-3 w-3 ml-auto opacity-70" />}
+                      </a>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </>
+        )}
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border p-2 space-y-2">
         {!collapsed ? (
           <div className="space-y-2">
+            {demoMode && (
+              <button
+                type="button"
+                onClick={() => setDemoMode(false)}
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-semibold transition-colors cursor-pointer"
+              >
+                <EyeOff className="h-3 w-3" />
+                Ẩn công cụ trình diễn
+              </button>
+            )}
             {adminUser && (
               <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-xs">
                 <div className="flex items-center justify-between gap-1 mb-1">
@@ -216,7 +273,7 @@ export function AppSidebar() {
             )}
             <div className="px-1 text-[10px] text-muted-foreground flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-              <span>Máy chủ TOC sẵn sàng (TLS 1.3)</span>
+              <span>{cloudMode ? "Cloud 24/7 sẵn sàng (HTTPS)" : "Máy chủ TOC sẵn sàng"}</span>
             </div>
           </div>
         ) : (

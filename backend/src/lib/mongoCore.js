@@ -136,6 +136,21 @@ function mapUserDoc(doc) {
           status: p.status,
         }))
       : [],
+    dailyStepGoal: Number(row.dailyStepGoal || 6000),
+    dailyStepsHistory: Array.isArray(row.dailyStepsHistory)
+      ? row.dailyStepsHistory
+          .map((d) => ({
+            dayKey: String(d.dayKey || ''),
+            steps: Number(d.steps || 0),
+            distanceKm: Number(d.distanceKm || 0),
+            calories: Number(d.calories || 0),
+            source: String(d.source || 'PHONE'),
+            updatedAt: toIso(d.updatedAt),
+          }))
+          .filter((d) => d.dayKey)
+          .sort((a, b) => b.dayKey.localeCompare(a.dayKey))
+          .slice(0, 7)
+      : [],
     createdAt: toIso(row.createdAt),
     updatedAt: toIso(row.updatedAt),
   };

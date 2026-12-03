@@ -48,9 +48,20 @@ export const Route = createFileRoute("/vitals")({
   component: MultiVictimVitalsPage,
 });
 
-// Mini real-time ECG wave canvas component for each card
-function MiniEcgCanvas({ bpm = 80, isCritical = false }: { bpm: number; isCritical: boolean }) {
+// Mini real-time PPG wave canvas — honest flat waiting state when offline, off-wrist, or bpm === 0
+function MiniEcgCanvas({
+  bpm = 0,
+  isCritical = false,
+  isOffWrist = false,
+  isOnline = false,
+}: {
+  bpm: number;
+  isCritical: boolean;
+  isOffWrist?: boolean;
+  isOnline?: boolean;
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasLiveSignal = bpm > 0 && !isOffWrist && isOnline !== false;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -58,11 +69,37 @@ function MiniEcgCanvas({ bpm = 80, isCritical = false }: { bpm: number; isCritic
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let animId: number;
-    let x = 0;
     const width = canvas.width;
     const height = canvas.height;
     const midY = height / 2;
+
+    if (!hasLiveSignal) {
+      ctx.fillStyle = "#070b14";
+      ctx.fillRect(0, 0, width, height);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = isOffWrist ? "rgba(244, 63, 94, 0.45)" : "rgba(148, 163, 184, 0.35)";
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(8, midY);
+      ctx.lineTo(width - 8, midY);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = isOffWrist ? "#fb7185" : "#94a3b8";
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+      ctx.textAlign = "center";
+      const label = isOffWrist
+        ? "ĐÃ THÁO ĐỒNG HỒ KHỎI CỔ TAY"
+        : bpm > 0 && isOnline === false
+          ? "ĐỒNG HỒ NGOẠI TUYẾN · DỮ LIỆU GẦN NHẤT"
+          : "CHỜ TÍN HIỆU BIOACTIVE TỪ WATCH 5";
+      ctx.fillText(label, width / 2, midY - 8);
+      return;
+    }
+
+    let animId: number;
+    let x = 0;
     const points: number[] = new Array(width).fill(midY);
     let step = 0;
 
@@ -72,12 +109,12 @@ function MiniEcgCanvas({ bpm = 80, isCritical = false }: { bpm: number; isCritic
       const pos = step % beatCycle;
       let y = midY;
 
-      if (pos === 2) y = midY - 4; // P wave
-      else if (pos === 4) y = midY + 3; // Q
-      else if (pos === 5) y = midY - (isCritical ? 24 : 16); // R
-      else if (pos === 6) y = midY + 9; // S
-      else if (pos === 9) y = midY - 6; // T
-      else y = midY + (Math.random() * 1.5 - 0.75);
+      if (pos === 2) y = midY - 4;
+      else if (pos === 4) y = midY + 3;
+      else if (pos === 5) y = midY - (isCritical ? 24 : 16);
+      else if (pos === 6) y = midY + 9;
+      else if (pos === 9) y = midY - 6;
+      else y = midY + (Math.random() * 1.2 - 0.6);
 
       points[x] = y;
       x = (x + 1) % width;
@@ -85,7 +122,6 @@ function MiniEcgCanvas({ bpm = 80, isCritical = false }: { bpm: number; isCritic
       ctx.fillStyle = "rgba(9, 14, 26, 0.35)";
       ctx.fillRect(0, 0, width, height);
 
-      // wave
       ctx.beginPath();
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = isCritical ? "#f43f5e" : "#10b981";
@@ -103,7 +139,7 @@ function MiniEcgCanvas({ bpm = 80, isCritical = false }: { bpm: number; isCritic
 
     render();
     return () => cancelAnimationFrame(animId);
-  }, [bpm, isCritical]);
+  }, [bpm, isCritical, isOffWrist, isOnline, hasLiveSignal]);
 
   return <canvas ref={canvasRef} width={280} height={60} className="w-full h-14 rounded-lg bg-[#070b14]" />;
 }
@@ -116,13 +152,13 @@ function MultiVictimVitalsPage() {
   // Instant Triage Dispatch State
   const [selectedDispatchVictim, setSelectedDispatchVictim] = useState<MultiVictimVitalsItem | null>(null);
   const [dispatchAmbulanceUnit, setDispatchAmbulanceUnit] = useState<string>(
-    "Kíp Cấp Cứu 115 BV Chợ Rẫy (BS. Trần Anh Tuấn - Xe số 08)"
+    "Đội cấp cứu 115 khu vực"
   );
   const [dispatchTargetSop, setDispatchTargetSop] = useState<string>("P1_CARDIAC_ARREST_AED");
   const [dispatchNotes, setDispatchNotes] = useState<string>(
-    "Yêu cầu kíp 115 tiếp cận hiện trường < 8 phút. Hiệp sĩ lân cận hỗ trợ mở tủ AED và ép tim CPR."
+    "Yêu cầu xác minh hiện trường và triển khai hỗ trợ y tế khẩn cấp."
   );
-  const [dispatchChannels, setDispatchChannels] = useState<string[]>(["TELEGRAM", "SMS", "ZALO"]);
+  const [dispatchChannels, setDispatchChannels] = useState<string[]>(["TELEGRAM", "SMS"]);
   const [dispatchResult, setDispatchResult] = useState<{
     dispatchId: string;
     dispatchedAt: string;
@@ -640,48 +676,67 @@ function MultiVictimVitalsPage() {
                       </span>
                     </div>
 
-                    {/* Real-time ECG Wave */}
+                    {/* Real-time BioActive PPG Wave */}
                     <div className="mt-3 space-y-1">
                       <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
                         <span className="flex items-center gap-1 text-emerald-400">
-                          <Activity className="h-3 w-3" /> ECG Lead II (Real-time)
+                          <Activity className="h-3 w-3" /> BioActive PPG (Galaxy Watch 5)
                         </span>
-                        <span>16-bit 250Hz</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                            v.vitals.isOnline && v.vitals.heartRate > 0 && !v.vitals.isOffWrist
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {v.vitals.isOnline && v.vitals.heartRate > 0 && !v.vitals.isOffWrist
+                            ? "ONLINE"
+                            : v.vitals.watchPaired || v.vitals.watchDeviceId
+                              ? "OFFLINE"
+                              : "CHƯA KẾT NỐI"}
+                        </span>
                       </div>
-                      <MiniEcgCanvas bpm={v.vitals.heartRate} isCritical={isP1} />
+                      <MiniEcgCanvas
+                        bpm={v.vitals.heartRate}
+                        isCritical={isP1}
+                        isOffWrist={v.vitals.isOffWrist}
+                        isOnline={v.vitals.isOnline}
+                      />
                     </div>
 
                     {/* 4 Primary Biometric Readouts */}
                     <div className="mt-3 grid grid-cols-4 gap-2 text-center">
                       <div className="rounded-xl border border-border/60 bg-background/60 p-2">
                         <div className="text-[10px] text-muted-foreground">Nhịp tim</div>
-                        <div className={`text-base font-bold font-mono ${isP1 ? "text-rose-400" : "text-foreground"}`}>
-                          {v.vitals.heartRate}
+                        <div className={`text-base font-bold font-mono ${v.vitals.heartRate > 0 && isP1 ? "text-rose-400" : "text-foreground"}`}>
+                          {v.vitals.heartRate > 0 ? v.vitals.heartRate : "--"}
                         </div>
                         <div className="text-[9px] text-muted-foreground">BPM</div>
                       </div>
 
                       <div className="rounded-xl border border-border/60 bg-background/60 p-2">
                         <div className="text-[10px] text-muted-foreground">SpO2</div>
-                        <div className={`text-base font-bold font-mono ${v.vitals.spo2 < 92 ? "text-rose-400 font-extrabold" : "text-foreground"}`}>
-                          {v.vitals.spo2}%
+                        <div className={`text-base font-bold font-mono ${v.vitals.spo2 > 0 && v.vitals.spo2 < 92 ? "text-rose-400 font-extrabold" : "text-foreground"}`}>
+                          {v.vitals.spo2 > 0 ? `${v.vitals.spo2}%` : "--"}
                         </div>
                         <div className="text-[9px] text-muted-foreground">Oxy máu</div>
                       </div>
 
                       <div className="rounded-xl border border-border/60 bg-background/60 p-2">
-                        <div className="text-[10px] text-muted-foreground">HRV RMSSD</div>
-                        <div className={`text-base font-bold font-mono ${v.vitals.hrvRmssd < 20 ? "text-amber-400" : "text-foreground"}`}>
-                          {v.vitals.hrvRmssd}
+                        <div className="text-[10px] text-muted-foreground">Bước chân</div>
+                        <div className="text-base font-bold font-mono text-sky-400">
+                          {typeof v.vitals.steps === "number" && v.vitals.steps > 0
+                            ? v.vitals.steps.toLocaleString("vi-VN")
+                            : "--"}
                         </div>
-                        <div className="text-[9px] text-muted-foreground">ms</div>
+                        <div className="text-[9px] text-muted-foreground">Hôm nay</div>
                       </div>
 
                       <div className="rounded-xl border border-border/60 bg-background/60 p-2">
                         <div className="text-[10px] text-muted-foreground">Pin Watch</div>
                         <div className="text-base font-bold font-mono text-foreground flex items-center justify-center gap-0.5">
                           <BatteryCharging className="h-3.5 w-3.5 text-emerald-400" />
-                          {v.vitals.battery}%
+                          {v.vitals.battery >= 0 ? `${v.vitals.battery}%` : "--"}
                         </div>
                         <div className="text-[9px] text-muted-foreground">Galaxy Watch</div>
                       </div>
@@ -829,9 +884,9 @@ function MultiVictimVitalsPage() {
                   {selectedDispatchVictim.address}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-mono">
-                  <span>SpO2: <strong className="text-rose-400">{selectedDispatchVictim.vitals.spo2}%</strong></span>
-                  <span>Nhịp tim: <strong className="text-foreground">{selectedDispatchVictim.vitals.heartRate} BPM</strong></span>
-                  <span>Nhóm máu: <strong className="text-sky-400">{selectedDispatchVictim.blood}</strong></span>
+                  <span>SpO2: <strong className="text-rose-400">{selectedDispatchVictim.vitals.spo2 > 0 ? `${selectedDispatchVictim.vitals.spo2}%` : "--"}</strong></span>
+                  <span>Nhịp tim: <strong className="text-foreground">{selectedDispatchVictim.vitals.heartRate > 0 ? `${selectedDispatchVictim.vitals.heartRate} BPM` : "--"}</strong></span>
+                  <span>Nhóm máu: <strong className="text-sky-400">{selectedDispatchVictim.blood || "Chưa cập nhật"}</strong></span>
                   <span>Té ngã: <strong className="text-amber-400">{selectedDispatchVictim.vitals.fallDetected ? "CÓ" : "Không"}</strong></span>
                 </div>
               </div>
@@ -847,17 +902,17 @@ function MultiVictimVitalsPage() {
                     onChange={(e) => setDispatchAmbulanceUnit(e.target.value)}
                     className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-rose-500"
                   >
-                    <option value="Kíp Cấp Cứu 115 BV Chợ Rẫy (BS. Trần Anh Tuấn - Xe số 08)">
-                      Kíp Cấp Cứu 115 BV Chợ Rẫy (BS. Trần Anh Tuấn - Xe số 08 - ETA 6p)
+                    <option value="Đội cấp cứu 115 khu vực">
+                      Đội cấp cứu 115 khu vực
                     </option>
-                    <option value="Kíp Cấp Cứu 115 BV Nhân Dân 115 (BS. Lê Minh Hoàng - Xe số 02)">
-                      Kíp Cấp Cứu 115 BV Nhân Dân 115 (BS. Lê Minh Hoàng - Xe số 02 - ETA 7p)
+                    <option value="Trung tâm Cấp cứu 115 TP.HCM">
+                      Trung tâm Cấp cứu 115 TP.HCM
                     </option>
-                    <option value="Đội Hiệp Sĩ Phản Ứng Nhanh SafeSolo & AED (Trạm An Phú Đông - 350m)">
-                      Đội Hiệp Sĩ Phản Ứng Nhanh SafeSolo & AED (Trạm An Phú Đông - 350m - ETA 2p)
+                    <option value="Đội Hiệp sĩ Phản ứng nhanh SafeSolo">
+                      Đội Hiệp sĩ Phản ứng nhanh SafeSolo gần nhất
                     </option>
-                    <option value="Kíp Cấp Cứu Bệnh Viện Đa Khoa Sài Gòn (BS. Nguyễn Thành Long)">
-                      Kíp Cấp Cứu Bệnh Viện Đa Khoa Sài Gòn (BS. Nguyễn Thành Long - ETA 9p)
+                    <option value="Bệnh viện Đa khoa gần nhất">
+                      Bệnh viện Đa khoa gần nhất
                     </option>
                   </select>
                 </div>
@@ -926,19 +981,7 @@ function MultiVictimVitalsPage() {
                         }}
                         className="rounded accent-rose-500"
                       />
-                      <span>SMS Cấp Cứu 115</span>
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={dispatchChannels.includes("ZALO")}
-                        onChange={(e) => {
-                          if (e.target.checked) setDispatchChannels([...dispatchChannels, "ZALO"]);
-                          else setDispatchChannels(dispatchChannels.filter((c) => c !== "ZALO"));
-                        }}
-                        className="rounded accent-rose-500"
-                      />
-                      <span>Zalo ZNS Hotline</span>
+                      <span>Android Device SMS</span>
                     </label>
                   </div>
                 </div>
@@ -1035,7 +1078,7 @@ function MultiVictimVitalsPage() {
                   </div>
                   <div className="text-right">
                     <span className="rounded-lg bg-rose-600/30 border border-rose-500/50 px-2.5 py-1 text-sm font-black font-mono text-rose-400">
-                      MÁU: {selectedIceVictim.iceProfile?.bloodGroup || selectedIceVictim.blood || "O+"}
+                      MÁU: {selectedIceVictim.iceProfile?.bloodGroup || selectedIceVictim.blood || "Chưa cập nhật"}
                     </span>
                     <p className="text-[9px] text-muted-foreground mt-1 font-mono">ISO/IEC 14443 Type A</p>
                   </div>
@@ -1046,13 +1089,13 @@ function MultiVictimVitalsPage() {
                   <div className="rounded-xl bg-background/60 p-2.5 border border-border/60">
                     <div className="text-[10px] text-muted-foreground">Mã CCCD / VNeID</div>
                     <div className="font-mono font-bold text-foreground mt-0.5">
-                      {selectedIceVictim.iceProfile?.cccdNumber || "079201088992"}
+                      {selectedIceVictim.iceProfile?.cccdNumber || "Chưa cập nhật"}
                     </div>
                   </div>
                   <div className="rounded-xl bg-background/60 p-2.5 border border-border/60">
                     <div className="text-[10px] text-muted-foreground">Thẻ Bảo Hiểm Y Tế</div>
                     <div className="font-mono font-bold text-sky-400 mt-0.5">
-                      {selectedIceVictim.iceProfile?.bhytNumber || "GD479028839210"}
+                      {selectedIceVictim.iceProfile?.bhytNumber || "Chưa cập nhật"}
                     </div>
                   </div>
                 </div>
@@ -1064,7 +1107,7 @@ function MultiVictimVitalsPage() {
                       <AlertTriangle className="h-3 w-3" /> Cảnh Báo Dị Ứng Thuốc (Allergies):
                     </div>
                     <p className="text-[11px] text-foreground font-semibold mt-0.5">
-                      {selectedIceVictim.iceProfile?.allergies || "Dị ứng Penicillin, NSAID (Aspirin)"}
+                      {selectedIceVictim.iceProfile?.allergies || "Không ghi nhận"}
                     </p>
                   </div>
 
@@ -1073,7 +1116,7 @@ function MultiVictimVitalsPage() {
                       <HeartPulse className="h-3 w-3" /> Tiền Sử Bệnh Nền (Chronic Conditions):
                     </div>
                     <p className="text-[11px] text-foreground font-semibold mt-0.5">
-                      {selectedIceVictim.iceProfile?.chronicDiseases || "Rung nhĩ kịch phát (AFib), Tăng huyết áp độ II"}
+                      {selectedIceVictim.iceProfile?.chronicDiseases || "Không ghi nhận"}
                     </p>
                   </div>
                 </div>
@@ -1086,18 +1129,25 @@ function MultiVictimVitalsPage() {
                   <div className="flex items-center justify-between text-xs">
                     <div>
                       <div className="font-bold text-foreground">
-                        {selectedIceVictim.iceProfile?.primaryGuardian.name || "Nguyễn Thị Kim Loan"}
+                        {selectedIceVictim.iceProfile?.primaryGuardian?.name || "Chưa đăng ký"}
                       </div>
                       <div className="text-[10px] text-muted-foreground">
-                        {selectedIceVictim.iceProfile?.primaryGuardian.relation || "Vợ / Chồng"} · {selectedIceVictim.iceProfile?.primaryGuardian.phone || "0908123456"}
+                        {selectedIceVictim.iceProfile?.primaryGuardian?.relation || "Người thân ICE"}
+                        {selectedIceVictim.iceProfile?.primaryGuardian?.phone
+                          ? ` · ${selectedIceVictim.iceProfile.primaryGuardian.phone}`
+                          : " · Chưa có SĐT"}
                       </div>
                     </div>
-                    <a
-                      href={`tel:${selectedIceVictim.iceProfile?.primaryGuardian.phone || "0908123456"}`}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500 transition shadow"
-                    >
-                      <Phone className="h-3 w-3" /> Gọi ICE
-                    </a>
+                    {selectedIceVictim.iceProfile?.primaryGuardian?.phone ? (
+                      <a
+                        href={`tel:${selectedIceVictim.iceProfile.primaryGuardian.phone}`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500 transition shadow"
+                      >
+                        <Phone className="h-3 w-3" /> Gọi ICE
+                      </a>
+                    ) : (
+                      <span className="text-[10px] text-muted-foreground italic">Chưa liên kết</span>
+                    )}
                   </div>
                 </div>
 

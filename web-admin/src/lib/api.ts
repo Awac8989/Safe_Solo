@@ -27,6 +27,57 @@ export function getSocketBaseUrl(): string {
   return "http://127.0.0.1:4000";
 }
 
+export function isCloudOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname;
+  return (
+    window.location.protocol === "https:" ||
+    (!["localhost", "127.0.0.1"].includes(host) &&
+      !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host))
+  );
+}
+
+export function filterRoutableLanIps(ips?: string[] | null): string[] {
+  if (!Array.isArray(ips)) return [];
+  return ips.filter((ip) => {
+    const trimmed = String(ip || "").trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith("127.")) return false;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(trimmed)) return false;
+    return true;
+  });
+}
+
+export function resolvePublicWebOrigin(lanIps?: string[] | null): string {
+  if (typeof window === "undefined") {
+    return "https://safesolo-102342.eastasia.cloudapp.azure.com";
+  }
+  if (isCloudOrigin()) {
+    return window.location.origin;
+  }
+  const routable = filterRoutableLanIps(lanIps);
+  const host = routable[0] || window.location.hostname;
+  const port = window.location.port ? `:${window.location.port}` : "";
+  return `${window.location.protocol}//${host}${port}`;
+}
+
+export function resolvePublicApiUrl(lanIps?: string[] | null): string {
+  if (typeof window !== "undefined" && isCloudOrigin()) {
+    return `${window.location.origin}/api`;
+  }
+  const routable = filterRoutableLanIps(lanIps);
+  if (routable[0]) {
+    return `http://${routable[0]}:4000/api`;
+  }
+  if (API_BASE_URL.startsWith("http://") || API_BASE_URL.startsWith("https://")) {
+    return API_BASE_URL;
+  }
+  if (typeof window !== "undefined") {
+    return `${window.location.origin}/api`;
+  }
+  return "http://localhost:4000/api";
+}
+
 export const ADMIN_SESSION_STORAGE_KEY = "safesolo_admin_session_v1";
 
 export function getStoredAdminToken(): string | null {
@@ -353,6 +404,16 @@ export type AdminUser = {
   heroCooldownUntil?: string | null;
   heroCooldownReason?: string;
   lastDebriefStressScore?: number | null;
+  dailyStepGoal?: number;
+  dailyStepsHistory?: Array<{
+    dayKey: string;
+    steps: number;
+    distanceKm?: number;
+    calories?: number;
+    source?: string;
+    updatedAt?: string | null;
+  }>;
+  pairedWatchDeviceId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -479,13 +540,13 @@ export type TestDispatchPayload = {
 export type TestDispatchResult = {
   success: true;
   data: {
-    success: true;
+    success: boolean;
     testLogId: string;
     dispatchedAt: string;
     channels: Array<{
       channel: string;
       vendor: string;
-      status: "DELIVERED" | "FAILED" | "QUEUED";
+      status: "DELIVERED" | "FAILED" | "QUEUED" | "NOT_CONFIGURED";
       latencyMs: number;
       detail: string;
     }>;
@@ -778,7 +839,7 @@ export type MultiVictimVitalsItem = {
   userId?: string | null;
   victimName: string;
   victimPhone: string;
-  age: number;
+  age: number | null;
   blood: string;
   priority: "P1_CRITICAL" | "P2_URGENT" | "P3_MONITORING";
   severity: number;
@@ -793,6 +854,7 @@ export type MultiVictimVitalsItem = {
     strokeRisk: string;
     fallDetected: boolean;
     isOffWrist?: boolean;
+    isOnline?: boolean;
     svmG?: number;
     steps?: number;
     battery: number;
@@ -818,7 +880,7 @@ export type MultiVictimVitalsItem = {
       name: string;
       phone: string;
       relation: string;
-    };
+    } | null;
   };
 };
 

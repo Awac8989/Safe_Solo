@@ -20,7 +20,11 @@ import { OfflineQrCode } from "@/components/OfflineQrCode";
 import {
   fetchAdminOverview,
   fetchHealthInfo,
+  filterRoutableLanIps,
+  isCloudOrigin,
   prepareDefenseStageApi,
+  resolvePublicApiUrl,
+  resolvePublicWebOrigin,
   triggerDefenseScenarioApi,
   type DefenseScenarioKey,
 } from "@/lib/api";
@@ -95,7 +99,8 @@ export function DefenseDemoModal({
     staleTime: 5_000,
   });
 
-  const lanIps = healthQuery.data?.lanIps ?? [];
+  const cloudMode = isCloudOrigin();
+  const lanIps = filterRoutableLanIps(healthQuery.data?.lanIps);
   const resolvedHostIp =
     selectedIp ||
     lanIps[0] ||
@@ -109,13 +114,15 @@ export function DefenseDemoModal({
     return withToken?.shareToken || "";
   }, [activeToken, overviewQuery.data]);
 
-  const mobileDeepLink = `safesolo://server?url=${encodeURIComponent(
-    `http://${resolvedHostIp}:4000/api`,
-  )}`;
-  const webOriginPort =
-    typeof window !== "undefined" && window.location.port ? `:${window.location.port}` : ":5173";
+  const resolvedApiUrl = cloudMode
+    ? resolvePublicApiUrl(lanIps)
+    : `http://${resolvedHostIp}:4000/api`;
+  const mobileDeepLink = `safesolo://server?url=${encodeURIComponent(resolvedApiUrl)}`;
+  const webBaseOrigin = cloudMode
+    ? resolvePublicWebOrigin(lanIps)
+    : `http://${resolvedHostIp}${typeof window !== "undefined" && window.location.port ? `:${window.location.port}` : ":5173"}`;
   const publicTrackUrl = resolvedShareToken
-    ? `http://${resolvedHostIp}${webOriginPort}/track/${resolvedShareToken}`
+    ? `${webBaseOrigin}/track/${resolvedShareToken}`
     : "";
 
   const prepareMutation = useMutation({
@@ -169,10 +176,10 @@ export function DefenseDemoModal({
             </div>
             <div>
               <h2 className="text-sm font-extrabold tracking-wide text-white">
-                BẢNG ĐIỀU KHIỂN TRÌNH DIỄN HỘI ĐỒNG KHÓA LUẬN (DEFENSE STAGE)
+                BẢNG ĐIỀU KHIỂN DIỄN TẬP &amp; KIỂM THỬ TOC
               </h2>
               <p className="text-[11px] text-slate-400">
-                1-Click chuẩn bị sân khấu sạch · QR offline quét ngay trên điện thoại Hội đồng · Bơm kịch bản thực chiến
+                Tạo nhanh kịch bản kiểm thử, lấy mã QR theo dõi trực tuyến và cấu hình kết nối máy chủ di động
               </p>
             </div>
           </div>
@@ -189,17 +196,17 @@ export function DefenseDemoModal({
           {/* Action Strip: Reset Stage + LAN Selector */}
           <div className="flex flex-col gap-3 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
-              <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
-                <RefreshCw className={`h-4 w-4 ${prepareMutation.isPending ? "animate-spin" : ""}`} />
-                <span>CHUẨN BỊ SÂN KHẤU SẠCH TRƯỚC KHI BÁO CÁO</span>
-              </div>
-              <p className="text-[11px] text-slate-300">
-                Đóng ca test cũ, khôi phục 3 tài khoản (0908889999 / 0913843958 / 0901112222), ghép đôi Watch 5 &amp; tạo sẵn ca SOS kèm link /track.
-              </p>
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+                  <RefreshCw className={`h-4 w-4 ${prepareMutation.isPending ? "animate-spin" : ""}`} />
+                  <span>LÀM SẠCH &amp; KHỞI TẠO MÔI TRƯỜNG DIỄN TẬP</span>
+                </div>
+                <p className="text-[11px] text-slate-300">
+                  Đóng các ca thử nghiệm cũ, đồng bộ tài khoản diễn tập &amp; tạo sẵn ca SOS kèm đường dẫn /track.
+                </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {lanIps.length > 0 && (
+              {!cloudMode && lanIps.length > 0 && (
                 <label className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px]">
                   <Wifi className="h-3.5 w-3.5 text-sky-400" />
                   <select
@@ -223,7 +230,7 @@ export function DefenseDemoModal({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow hover:bg-emerald-500 disabled:opacity-60 cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${prepareMutation.isPending ? "animate-spin" : ""}`} />
-                {prepareMutation.isPending ? "Đang chuẩn bị..." : "Reset & Chuẩn bị Sân khấu"}
+                {prepareMutation.isPending ? "Đang chuẩn bị..." : "Reset & Khởi tạo Diễn tập"}
               </button>
             </div>
           </div>
@@ -244,7 +251,7 @@ export function DefenseDemoModal({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-bold text-rose-300">
                   <QrCode className="h-4 w-4 text-rose-400" />
-                  <span>QR CÔNG KHAI CHO HỘI ĐỒNG (/track/:token)</span>
+                  <span>QR THEO DÕI CÔNG KHAI (/track/:token)</span>
                 </div>
                 {publicTrackUrl && (
                   <a
@@ -268,7 +275,7 @@ export function DefenseDemoModal({
                   />
                   <div className="min-w-0 flex-1 space-y-2 text-[11px]">
                     <p className="text-slate-300 leading-relaxed">
-                      Mời Thầy/Cô giơ camera điện thoại quét trực tiếp (chung Wi-Fi LAN) để xem bản đồ nạn nhân miễn đăng nhập và bấm <strong>1-Tap Guardian ACK</strong>.
+                      Quét trực tiếp bằng camera điện thoại để mở bản đồ theo dõi thời gian thực không cần đăng nhập và xác nhận <strong>Guardian ACK</strong>.
                     </p>
                     <div className="rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[10px] text-sky-300 break-all">
                       {publicTrackUrl}
@@ -295,18 +302,18 @@ export function DefenseDemoModal({
             <div className="rounded-xl border border-sky-500/30 bg-slate-900/70 p-4 space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
                 <Wifi className="h-4 w-4 text-sky-400" />
-                <span>QR ĐỔI IP BACKEND CHO A71 / A53 / WATCH 5</span>
+                <span>QR CẤU HÌNH MÁY CHỦ CHO ỨNG DỤNG DI ĐỘNG</span>
               </div>
               <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
                 <OfflineQrCode
                   value={mobileDeepLink}
                   size={140}
-                  label={`${resolvedHostIp}:4000`}
+                  label={cloudMode ? "Azure Cloud HTTPS" : `${resolvedHostIp}:4000`}
                 />
                 <div className="min-w-0 flex-1 space-y-2 text-[11px]">
                   <p className="text-slate-300 leading-relaxed">
-                    Dùng khi đổi sang Wi-Fi hội trường hoặc phát Hotspot cá nhân. Trong app vào{" "}
-                    <strong>Cài đặt &rarr; Máy chủ Backend</strong> để quét hoặc dán chuỗi:
+                    Trong ứng dụng di động, mở{" "}
+                    <strong>Cài đặt &rarr; Máy chủ Backend</strong> để quét mã hoặc dán đường dẫn kết nối:
                   </p>
                   <div className="rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[10px] text-emerald-300 break-all">
                     {mobileDeepLink}
@@ -329,13 +336,8 @@ export function DefenseDemoModal({
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-300">
                 <Play className="h-3.5 w-3.5 text-amber-400" />
-                KỊCH BẢN KÍCH HOẠT TỨC THÌ TRƯỚC HỘI ĐỒNG (4 PHÂN CẢNH)
+                KỊCH BẢN DIỄN TẬP TỨC THÌ (4 PHÂN CẢNH)
               </h3>
-              <span className="text-[11px] text-slate-400">
-                Tài khoản A71: <code className="text-slate-200">0908889999</code> · A53 Hero:{" "}
-                <code className="text-slate-200">0913843958</code> · OTP:{" "}
-                <code className="text-amber-300">888888</code>
-              </span>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">

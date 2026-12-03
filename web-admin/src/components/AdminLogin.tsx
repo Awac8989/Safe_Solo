@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ShieldAlert,
   Lock,
@@ -7,12 +7,14 @@ import {
   CheckCircle2,
   AlertCircle,
   Radio,
-  Users,
   ShieldCheck,
   ArrowRight,
   Shield,
+  Activity,
+  FileCheck2,
 } from "lucide-react";
 import { loginAdminPortal } from "@/lib/api";
+import { useDemoMode } from "@/lib/demoMode";
 
 export interface AdminUser {
   id: string;
@@ -85,12 +87,23 @@ interface AdminLoginProps {
 }
 
 export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
+  const { demoMode, setDemoMode, toggleDemoMode } = useDemoMode();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const tapHistoryRef = useRef<number[]>([]);
+
+  const handleSecretShieldTap = () => {
+    const now = Date.now();
+    tapHistoryRef.current = [...tapHistoryRef.current.filter((t) => now - t < 2500), now];
+    if (tapHistoryRef.current.length >= 5) {
+      tapHistoryRef.current = [];
+      toggleDemoMode();
+    }
+  };
 
   const applyPreset = (preset: (typeof DEMO_PRESETS)[0]) => {
     setEmail(preset.user.email);
@@ -137,7 +150,10 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
               CỔNG ĐIỀU HÀNH KHẨN CẤP TOC
             </div>
 
-            <div className="flex items-center gap-3 mb-3">
+            <div
+              onClick={handleSecretShieldTap}
+              className="flex items-center gap-3 mb-3 select-none cursor-default"
+            >
               <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-red-600 to-rose-700 flex items-center justify-center shadow-lg shadow-red-900/40 border border-red-400/30">
                 <Shield className="h-7 w-7 text-white" />
               </div>
@@ -146,66 +162,110 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                   SafeSolo <span className="text-red-500">TOC</span>
                 </h1>
                 <p className="text-xs text-slate-400 font-medium">
-                  Tactical Operations Center & Admin Portal
+                  Tactical Operations Center &amp; Admin Portal
                 </p>
               </div>
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed mb-6">
-              Hệ thống giám sát sinh tồn, bản đồ hiểm họa thời gian thực và điều phối lực lượng cứu hộ hiệp sĩ toàn quốc.
+              Hệ thống giám sát sinh tồn, bản đồ hiểm họa thời gian thực và điều phối lực lượng cứu hộ khẩn cấp.
             </p>
 
-            {/* Quick Shift Selection Section */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
-                <span className="flex items-center gap-1.5">
-                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-                  Chọn tài khoản ca trực nhanh:
-                </span>
-                <span className="text-[10px] text-slate-500 uppercase tracking-wider">Demo Ready</span>
-              </div>
-
+            {/* Production Security & Capabilities Summary (Default) OR Quick RBAC Presets (Hidden demoMode) */}
+            {!demoMode ? (
               <div className="space-y-2.5">
-                {DEMO_PRESETS.map((preset) => {
-                  const Icon = preset.icon;
-                  const isSelected = selectedPresetId === preset.user.id;
-                  return (
-                    <button
-                      key={preset.user.id}
-                      type="button"
-                      onClick={() => applyPreset(preset)}
-                      className={`w-full text-left p-3 rounded-xl border transition-all duration-200 bg-gradient-to-r flex items-start gap-3 ${
-                        preset.color
-                      } ${
-                        isSelected
-                          ? "ring-2 ring-white/30 scale-[1.01] shadow-lg shadow-black/40"
-                          : "hover:border-slate-700 hover:bg-slate-800/40 opacity-85 hover:opacity-100"
-                      }`}
-                    >
-                      <div className="p-2 rounded-lg bg-slate-950/60 border border-white/10 shrink-0 mt-0.5">
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-bold text-white truncate">
-                            {preset.user.name}
-                          </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/40 text-slate-300 border border-white/5 shrink-0 whitespace-nowrap">
-                            {preset.user.badgeNumber}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-300 mt-0.5 font-medium truncate">
-                          {preset.user.roleTitle}
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-1 line-clamp-1">
-                          {preset.description}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
+                <div className="p-3 rounded-xl border border-slate-800/80 bg-slate-950/60 flex items-start gap-3">
+                  <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 shrink-0">
+                    <Activity className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-white">Giám sát SOS &amp; Sinh hiệu thời gian thực</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Kết nối trực tiếp dữ liệu định vị, Galaxy Watch 5 và cảnh báo Telegram / Gmail.
+                    </div>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-800/80 bg-slate-950/60 flex items-start gap-3">
+                  <div className="p-2 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-400 shrink-0">
+                    <ShieldCheck className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-white">Phân quyền ca trực RBAC (JWT)</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Tách biệt vai trò Quản trị hệ thống, Điều phối viên 115 và Kiểm duyệt viên KYC.
+                    </div>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-800/80 bg-slate-950/60 flex items-start gap-3">
+                  <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 shrink-0">
+                    <FileCheck2 className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-white">Lưu vết kiểm toán không thể chối bỏ</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Mọi lệnh điều phối và biên bản bàn giao ca trực đều được niêm phong SHA-256.
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+                  <span className="flex items-center gap-1.5">
+                    <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                    Chọn nhanh tài khoản ca trực:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDemoMode(false)}
+                    className="text-[10px] text-slate-400 hover:text-white underline cursor-pointer"
+                  >
+                    Ẩn danh sách
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {DEMO_PRESETS.map((preset) => {
+                    const Icon = preset.icon;
+                    const isSelected = selectedPresetId === preset.user.id;
+                    return (
+                      <button
+                        key={preset.user.id}
+                        type="button"
+                        onClick={() => applyPreset(preset)}
+                        className={`w-full text-left p-3 rounded-xl border transition-all duration-200 bg-gradient-to-r flex items-start gap-3 ${
+                          preset.color
+                        } ${
+                          isSelected
+                            ? "ring-2 ring-white/30 scale-[1.01] shadow-lg shadow-black/40"
+                            : "hover:border-slate-700 hover:bg-slate-800/40 opacity-85 hover:opacity-100"
+                        }`}
+                      >
+                        <div className="p-2 rounded-lg bg-slate-950/60 border border-white/10 shrink-0 mt-0.5">
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold text-white truncate">
+                              {preset.user.name}
+                            </span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/40 text-slate-300 border border-white/5 shrink-0 whitespace-nowrap">
+                              {preset.user.badgeNumber}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 mt-0.5 font-medium truncate">
+                            {preset.user.roleTitle}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-1 line-clamp-1">
+                            {preset.description}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Security Assurance footer */}
@@ -226,7 +286,7 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                 Đăng nhập phiên trực chỉ huy
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                Nhập thông tin nhân sự điều phối hoặc chọn một vị trí ca trực bên trái để truy cập nhanh.
+                Nhập tài khoản nhân sự được cấp phép để truy cập Trung tâm Điều phối SafeSolo.
               </p>
             </div>
 
@@ -262,7 +322,6 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                   <label className="block text-xs font-semibold text-slate-300">
                     Mật khẩu bảo mật ca trực
                   </label>
-                  <span className="text-[10px] text-slate-500">Mặc định: admin123</span>
                 </div>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">

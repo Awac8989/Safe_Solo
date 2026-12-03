@@ -4,20 +4,16 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AlertOctagon,
-  AlertTriangle,
   ArrowRight,
   Bot,
   CheckCircle2,
-  Clock,
   Download,
   Mail,
-  MessageSquare,
-  Phone,
   Radio,
   Send,
-  ShieldCheck,
   Smartphone,
   Sparkles,
+  Wifi,
   Zap,
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
@@ -32,73 +28,57 @@ import { exportWorkbook } from "@/lib/excel";
 
 export const Route = createFileRoute("/omnichannel")({
   head: () => ({
-    meta: [{ title: "Trung Tâm Điều Phối Cảnh Báo Đa Kênh - SafeSolo Admin" }],
+    meta: [{ title: "Kênh Cảnh Báo & Kiểm Thử - SafeSolo Admin" }],
   }),
   component: OmnichannelPage,
 });
 
 const iconMap = {
-  "SMS Provider": Smartphone,
-  "SMS Fallback": Smartphone,
-  "Zalo ZNS": MessageSquare,
   "Telegram Bot": Send,
   "Gmail SMTP": Mail,
-  "Voice Auto-Call": Phone,
+  "Socket.IO Realtime": Wifi,
+  "Android Device SMS": Smartphone,
 } as const;
 
 const channelLabelMap: Record<string, string> = {
-  "SMS Provider": "Mạng SMS Viễn Thông",
-  "SMS Fallback": "SMS Dự Phòng",
-  "Zalo ZNS": "Zalo Cloud OA (ZNS)",
   "Telegram Bot": "Telegram Bot (@SFESOLOBot)",
-  "Gmail SMTP": "Gmail SafeTag (Google SMTP)",
-  "Voice Auto-Call": "Cuộc Gọi Tự Động Voice AI",
+  "Gmail SMTP": "Gmail SMTP (Google)",
+  "Socket.IO Realtime": "Socket.IO Realtime (Azure)",
+  "Android Device SMS": "Android Device SMS (SIM)",
 };
 
-// 3 Kịch bản lâm sàng thực chiến mẫu
-const DISPATCH_PRESETS = [
+const TEST_TEMPLATES = [
   {
-    name: "Đột quỵ F.A.S.T & Té ngã ban đêm (Chú Tư 68t)",
-    victimName: "Bùi Văn Tư",
-    phoneNumber: "0913843958",
-    address: "Hẻm 420 Nguyễn Tri Phương, Phường 8, Quận 5, TP.HCM",
-    lat: 10.7602,
-    lng: 106.6685,
-    emergencyType: "ĐỘT QUỴ NÃO CẤP F.A.S.T & HẠ SpO2 (GIỜ VÀNG 4.5H)",
-    medicalNotes: "Nhóm máu O-, Tiền sử tăng huyết áp và rung nhĩ, Dị ứng Penicillin",
+    label: "Mẫu 1: Kiểm tra SOS",
+    victimName: "Kiểm tra hệ thống SOS",
+    phoneNumber: "",
+    address: "TP. Hồ Chí Minh",
+    lat: 10.7769,
+    lng: 106.7009,
+    emergencyType: "KIỂM TRA KÊNH CẢNH BÁO SOS",
+    medicalNotes: "Kiểm tra kết nối thực tế Telegram Bot & Gmail SMTP",
   },
   {
-    name: "Ngừng tim VF/VT Cần Mở Tủ Sốc Tim AED",
-    victimName: "Hoàng Thị Mai",
-    phoneNumber: "0909112233",
-    address: "Trạm SafePoint 01 - Phố đi bộ Nguyễn Huệ, Quận 1, TP.HCM",
+    label: "Mẫu 2: Kiểm tra Y tế",
+    victimName: "Kiểm tra cảnh báo Y tế",
+    phoneNumber: "",
+    address: "Quận 1, TP. Hồ Chí Minh",
     lat: 10.7745,
     lng: 106.7032,
-    emergencyType: "NGỪNG TUẦN HOÀN NGOẠI VIỆN (YÊU CẦU AED KHẨN CẤP)",
-    medicalNotes: "Nhóm máu B+, Hôn mê sâu không đáp ứng, cần sốc điện khử rung trong 3 phút",
-  },
-  {
-    name: "Tai nạn giao thông PHTLS Sốc Mất Máu",
-    victimName: "Trần Quốc Huy",
-    phoneNumber: "0988776655",
-    address: "Ngã tư Hùng Vương - Lý Thường Kiệt, Quận 5, TP.HCM",
-    lat: 10.7578,
-    lng: 106.6598,
-    emergencyType: "ĐA CHẤN THƯƠNG GIAO THÔNG & ĐỨT ĐỘNG MẠCH ĐÙI",
-    medicalNotes: "Nhóm máu O-, Sốc mất máu cấp độ 3, Cần garô C.A.T và gọi 115 Chợ Rẫy",
+    emergencyType: "KIỂM TRA CẢNH BÁO Y TẾ KHẨN",
+    medicalNotes: "Kiểm tra gửi tọa độ GPS & thông tin liên hệ khẩn",
   },
 ];
 
 function OmnichannelPage() {
-  const [selectedPresetIndex, setSelectedPresetIndex] = useState(0);
-  const [victimName, setVictimName] = useState(DISPATCH_PRESETS[0].victimName);
-  const [phoneNumber, setPhoneNumber] = useState(DISPATCH_PRESETS[0].phoneNumber);
-  const [targetEmail, setTargetEmail] = useState("safesolocompanyvn@gmail.com");
-  const [address, setAddress] = useState(DISPATCH_PRESETS[0].address);
-  const [lat, setLat] = useState(DISPATCH_PRESETS[0].lat);
-  const [lng, setLng] = useState(DISPATCH_PRESETS[0].lng);
-  const [emergencyType, setEmergencyType] = useState(DISPATCH_PRESETS[0].emergencyType);
-  const [medicalNotes, setMedicalNotes] = useState(DISPATCH_PRESETS[0].medicalNotes);
+  const [victimName, setVictimName] = useState("");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [targetEmail, setTargetEmail] = useState("");
+  const [address, setAddress] = useState("");
+  const [lat, setLat] = useState(10.7769);
+  const [lng, setLng] = useState(106.7009);
+  const [emergencyType, setEmergencyType] = useState("");
+  const [medicalNotes, setMedicalNotes] = useState("");
 
   const [dispatchResult, setDispatchResult] = useState<TestDispatchResult["data"] | null>(null);
 
@@ -111,18 +91,19 @@ function OmnichannelPage() {
   const channels = channelsQuery.data?.data.channels ?? [];
   const policy = channelsQuery.data?.data.policy ?? [];
   const meta = channelsQuery.data?.data.meta;
+  const onlineCount = channels.filter((c) => c.ok).length;
 
   const testDispatchMutation = useMutation({
     mutationFn: () => {
       const payload: TestDispatchPayload = {
-        victimName,
-        phoneNumber,
-        targetEmail,
-        address,
+        victimName: victimName.trim() || "Kiểm tra hệ thống TOC",
+        phoneNumber: phoneNumber.trim(),
+        targetEmail: targetEmail.trim() || meta?.gmailAccount || "",
+        address: address.trim() || "TP. Hồ Chí Minh",
         lat: Number(lat),
         lng: Number(lng),
-        emergencyType,
-        medicalNotes,
+        emergencyType: emergencyType.trim() || "KIỂM TRA KÊNH CẢNH BÁO",
+        medicalNotes: medicalNotes.trim(),
       };
       return testDispatchOmnichannel(payload);
     },
@@ -132,11 +113,13 @@ function OmnichannelPage() {
     },
   });
 
-  const applyPreset = (index: number) => {
-    setSelectedPresetIndex(index);
-    const p = DISPATCH_PRESETS[index];
+  const applyTemplate = (index: number) => {
+    const p = TEST_TEMPLATES[index];
     setVictimName(p.victimName);
     setPhoneNumber(p.phoneNumber);
+    if (!targetEmail && meta?.gmailAccount) {
+      setTargetEmail(meta.gmailAccount);
+    }
     setAddress(p.address);
     setLat(p.lat);
     setLng(p.lng);
@@ -172,27 +155,33 @@ function OmnichannelPage() {
   return (
     <>
       <Topbar
-        title="Trung Tâm Điều Phối Cảnh Báo Đa Kênh (Omnichannel Hub)"
-        subtitle="Hệ thống leo thang 5 tầng: Telegram Bot (@SFESOLOBot) · Gmail SafeTag · Zalo ZNS · GSM SMS · Voice Call"
+        title="Kênh Cảnh Báo & Kiểm Thử Hệ Thống"
+        subtitle="Giám sát trạng thái các kênh thực tế: Telegram Bot (@SFESOLOBot) · Gmail SMTP · Socket.IO Realtime · Android Device SMS"
       />
 
       <div className="space-y-5 p-5 overflow-y-auto">
-        {/* BANNER KẾT NỐI KỸ THUẬT LIVE 100% */}
+        {/* BANNER TRẠNG THÁI KÊNH THỰC TẾ */}
         <div className="rounded-2xl border border-border bg-card p-4 shadow-sm">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="p-3 rounded-xl bg-blue-500/15 text-blue-400">
-                <Radio className="h-6 w-6 animate-pulse" />
+                <Radio className="h-6 w-6" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-bold text-foreground">Hạ Tầng Viễn Thông & Tác Chiến Khẩn Cấp SafeSolo</h2>
-                  <span className="rounded-full bg-emerald-500/15 text-emerald-400 px-2 py-0.5 text-[10px] font-bold border border-emerald-500/30">
-                    5/5 KÊNH TRỰC TUYẾN
+                  <h2 className="text-sm font-bold text-foreground">Hạ Tầng Cảnh Báo Đa Kênh SafeSolo</h2>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                      onlineCount === channels.length && channels.length > 0
+                        ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                        : "bg-amber-500/15 text-amber-400 border-amber-500/30"
+                    }`}
+                  >
+                    {onlineCount}/{channels.length} KÊNH HOẠT ĐỘNG
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Đảm bảo tín hiệu SOS tiếp cận Người bảo hộ và Đội Hiệp sĩ ngoại viện trong vòng dưới 1.0 giây qua đa phương thức độc lập.
+                  Hiển thị trạng thái cấu hình và kết nối thực tế trên máy chủ Backend Azure.
                 </p>
               </div>
             </div>
@@ -204,7 +193,7 @@ function OmnichannelPage() {
               </div>
               <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-950/30 px-3 py-1.5 text-xs text-amber-400 font-semibold">
                 <Mail className="h-4 w-4" />
-                Gmail: <strong>{meta?.gmailAccount || "safesolocompanyvn@gmail.com"}</strong>
+                Gmail: <strong>{meta?.gmailAccount || "Chưa cấu hình"}</strong>
               </div>
               <button
                 onClick={handleExport}
@@ -217,8 +206,8 @@ function OmnichannelPage() {
           </div>
         </div>
 
-        {/* THẺ SỨC KHỎE 5 KÊNH PHÂN PHỐI */}
-        <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-5">
+        {/* THẺ TRẠNG THÁI 4 KÊNH THỰC TẾ */}
+        <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-4">
           {channels.map((channel) => {
             const Icon = iconMap[channel.name as keyof typeof iconMap] || Smartphone;
 
@@ -234,7 +223,7 @@ function OmnichannelPage() {
                     </div>
                     <div>
                       <div className="text-xs font-bold">{channelLabelMap[channel.name] || channel.name}</div>
-                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground">{channel.vendor}</div>
+                      <div className="text-[10px] tracking-wider text-muted-foreground">{channel.vendor}</div>
                     </div>
                   </div>
                   <span
@@ -244,26 +233,28 @@ function OmnichannelPage() {
 
                 <div className="mt-4 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Hạn mức / Quota</span>
+                    <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Hạn mức</span>
                     <span className="font-mono font-semibold">{channel.quota}</span>
                   </div>
 
                   <div>
                     <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-muted-foreground mb-1">
-                      <span>Tỉ lệ chuyển phát</span>
+                      <span>Trạng thái sẵn sàng</span>
                       <span className="font-bold text-foreground">{channel.success}%</span>
                     </div>
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                       <div
-                        className={`h-full ${channel.success > 95 ? "bg-emerald-500" : "bg-amber-500"}`}
+                        className={`h-full ${channel.success >= 95 ? "bg-emerald-500" : "bg-amber-500"}`}
                         style={{ width: `${channel.success}%` }}
                       />
                     </div>
                   </div>
 
                   <div className="pt-1 flex items-center justify-between">
-                    <Tag tone={channel.ok ? "success" : "sos"}>{channel.ok ? "Sẵn sàng" : "Suy giảm"}</Tag>
-                    <span className="text-[11px] text-muted-foreground font-mono">Đã gửi: {channel.sent}</span>
+                    <Tag tone={channel.ok ? "success" : "sos"}>{channel.ok ? "Sẵn sàng" : "Chưa cấu hình"}</Tag>
+                    {channel.sent > 0 && (
+                      <span className="text-[11px] text-muted-foreground font-mono">Log: {channel.sent}</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -271,7 +262,7 @@ function OmnichannelPage() {
           })}
         </div>
 
-        {/* BÀN THỬ NGHIỆM PHÁT CẢNH BÁO SOS ĐA KÊNH THỰC TẾ (LIVE DISPATCH CONSOLE) */}
+        {/* KIỂM THỬ GỬI CẢNH BÁO THỰC TẾ (TELEGRAM BOT + GMAIL SMTP) */}
         <div className="rounded-2xl border border-red-500/30 bg-gradient-to-br from-card via-card to-red-950/10 p-5 shadow-lg">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 border-b border-border pb-4">
             <div className="flex items-center gap-2.5">
@@ -279,27 +270,23 @@ function OmnichannelPage() {
                 <AlertOctagon className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-foreground">Bàn Chỉ Huy Bắn Tín Hiệu Báo Động SOS Đa Kênh Tác Chiến</h3>
+                <h3 className="text-base font-bold text-foreground">Kiểm Thử Gửi Cảnh Báo Thực Tế</h3>
                 <p className="text-xs text-muted-foreground">
-                  Kích hoạt đồng thời toàn bộ chuỗi leo thang 5 kênh: gửi Rich Card có tọa độ GPS tới @SFESOLOBot, chuyển phát Email SafeTag, phát SMS và xếp hàng cuộc gọi AI.
+                  Gửi bản tin kiểm tra trực tiếp qua Telegram Bot API (@SFESOLOBot) và Gmail SMTP để xác nhận kết nối.
                 </p>
               </div>
             </div>
 
-            {/* Chọn Preset */}
             <div className="flex items-center gap-1.5 bg-muted/40 p-1 rounded-xl">
-              <span className="text-[11px] text-muted-foreground font-semibold px-2">Kịch bản mẫu:</span>
-              {DISPATCH_PRESETS.map((p, idx) => (
+              <span className="text-[11px] text-muted-foreground font-semibold px-2">Điền nhanh:</span>
+              {TEST_TEMPLATES.map((p, idx) => (
                 <button
-                  key={p.name}
-                  onClick={() => applyPreset(idx)}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all ${
-                    selectedPresetIndex === idx
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
+                  key={p.label}
+                  type="button"
+                  onClick={() => applyTemplate(idx)}
+                  className="px-2.5 py-1 text-xs font-semibold rounded-lg text-muted-foreground hover:text-foreground hover:bg-background/60 transition-all cursor-pointer"
                 >
-                  Preset {idx + 1}
+                  {p.label}
                 </button>
               ))}
             </div>
@@ -309,20 +296,22 @@ function OmnichannelPage() {
             <div className="space-y-3 md:col-span-2">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground">Họ và tên Nạn nhân</label>
+                  <label className="text-xs font-medium text-muted-foreground">Tên người cần hỗ trợ</label>
                   <input
                     type="text"
                     value={victimName}
                     onChange={(e) => setVictimName(e.target.value)}
+                    placeholder="Nhập họ tên..."
                     className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground">Số điện thoại Nạn nhân</label>
+                  <label className="text-xs font-medium text-muted-foreground">Số điện thoại</label>
                   <input
                     type="text"
                     value={phoneNumber}
                     onChange={(e) => setPhoneNumber(e.target.value)}
+                    placeholder="09xxxxxxxx"
                     className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-mono font-semibold focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 </div>
@@ -330,32 +319,35 @@ function OmnichannelPage() {
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground">Email Người nhận / Gia đình</label>
+                  <label className="text-xs font-medium text-muted-foreground">Email nhận kiểm thử (Gmail SMTP)</label>
                   <input
                     type="email"
                     value={targetEmail}
                     onChange={(e) => setTargetEmail(e.target.value)}
+                    placeholder={meta?.gmailAccount || "email@domain.com"}
                     className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground">Loại Sự Cố Cấp Cứu</label>
+                  <label className="text-xs font-medium text-muted-foreground">Phân loại sự cố</label>
                   <input
                     type="text"
                     value={emergencyType}
                     onChange={(e) => setEmergencyType(e.target.value)}
+                    placeholder="Ví dụ: KIỂM TRA KÊNH CẢNH BÁO"
                     className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-xs font-medium text-muted-foreground">Địa chỉ Hiện trường & Tọa độ GPS</label>
+                <label className="text-xs font-medium text-muted-foreground">Địa chỉ &amp; Tọa độ GPS</label>
                 <div className="mt-1 flex gap-2">
                   <input
                     type="text"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
+                    placeholder="Nhập địa chỉ..."
                     className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                   <input
@@ -378,38 +370,39 @@ function OmnichannelPage() {
               </div>
 
               <div>
-                <label className="text-xs font-medium text-muted-foreground">Hồ Sơ Y Tế Vàng SafeTag (Nhóm máu, Dị ứng, Bệnh nền)</label>
+                <label className="text-xs font-medium text-muted-foreground">Ghi chú y tế / Nội dung đính kèm</label>
                 <input
                   type="text"
                   value={medicalNotes}
                   onChange={(e) => setMedicalNotes(e.target.value)}
+                  placeholder="Ghi chú ngắn gọn (tùy chọn)..."
                   className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
 
-              <div className="pt-1 flex items-center justify-between">
+              <div className="pt-1 flex items-center justify-between gap-3">
                 <div className="text-[11px] text-muted-foreground">
-                  * Hệ thống sẽ gọi API thật tới Google SMTP và Telegram Bot API @SFESOLOBot.
+                  Gửi trực tiếp qua Telegram Bot API và Google SMTP (không tạo kết quả giả lập).
                 </div>
                 <button
                   id="btn-test-dispatch-all"
                   onClick={() => testDispatchMutation.mutate()}
                   disabled={testDispatchMutation.isPending}
-                  className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 hover:from-red-700 hover:to-amber-700 text-white px-5 py-2.5 text-xs font-bold shadow-lg transition-all disabled:opacity-50"
+                  className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 hover:from-red-700 hover:to-amber-700 text-white px-5 py-2.5 text-xs font-bold shadow-lg transition-all disabled:opacity-50 shrink-0 cursor-pointer"
                 >
                   <Zap className="h-4 w-4" />
-                  {testDispatchMutation.isPending ? "Đang Bắn Tín Hiệu Đa Kênh..." : "BẮN CẢNH BÁO ĐA KÊNH NGAY"}
+                  {testDispatchMutation.isPending ? "Đang gửi..." : "GỬI KIỂM THỬ THỰC TẾ"}
                 </button>
               </div>
             </div>
 
-            {/* KẾT QUẢ DISPATCH PHẢN HỒI THỰC TẾ */}
+            {/* KẾT QUẢ PHẢN HỒI THỰC TẾ */}
             <div className="rounded-xl border border-border bg-background/80 p-4 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between border-b border-border pb-2 mb-3">
                   <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
                     <Activity className="h-3.5 w-3.5 text-primary" />
-                    Kết Quả Dispatch Thực Tế
+                    Kết Quả Phản Hồi Thực Tế
                   </span>
                   {dispatchResult && (
                     <span className="text-[10px] font-mono text-emerald-400 font-bold">
@@ -428,13 +421,10 @@ function OmnichannelPage() {
                         <div className="flex items-center justify-between">
                           <span className="font-bold text-foreground flex items-center gap-1.5">
                             {ch.channel === "Telegram Bot" && <Send className="h-3.5 w-3.5 text-sky-400" />}
-                            {ch.channel === "Gmail SafeTag" && <Mail className="h-3.5 w-3.5 text-amber-400" />}
-                            {ch.channel === "Zalo ZNS" && <MessageSquare className="h-3.5 w-3.5 text-blue-400" />}
-                            {ch.channel === "GSM SMS" && <Smartphone className="h-3.5 w-3.5 text-purple-400" />}
-                            {ch.channel === "Voice Auto-Call" && <Phone className="h-3.5 w-3.5 text-rose-400" />}
+                            {ch.channel === "Gmail SMTP" && <Mail className="h-3.5 w-3.5 text-amber-400" />}
                             {ch.channel}
                           </span>
-                          <Tag tone={ch.status === "DELIVERED" ? "success" : ch.status === "QUEUED" ? "info" : "sos"}>
+                          <Tag tone={ch.status === "DELIVERED" ? "success" : ch.status === "NOT_CONFIGURED" ? "warning" : "sos"}>
                             {ch.status}
                           </Tag>
                         </div>
@@ -448,9 +438,9 @@ function OmnichannelPage() {
                 ) : (
                   <div className="h-48 flex flex-col items-center justify-center text-center p-4 text-muted-foreground">
                     <Sparkles className="h-8 w-8 text-primary/40 mb-2" />
-                    <p className="text-xs font-medium">Chưa có lượt bắn thử nghiệm nào</p>
+                    <p className="text-xs font-medium">Chưa có lượt kiểm thử nào</p>
                     <p className="text-[11px] text-muted-foreground mt-1">
-                      Bấm nút bên trái để kích hoạt lệnh điều phối và đo đạc độ trễ các kênh.
+                      Nhập thông tin và bấm nút bên trái để kiểm tra Telegram Bot &amp; Gmail SMTP.
                     </p>
                   </div>
                 )}
@@ -460,7 +450,7 @@ function OmnichannelPage() {
                 <div className="mt-3 pt-2 border-t border-border flex items-center justify-between text-[11px] text-muted-foreground">
                   <span>Thời điểm: {new Date(dispatchResult.dispatchedAt).toLocaleTimeString("vi-VN")}</span>
                   <span className="text-emerald-400 font-bold flex items-center gap-1">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> 100% Hoàn Tất
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Đã ghi nhật ký
                   </span>
                 </div>
               )}
@@ -468,16 +458,16 @@ function OmnichannelPage() {
           </div>
         </div>
 
-        {/* LUỒNG DỰ PHÒNG & CHÍNH SÁCH LEO THANG 5 TẦNG */}
+        {/* LUỒNG DỰ PHÒNG THỰC TẾ */}
         <div className="rounded-2xl border border-border bg-card p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-bold">Chính Sách Dự Phòng & Thứ Tự Leo Thang Khẩn Cấp (Escalation Protocol)</h2>
+              <h2 className="text-sm font-bold">Thứ Tự Kênh Phát Cảnh Báo Thực Tế</h2>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Nếu một kênh gặp sự cố mạng hoặc không có phản hồi, hệ thống sẽ tự động kích hoạt kênh tiếp theo sau mili-giây.
+                Phối hợp song song máy chủ Azure (Telegram, Gmail, Socket.IO) và SMS trực tiếp từ SIM thiết bị Android khi mất mạng.
               </p>
             </div>
-            <Tag tone="info">Chuẩn Tự Động 100%</Tag>
+            <Tag tone="info">{policy.length} kênh thực tế</Tag>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -485,14 +475,20 @@ function OmnichannelPage() {
               <div key={step.step} className="flex items-center gap-3">
                 <div className="rounded-xl border border-border bg-background/80 px-4 py-3 text-xs font-semibold shadow-sm">
                   <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                    Cấp {step.step}
+                    Kênh {step.step}
                   </div>
                   <div className="font-bold text-foreground text-sm mt-0.5">
                     {channelLabelMap[step.name] || step.name}
                   </div>
                   <div className="mt-1.5 flex items-center gap-1.5">
                     <Tag tone={step.tone as "info" | "warning" | "sos"}>
-                      {step.step === 1 ? "Tức thì (0s)" : step.step === 2 ? "+2s SafeTag" : step.step === 3 ? "+5s ZNS" : step.step === 4 ? "+10s SMS" : "+30s Voice"}
+                      {step.step === 1
+                        ? "Tức thì (Telegram)"
+                        : step.step === 2
+                          ? "Song song (Email)"
+                          : step.step === 3
+                            ? "Realtime (TOC)"
+                            : "Offline Fallback (SIM)"}
                     </Tag>
                   </div>
                 </div>
