@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/app_theme.dart';
 import '../../../models/disaster_alert_model.dart';
 import 'disaster_alert_detail_sheet.dart';
 
+/// Nhóm 32: Compact Alert Pill Banner đầu Trang chủ
+/// Thích ứng hoàn toàn Light & Dark Mode, bố cục thoáng 2 dòng không cắt cụt tiêu đề,
+/// kèm pill khoảng cách và badge "+N khác" dẫn tới Trung tâm Cảnh báo Radar.
 class DisasterAlertCard extends StatefulWidget {
   const DisasterAlertCard({
     super.key,
@@ -17,20 +21,14 @@ class DisasterAlertCard extends StatefulWidget {
 
 class _DisasterAlertCardState extends State<DisasterAlertCard>
     with SingleTickerProviderStateMixin {
-  late AnimationController _pulseController;
-  late Animation<double> _pulseAnimation;
+  late final AnimationController _pulseController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  )..repeat(reverse: true);
 
-  @override
-  void initState() {
-    super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-    _pulseAnimation = Tween<double>(begin: 0.85, end: 1.05).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
-  }
+  late final Animation<double> _pulseAnimation = Tween<double>(begin: 0.75, end: 1.15).animate(
+    CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
+  );
 
   @override
   void dispose() {
@@ -38,153 +36,207 @@ class _DisasterAlertCardState extends State<DisasterAlertCard>
     super.dispose();
   }
 
+  String _formatDistance(double km) {
+    if (km <= 0) return '';
+    if (km < 1.0) return '${(km * 1000).round()} m';
+    return '${km.toStringAsFixed(1)} km';
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.alerts.isEmpty) return const SizedBox.shrink();
 
     final alert = widget.alerts.first;
+    final extraCount = widget.alerts.length - 1;
     final isCritical = alert.isCritical;
     final alertColor = alert.severityColor;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final cardBg = isDark
+        ? (isCritical ? const Color(0xFF1E1216) : const Color(0xFF1F1910))
+        : (isCritical ? const Color(0xFFFFF5F5) : const Color(0xFFFFFBEB));
+    final borderColor = isDark
+        ? alertColor.withValues(alpha: 0.45)
+        : (isCritical ? const Color(0xFFFECACA) : const Color(0xFFFDE68A));
+    final titleColor = isDark
+        ? Colors.white
+        : (isCritical ? const Color(0xFF991B1B) : const Color(0xFF92400E));
+    final subColor = isDark
+        ? AppDarkColors.textSecondary
+        : const Color(0xFF64748B);
+
+    final distLabel = _formatDistance(alert.distanceKm);
+    final subtitle = alert.address.isNotEmpty
+        ? alert.address
+        : (alert.safetyAdvice.isNotEmpty ? alert.safetyAdvice : alert.description);
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+      key: const Key('disaster_alert_compact_banner'),
+      margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: isCritical
-              ? const [Color(0xFF450A0A), Color(0xFF1E1B4B)]
-              : const [Color(0xFF451A03), Color(0xFF1E1B4B)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+        color: cardBg,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: alertColor.withValues(alpha: 0.75),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: alertColor.withValues(alpha: 0.28),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: borderColor, width: 1.2),
+        boxShadow: isDark
+            ? const []
+            : [
+                BoxShadow(
+                  color: alertColor.withValues(alpha: 0.10),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
       ),
+      clipBehavior: Clip.antiAlias,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: () => DisasterAlertDetailSheet.show(context, alert),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          onTap: () => DisasterAlertDetailSheet.show(
+            context,
+            alert,
+            allAlerts: widget.alerts,
+          ),
+          child: IntrinsicHeight(
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Animated Pulsing Icon
-                ScaleTransition(
-                  scale: _pulseAnimation,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: alertColor.withValues(alpha: 0.2),
-                          border: Border.all(color: alertColor, width: 1.5),
-                        ),
-                        child: Icon(alert.categoryIcon, color: alertColor, size: 22),
-                      ),
-                      Positioned(
-                        bottom: 0,
-                        right: 0,
-                        child: Container(
-                          padding: const EdgeInsets.all(2),
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF0F172A),
+                // Thanh nhấn màu trái tinh tế 4px
+                Container(width: 4, color: alertColor),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        // Icon tròn mềm gọn 36x36
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: alertColor.withValues(alpha: isDark ? 0.20 : 0.12),
                             shape: BoxShape.circle,
                           ),
-                          child: Icon(Icons.warning_amber_rounded, color: alertColor, size: 12),
+                          child: Icon(alert.categoryIcon, color: alertColor, size: 18),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-
-                // Content
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              alert.title,
-                              style: TextStyle(
-                                color: alertColor,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.2,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // Hàng 1: Badge nguồn + Khoảng cách + "+N khác"
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      ScaleTransition(
+                                        scale: _pulseAnimation,
+                                        child: Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: BoxDecoration(
+                                            color: alertColor,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                        decoration: BoxDecoration(
+                                          color: alertColor.withValues(alpha: isDark ? 0.25 : 0.14),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          'ADMIN 115/114',
+                                          style: TextStyle(
+                                            color: isDark ? Colors.white : alertColor,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: 0.2,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (distLabel.isNotEmpty)
+                                    Text(
+                                      '· $distLabel',
+                                      style: TextStyle(
+                                        color: isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1),
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  if (extraCount > 0)
+                                    InkWell(
+                                      key: const Key('disaster_banner_more_pill'),
+                                      borderRadius: BorderRadius.circular(99),
+                                      onTap: () => Navigator.pushNamed(context, '/hazard-feed'),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                        decoration: BoxDecoration(
+                                          color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.06),
+                                          borderRadius: BorderRadius.circular(99),
+                                        ),
+                                        child: Text(
+                                          '+$extraCount khác',
+                                          style: TextStyle(
+                                            color: isDark ? Colors.white70 : titleColor,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                            decoration: BoxDecoration(
-                              color: alertColor.withValues(alpha: 0.25),
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: alertColor, width: 0.8),
-                            ),
-                            child: const Text(
-                              'ADMIN 115/114',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 8.5,
-                                fontWeight: FontWeight.w800,
+                              const SizedBox(height: 4),
+                              // Hàng 2: Tiêu đề đủ 2 dòng không cắt cụt khó chịu
+                              Text(
+                                alert.title,
+                                style: TextStyle(
+                                  color: titleColor,
+                                  fontSize: 13.2,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.25,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            ),
+                              if (subtitle.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  subtitle,
+                                  style: TextStyle(color: subColor, fontSize: 11.5, height: 1.25),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ],
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        alert.safetyAdvice.isNotEmpty
-                            ? alert.safetyAdvice
-                            : (alert.address.isNotEmpty ? alert.address : alert.description),
-                        style: const TextStyle(color: Color(0xFFF1F5F9), fontSize: 11.5, height: 1.25),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (alert.distanceKm > 0) ...[
-                        const SizedBox(height: 3),
-                        Text(
-                          '📍 Cách bạn ${alert.distanceKm} km · Chạm để xem hướng dẫn sơ tán',
-                          style: const TextStyle(
-                            color: Color(0xFF38BDF8),
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: alertColor.withValues(alpha: isDark ? 0.25 : 0.14),
+                            shape: BoxShape.circle,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          child: Icon(
+                            Icons.chevron_right_rounded,
+                            color: alertColor,
+                            size: 20,
+                          ),
                         ),
                       ],
-                    ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-
-                // Action Arrow
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: alertColor,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 16),
                 ),
               ],
             ),

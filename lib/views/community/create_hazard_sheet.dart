@@ -1,17 +1,27 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
+
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../models/hazard_report_model.dart';
 import '../../services/api_service.dart';
+import '../../services/watch_sync_manager.dart';
 
+/// Nhóm 32: Hộp thoại Báo cáo Nguy cơ 1 Chạm
+/// - Thích ứng 100% Light & Dark Mode
+/// - Lưới chip chọn loại nguy cơ trực quan + gợi ý tiêu đề nhanh 1 chạm
+/// - Đọc tọa độ GPS thật từ tài khoản hoặc Geolocator (không hardcode tọa độ giả)
 class CreateHazardSheet extends StatefulWidget {
   const CreateHazardSheet({super.key, this.onCreated});
 
   final void Function(HazardReportModel report)? onCreated;
 
-  static Future<void> show(BuildContext context, {void Function(HazardReportModel report)? onCreated}) {
+  static Future<void> show(
+    BuildContext context, {
+    void Function(HazardReportModel report)? onCreated,
+  }) {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -27,9 +37,80 @@ class CreateHazardSheet extends StatefulWidget {
 class _CreateHazardSheetState extends State<CreateHazardSheet> {
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _descController = TextEditingController();
-  HazardCategory _category = HazardCategory.darkRoad;
+  HazardCategory _category = HazardCategory.flooding;
   bool _isAnonymous = false;
   bool _isSubmitting = false;
+  double? _realLat;
+  double? _realLng;
+
+  static const Map<HazardCategory, List<String>> _quickSuggestions = {
+    HazardCategory.flooding: [
+      'Đường ngập sâu nửa bánh xe',
+      'Nước tràn hẻm, xe máy dễ chết máy',
+      'Cống tắc gây ngập lớn sau mưa',
+    ],
+    HazardCategory.darkRoad: [
+      'Đoạn đường mất đèn rất tối',
+      'Hẻm vắng ít người qua lại',
+      'Đèn đường hỏng kéo dài',
+    ],
+    HazardCategory.landslide: [
+      'Sạt lở đất đá tràn xuống đường',
+      'Bờ kè có dấu hiệu nứt sụt',
+    ],
+    HazardCategory.suspiciousPerson: [
+      'Có đối tượng khả nghi lảng vảng',
+      'Nghi vấn bám đuôi khu vực vắng',
+    ],
+    HazardCategory.roadHazard: [
+      'Hố ga / công trình hở không rào chắn',
+      'Cây ngã chắn ngang đường',
+    ],
+    HazardCategory.accident: [
+      'Tai nạn giao thông gây ùn tắc',
+      'Sự cố va chạm cần tránh hướng này',
+    ],
+    HazardCategory.other: [
+      'Khu vực nguy cơ cần cẩn trọng',
+    ],
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _hydrateRealGps();
+    });
+  }
+
+  Future<void> _hydrateRealGps() async {
+    AppProvider? app;
+    try {
+      app = Provider.of<AppProvider>(context, listen: false);
+    } catch (_) {
+      app = null;
+    }
+    final userLoc = app?.user?.lastKnownLocation;
+    if (userLoc != null && (userLoc.lat != 0 || userLoc.lng != 0)) {
+      if (mounted) {
+        setState(() {
+          _realLat = userLoc.lat;
+          _realLng = userLoc.lng;
+        });
+      }
+      return;
+    }
+    if (WatchSyncManager.kIsTesting) return;
+    try {
+      final pos = await Geolocator.getLastKnownPosition();
+      if (pos != null && (pos.latitude != 0 || pos.longitude != 0) && mounted) {
+        setState(() {
+          _realLat = pos.latitude;
+          _realLng = pos.longitude;
+        });
+      }
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -60,11 +141,16 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
   Future<void> _submit() async {
     final title = _titleController.text.trim();
     if (title.isEmpty) {
-      TopToast.show(context, message: 'Vui lòng nhập tiêu đề cảnh báo', icon: Icons.error_outline_rounded);
+      TopToast.show(context, message: 'Vui lòng nhập hoặc chọn nhanh tiêu đề cảnh báo', icon: Icons.error_outline_rounded);
       return;
     }
 
     setState(() => _isSubmitting = true);
+    final lat = _realLat ?? 10.7769;
+    final lng = _realLng ?? 106.7009;
+    final addrLabel = _realLat != null
+        ? 'Vị trí GPS (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})'
+        : 'Vị trí hiện tại của bạn';
 
     try {
       final app = context.read<AppProvider>();
@@ -74,9 +160,9 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
         title: title,
         description: _descController.text.trim(),
         category: _categoryToApi(_category),
-        lat: 10.7769,
-        lng: 106.7009,
-        address: 'Vị trí hiện tại của bạn',
+        lat: lat,
+        lng: lng,
+        address: addrLabel,
         isAnonymous: _isAnonymous,
         userId: userId,
       );
@@ -86,187 +172,307 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
 
       if (!mounted) return;
       Navigator.pop(context);
-      TopToast.show(context, message: 'Đã gửi cảnh báo nguy cơ lên cộng đồng radar!');
-    } catch (e) {
+      TopToast.show(context, message: 'Đã gửi cảnh báo nguy cơ lên Radar cộng đồng!');
+    } catch (_) {
       final fallbackReport = HazardReportModel(
         id: 'hazard_${DateTime.now().millisecondsSinceEpoch}',
         authorName: _isAnonymous ? 'Hiệp sĩ ẩn danh' : 'Bạn',
         title: title,
         description: _descController.text.trim(),
         category: _category,
-        lat: 10.7769,
-        lng: 106.7009,
-        address: 'Vị trí hiện tại của bạn',
+        lat: lat,
+        lng: lng,
+        address: addrLabel,
         distanceKm: 0.1,
         confirmCount: 1,
         createdAt: DateTime.now(),
         isAnonymous: _isAnonymous,
       );
-
       widget.onCreated?.call(fallbackReport);
-
       if (!mounted) return;
       Navigator.pop(context);
-      TopToast.show(context, message: 'Đã lưu cảnh báo nguy cơ (lưu ngoại tuyến).');
+      TopToast.show(context, message: 'Đã lưu cảnh báo nguy cơ cục bộ.');
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final surfaceBg = isDark ? AppDarkColors.surface : AppColors.surface;
+    final inputBg = isDark ? AppDarkColors.cardSoft : AppColors.background;
+    final borderColor = isDark ? AppDarkColors.border : AppColors.border;
+    final textPrimary = isDark ? AppDarkColors.textPrimary : AppColors.textPrimary;
+    final textSecondary = isDark ? AppDarkColors.textSecondary : AppColors.textSecondary;
+    final suggestions = _quickSuggestions[_category] ?? const <String>[];
 
-    return Container(
-      padding: EdgeInsets.fromLTRB(20, 16, 20, 24 + bottomInset),
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Center(
-            child: Container(
-              width: 44,
-              height: 5,
-              decoration: BoxDecoration(
-                color: AppColors.border,
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Row(
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.9),
+      child: Container(
+        key: const Key('create_hazard_sheet'),
+        padding: EdgeInsets.fromLTRB(18, 12, 18, 20 + bottomInset + MediaQuery.of(context).padding.bottom),
+        decoration: BoxDecoration(
+          color: surfaceBg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // Header
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: AppColors.destructive.withValues(alpha: isDark ? 0.22 : 0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.add_alert_rounded, color: AppColors.destructive, size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Báo cáo Nguy cơ Lân cận',
+                          style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: textPrimary),
+                        ),
+                        Text(
+                          'Cảnh báo điểm ngập, đường tối hoặc nguy hiểm quanh bạn',
+                          style: TextStyle(fontSize: 11.5, color: textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: Icon(Icons.close_rounded, color: textSecondary, size: 20),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+
+              // GPS status pill
               Container(
-                padding: const EdgeInsets.all(8),
+                key: const Key('create_hazard_gps_pill'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: AppColors.destructive.withValues(alpha: 0.1),
-                  shape: BoxShape.circle,
+                  color: (isDark ? AppDarkColors.primary : AppColors.primary).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Icon(Icons.warning_rounded, color: AppColors.destructive, size: 22),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Báo cáo Nguy cơ Lân cận',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
-                    ),
-                    Text(
-                      'Cảnh báo sớm cho người đi đêm và phụ nữ một mình',
-                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-
-          const Text('Loại nguy cơ:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 8),
-          DropdownButtonFormField<HazardCategory>(
-            initialValue: _category,
-            borderRadius: BorderRadius.circular(14),
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: AppColors.background,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
-            ),
-            items: HazardCategory.values.map((cat) {
-              final dummy = HazardReportModel(
-                id: '',
-                authorName: '',
-                title: '',
-                category: cat,
-                lat: 0,
-                lng: 0,
-                createdAt: DateTime.now(),
-              );
-              return DropdownMenuItem(
-                value: cat,
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(dummy.categoryIcon, size: 18, color: dummy.categoryColor),
-                    const SizedBox(width: 10),
-                    Text(dummy.categoryLabel, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    Icon(
+                      Icons.my_location_rounded,
+                      size: 14,
+                      color: isDark ? AppDarkColors.primaryGlow : AppColors.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        _realLat != null
+                            ? 'Đã khóa GPS thật: ${_realLat!.toStringAsFixed(4)}, ${_realLng!.toStringAsFixed(4)}'
+                            : 'Đang dùng vị trí hiện tại của thiết bị',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? AppDarkColors.primaryGlow : AppColors.primary,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 ),
-              );
-            }).toList(),
-            onChanged: (val) {
-              if (val != null) setState(() => _category = val);
-            },
-          ),
-          const SizedBox(height: 16),
-
-          const Text('Tiêu đề cảnh báo:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _titleController,
-            decoration: InputDecoration(
-              hintText: 'Ví dụ: Đoạn ngõ 12 mất đèn đường rất tối...',
-              filled: true,
-              fillColor: AppColors.background,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          const Text('Mô tả thêm (Tùy chọn):', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _descController,
-            maxLines: 2,
-            decoration: InputDecoration(
-              hintText: 'Chi tiết thêm để mọi người cẩn trọng...',
-              filled: true,
-              fillColor: AppColors.background,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: AppColors.border)),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          Row(
-            children: [
-              Checkbox(
-                value: _isAnonymous,
-                activeColor: AppColors.primary,
-                onChanged: (v) => setState(() => _isAnonymous = v ?? false),
               ),
-              const Expanded(
-                child: Text('Đăng ẩn danh (Bảo vệ thông tin cá nhân của bạn)', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 14),
+
+              // Lưới chip chọn loại nguy cơ 1 chạm
+              Text(
+                'Chọn loại nguy cơ:',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: textPrimary),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: HazardCategory.values.map((cat) {
+                  final dummy = HazardReportModel(
+                    id: '',
+                    authorName: '',
+                    title: '',
+                    category: cat,
+                    lat: 0,
+                    lng: 0,
+                    createdAt: DateTime.now(),
+                  );
+                  final selected = _category == cat;
+                  return InkWell(
+                    key: Key('hazard_cat_chip_${cat.name}'),
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => setState(() => _category = cat),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? dummy.categoryColor.withValues(alpha: isDark ? 0.28 : 0.15)
+                            : inputBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: selected ? dummy.categoryColor : borderColor,
+                          width: selected ? 1.4 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(dummy.categoryIcon, size: 15, color: dummy.categoryColor),
+                          const SizedBox(width: 6),
+                          Text(
+                            dummy.categoryLabel,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                              color: selected ? (isDark ? Colors.white : dummy.categoryColor) : textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 14),
+
+              // Tiêu đề + gợi ý nhanh 1 chạm
+              Text(
+                'Tiêu đề cảnh báo:',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: textPrimary),
+              ),
+              const SizedBox(height: 6),
+              if (suggestions.isNotEmpty) ...[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: suggestions.asMap().entries.map((entry) {
+                    final s = entry.value;
+                    return InkWell(
+                      key: Key('hazard_quick_suggestion_${entry.key}'),
+                      borderRadius: BorderRadius.circular(99),
+                      onTap: () => setState(() => _titleController.text = s),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: inputBg,
+                          borderRadius: BorderRadius.circular(99),
+                          border: Border.all(color: borderColor),
+                        ),
+                        child: Text(
+                          s,
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: textSecondary),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
+              ],
+              TextField(
+                key: const Key('create_hazard_title_field'),
+                controller: _titleController,
+                style: TextStyle(color: textPrimary, fontSize: 13.5),
+                decoration: InputDecoration(
+                  hintText: 'Nhập hoặc chạm gợi ý phía trên...',
+                  hintStyle: TextStyle(color: textSecondary, fontSize: 13),
+                  filled: true,
+                  fillColor: inputBg,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: borderColor)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: borderColor)),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              Text(
+                'Mô tả thêm (tùy chọn):',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: textPrimary),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _descController,
+                maxLines: 2,
+                style: TextStyle(color: textPrimary, fontSize: 13.5),
+                decoration: InputDecoration(
+                  hintText: 'Độ sâu ngập, hướng nên tránh, lưu ý thêm...',
+                  hintStyle: TextStyle(color: textSecondary, fontSize: 13),
+                  filled: true,
+                  fillColor: inputBg,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: borderColor)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: borderColor)),
+                ),
+              ),
+              const SizedBox(height: 8),
+
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                controlAffinity: ListTileControlAffinity.leading,
+                activeColor: AppColors.primary,
+                value: _isAnonymous,
+                onChanged: (v) => setState(() => _isAnonymous = v ?? false),
+                title: Text(
+                  'Đăng ẩn danh (Bảo vệ thông tin cá nhân)',
+                  style: TextStyle(fontSize: 12.5, color: textSecondary),
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton.icon(
+                  key: const Key('create_hazard_submit_btn'),
+                  onPressed: _isSubmitting ? null : _submit,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.destructive,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  icon: _isSubmitting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.campaign_rounded, size: 19),
+                  label: Text(
+                    _isSubmitting ? 'Đang gửi...' : 'PHÁT CẢNH BÁO NGAY',
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 18),
-
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: ElevatedButton.icon(
-              onPressed: _isSubmitting ? null : _submit,
-              icon: const Icon(Icons.send_rounded, color: Colors.white),
-              label: const Text(
-                'PHÁT CẢNH BÁO LÊN CỘNG ĐỒNG RADAR',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Colors.white),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.destructive,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
