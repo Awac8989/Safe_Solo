@@ -4784,8 +4784,7 @@ export const downloadMlDatasetExport = async (params: {
   onlyVerified?: boolean;
   format?: "jsonl" | "csv";
 }) => {
-  const token =
-    typeof window !== "undefined" ? window.localStorage.getItem("safesolo_admin_token") : null;
+  const token = getStoredAdminToken();
   const qs = new URLSearchParams({
     modelId: params.modelId || "ALL",
     onlyVerified: String(Boolean(params.onlyVerified)),
@@ -4978,6 +4977,180 @@ export const verifyDocumentPublicApi = async (docNumber: string, sig = "") => {
       };
     };
   };
+};
+
+// ===== Nhóm 39: SafeSolo Enterprise Command OS APIs =====
+export type WorkloadBadges = {
+  activeSos: number;
+  pendingKyc: number;
+  pendingEscrow: number;
+  pendingDecisions: number;
+  slaBreaches: number;
+  signedDocuments: number;
+  updatedAt: string;
+};
+
+export type ExecutiveSummary = {
+  readinessScore: number;
+  policyVersion: number;
+  sla: {
+    overallSlaScore: number;
+    breachCount: number;
+    metrics: {
+      p1Dispatch: { labelVi: string; targetLabel: string; compliancePct: number; status: string };
+      kycTurnaround: { labelVi: string; targetLabel: string; compliancePct: number; pendingCount: number; status: string };
+      escrowAudit: { labelVi: string; targetLabel: string; compliancePct: number; pendingCount: number; status: string };
+    };
+    breaches: Array<{
+      breachId: string;
+      category: string;
+      severity: string;
+      entityType: string;
+      entityId: string;
+      title: string;
+      elapsedLabel: string;
+      targetRoute: string;
+    }>;
+  };
+  fleetAndUsers: {
+    totalActiveUsers: number;
+    verifiedHeroes: number;
+    activeSosCount: number;
+    resolvedRecentCount: number;
+  };
+  mlOpsSummary: MlPipelineHealthResponse["data"]["summary"] | null;
+  documentVault: {
+    totalDocuments: number;
+    totalSigned: number;
+    chainValid: boolean;
+    brokenDocNumber: string | null;
+  };
+  shiftPresence: {
+    onlineCount: number;
+    operators: Array<{
+      socketId: string;
+      id: string;
+      name: string;
+      role: string;
+      roleTitle: string;
+      badgeNumber: string;
+      currentPath: string;
+      connectedAt: string;
+    }>;
+    activeClaimsCount: number;
+    activeClaims: Array<{
+      caseKey: string;
+      entityType: string;
+      entityId: string;
+      operatorId: string;
+      operatorName: string;
+      badgeNumber: string;
+      claimedAt: string;
+    }>;
+  };
+  generatedAt: string;
+};
+
+export type GlobalSearchResults = {
+  incidents: Array<{ id: string; title: string; subtitle: string; route: string }>;
+  users: Array<{ id: string; title: string; subtitle: string; route: string }>;
+  heroes: Array<{ id: string; title: string; subtitle: string; route: string }>;
+  kycDocs: Array<{ id: string; title: string; subtitle: string; route: string }>;
+  documents: Array<{ id: string; docNumber: string; title: string; subtitle: string; route: string }>;
+};
+
+export type TocPolicyResponse = {
+  activePolicy: {
+    version: number;
+    settings: Record<string, number | boolean>;
+    updatedAt: string;
+    updatedBy: { name: string; badgeNumber: string; role: string };
+  };
+  bounds: Record<
+    string,
+    { min?: number; max?: number; default: number | boolean; type: string; labelVi: string }
+  >;
+  lockedInvariants: Array<{ code: string; labelVi: string }>;
+  history: Array<{
+    id: string;
+    version: number;
+    changeReason: string;
+    diffEntries: Array<{ field: string; before: unknown; after: unknown }>;
+    updatedBy?: { name?: string; badgeNumber?: string };
+    createdAt: string;
+  }>;
+};
+
+export const fetchWorkloadBadges = async () => {
+  return request<{ success: true; data: WorkloadBadges }>("/admin/workload-badges");
+};
+
+export const fetchExecutiveSummary = async () => {
+  return request<{ success: true; data: ExecutiveSummary }>("/admin/executive/summary");
+};
+
+export const fetchGlobalSearch = async (q: string) => {
+  return request<{ success: true; data: GlobalSearchResults }>(
+    `/admin/global-search?q=${encodeURIComponent(q)}`,
+  );
+};
+
+export const fetchTocPolicies = async () => {
+  return request<{ success: true; data: TocPolicyResponse }>("/admin/policies");
+};
+
+export const updateTocPoliciesApi = async (
+  settings: Record<string, number | boolean>,
+  changeReason: string,
+) => {
+  return request<{
+    success: true;
+    data: {
+      activePolicy: TocPolicyResponse["activePolicy"];
+      diffEntries: Array<{ field: string; before: unknown; after: unknown }>;
+    };
+  }>("/admin/policies", {
+    method: "PUT",
+    body: JSON.stringify({ settings, changeReason }),
+  });
+};
+
+export const resetTocPoliciesApi = async () => {
+  return request<{ success: true; data: { activePolicy: TocPolicyResponse["activePolicy"] } }>(
+    "/admin/policies/reset",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+};
+
+export const bulkSignDocumentsApi = async (docIds: string[], dispatchToApp = true) => {
+  return request<{
+    success: true;
+    data: { signedCount: number; failedCount: number; signed: Array<{ id: string; docNumber: string }> };
+  }>("/admin/documents/bulk-sign", {
+    method: "POST",
+    body: JSON.stringify({ docIds, dispatchToApp }),
+  });
+};
+
+export const bulkLabelTelemetryApi = async (
+  recordIds: string[],
+  hitlStatus: string,
+  hitlNote?: string,
+) => {
+  return request<{
+    success: true;
+    data: { updatedCount: number; failedCount: number };
+  }>("/admin/ml-ops/records/bulk-label", {
+    method: "POST",
+    body: JSON.stringify({ recordIds, hitlStatus, hitlNote }),
+  });
+};
+
+export const verifyAdminUnlockApi = async (password: string) => {
+  return request<{ success: true; data: { unlockedAt: string } }>("/admin/auth/verify-unlock", {
+    method: "POST",
+    body: JSON.stringify({ password }),
+  });
 };
 
 

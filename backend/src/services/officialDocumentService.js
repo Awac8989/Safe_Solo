@@ -491,6 +491,19 @@ async function signAndIssueDocument(docId, adminUser = {}, { dispatchToApp = tru
     },
   }).catch(() => {});
 
+  try {
+    const { emitTocEvent } = require('../sockets/tocSocket');
+    emitTocEvent('OFFICIAL_DOCUMENT_SIGNED', {
+      docId: String(doc._id),
+      docNumber: doc.docNumber,
+      docType: doc.docType,
+      recipientName: doc.recipientName,
+      signedBy: signedBy.name,
+    });
+  } catch (_e) {
+    // socket optional
+  }
+
   const out = doc.toObject ? doc.toObject() : doc;
   return { ...out, id: String(out._id) };
 }

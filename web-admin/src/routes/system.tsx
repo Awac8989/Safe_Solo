@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -7,13 +7,18 @@ import {
   Cpu,
   Database,
   HardDrive,
+  History,
   KeyRound,
   Lock,
   Mail,
   RefreshCw,
+  RotateCcw,
+  Save,
   Send,
   Server,
+  ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Unlock,
   UserPlus,
@@ -23,7 +28,13 @@ import {
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
-import { testDispatchOmnichannel } from "@/lib/api";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import {
+  fetchTocPolicies,
+  resetTocPoliciesApi,
+  testDispatchOmnichannel,
+  updateTocPoliciesApi,
+} from "@/lib/api";
 import {
   createAdminStaffApi,
   fetchAdminStaff,
@@ -48,9 +59,15 @@ function formatUptime(sec: number) {
 
 function SystemOpsPage() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"infra" | "channels" | "staff">("infra");
+  const { adminUser } = useAdminAuth();
+  const isSuperAdmin = adminUser?.role === "superadmin";
+  const [activeTab, setActiveTab] = useState<"infra" | "channels" | "staff" | "policies">("infra");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Dynamic Policy state (Nhóm 39)
+  const [policyDraft, setPolicyDraft] = useState<Record<string, number | boolean>>({});
+  const [policyReason, setPolicyReason] = useState("");
 
   // Quick real channel test state
   const [testEmail, setTestEmail] = useState("");
@@ -73,6 +90,54 @@ function SystemOpsPage() {
     queryKey: ["admin-staff-list"],
     queryFn: fetchAdminStaff,
     enabled: activeTab === "staff",
+  });
+
+  const policiesQuery = useQuery({
+    queryKey: ["admin-toc-policies"],
+    queryFn: fetchTocPolicies,
+    enabled: activeTab === "policies",
+  });
+
+  useEffect(() => {
+    const activeSettings = policiesQuery.data?.data.activePolicy.settings;
+    if (activeSettings) {
+      setPolicyDraft({ ...activeSettings });
+    }
+  }, [policiesQuery.data?.data.activePolicy.version]);
+
+  const savePoliciesMutation = useMutation({
+    mutationFn: () =>
+      updateTocPoliciesApi(
+        policyDraft,
+        policyReason.trim() || "Điều chỉnh ngưỡng vận hành TOC",
+      ),
+    onSuccess: (res) => {
+      const diffs = res.data.diffEntries.length;
+      setPolicyReason("");
+      setNotice(
+        `Đã lưu Chính sách AI phiên bản v${res.data.activePolicy.version} (${diffs} tham số thay đổi) và kích hoạt tức thì!`,
+      );
+      setTimeout(() => setNotice(null), 5000);
+      void queryClient.invalidateQueries({ queryKey: ["admin-toc-policies"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-executive-summary"] });
+    },
+    onError: (err: Error) => {
+      setErrorMsg(err.message);
+      setTimeout(() => setErrorMsg(null), 5000);
+    },
+  });
+
+  const resetPoliciesMutation = useMutation({
+    mutationFn: () => resetTocPoliciesApi(),
+    onSuccess: (res) => {
+      setNotice(`Đã khôi phục toàn bộ ngưỡng AI về Chuẩn 115 (v${res.data.activePolicy.version}).`);
+      setTimeout(() => setNotice(null), 4500);
+      void queryClient.invalidateQueries({ queryKey: ["admin-toc-policies"] });
+    },
+    onError: (err: Error) => {
+      setErrorMsg(err.message);
+      setTimeout(() => setErrorMsg(null), 5000);
+    },
   });
 
   const testChannelMutation = useMutation({
@@ -195,12 +260,25 @@ function SystemOpsPage() {
             >
               <Users className="h-3.5 w-3.5" /> Nhân sự ca trực &amp; RBAC
             </button>
+            <button
+              type="button"
+              data-testid="system-tab-policies"
+              onClick={() => setActiveTab("policies")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                activeTab === "policies"
+                  ? "bg-primary text-primary-foreground"
+                  : "border border-border bg-card text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" /> Chính sách &amp; Ngưỡng AI
+            </button>
           </div>
           <button
             type="button"
             onClick={() => {
               void healthQuery.refetch();
               if (activeTab === "staff") void staffQuery.refetch();
+              if (activeTab === "policies") void policiesQuery.refetch();
             }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-accent cursor-pointer"
           >
@@ -557,6 +635,215 @@ function SystemOpsPage() {
                     </div>
                   ))
                 )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: DYNAMIC POLICY & AI THRESHOLD CONTROL CENTER (Nhóm 39) */}
+        {activeTab === "policies" && (
+          <div className="space-y-4">
+            {/* Locked Safety Invariants Banner */}
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-500">
+                  <ShieldCheck className="h-4 w-4" />
+                  4 BẤT BIẾN AN TOÀN KHÓA CỨNG (KHÔNG THỂ TẮT BẰNG CHÍNH SÁCH ĐỘNG)
+                </div>
+                <span className="font-mono text-[11px] font-bold text-emerald-500">
+                  Policy v{policiesQuery.data?.data.activePolicy.version ?? 1}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(policiesQuery.data?.data.lockedInvariants ?? []).map((inv) => (
+                  <div
+                    key={inv.code}
+                    className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-card/80 px-2.5 py-1.5 text-[11px]"
+                  >
+                    <Lock className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                    <span className="font-medium text-foreground">{inv.labelVi}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {!isSuperAdmin && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-500 flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4 shrink-0" />
+                Chỉ tài khoản Tổng Chỉ huy (SuperAdmin) mới có quyền chỉnh sửa ngưỡng tác chiến AI &amp; SLA. Bạn đang ở chế độ chỉ đọc.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Left: Dynamic Parameters Form */}
+              <div className="lg:col-span-7 rounded-xl border border-border bg-card p-4 space-y-4">
+                <div className="flex items-center justify-between border-b border-border pb-2.5">
+                  <div>
+                    <h3 className="text-sm font-bold text-foreground">
+                      Thông số Ngưỡng AI &amp; SLA Đang Áp dụng Thời gian thực
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Mọi thay đổi được kiểm biên an toàn (Min–Max), phát sóng Socket tới toàn TOC và ghi nhật ký Diff.
+                    </p>
+                  </div>
+                  {isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (window.confirm("Khôi phục toàn bộ ngưỡng AI & SLA về Chuẩn 115 mặc định?")) {
+                          resetPoliciesMutation.mutate();
+                        }
+                      }}
+                      disabled={resetPoliciesMutation.isPending}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-500 hover:bg-amber-500/20 cursor-pointer shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Chuẩn 115
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {Object.entries(policiesQuery.data?.data.bounds ?? {}).map(([field, meta]) => {
+                    const currentVal = policyDraft[field] ?? meta.default;
+                    const isBool = meta.type === "boolean";
+
+                    return (
+                      <div
+                        key={field}
+                        className="rounded-lg border border-border/80 bg-background/50 p-3 space-y-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <label className="text-xs font-semibold text-foreground leading-snug">
+                            {meta.labelVi}
+                          </label>
+                          <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                            {isBool ? "Bật/Tắt" : `${meta.min}–${meta.max}`}
+                          </span>
+                        </div>
+
+                        {isBool ? (
+                          <button
+                            type="button"
+                            disabled={!isSuperAdmin}
+                            onClick={() =>
+                              setPolicyDraft((prev) => ({ ...prev, [field]: !Boolean(currentVal) }))
+                            }
+                            className={`w-full rounded-md border px-2.5 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-60 ${
+                              currentVal
+                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-500"
+                                : "border-border bg-muted text-muted-foreground"
+                            }`}
+                          >
+                            {currentVal ? "ĐANG BẬT (ENABLED)" : "ĐANG TẮT (DISABLED)"}
+                          </button>
+                        ) : (
+                          <input
+                            type="number"
+                            disabled={!isSuperAdmin}
+                            min={meta.min}
+                            max={meta.max}
+                            step={
+                              typeof meta.default === "number" && !Number.isInteger(meta.default)
+                                ? 0.05
+                                : 1
+                            }
+                            value={typeof currentVal === "number" ? currentVal : Number(meta.default)}
+                            onChange={(e) => {
+                              const parsed = Number(e.target.value);
+                              if (!Number.isNaN(parsed)) {
+                                setPolicyDraft((prev) => ({ ...prev, [field]: parsed }));
+                              }
+                            }}
+                            className="w-full rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary disabled:opacity-60"
+                          />
+                        )}
+                        <div className="text-[10px] text-muted-foreground font-mono">
+                          Mặc định 115: {String(meta.default)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {isSuperAdmin && (
+                  <div className="border-t border-border pt-3 space-y-2.5">
+                    <input
+                      type="text"
+                      value={policyReason}
+                      onChange={(e) => setPolicyReason(e.target.value)}
+                      placeholder="Nhập lý do điều chỉnh chính sách (VD: Cao điểm bão đêm, siết ngưỡng gian lận)..."
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                    />
+                    <button
+                      type="button"
+                      disabled={savePoliciesMutation.isPending}
+                      onClick={() => savePoliciesMutation.mutate()}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-xs font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Save className="h-4 w-4" />
+                      {savePoliciesMutation.isPending
+                        ? "Đang kiểm biên & lưu..."
+                        : "Lưu & Áp dụng Tức thì (Ghi Diff Audit)"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Policy Version Diff History */}
+              <div className="lg:col-span-5 rounded-xl border border-border bg-card p-4 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-foreground">
+                  <History className="h-4 w-4 text-sky-500" />
+                  Lịch sử Thay đổi Chính sách (Before &rarr; After Diff)
+                </div>
+                <div className="space-y-2.5 max-h-[65vh] overflow-y-auto">
+                  {(policiesQuery.data?.data.history ?? []).length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      Đang sử dụng bộ thông số Chuẩn 115 mặc định (chưa có lịch sử chỉnh sửa).
+                    </p>
+                  ) : (
+                    (policiesQuery.data?.data.history ?? []).map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-lg border border-border/80 bg-background/60 p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-primary">
+                            Phiên bản v{item.version}
+                          </span>
+                          <span className="text-[10px] font-mono text-muted-foreground">
+                            {new Date(item.createdAt).toLocaleString("vi-VN")}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-medium text-foreground">
+                          {item.changeReason || "Cập nhật chính sách"}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          Người duyệt: {item.updatedBy?.name || "SuperAdmin"} (
+                          {item.updatedBy?.badgeNumber || "TOC"})
+                        </div>
+                        {item.diffEntries.length > 0 && (
+                          <div className="space-y-1 border-t border-border/60 pt-1.5 font-mono text-[10.5px]">
+                            {item.diffEntries.map((d) => (
+                              <div key={d.field} className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground truncate">{d.field}</span>
+                                <span className="shrink-0">
+                                  <span className="text-rose-500 line-through mr-1">
+                                    {String(d.before)}
+                                  </span>
+                                  &rarr;{" "}
+                                  <span className="text-emerald-500 font-bold">
+                                    {String(d.after)}
+                                  </span>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
           </div>

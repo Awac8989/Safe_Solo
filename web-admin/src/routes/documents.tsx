@@ -1,10 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import * as XLSX from "xlsx";
 import {
   CheckCircle2,
   FilePlus2,
   FileSignature,
+  FileSpreadsheet,
   Lock,
   Printer,
   Search,
@@ -16,6 +18,7 @@ import {
 import { Topbar } from "@/components/Topbar";
 import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
 import {
+  bulkSignDocumentsApi,
   fetchOfficialDocuments,
   fetchDocumentSources,
   createOfficialDocumentApi,
@@ -55,6 +58,7 @@ function OfficialDocumentsCenterPage() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [selectedDoc, setSelectedDoc] = useState<OfficialDocumentItem | null>(null);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   // Create Wizard state
@@ -123,6 +127,20 @@ function OfficialDocumentsCenterPage() {
       void qc.invalidateQueries({ queryKey: ["admin-official-documents"] });
     },
     onError: (err: Error) => setNotice(`Không thể thu hồi: ${err.message}`),
+  });
+
+  const bulkSignMutation = useMutation({
+    mutationFn: (docIds: string[]) => bulkSignDocumentsApi(docIds, true),
+    onSuccess: (res) => {
+      setSelectedDocIds([]);
+      setNotice(
+        `Đã ký số hàng loạt thành công ${res.data.signedCount} văn bản (${res.data.failedCount} bỏ qua/lỗi)!`,
+      );
+      setTimeout(() => setNotice(null), 5000);
+      void qc.invalidateQueries({ queryKey: ["admin-official-documents"] });
+      void qc.invalidateQueries({ queryKey: ["admin-workload-badges"] });
+    },
+    onError: (err: Error) => setNotice(`Lỗi ký hàng loạt: ${err.message}`),
   });
 
   const verifyChainMutation = useMutation({
@@ -259,11 +277,85 @@ function OfficialDocumentsCenterPage() {
           </select>
         </div>
 
+        {/* Bulk Operations Toolbar (Nhóm 39) */}
+        {selectedDocIds.length > 0 && (
+          <div
+            data-testid="documents-bulk-bar"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/40 bg-primary/10 px-4 py-2.5 text-xs"
+          >
+            <span className="font-bold text-primary">
+              Đã chọn {selectedDocIds.length} văn bản
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={bulkSignMutation.isPending}
+                onClick={() => {
+                  const draftIds = docs
+                    .filter((d) => selectedDocIds.includes(d.id) && d.status === "DRAFT")
+                    .map((d) => d.id);
+                  if (draftIds.length === 0) {
+                    setNotice("Các văn bản đã chọn đều đã ký số hoặc đã thu hồi.");
+                    setTimeout(() => setNotice(null), 3500);
+                    return;
+                  }
+                  bulkSignMutation.mutate(draftIds);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+              >
+                <FileSignature className="h-3.5 w-3.5" />
+                {bulkSignMutation.isPending ? "Đang ký số..." : "Ký số hàng loạt (Bản nháp)"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = docs.filter((d) => selectedDocIds.includes(d.id));
+                  const rows = chosen.map((d) => ({
+                    SoHieu: d.docNumber,
+                    Loai: d.docType,
+                    TieuDe: d.title,
+                    NguoiNhan: d.recipientName,
+                    TrangThai: d.status,
+                    NguoiKy: d.signedBy?.name || "",
+                    MaBamSHA256: d.contentHash || "",
+                    NgayTao: d.createdAt,
+                  }));
+                  const wb = XLSX.utils.book_new();
+                  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "VanBan_DaChon");
+                  XLSX.writeFile(wb, `SafeSolo_Documents_Selected_${chosen.length}.xlsx`);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-500 hover:bg-sky-500/25 cursor-pointer"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Xuất Excel ({selectedDocIds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedDocIds([])}
+                className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                Bỏ chọn
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Document Vault Table */}
         <div className="rounded-xl border border-border bg-card overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-border bg-muted/20 text-muted-foreground">
+                <th className="p-3 w-8 text-center">
+                  <input
+                    type="checkbox"
+                    aria-label="Chọn tất cả văn bản"
+                    checked={docs.length > 0 && selectedDocIds.length === docs.length}
+                    onChange={(e) =>
+                      setSelectedDocIds(e.target.checked ? docs.map((d) => d.id) : [])
+                    }
+                    className="rounded border-border cursor-pointer"
+                  />
+                </th>
                 <th className="p-3 text-left">Số hiệu Văn bản</th>
                 <th className="p-3 text-left">Loại &amp; Tiêu đề</th>
                 <th className="p-3 text-left">Đối tượng liên quan</th>
@@ -275,7 +367,7 @@ function OfficialDocumentsCenterPage() {
             <tbody className="divide-y divide-border/50">
               {docs.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-10 text-center text-muted-foreground">
+                  <td colSpan={7} className="p-10 text-center text-muted-foreground">
                     Chưa có văn bản nào trong Kho Lưu trữ. Bấm{" "}
                     <b>"Soạn &amp; Ký Văn bản Mới"</b> để ban hành văn bản đầu tiên tự động điền từ dữ liệu thật!
                   </td>
@@ -286,8 +378,24 @@ function OfficialDocumentsCenterPage() {
                     label: doc.status,
                     cls: "bg-muted text-foreground",
                   };
+                  const checked = selectedDocIds.includes(doc.id);
                   return (
-                    <tr key={doc.id} className="hover:bg-accent/20">
+                    <tr key={doc.id} className={`hover:bg-accent/20 ${checked ? "bg-primary/5" : ""}`}>
+                      <td className="p-3 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`Chọn ${doc.docNumber}`}
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedDocIds((prev) =>
+                              e.target.checked
+                                ? [...prev, doc.id]
+                                : prev.filter((id) => id !== doc.id),
+                            )
+                          }
+                          className="rounded border-border cursor-pointer"
+                        />
+                      </td>
                       <td className="p-3 font-mono font-bold text-primary whitespace-nowrap">
                         {doc.docNumber}
                       </td>

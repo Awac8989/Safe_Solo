@@ -206,9 +206,19 @@ function inferRoutineDrift(input = {}) {
   const topDrivers = attributions.filter((a) => a.contribution > 0.15).slice(0, 3);
   const elapsedMs = Number(process.hrtime.bigint() - startedNs) / 1e6;
 
+  let attentionThreshold = 0.65;
+  let watchThreshold = 0.35;
+  try {
+    const tocPolicy = require('../services/tocPolicyService').getActivePolicySync();
+    attentionThreshold = Number(tocPolicy?.settings?.ml3AttentionThreshold ?? 0.65);
+    watchThreshold = Number(tocPolicy?.settings?.ml3WatchThreshold ?? 0.35);
+  } catch (_e) {
+    // default fallback
+  }
+
   let riskLevel = 'STABLE';
-  if (prob >= 0.65) riskLevel = 'ATTENTION';
-  else if (prob >= 0.35) riskLevel = 'WATCH';
+  if (prob >= attentionThreshold) riskLevel = 'ATTENTION';
+  else if (prob >= watchThreshold) riskLevel = 'WATCH';
 
   return {
     riskProbability: Number(prob.toFixed(4)),

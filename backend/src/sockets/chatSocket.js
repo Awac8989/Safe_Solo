@@ -28,7 +28,11 @@ function initializeChatSocket(io) {
         return next();
       }
 
-      const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+      const token =
+        socket.handshake.auth?.token ||
+        socket.handshake.auth?.adminToken ||
+        socket.handshake.query?.token ||
+        socket.handshake.query?.adminToken;
       const apiKey = socket.handshake.auth?.apiKey || socket.handshake.query?.apiKey;
 
       // Cho phép kênh WebRTC / Audio PTT hiện trường & Bác sĩ 115 TOC qua JWT hoặc API Key hợp lệ

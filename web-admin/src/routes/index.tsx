@@ -18,6 +18,7 @@ import {
   FileText,
   HeartPulse,
   Keyboard,
+  KeyRound,
   Lock,
   MapPin,
   Maximize2,
@@ -27,6 +28,7 @@ import {
   Play,
   QrCode,
   Radio,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -53,6 +55,7 @@ import { AiIncidentCopilotDrawer } from "@/components/AiIncidentCopilotDrawer";
 import { News2ClinicalTriageModal } from "@/components/News2ClinicalTriageModal";
 import { OfflineQrCode } from "@/components/OfflineQrCode";
 import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
+import { CaseClaimLockBanner } from "@/components/CaseClaimLockBanner";
 import {
   fetchAdminOverview,
   fetchHealthInfo,
@@ -62,6 +65,9 @@ import {
   submitHitlAction,
   runClinicalSop,
   createOfficialDocumentApi,
+  dispatchHeroesToIncidentApi,
+  reassignHeroApi,
+  escalateIncident115Api,
   type OfficialDocumentItem,
 } from "@/lib/api";
 import type { BreakGlassVaultResult, HitlActionPayload } from "@/lib/api";
@@ -123,6 +129,49 @@ function DispatchCenter() {
   const [showDrawerShareQr, setShowDrawerShareQr] = useState(false);
   const [copiedTrackUrl, setCopiedTrackUrl] = useState(false);
   const [issuedDispatchDoc, setIssuedDispatchDoc] = useState<OfficialDocumentItem | null>(null);
+  const [tocNotice, setTocNotice] = useState<{ type: "success" | "warning" | "error"; message: string } | null>(null);
+  const clearLastEvent = () => setTocNotice(null);
+
+  const dispatchHeroMutation = useMutation({
+    mutationFn: ({ incidentId, expandToRing2 }: { incidentId: string; expandToRing2?: boolean }) =>
+      dispatchHeroesToIncidentApi(incidentId, { expandToRing2 }),
+    onSuccess: (res, vars) => {
+      setTocNotice({
+        type: "success",
+        message: vars.expandToRing2
+          ? `Đã mở rộng Vòng 2 (5km) & phát lệnh tới ${res.data?.dispatchedCount ?? 0} Hiệp sĩ!`
+          : `Đã phát lệnh điều phối tới ${res.data?.dispatchedCount ?? 0} Hiệp sĩ KYC gần nhất!`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+    },
+    onError: (err: Error) => setTocNotice({ type: "error", message: `Lỗi điều phối Hiệp sĩ: ${err.message}` }),
+  });
+
+  const reassignHeroMutation = useMutation({
+    mutationFn: ({ incidentId, volunteerId, reason }: { incidentId: string; volunteerId: string; reason: string }) =>
+      reassignHeroApi(incidentId, { volunteerId, reason }),
+    onSuccess: () => {
+      setTocNotice({
+        type: "warning",
+        message: "Đã thu hồi ca Hiệp sĩ & tái phát lệnh tới ứng viên kế tiếp trong hàng đợi ML-4.",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+    },
+    onError: (err: Error) => setTocNotice({ type: "error", message: `Lỗi thu hồi ca: ${err.message}` }),
+  });
+
+  const escalate115Mutation = useMutation({
+    mutationFn: ({ incidentId, reason }: { incidentId: string; reason?: string }) =>
+      escalateIncident115Api(incidentId, { reason, supervisorCode: adminUser?.badgeNumber || supervisorCode }),
+    onSuccess: (res) => {
+      setTocNotice({
+        type: "warning",
+        message: `Đã chuyển tuyến Cấp cứu 115 (${res.data?.recommendedHospital?.name || "Bệnh viện gần nhất"})!`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+    },
+    onError: (err: Error) => setTocNotice({ type: "error", message: `Lỗi chuyển tuyến 115: ${err.message}` }),
+  });
 
   const issueDispatchDocMutation = useMutation({
     mutationFn: ({ incidentId, docType }: { incidentId: string; docType: string }) =>
@@ -784,6 +833,9 @@ function DispatchCenter() {
                         </button>
                       </div>
                     </div>
+
+                    {/* Khóa chống đè thời gian thực giữa các Điều phối viên (Nhóm 39) */}
+                    <CaseClaimLockBanner entityType="INCIDENT" entityId={selected.id} />
 
                     {/* Trạng thái Xác thực An toàn 2 chiều (4-digit Handshake) & Đội hình Hiệp sĩ thực tế */}
                     {(selected.handshake || (selected.teamResponders && selected.teamResponders.length > 0)) && (

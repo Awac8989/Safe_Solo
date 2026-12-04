@@ -22,6 +22,7 @@ import { Route as IncidentsRouteImport } from './routes/incidents'
 import { Route as HeroshieldRouteImport } from './routes/heroshield'
 import { Route as HeroesRouteImport } from './routes/heroes'
 import { Route as HazardsRouteImport } from './routes/hazards'
+import { Route as ExecutiveRouteImport } from './routes/executive'
 import { Route as DocumentsRouteImport } from './routes/documents'
 import { Route as DecisionsRouteImport } from './routes/decisions'
 import { Route as BloodrelayRouteImport } from './routes/bloodrelay'
@@ -99,6 +100,11 @@ const HazardsRoute = HazardsRouteImport.update({
   path: '/hazards',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ExecutiveRoute = ExecutiveRouteImport.update({
+  id: '/executive',
+  path: '/executive',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DocumentsRoute = DocumentsRouteImport.update({
   id: '/documents',
   path: '/documents',
@@ -163,6 +169,7 @@ export interface FileRoutesByFullPath {
   '/bloodrelay': typeof BloodrelayRoute
   '/decisions': typeof DecisionsRoute
   '/documents': typeof DocumentsRoute
+  '/executive': typeof ExecutiveRoute
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
@@ -189,6 +196,7 @@ export interface FileRoutesByTo {
   '/bloodrelay': typeof BloodrelayRoute
   '/decisions': typeof DecisionsRoute
   '/documents': typeof DocumentsRoute
+  '/executive': typeof ExecutiveRoute
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
@@ -216,6 +224,7 @@ export interface FileRoutesById {
   '/bloodrelay': typeof BloodrelayRoute
   '/decisions': typeof DecisionsRoute
   '/documents': typeof DocumentsRoute
+  '/executive': typeof ExecutiveRoute
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
@@ -244,6 +253,7 @@ export interface FileRouteTypes {
     | '/bloodrelay'
     | '/decisions'
     | '/documents'
+    | '/executive'
     | '/hazards'
     | '/heroes'
     | '/heroshield'
@@ -270,6 +280,7 @@ export interface FileRouteTypes {
     | '/bloodrelay'
     | '/decisions'
     | '/documents'
+    | '/executive'
     | '/hazards'
     | '/heroes'
     | '/heroshield'
@@ -296,6 +307,7 @@ export interface FileRouteTypes {
     | '/bloodrelay'
     | '/decisions'
     | '/documents'
+    | '/executive'
     | '/hazards'
     | '/heroes'
     | '/heroshield'
@@ -323,6 +335,7 @@ export interface RootRouteChildren {
   BloodrelayRoute: typeof BloodrelayRoute
   DecisionsRoute: typeof DecisionsRoute
   DocumentsRoute: typeof DocumentsRoute
+  ExecutiveRoute: typeof ExecutiveRoute
   HazardsRoute: typeof HazardsRoute
   HeroesRoute: typeof HeroesRoute
   HeroshieldRoute: typeof HeroshieldRoute
@@ -435,6 +448,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HazardsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/executive': {
+      id: '/executive'
+      path: '/executive'
+      fullPath: '/executive'
+      preLoaderRoute: typeof ExecutiveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/documents': {
       id: '/documents'
       path: '/documents'
@@ -523,6 +543,7 @@ const rootRouteChildren: RootRouteChildren = {
   BloodrelayRoute: BloodrelayRoute,
   DecisionsRoute: DecisionsRoute,
   DocumentsRoute: DocumentsRoute,
+  ExecutiveRoute: ExecutiveRoute,
   HazardsRoute: HazardsRoute,
   HeroesRoute: HeroesRoute,
   HeroshieldRoute: HeroshieldRoute,

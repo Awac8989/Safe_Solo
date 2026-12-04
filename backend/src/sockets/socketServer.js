@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { Server } = require('socket.io');
 const { initializeChatSocket } = require('./chatSocket');
 const { initializeWatchSocket } = require('./watchSocket');
+const { initializeTocSocket } = require('./tocSocket');
 const { resolveCorsOrigin } = require('../lib/corsConfig');
 const chatService = require('../services/chatService');
 
@@ -72,6 +73,7 @@ function initializeSocket(server) {
 
   initializeChatSocket(ioInstance);
   initializeWatchSocket(ioInstance);
+  initializeTocSocket(ioInstance);
 
   ioInstance.on('connection', (socket) => {
     console.log('Socket connected:', socket.id);

@@ -30,8 +30,10 @@ import {
 } from "recharts";
 import { Topbar } from "@/components/Topbar";
 import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
+import { CaseClaimLockBanner } from "@/components/CaseClaimLockBanner";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
+  bulkLabelTelemetryApi,
   fetchDecisionQueue,
   fetchDecisionHistory,
   executeAdminDecisionApi,
@@ -74,6 +76,7 @@ function AiDecisionsAndDataOpsPage() {
   // Telemetry filters
   const [modelFilter, setModelFilter] = useState("ALL");
   const [hitlFilter, setHitlFilter] = useState("ALL");
+  const [selectedTelemetryIds, setSelectedTelemetryIds] = useState<string[]>([]);
   const [exporting, setExporting] = useState(false);
 
   const queueQuery = useQuery({
@@ -139,6 +142,19 @@ function AiDecisionsAndDataOpsPage() {
       void qc.invalidateQueries({ queryKey: ["admin-ml-telemetry-records"] });
       void qc.invalidateQueries({ queryKey: ["admin-ml-pipeline-health"] });
     },
+  });
+
+  const bulkLabelMutation = useMutation({
+    mutationFn: ({ recordIds, hitlStatus }: { recordIds: string[]; hitlStatus: string }) =>
+      bulkLabelTelemetryApi(recordIds, hitlStatus, "Gán nhãn HITL hàng loạt bởi TOC"),
+    onSuccess: (res, vars) => {
+      setSelectedTelemetryIds([]);
+      setNotice(`Đã gán nhãn ${vars.hitlStatus} hàng loạt cho ${res.data.updatedCount} bản ghi AI!`);
+      setTimeout(() => setNotice(null), 4500);
+      void qc.invalidateQueries({ queryKey: ["admin-ml-telemetry-records"] });
+      void qc.invalidateQueries({ queryKey: ["admin-ml-pipeline-health"] });
+    },
+    onError: (err: Error) => setNotice(`Lỗi gán nhãn hàng loạt: ${err.message}`),
   });
 
   const queueItems = queueQuery.data?.data.items ?? [];
@@ -394,6 +410,12 @@ function AiDecisionsAndDataOpsPage() {
                         </p>
                       </div>
                     </div>
+
+                    {/* Real-time Anti-Collision Case Lock (Nhóm 39) */}
+                    <CaseClaimLockBanner
+                      entityType="DECISION"
+                      entityId={selectedItem.refEntityId}
+                    />
 
                     {/* AI Recommendation Box */}
                     <div className="rounded-xl border border-primary/30 bg-primary/8 p-4 space-y-2">
@@ -693,10 +715,73 @@ function AiDecisionsAndDataOpsPage() {
               </select>
             </div>
 
+            {/* Bulk HITL Labeling Bar (Nhóm 39) */}
+            {selectedTelemetryIds.length > 0 && (
+              <div
+                data-testid="telemetry-bulk-bar"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/40 bg-primary/10 px-4 py-2.5 text-xs"
+              >
+                <span className="font-bold text-primary">
+                  Đã chọn {selectedTelemetryIds.length} bản ghi suy luận AI
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={bulkLabelMutation.isPending}
+                    onClick={() =>
+                      bulkLabelMutation.mutate({
+                        recordIds: selectedTelemetryIds,
+                        hitlStatus: "CONFIRMED_TRUE",
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ThumbsUp className="h-3.5 w-3.5" /> Đúng thực tế hàng loạt
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkLabelMutation.isPending}
+                    onClick={() =>
+                      bulkLabelMutation.mutate({
+                        recordIds: selectedTelemetryIds,
+                        hitlStatus: "FALSE_POSITIVE",
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 font-bold text-white hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ThumbsDown className="h-3.5 w-3.5" /> Báo giả hàng loạt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTelemetryIds([])}
+                    className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    Bỏ chọn
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="rounded-xl border border-border bg-card overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-border text-muted-foreground bg-muted/20">
+                    <th className="p-2.5 w-8 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả bản ghi AI"
+                        checked={
+                          telemetryRecords.length > 0 &&
+                          selectedTelemetryIds.length === telemetryRecords.length
+                        }
+                        onChange={(e) =>
+                          setSelectedTelemetryIds(
+                            e.target.checked ? telemetryRecords.map((r) => r.id) : [],
+                          )
+                        }
+                        className="rounded border-border cursor-pointer"
+                      />
+                    </th>
                     <th className="p-2.5 text-left">Thời gian</th>
                     <th className="p-2.5 text-left">Mô hình / Runtime</th>
                     <th className="p-2.5 text-left">Đối tượng</th>
@@ -708,13 +793,30 @@ function AiDecisionsAndDataOpsPage() {
                 <tbody className="divide-y divide-border/50">
                   {telemetryRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-8 text-center text-muted-foreground">
+                      <td colSpan={7} className="p-8 text-center text-muted-foreground">
                         Chưa có bản ghi suy luận khớp bộ lọc.
                       </td>
                     </tr>
                   ) : (
-                    telemetryRecords.map((r) => (
-                      <tr key={r.id} className="hover:bg-accent/20">
+                    telemetryRecords.map((r) => {
+                      const isChecked = selectedTelemetryIds.includes(r.id);
+                      return (
+                      <tr key={r.id} className={`hover:bg-accent/20 ${isChecked ? "bg-primary/5" : ""}`}>
+                        <td className="p-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Chọn bản ghi ${r.id}`}
+                            checked={isChecked}
+                            onChange={(e) =>
+                              setSelectedTelemetryIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, r.id]
+                                  : prev.filter((id) => id !== r.id),
+                              )
+                            }
+                            className="rounded border-border cursor-pointer"
+                          />
+                        </td>
                         <td className="p-2.5 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
                           {new Date(r.createdAt).toLocaleString("vi-VN")}
                         </td>
@@ -784,7 +886,8 @@ function AiDecisionsAndDataOpsPage() {
                           </div>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>

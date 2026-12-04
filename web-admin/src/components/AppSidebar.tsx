@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import {
   Radio,
   Users,
@@ -26,9 +27,10 @@ import {
   Server,
   BrainCircuit,
   FileSignature,
+  Gauge,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { isCloudOrigin } from "@/lib/api";
+import { fetchWorkloadBadges, isCloudOrigin } from "@/lib/api";
 import { useDemoMode } from "@/lib/demoMode";
 import { canAccessPath } from "@/lib/rbac";
 import {
@@ -46,6 +48,7 @@ import {
 } from "@/components/ui/sidebar";
 
 const operationItems = [
+  { title: "Ban Điều hành & SLA", url: "/executive", icon: Gauge },
   { title: "Trung tâm điều phối", url: "/", icon: Radio },
   { title: "Phán đoán & Dữ liệu AI", url: "/decisions", icon: BrainCircuit },
   { title: "Hành trình & Hẹn giờ", url: "/monitor", icon: Navigation },
@@ -64,7 +67,7 @@ const peopleAndFleetItems = [
 const reportAndAuditItems = [
   { title: "Quyết định & Hồ sơ Pháp lý", url: "/documents", icon: FileSignature },
   { title: "Phân tích & Cấp cứu 115", url: "/analytics", icon: BarChart3 },
-  { title: "Hạ tầng & Nhân sự", url: "/system", icon: Server },
+  { title: "Hạ tầng, Nhân sự & Policy", url: "/system", icon: Server },
   { title: "Nhật ký hệ thống", url: "/audit", icon: ScrollText },
 ];
 
@@ -85,6 +88,37 @@ export function AppSidebar() {
   const { demoMode, setDemoMode, toggleDemoMode } = useDemoMode();
   const tapHistoryRef = useRef<number[]>([]);
 
+  const badgesQuery = useQuery({
+    queryKey: ["admin-workload-badges"],
+    queryFn: fetchWorkloadBadges,
+    staleTime: 10_000,
+    refetchInterval: 20_000,
+  });
+  const badges = badgesQuery.data?.data;
+
+  const getBadgeForUrl = (url: string): { count: number; tone: string } | null => {
+    if (!badges) return null;
+    if (url === "/" && badges.activeSos > 0) {
+      return { count: badges.activeSos, tone: "bg-rose-500/20 text-rose-500 border-rose-500/40" };
+    }
+    if (url === "/executive" && badges.slaBreaches > 0) {
+      return { count: badges.slaBreaches, tone: "bg-amber-500/20 text-amber-500 border-amber-500/40" };
+    }
+    if (url === "/decisions" && badges.pendingDecisions > 0) {
+      return { count: badges.pendingDecisions, tone: "bg-sky-500/20 text-sky-500 border-sky-500/40" };
+    }
+    if (url === "/kyc" && badges.pendingKyc > 0) {
+      return { count: badges.pendingKyc, tone: "bg-amber-500/20 text-amber-500 border-amber-500/40" };
+    }
+    if (url === "/heroes" && badges.pendingEscrow > 0) {
+      return { count: badges.pendingEscrow, tone: "bg-violet-500/20 text-violet-500 border-violet-500/40" };
+    }
+    if (url === "/documents" && badges.signedDocuments > 0) {
+      return { count: badges.signedDocuments, tone: "bg-emerald-500/15 text-emerald-500 border-emerald-500/35" };
+    }
+    return null;
+  };
+
   const handleSecretLogoTap = () => {
     const now = Date.now();
     tapHistoryRef.current = [...tapHistoryRef.current.filter((t) => now - t < 2500), now];
@@ -95,6 +129,30 @@ export function AppSidebar() {
   };
 
   const cloudMode = isCloudOrigin();
+
+  const renderMenuItems = (items: typeof operationItems) =>
+    items
+      .filter((item) => canAccessPath(adminUser?.role, item.url))
+      .map((item) => {
+        const badge = getBadgeForUrl(item.url);
+        return (
+          <SidebarMenuItem key={item.url}>
+            <SidebarMenuButton asChild isActive={path === item.url}>
+              <Link to={item.url} className="flex items-center gap-2">
+                <item.icon className="h-4 w-4 shrink-0" />
+                {!collapsed && <span className="truncate">{item.title}</span>}
+                {!collapsed && badge && (
+                  <span
+                    className={`ml-auto rounded-full border px-1.5 py-0.2 font-mono text-[10px] font-bold leading-4 ${badge.tone}`}
+                  >
+                    {badge.count > 99 ? "99+" : badge.count}
+                  </span>
+                )}
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        );
+      });
 
   return (
     <Sidebar collapsible="icon">
@@ -110,7 +168,7 @@ export function AppSidebar() {
             <div className="flex flex-col leading-tight">
               <span className="text-sm font-bold tracking-wide text-foreground">SafeSolo</span>
               <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">
-                Trung tâm Điều phối TOC
+                Enterprise TOC OS
               </span>
             </div>
           )}
@@ -119,22 +177,9 @@ export function AppSidebar() {
       <SidebarContent>
         {/* Group 1: Tác chiến khẩn cấp */}
         <SidebarGroup>
-          <SidebarGroupLabel>Tác chiến khẩn cấp</SidebarGroupLabel>
+          <SidebarGroupLabel>Tác chiến &amp; Chỉ huy</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
-              {operationItems
-                .filter((item) => canAccessPath(adminUser?.role, item.url))
-                .map((item) => (
-                  <SidebarMenuItem key={item.url}>
-                    <SidebarMenuButton asChild isActive={path === item.url}>
-                      <Link to={item.url} className="flex items-center gap-2">
-                        <item.icon className="h-4 w-4" />
-                        {!collapsed && <span>{item.title}</span>}
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-            </SidebarMenu>
+            <SidebarMenu>{renderMenuItems(operationItems)}</SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
@@ -142,41 +187,15 @@ export function AppSidebar() {
         <SidebarGroup>
           <SidebarGroupLabel>Người dùng &amp; Lực lượng</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
-              {peopleAndFleetItems
-                .filter((item) => canAccessPath(adminUser?.role, item.url))
-                .map((item) => (
-                  <SidebarMenuItem key={item.url}>
-                    <SidebarMenuButton asChild isActive={path === item.url}>
-                      <Link to={item.url} className="flex items-center gap-2">
-                        <item.icon className="h-4 w-4" />
-                        {!collapsed && <span>{item.title}</span>}
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-            </SidebarMenu>
+            <SidebarMenu>{renderMenuItems(peopleAndFleetItems)}</SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
         {/* Group 3: Thống kê & Kiểm toán */}
         <SidebarGroup>
-          <SidebarGroupLabel>Thống kê &amp; Kiểm toán</SidebarGroupLabel>
+          <SidebarGroupLabel>Pháp lý, Policy &amp; Kiểm toán</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
-              {reportAndAuditItems
-                .filter((item) => canAccessPath(adminUser?.role, item.url))
-                .map((item) => (
-                  <SidebarMenuItem key={item.url}>
-                    <SidebarMenuButton asChild isActive={path === item.url}>
-                      <Link to={item.url} className="flex items-center gap-2">
-                        <item.icon className="h-4 w-4" />
-                        {!collapsed && <span>{item.title}</span>}
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-            </SidebarMenu>
+            <SidebarMenu>{renderMenuItems(reportAndAuditItems)}</SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
@@ -186,20 +205,7 @@ export function AppSidebar() {
             <SidebarGroup>
               <SidebarGroupLabel>Mở rộng &amp; Diễn tập</SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
-                  {extendedDemoItems
-                    .filter((item) => canAccessPath(adminUser?.role, item.url))
-                    .map((item) => (
-                      <SidebarMenuItem key={item.url}>
-                        <SidebarMenuButton asChild isActive={path === item.url}>
-                          <Link to={item.url} className="flex items-center gap-2">
-                            <item.icon className="h-4 w-4" />
-                            {!collapsed && <span>{item.title}</span>}
-                          </Link>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    ))}
-                </SidebarMenu>
+                <SidebarMenu>{renderMenuItems(extendedDemoItems)}</SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
 
@@ -213,7 +219,7 @@ export function AppSidebar() {
                         href="https://awac8989.github.io/Safe_Solo/"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center gap-2 text-rose-400 hover:text-rose-300"
+                        className="flex items-center gap-2 text-rose-500 hover:text-rose-400"
                       >
                         <Globe className="h-4 w-4 text-rose-500" />
                         {!collapsed && <span>Cổng Showcase Đề Tài</span>}
@@ -227,7 +233,7 @@ export function AppSidebar() {
                         href="https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center gap-2 text-cyan-400 hover:text-cyan-300"
+                        className="flex items-center gap-2 text-cyan-500 hover:text-cyan-400"
                       >
                         <ScrollText className="h-4 w-4 text-cyan-500" />
                         {!collapsed && <span>Slide Bảo Vệ F11</span>}
@@ -248,19 +254,19 @@ export function AppSidebar() {
               <button
                 type="button"
                 onClick={() => setDemoMode(false)}
-                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-500 text-[11px] font-semibold transition-colors cursor-pointer"
               >
                 <EyeOff className="h-3 w-3" />
                 Ẩn công cụ trình diễn
               </button>
             )}
             {adminUser && (
-              <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-xs">
+              <div className="p-2.5 rounded-lg bg-card border border-border text-xs">
                 <div className="flex items-center justify-between gap-1 mb-1">
-                  <span className="font-semibold text-white truncate max-w-[130px]">
+                  <span className="font-semibold text-foreground truncate max-w-[130px]">
                     {adminUser.name}
                   </span>
-                  <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-red-950/80 text-red-400 border border-red-800/40 uppercase">
+                  <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-rose-500/15 text-rose-500 border border-rose-500/35 uppercase">
                     {adminUser.role === "superadmin" ? "SUPER" : adminUser.role === "dispatcher" ? "115 TOC" : "KYC MOD"}
                   </span>
                 </div>
@@ -274,7 +280,7 @@ export function AppSidebar() {
                       logout();
                     }
                   }}
-                  className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-red-950/40 hover:bg-red-900/60 border border-red-800/30 text-red-300 text-[11px] font-medium transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-500 text-[11px] font-medium transition-colors cursor-pointer"
                 >
                   <LogOut className="h-3 w-3" />
                   Đăng xuất ca trực
@@ -292,7 +298,7 @@ export function AppSidebar() {
               type="button"
               onClick={logout}
               title="Đăng xuất ca trực"
-              className="p-2 rounded-md hover:bg-red-950/60 text-red-400 cursor-pointer"
+              className="p-2 rounded-md hover:bg-rose-500/15 text-rose-500 cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
             </button>

@@ -202,7 +202,49 @@ function getAdminMe(req, res) {
   });
 }
 
+/**
+ * POST /api/admin/auth/verify-unlock
+ * Nhóm 39 (ISO 27001 Workstation Lock): Xác thực lại mật khẩu thật của cán bộ đang giữ phiên JWT để mở khóa màn hình.
+ */
+async function verifyAdminUnlock(req, res) {
+  const password = String(req.body?.password || '');
+  const cleanEmail = String(req.adminUser?.email || '').trim().toLowerCase();
+  if (!password || !cleanEmail) {
+    return res.status(400).json({ success: false, error: 'Vui lòng nhập mật khẩu ca trực để mở khóa.' });
+  }
+
+  let verified = false;
+  const builtin = TOC_STAFF_REGISTRY.find((s) => s.email.toLowerCase() === cleanEmail);
+  if (builtin && verifyScrypt(password, builtin.salt, builtin.passwordHash)) {
+    verified = true;
+  }
+
+  if (!verified && mongoose.connection.readyState === 1) {
+    const dbStaff = await AdminStaff.findOne({ email: cleanEmail, isActive: { $ne: false } }).lean().catch(() => null);
+    if (dbStaff?.passwordHash && (await bcrypt.compare(password, dbStaff.passwordHash))) {
+      verified = true;
+    }
+  }
+
+  if (!verified && mongoose.connection.readyState === 1) {
+    const dbUser = await User.findOne({ email: cleanEmail, role: 'admin' }).lean().catch(() => null);
+    if (dbUser?.password && (await bcrypt.compare(password, dbUser.password))) {
+      verified = true;
+    }
+  }
+
+  if (!verified) {
+    return res.status(401).json({ success: false, error: 'Mật khẩu mở khóa ca trực không chính xác!' });
+  }
+
+  return res.json({
+    success: true,
+    data: { unlockedAt: new Date().toISOString(), user: req.adminUser },
+  });
+}
+
 module.exports = {
   loginAdmin,
   getAdminMe,
+  verifyAdminUnlock,
 };

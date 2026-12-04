@@ -83,6 +83,44 @@
   --sidebar-ring: oklch(0.72 0.18 220);
 }
 
+:root:not(.dark) {
+  /* Enterprise Clinical Light Theme (Nhóm 39) */
+  --background: oklch(0.98 0.005 250);
+  --foreground: oklch(0.18 0.025 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0.025 260);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.18 0.025 260);
+  --primary: oklch(0.5 0.19 235);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.94 0.01 250);
+  --secondary-foreground: oklch(0.22 0.025 260);
+  --muted: oklch(0.95 0.008 250);
+  --muted-foreground: oklch(0.46 0.025 255);
+  --accent: oklch(0.93 0.015 245);
+  --accent-foreground: oklch(0.18 0.025 260);
+  --destructive: oklch(0.55 0.23 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.88 0.012 250);
+  --input: oklch(0.88 0.012 250);
+  --ring: oklch(0.5 0.19 235);
+
+  --sos: oklch(0.55 0.23 25);
+  --duress: oklch(0.52 0.21 305);
+  --warning: oklch(0.65 0.17 70);
+  --success: oklch(0.52 0.17 150);
+  --info: oklch(0.5 0.19 235);
+
+  --sidebar: oklch(0.96 0.008 250);
+  --sidebar-foreground: oklch(0.2 0.025 260);
+  --sidebar-primary: oklch(0.5 0.19 235);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.91 0.016 245);
+  --sidebar-accent-foreground: oklch(0.18 0.025 260);
+  --sidebar-border: oklch(0.88 0.012 250);
+  --sidebar-ring: oklch(0.5 0.19 235);
+}
+
 @layer base {
   * { border-color: var(--color-border); }
   body {

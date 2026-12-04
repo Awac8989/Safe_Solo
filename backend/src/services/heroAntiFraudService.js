@@ -323,14 +323,25 @@ async function evaluateSosAmbushRisk(victimDoc, incidentContext = {}) {
     signals.push('ML5_EXPLAINABLE_FRAUD_ELEVATION');
   }
 
+  // Đọc ngưỡng động từ TocSystemPolicy (Nhóm 39) nhưng luôn giữ sàn an toàn cứng
+  let buddyThreshold = 60;
+  let criticalThreshold = 80;
+  try {
+    const tocPolicy = require('./tocPolicyService').getActivePolicySync();
+    buddyThreshold = Number(tocPolicy?.settings?.ml5BuddyPairThreshold ?? 60);
+    criticalThreshold = Number(tocPolicy?.settings?.ml5AmbushCriticalThreshold ?? 80);
+  } catch (_e) {
+    // default fallback
+  }
+
   let level = 'LOW';
-  if (clampedScore >= 80) level = 'AMBUSH_SUSPECT';
-  else if (clampedScore >= 60) level = 'HIGH_RISK';
+  if (clampedScore >= criticalThreshold) level = 'AMBUSH_SUSPECT';
+  else if (clampedScore >= buddyThreshold) level = 'HIGH_RISK';
   else if (clampedScore >= 35) level = 'MEDIUM';
 
-  const enforceBuddyPair = clampedScore >= 60;
-  const blockTierBSolo = clampedScore >= 60;
-  const recommendedCheckinMinutes = clampedScore >= 80 ? 3 : 5;
+  const enforceBuddyPair = clampedScore >= buddyThreshold;
+  const blockTierBSolo = clampedScore >= buddyThreshold;
+  const recommendedCheckinMinutes = clampedScore >= criticalThreshold ? 3 : 5;
 
   return {
     score: clampedScore,

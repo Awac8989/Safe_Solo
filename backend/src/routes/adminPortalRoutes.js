@@ -13,6 +13,7 @@ router.post('/auth/login', adminAuthController.loginAdmin);
 router.use(requireAdminAuth);
 
 router.get('/auth/me', adminAuthController.getAdminMe);
+router.post('/auth/verify-unlock', adminAuthController.verifyAdminUnlock);
 
 // Nhóm tác chiến chung cho mọi vai trò TOC đã đăng nhập (superadmin, dispatcher, moderator)
 const allowAllTocRoles = requireAdminRole('superadmin', 'dispatcher', 'moderator');
@@ -126,5 +127,9 @@ router.post('/heroes/:heroId/issue-certificate', allowKycRoles, controller.issue
 // Nhóm 38: Kho Dữ liệu ML & HITL, Trung tâm Phán đoán AI & Kho Văn bản Ký số Pháp lý
 const adminDecisionDocRoutes = require('./adminDecisionDocRoutes');
 router.use('/', adminDecisionDocRoutes);
+
+// Nhóm 39: Enterprise Command OS (SLA Watchdog, Executive, Policy Động, Global Search, Bulk Ops)
+const adminEnterpriseRoutes = require('./adminEnterpriseRoutes');
+router.use('/', adminEnterpriseRoutes);
 
 module.exports = router;

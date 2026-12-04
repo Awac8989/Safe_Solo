@@ -469,6 +469,20 @@ async function executeAdminDecision(
     },
   }).catch(() => {});
 
+  try {
+    const { emitTocEvent } = require('../sockets/tocSocket');
+    emitTocEvent('ADMIN_DECISION_EXECUTED', {
+      caseCode,
+      caseType,
+      subjectName,
+      chosenAction,
+      officialDocumentNumber: issuedDocument?.docNumber || null,
+      actorName: adminUser.name || 'TOC Admin',
+    });
+  } catch (_e) {
+    // socket optional
+  }
+
   const out = decisionDoc.toObject ? decisionDoc.toObject() : decisionDoc;
   return {
     decisionCase: { ...out, id: String(out._id) },
