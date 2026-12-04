@@ -943,14 +943,14 @@ class _FastAiAssessmentDialogState extends State<FastAiAssessmentDialog>
             if (mounted) {
               TopToast.show(
                 context,
-                message: 'Đã gửi gói tin FAST Telemetry đến Blackbox & Web Admin!',
+                message: 'Đã gửi kết quả tầm soát đột quỵ đến hộp đen & tổng đài 115!',
                 icon: Icons.send_rounded,
               );
             }
           },
           icon: const Icon(Icons.cloud_upload_rounded, color: Color(0xFF38EF7D)),
           label: const Text(
-            '📡 Gửi FAST Telemetry Cho Bác Sĩ / Web Admin',
+            '📡 Gửi kết quả tầm soát đột quỵ cho bác sĩ 115',
             style: TextStyle(
               color: Color(0xFF38EF7D),
               fontWeight: FontWeight.bold,

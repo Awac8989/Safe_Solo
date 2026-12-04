@@ -96,15 +96,18 @@ void main() {
       guardian.evaluateVitalsSample(heartRate: 64, isOffWrist: false, wristSmaG: 0.05, timestamp: t);
       expect(guardian.restingHrBaseline, closeTo(64.0, 0.1));
 
-      guardian.setMedications(const [
+      // Chọn giờ uống thuốc cách giờ hiện tại 6 tiếng để test luôn ổn định 24/7 (không lệ thuộc giờ chạy máy)
+      final farHour = (DateTime.now().hour + 6) % 24;
+      final farHHmm = '${farHour.toString().padLeft(2, '0')}:00';
+      guardian.setMedications([
         WristMedicationItem(
           id: 'm1',
           name: 'Amlodipine 5mg',
           dosage: '1 viên',
-          timeHHmm: '20:00',
+          timeHHmm: farHHmm,
         ),
       ]);
-      // At 10:00 AM, 20:00 medication must NOT appear as due now
+      // Medication 6 hours away must NOT appear as due now (outside +-45 min window)
       expect(guardian.dueMedication, isNull);
     });
 

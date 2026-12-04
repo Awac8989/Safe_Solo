@@ -199,7 +199,7 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      strings.text('Cứu Hộ Ngoại Tuyến (Offline & 0-GPS)', 'Offline Emergency Hub'),
+                      strings.text('Cứu hộ khi mất mạng & không có định vị', 'Offline Emergency Hub'),
                       style: AppTextStyles.title.copyWith(color: Colors.white, fontSize: 17),
                     ),
                     const SizedBox(height: 2),

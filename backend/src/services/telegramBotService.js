@@ -502,7 +502,7 @@ class TelegramBotService {
 
     const text = covert
       ? [
-          `🔇🚨 <b>[BÍ MẬT DURESS] CẢNH BÁO NẠN NHÂN BỊ KHỐNG CHẾ!</b>`,
+          `🔇🚨 <b>[CẢNH BÁO BÍ MẬT] NẠN NHÂN ĐANG BỊ KHỐNG CHẾ!</b>`,
           ``,
           `⛔ <b>TUYỆT ĐỐI KHÔNG GỌI ĐIỆN HOẶC NHẮN TIN CHO NẠN NHÂN!</b>`,
           `👤 <b>Người thân:</b> ${victimName || 'Người dùng SafeSolo'}`,
@@ -1467,7 +1467,7 @@ class TelegramBotService {
         await this._callTelegramApi('editMessageText', {
           chat_id: chatId,
           message_id: messageId,
-          text: `⚡ <b>MỞ KHÓA TỦ MÁY SỐC TIM OPENAED!</b>\n🏥 Trạm: <b>${result.stationName}</b>\n🔑 Mã TOTP 6 số: <code>${result.unlockOtp}</code> (Hiệu lực 5 phút)`,
+          text: `⚡ <b>MỞ KHÓA TỦ MÁY SỐC TIM KHẨN CẤP!</b>\n🏥 Trạm: <b>${result.stationName}</b>\n🔑 Mã mở tủ 6 số: <code>${result.unlockOtp}</code> (Hiệu lực 5 phút)`,
           parse_mode: 'HTML',
         });
       }
@@ -1813,9 +1813,9 @@ class TelegramBotService {
       await this.sendMessage({
         chatId,
         text: [
-          `🛡️ Chào mừng <b>${fromName}</b> đến với <b>SafeSolo Super-Bot 3.0</b>!`,
+          `🛡️ Chào mừng <b>${fromName}</b> đến với <b>Trợ lý An toàn SafeSolo</b>!`,
           roleBanner,
-          `🆔 Telegram Chat ID: <code>${chatId}</code>`,
+          `🆔 Mã Telegram: <code>${chatId}</code>`,
           ``,
           user || tocBinding
             ? `💡 Dùng bàn phím nhanh bên dưới hoặc gõ /qr, /checkin, /meds, /ice, /family, /notify, /ask${tocBinding ? ', /toc, /cases, /sla' : ''}.`
@@ -1962,7 +1962,7 @@ class TelegramBotService {
       const cabinetRes = await safePointService.unlockSafePointCabinet('default', user?._id || chatId, null, 'Cấp cứu ngừng tim AHA qua Telegram');
       await this.sendMessage({
         chatId,
-        text: `⚡ <b>MÃ TOTP MỞ TỦ MÁY SỐC TIM OPENAED</b>\n🏥 Trạm: <b>${cabinetRes.stationName}</b>\n🔑 Mã 6 số: <code>${cabinetRes.unlockOtp}</code> (Hiệu lực 5 phút)\n📋 Nhập mã trên bàn phím tủ để lấy máy AED &amp; ép tim CPR 30:2.`,
+        text: `⚡ <b>MÃ MỞ TỦ MÁY SỐC TIM KHẨN CẤP</b>\n🏥 Trạm: <b>${cabinetRes.stationName}</b>\n🔑 Mã 6 số: <code>${cabinetRes.unlockOtp}</code> (Hiệu lực 5 phút)\n📋 Nhập mã trên bàn phím tủ để lấy máy sốc tim &amp; ép tim 30:2.`,
         parse_mode: 'HTML',
         reply_markup: this.getMainMenuKeyboard(activePersona),
       });

@@ -54,9 +54,9 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
         return 'Cảnh báo Đột quỵ BE-FAST (Giờ Vàng 4.5h)';
       case 'DURESS_SILENT_SOS':
       case 'DURESS_PIN':
-        return 'Cảnh báo bí mật Duress PIN (Bị đe dọa)';
+        return 'Cảnh báo bí mật (Nạn nhân đang bị đe dọa)';
       case 'DEADMAN_EXPIRED':
-        return 'Quá hạn điểm danh an toàn (Dead-Man)';
+        return 'Quá hạn điểm danh bình an';
       case 'SAFETY_TIMER_OVERDUE':
         return 'Quá hạn Hẹn giờ An toàn không phản hồi';
       case 'WATCH_HARDWARE_SOS':
@@ -215,7 +215,7 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
                               child: Text(
                                 isCancelled
                                     ? 'ĐÃ HỦY BÁO ĐỘNG · AN TOÀN'
-                                    : (covert ? 'CẢNH BÁO BÍ MẬT DURESS' : 'KHẨN CẤP NGƯỜI BẢO HỘ'),
+                                    : (covert ? 'CẢNH BÁO BÍ MẬT KHẨN CẤP' : 'KHẨN CẤP NGƯỜI BẢO HỘ'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
@@ -304,7 +304,7 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
                       border: Border.all(color: const Color(0xFFFBBF24)),
                     ),
                     child: const Text(
-                      '⚠️ Nạn nhân đã nhập MÃ ÉP BUỘC (Duress PIN). KHÔNG gọi lại gây lộ nếu nghi ngờ có kẻ xấu bên cạnh — hãy gọi 113 hoặc kiểm tra vị trí ngay!',
+                      '⚠️ Nạn nhân đã nhập MÃ KHẨN BÍ MẬT khi bị đe dọa. KHÔNG gọi lại gây lộ nếu nghi ngờ có kẻ xấu bên cạnh — hãy gọi 113 hoặc kiểm tra vị trí ngay!',
                       style: TextStyle(color: Color(0xFFFDE68A), fontSize: 12.5, fontWeight: FontWeight.w600),
                     ),
                   ),

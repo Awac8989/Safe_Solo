@@ -17,7 +17,7 @@ const NOTIFY_PREF_META = [
   { key: 'hazardAlerts', label: 'Cảnh báo thiên tai gần bạn', icon: '🌩️' },
   { key: 'familyPings', label: 'Tin nhắn hỏi thăm gia đình', icon: '👨‍👩‍👧‍👦' },
   { key: 'officialDocuments', label: 'Văn bản ký số & giấy tờ', icon: '📜' },
-  { key: 'weeklyDigest', label: 'Báo cáo sức khỏe tuần (ML-3)', icon: '📊' },
+  { key: 'weeklyDigest', label: 'Báo cáo sức khỏe hằng tuần', icon: '📊' },
   { key: 'respectQuietHours', label: 'Tôn trọng giờ ngủ yên tĩnh', icon: '🌙' },
 ];
 
@@ -179,13 +179,13 @@ async function sendBotQrPhotoCard(bot, { chatId, username = '', fromName = 'Bạ
     ? [
         `📱 <b>MÃ QR ĐĂNG NHẬP &amp; LIÊN KẾT APP SAFESOLO</b>`,
         `👤 Tài khoản: <b>${escapeHtml(user.fullName)}</b>${user.safeId ? ` (<code>${user.safeId}</code>)` : ''}`,
-        `⏱️ Hiệu lực: <b>5 phút</b> (dùng 1 lần, ký HMAC-SHA256)`,
+        `⏱️ Hiệu lực: <b>5 phút</b> (chỉ dùng 1 lần, bảo mật riêng tư)`,
         ``,
         `👉 Mở ứng dụng <b>SafeSolo</b> → bấm <b>Quét QR</b> (hoặc chọn ảnh QR này từ Thư viện ảnh) để đăng nhập ngay không cần gõ mật khẩu!`,
       ].join('\n')
     : [
         `📱 <b>MÃ QR LIÊN KẾT TELEGRAM VỚI APP SAFESOLO</b>`,
-        `🆔 Chat ID: <code>${chatId}</code>`,
+        `🆔 Mã Telegram: <code>${chatId}</code>`,
         `⏱️ Hiệu lực: <b>5 phút</b> (dùng 1 lần)`,
         ``,
         `👉 Mở ứng dụng <b>SafeSolo</b> → <b>Cài đặt → Kết nối Telegram → Quét mã QR</b> (hoặc màn hình Đăng nhập → Tab Telegram → Quét QR) để kết nối trong 2 giây!`,
@@ -383,7 +383,7 @@ async function handleSoloCareAiQuery(bot, chatId, user, question, activePersona)
   const rawText = String(replyRes?.reply || replyRes?.answer || 'Đã tiếp nhận câu hỏi của bạn.');
   const drugWarnings = Array.isArray(replyRes?.drugConflicts) ? replyRes.drugConflicts : [];
   const warningBlock = drugWarnings.length
-    ? `\n\n⛔ <b>CẢNH BÁO AN TOÀN THUỐC (DRUGSHIELD):</b>\n${drugWarnings.map((w) => `• ${escapeHtml(w.message || w)}`).join('\n')}`
+    ? `\n\n⛔ <b>CẢNH BÁO AN TOÀN THUỐC &amp; DỊ ỨNG:</b>\n${drugWarnings.map((w) => `• ${escapeHtml(w.message || w)}`).join('\n')}`
     : '';
 
   await bot.sendMessage({
@@ -457,7 +457,7 @@ async function handleSuperBotCallback(bot, cbQuery, { id, data, chatId, messageI
     }
     await bot.sendMessage({
       chatId,
-      text: `🎉 Chào mừng <b>${escapeHtml(res.user?.fullName)}</b>! Bàn phím tiện ích SafeSolo Super-Bot 3.0 đã sẵn sàng bên dưới.`,
+      text: `🎉 Chào mừng <b>${escapeHtml(res.user?.fullName)}</b>! Bàn phím tiện ích Trợ lý An toàn SafeSolo đã sẵn sàng bên dưới.`,
       parse_mode: 'HTML',
       reply_markup: bot.getMainMenuKeyboard(persona),
     });
@@ -715,7 +715,7 @@ async function handleSuperBotCallback(bot, cbQuery, { id, data, chatId, messageI
     const captionText = [
       `🔔 <b>TRUNG TÂM CÀI ĐẶT THÔNG BÁO TELEGRAM</b>`,
       `👤 ${escapeHtml(user.fullName)} · Giờ ngủ yên tĩnh: <code>${user.quietHoursStart || '23:00'} – ${user.quietHoursEnd || '06:00'}</code>`,
-      `🛡️ <i>Lưu ý: Báo động SOS, Duress &amp; Cảnh báo đăng nhập lạ LUÔN gửi ngay kể cả trong giờ yên tĩnh.</i>`,
+      `🛡️ <i>Lưu ý: Báo động khẩn cấp SOS, cảnh báo bí mật &amp; đăng nhập lạ LUÔN gửi ngay kể cả trong giờ yên tĩnh.</i>`,
       ``,
       `Chạm vào từng mục bên dưới để Bật (✅) / Tắt (⬜):`,
     ].join('\n');
@@ -912,7 +912,7 @@ async function handleSuperBotMessage(
         telegramAuthSessionService.clearChatFlowState(chatId);
         await bot.sendMessage({
           chatId,
-          text: `⛔ <b>Tạm khóa đăng nhập 15 phút</b> do nhập sai mật khẩu quá 5 lần liên tiếp (bảo vệ chống Brute-Force).`,
+          text: `⛔ <b>Tạm khóa đăng nhập 15 phút</b> do nhập sai mật khẩu quá 5 lần liên tiếp để bảo vệ tài khoản của bạn.`,
           parse_mode: 'HTML',
           reply_markup: bot.getMainMenuKeyboard('GUEST'),
         });
@@ -1094,7 +1094,7 @@ async function handleSuperBotMessage(
       text: [
         `🔔 <b>TRUNG TÂM CÀI ĐẶT THÔNG BÁO TELEGRAM</b>`,
         `👤 ${escapeHtml(user.fullName)} · Giờ ngủ yên tĩnh: <code>${user.quietHoursStart || '23:00'} – ${user.quietHoursEnd || '06:00'}</code>`,
-        `🛡️ <i>SOS, Duress &amp; Cảnh báo đăng nhập lạ LUÔN gửi ngay không bị chặn.</i>`,
+        `🛡️ <i>Báo động khẩn cấp SOS, cảnh báo bí mật &amp; đăng nhập lạ LUÔN gửi ngay không bị chặn.</i>`,
       ].join('\n'),
       parse_mode: 'HTML',
       reply_markup: buildNotifyToggleMarkup(prefs),
@@ -1128,13 +1128,13 @@ async function handleSuperBotMessage(
             `👤 Họ tên: <b>${escapeHtml(user.fullName)}</b>`,
             user.safeId ? `🪪 SafeID: <code>${user.safeId}</code>` : '',
             user.email ? `📧 Email: <code>${escapeHtml(user.email)}</code>` : '',
-            `🆔 Telegram Chat ID: <code>${chatId}</code>`,
+            `🆔 Mã Telegram: <code>${chatId}</code>`,
             `📱 Phiên thiết bị đang hoạt động: <b>${sessionsCount}</b>`,
             tocBinding ? `🎖️ Quyền TOC: <b>${tocBinding.role.toUpperCase()} (${tocBinding.badgeNumber})</b>` : '',
           ]
             .filter(Boolean)
             .join('\n')
-        : `⚙️ Telegram này chưa liên kết tài khoản SafeSolo (Chat ID: <code>${chatId}</code>).`,
+        : `⚙️ Telegram này chưa liên kết tài khoản SafeSolo (Mã Telegram: <code>${chatId}</code>).`,
       parse_mode: 'HTML',
       reply_markup: {
         inline_keyboard: user

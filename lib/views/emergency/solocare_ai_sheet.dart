@@ -173,7 +173,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             content: '${proactive.greeting}\n\n${proactive.subtitle}\n\n'
                 '- 💬 **Tâm sự & Đồng hành**: Kể chuyện đời thường, giải tỏa áp lực, khó ngủ.\n'
                 '- 🩹 **Sơ cứu & Ảnh vết thương**: Chụp ảnh vết cắt, bỏng, trầy xước để phân tầng 1-2-3.\n'
-                '- 💊 **Thuốc & Dị ứng (DrugShield)**: Đối chiếu tương tác thuốc theo hồ sơ y tế.\n'
+                '- 💊 **Kiểm tra an toàn thuốc & dị ứng**: Đối chiếu tương tác thuốc theo hồ sơ y tế.\n'
                 '- ✨ **Trợ lý Điều khiển App**: Nhắn hoặc nói để điểm danh, đổi nhạc chuông, chỉnh cài đặt ngay.$allergyNote',
             timestamp: DateTime.now(),
             actions: _welcomeActionsForContext(),

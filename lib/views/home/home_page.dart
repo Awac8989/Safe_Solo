@@ -2491,9 +2491,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   buildMechanismCard(
                     number: '5',
                     title: 'Khẩu lệnh giọng nói & Từ khóa ngụy trang',
-                    badge: 'AI Voice Safe-Phrase & Stealth Duress Trigger',
+                    badge: 'Điểm danh giọng nói & Báo động bí mật',
                     badgeColor: const Color(0xFFE11D48),
-                    description: '• Khẩu lệnh bình thường: "SafeSolo, tôi an toàn" -> gia hạn chu kỳ.\n• BỊ KẺ GIAN ÉP ĐIỂM DANH: Đọc từ khóa ngụy trang "Tôi đang rất bận" -> Màn hình vẫn hiện TÍCH XANH lừa kẻ gian, nhưng ngầm gửi Duress SOS + ghi âm 30s!',
+                    description: '• Khẩu lệnh bình thường: "SafeSolo, tôi an toàn" -> gia hạn chu kỳ.\n• BỊ KẺ GIAN ÉP ĐIỂM DANH: Đọc từ khóa ngụy trang "Tôi đang rất bận" -> Màn hình vẫn hiện TÍCH XANH lừa kẻ gian, nhưng ngầm gửi báo động khẩn bí mật + ghi âm 30 giây!',
                     actions: [
                       ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
@@ -2542,7 +2542,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                   children: [
                                     const Text('✓ Màn hình giả lập hiển thị an toàn (đánh lừa kẻ xấu)', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF10B981))),
                                     const SizedBox(height: 8),
-                                    Text('🚨 NGẦM BÍ MẬT: Đã gửi tín hiệu cưỡng ép (Duress SOS) kèm vị trí GPS và kích hoạt ghi âm môi trường 30 giây tới người thân!'),
+                                    const Text('🚨 NGẦM BÍ MẬT: Đã gửi báo động bí mật kèm vị trí và kích hoạt ghi âm môi trường 30 giây tới người thân!'),
                                   ],
                                 ),
                                 actions: [
@@ -3380,7 +3380,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                strings.text('Mở tủ TOTP 300s', 'TOTP 300s Unlock'),
+                                strings.text('Mã mở tủ 5 phút', '5-min Unlock Code'),
                                 style: TextStyle(
                                   color: isDark ? Colors.white.withValues(alpha: 0.6) : AppColors.textSecondary,
                                   fontSize: 10.5,

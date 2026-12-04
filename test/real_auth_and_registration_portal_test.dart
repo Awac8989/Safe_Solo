@@ -36,7 +36,7 @@ void main() {
     expect(find.text('Thông tin cá nhân'), findsOneWidget);
     expect(find.text('Mật khẩu bảo mật'), findsOneWidget);
     expect(find.text('Người bảo hộ khẩn cấp (ICE)'), findsOneWidget);
-    expect(find.text('Chu kỳ an toàn Dead-man Switch'), findsOneWidget);
+    expect(find.text('Chu kỳ nhắc điểm danh bình an'), findsOneWidget);
     expect(find.text('TẠO TÀI KHOẢN & KÍCH HOẠT'), findsOneWidget);
 
     // 4. Test validation on empty submit

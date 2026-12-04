@@ -102,8 +102,8 @@ class _AchievementsPageState extends State<AchievementsPage> {
       },
       {
         'id': 'break_glass_ready',
-        'title': 'Hộ Chiếu Break-Glass',
-        'description': 'Mã hóa AES-256 mã cửa & thú cưng',
+        'title': 'Thông tin Mở Cửa Khẩn Cấp',
+        'description': 'Lưu khóa bảo mật mã cửa & ghi chú thú cưng',
         'progress': 0,
         'target': 1,
         'unlocked': unlocked.contains('break_glass_ready'),
@@ -164,14 +164,14 @@ class _AchievementsPageState extends State<AchievementsPage> {
       },
       {
         'key': 'break_glass_vault',
-        'title': 'Hộ chiếu Break-Glass (Mở cửa & Thú cưng)',
+        'title': 'Thông tin mở cửa khẩn cấp & Thú cưng',
         'points': 20,
         'completed': false,
         'actionRoute': '/vault',
       },
       {
         'key': 'persona_deadman',
-        'title': 'Gói bảo vệ & Chu kỳ Dead-Man',
+        'title': 'Gói bảo vệ & Lịch điểm danh bình an',
         'points': 15,
         'completed': true,
         'actionRoute': '/settings',

@@ -116,7 +116,7 @@ class EmergencyIceSheet extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'In Case of Emergency · Bàn giao chuẩn Y tế SBAR',
+                        'Hồ sơ y tế khẩn cấp · Bàn giao nhanh cho kíp 115',
                         style: TextStyle(
                           color: Colors.white.withValues(alpha: 0.7),
                           fontSize: 12,
@@ -484,7 +484,7 @@ class EmergencyIceSheet extends StatelessWidget {
                   child: Column(
                     children: [
                       const Text(
-                        'MÃ QR BÀN GIAO SBAR CHO KÍP 115',
+                        'MÃ QR HỒ SƠ Y TẾ CHO BÁC SĨ 115',
                         style: TextStyle(
                           color: Color(0xFF0F172A),
                           fontSize: 14,

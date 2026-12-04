@@ -142,7 +142,7 @@ void main() {
 
       expect(find.text('THẺ Y TẾ SINH TỒN (I.C.E)'), findsOneWidget);
       expect(find.text('B+'), findsOneWidget);
-      expect(find.text('MÃ QR BÀN GIAO SBAR CHO KÍP 115'), findsOneWidget);
+      expect(find.text('MÃ QR HỒ SƠ Y TẾ CHO BÁC SĨ 115'), findsOneWidget);
     });
   });
 

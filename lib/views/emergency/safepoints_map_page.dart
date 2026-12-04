@@ -99,7 +99,7 @@ class _SafePointsMapPageState extends State<SafePointsMapPage> {
             });
             TopToast.show(
               context,
-              message: 'Mã TOTP mở tủ đã hết hạn.',
+              message: 'Mã mở tủ tạm thời đã hết hạn.',
               icon: Icons.timer_off_rounded,
             );
           }
@@ -157,7 +157,7 @@ class _SafePointsMapPageState extends State<SafePointsMapPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'MÃ MỞ TỦ CỨU SINH TOTP (300S)',
+                          'MÃ MỞ TỦ CỨU SINH (HIỆU LỰC 5 PHÚT)',
                           style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w900),
                         ),
                         Text(
@@ -608,7 +608,7 @@ class _SafePointsMapPageState extends State<SafePointsMapPage> {
               child: ElevatedButton.icon(
                 onPressed: () => _handleUnlockRequest(st),
                 icon: const Icon(Icons.lock_open_rounded, size: 16),
-                label: const Text('MỞ TỦ CẤP CỨU (LẤY MÃ TOTP 300S)', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+                label: const Text('MỞ TỦ CẤP CỨU (NHẬN MÃ MỞ 5 PHÚT)', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF10B981),
                   foregroundColor: Colors.white,

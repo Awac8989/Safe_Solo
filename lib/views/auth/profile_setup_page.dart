@@ -33,7 +33,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
     {
       'key': 'GENERAL_SOLO',
       'title': 'Sống 1 mình',
-      'subtitle': 'SV/NVVP · 12h Dead-Man',
+      'subtitle': 'SV/NVVP · Nhắc mỗi 12 giờ',
       'minutes': 720,
       'icon': Icons.home_rounded,
     },

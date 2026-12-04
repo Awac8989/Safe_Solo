@@ -169,7 +169,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.text('Cứu Hộ Ngoại Tuyến (Offline & 0-GPS)'), findsOneWidget);
+      expect(find.text('Cứu hộ khi mất mạng & không có định vị'), findsOneWidget);
       expect(find.text('Mạng: Mất Internet (Dùng SMS)'), findsOneWidget);
       expect(find.text('ƯỚC TÍNH VỊ TRÍ TRONG NHÀ / HẦM (PDR)'), findsOneWidget);
 

@@ -571,7 +571,7 @@ class _AuthPageState extends State<AuthPage> {
   Future<void> _sendTelegramOtp() async {
     final id = _teleIdController.text.trim();
     if (id.isEmpty) {
-      setState(() => _teleError = 'Vui lòng nhập Telegram Chat ID, @username hoặc SĐT đã liên kết.');
+      setState(() => _teleError = 'Vui lòng nhập tên Telegram (@username) hoặc số điện thoại đã liên kết.');
       return;
     }
     setState(() {
@@ -1141,8 +1141,8 @@ class _AuthPageState extends State<AuthPage> {
                     Expanded(
                       child: Text(
                         strings.text(
-                          'OTP mã hóa SHA-256 · Khóa Brute-force 5 lần · Cảnh báo thiết bị lạ qua Gmail',
-                          'SHA-256 OTP · 5-attempt lockout · New-device Gmail security alerts',
+                          'Mã xác nhận bảo mật · Tự khóa sau 5 lần sai · Cảnh báo thiết bị lạ qua Gmail',
+                          'Secure verification code · 5-attempt lockout · New-device Gmail security alerts',
                         ),
                         style: TextStyle(
                           fontSize: 11.5,
@@ -1216,8 +1216,8 @@ class _AuthPageState extends State<AuthPage> {
               Center(
                 child: Text(
                   strings.text(
-                    'SafeSolo bảo vệ hồ sơ y tế & vị trí của bạn bằng chuẩn mã hóa JWT & AES-256.',
-                    'SafeSolo protects your medical profile & GPS with JWT & AES-256 encryption.',
+                    'SafeSolo bảo vệ riêng tư hồ sơ y tế & vị trí của bạn bằng chuẩn mã hóa ngân hàng.',
+                    'SafeSolo protects your medical profile & location with bank-grade encryption.',
                   ),
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11.5, color: textSecondary),
@@ -1802,7 +1802,7 @@ class _AuthPageState extends State<AuthPage> {
                     if (_gmailDeliveryMode == 'gmail-live')
                       const _MiniBadge(
                         icon: Icons.check_circle_outline_rounded,
-                        label: 'Đã gửi qua Gmail SMTP thật',
+                        label: 'Đã gửi tới hộp thư Gmail của bạn',
                         color: Color(0xFF0284C7),
                       ),
                   ],
@@ -2087,7 +2087,7 @@ class _AuthPageState extends State<AuthPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Đăng nhập nhanh với @SFESOLOBot',
+                    'Đăng nhập qua @SFESOLOBot',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: textPrimary),
                   ),
                   Text(
@@ -2488,7 +2488,7 @@ class _AuthPageState extends State<AuthPage> {
 
           const SizedBox(height: 18),
           _SectionHeader(
-            title: 'Chu kỳ an toàn Dead-man Switch',
+            title: 'Chu kỳ nhắc điểm danh bình an',
             icon: Icons.timer_outlined,
             color: const Color(0xFFD97706),
           ),
@@ -2545,8 +2545,9 @@ class _AuthPageState extends State<AuthPage> {
             ),
           ),
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text('Đã có tài khoản? ', style: TextStyle(color: textSecondary, fontSize: 13)),
               TextButton(
@@ -2724,12 +2725,14 @@ class _SectionHeader extends StatelessWidget {
       children: [
         Icon(icon, size: 17, color: color),
         const SizedBox(width: 7),
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w800,
-            color: color,
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
           ),
         ),
       ],

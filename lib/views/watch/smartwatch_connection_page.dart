@@ -913,7 +913,7 @@ class _SmartwatchConnectionPageState extends State<SmartwatchConnectionPage>
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: textPrimary),
                 ),
                 subtitle: Text(
-                  'Kích hoạt DURESS_SOS im lặng, chỉ rung 30ms & không kêu còi',
+                  'Gửi báo động bí mật trong im lặng, chỉ rung nhẹ và không phát còi',
                   style: TextStyle(fontSize: 11, color: textSecondary),
                 ),
                 value: _sync.covertFiveTapEnabled,

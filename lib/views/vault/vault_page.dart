@@ -55,7 +55,7 @@ class _VaultPageState extends State<VaultPage> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Két chỉ mở bằng real PIN. Duress PIN không có tác dụng ở đây.',
+                'Két chỉ mở bằng mã PIN thật. Mã PIN khẩn bí mật không có tác dụng ở đây.',
                 style: AppTextStyles.caption,
               ),
             ],
@@ -299,7 +299,7 @@ class _VaultPageState extends State<VaultPage> {
                                 if (mounted) {
                                   TopToast.show(
                                     context,
-                                    message: 'Đã mã hóa AES-256 & lưu Hộ chiếu Break-Glass!',
+                                    message: 'Đã khóa bảo mật & lưu thông tin mở cửa khẩn cấp!',
                                     icon: Icons.verified_user_rounded,
                                   );
                                 }
@@ -315,7 +315,7 @@ class _VaultPageState extends State<VaultPage> {
                                 if (ctx.mounted) setModalState(() => saving = false);
                               }
                             },
-                      child: Text(saving ? 'Đang mã hóa AES-256...' : 'Lưu Két Break-Glass'),
+                      child: Text(saving ? 'Đang lưu bảo mật...' : 'Lưu thông tin mở cửa khẩn'),
                     ),
                   ),
                 ],
@@ -388,7 +388,7 @@ class _VaultPageState extends State<VaultPage> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Mã hóa AES-256 trên máy chủ. Chỉ tự động cho TOC/Hiệp sĩ mở xem trong 2 giờ khi gặp ca P1 (không lộ mật khẩu cá nhân).',
+                      'Được bảo mật riêng tư tuyệt đối. Chỉ tự động mở tạm trong 2 giờ cho đội cứu hộ khi bạn gặp nguy kịch (không lộ mật khẩu cá nhân).',
                       style: AppTextStyles.caption,
                     ),
                     const SizedBox(height: 12),

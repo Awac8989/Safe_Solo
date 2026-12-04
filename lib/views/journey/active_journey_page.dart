@@ -114,7 +114,7 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
             keyboardType: TextInputType.number,
             maxLength: 6,
             decoration: const InputDecoration(
-              hintText: 'Nhập mã PIN an toàn (hoặc Duress PIN nếu bị ép)',
+              hintText: 'Nhập mã PIN thật (hoặc mã PIN khẩn bí mật nếu bị ép)',
               border: OutlineInputBorder(),
             ),
           ),

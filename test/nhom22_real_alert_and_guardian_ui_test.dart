@@ -72,7 +72,7 @@ void main() {
       expect(find.textContaining('Nguyễn Văn A'), findsOneWidget);
       expect(find.textContaining('AB-'), findsOneWidget);
       expect(find.textContaining('Penicillin'), findsOneWidget);
-      expect(find.textContaining('MÃ ÉP BUỘC'), findsOneWidget);
+      expect(find.textContaining('MÃ KHẨN BÍ MẬT'), findsOneWidget);
       expect(find.textContaining('Xác nhận đã thấy'), findsOneWidget);
     });
 

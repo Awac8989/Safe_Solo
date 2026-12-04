@@ -49,7 +49,7 @@ void main() {
       provider.dispose();
     });
 
-    testWidgets('Switching to Telegram tab renders @SFESOLOBot OTP form', (WidgetTester tester) async {
+    testWidgets('Switching to Telegram tab renders @SFESOLOBot QR + OTP form', (WidgetTester tester) async {
       final provider = AppProvider();
       await tester.pumpWidget(buildTestWidget(provider: provider));
       await tester.pumpAndSettle();
@@ -58,7 +58,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Đăng nhập qua @SFESOLOBot'), findsOneWidget);
-      expect(find.text('Gửi mã OTP qua Telegram'), findsOneWidget);
+      expect(find.byKey(const Key('telegram_1tap_login_btn')), findsOneWidget);
+      expect(find.byKey(const Key('telegram_scan_bot_qr_btn')), findsOneWidget);
+
+      // Mở rộng mục nhập tên Telegram / SĐT nhận mã 6 số
+      await tester.tap(find.text('Hoặc nhập tên Telegram / SĐT nhận mã 6 số'));
+      await tester.pumpAndSettle();
+      expect(find.text('Gửi mã xác minh 6 số qua Telegram'), findsOneWidget);
 
       provider.dispose();
     });
