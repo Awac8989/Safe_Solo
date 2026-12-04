@@ -11,6 +11,7 @@ const mlDataOpsService = require('../services/mlDataOpsService');
 const communicationHubService = require('../services/communicationHubService');
 const emailService = require('../services/emailService');
 const telegramBotService = require('../services/telegramBotService');
+const telegramAuthSessionService = require('../services/telegramAuthSessionService');
 const { getApmSnapshot, formatPrometheusMetrics } = require('../middleware/observabilityMiddleware');
 const circuitBreakerService = require('../services/circuitBreakerService');
 const securityGovernanceService = require('../services/securityGovernanceService');
@@ -610,6 +611,93 @@ router.get('/ai-strategic/overview', allowDispatchRoles, async (_req, res, next)
   try {
     const data = await strategicAiAnalyticsService.getStrategicAiOverview();
     return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ============================================================================
+// NHÓM 42: TELEGRAM SUPER-BOT 3.0 — THỐNG KÊ HỆ SINH THÁI & PHÁT BROADCAST
+// ============================================================================
+
+// 42D.1 Thống kê người dùng/Hiệp sĩ/TOC đã kết nối Telegram & phiên QR
+router.get('/comms/telegram/stats', allowDispatchRoles, async (_req, res, next) => {
+  try {
+    const mongoose = require('mongoose');
+    let linkedUsersCount = 0;
+    let linkedHeroesCount = 0;
+    let totalUsersCount = 0;
+
+    if (mongoose.connection.readyState === 1) {
+      [totalUsersCount, linkedUsersCount, linkedHeroesCount] = await Promise.all([
+        User.countDocuments({ isActive: { $ne: false }, role: { $ne: 'admin' } }),
+        User.countDocuments({ isActive: { $ne: false }, telegramChatId: { $regex: /^-?\d+$/ } }),
+        User.countDocuments({
+          isActive: { $ne: false },
+          isKycVerified: true,
+          telegramChatId: { $regex: /^-?\d+$/ },
+        }),
+      ]);
+    }
+    const tocBindings = await communicationHubService.listActiveTocBindings();
+    const sessionStats = telegramAuthSessionService.getTelegramSessionStats();
+
+    return res.json({
+      success: true,
+      data: {
+        botUsername: telegramBotService.botUsername || sessionStats.botUsername,
+        botUrl: `https://t.me/${telegramBotService.botUsername || sessionStats.botUsername}`,
+        pollingActive: Boolean(telegramBotService.pollingActive),
+        isConfigured: Boolean(telegramBotService.isConfigured),
+        linkedUsersCount,
+        linkedHeroesCount,
+        linkedTocCount: tocBindings.filter((b) => b.isActive).length,
+        totalUsersCount,
+        sessionStats,
+        generatedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 42D.2 Phát thông báo cộng đồng / khẩn cấp Broadcast qua Telegram theo nhóm vai trò
+router.post('/comms/telegram/broadcast', allowSuperAdminOnly, async (req, res, next) => {
+  try {
+    const targetGroup = String(req.body?.targetGroup || 'ALL_USERS').toUpperCase();
+    const title = String(req.body?.title || '').trim();
+    const message = String(req.body?.message || '').trim();
+
+    if (!title || !message) {
+      return res.status(400).json({
+        success: false,
+        error: 'Vui lòng nhập đầy đủ Tiêu đề và Nội dung thông báo Broadcast.',
+      });
+    }
+
+    const result = await telegramBotService.broadcastAdminAnnouncement({
+      targetGroup,
+      title,
+      message,
+      adminUser: req.adminUser,
+    });
+
+    await SystemLog.create({
+      actionType: 'TELEGRAM_BROADCAST_SENT',
+      description: `Phát thông báo Telegram Broadcast tới nhóm ${targetGroup} (${result.deliveredCount}/${result.targetCount} thành công)`,
+      requestId: req.requestId || null,
+      metadata: {
+        targetGroup,
+        title,
+        targetCount: result.targetCount,
+        deliveredCount: result.deliveredCount,
+        actorId: req.adminUser?.id || 'toc-admin',
+        actorName: req.adminUser?.name || 'SuperAdmin TOC',
+      },
+    }).catch(() => {});
+
+    return res.json({ success: true, data: result });
   } catch (err) {
     return next(err);
   }

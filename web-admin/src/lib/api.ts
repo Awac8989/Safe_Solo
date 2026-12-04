@@ -5699,5 +5699,52 @@ export const fetchStrategicAiOverview = async () => {
   return request<{ success: true; data: StrategicAiOverviewData }>("/admin/ai-strategic/overview");
 };
 
+// ─── Nhóm 42: Telegram Super-Bot 3.0 Stats & Broadcast ─────────────────────
+
+export type TelegramBotStatsData = {
+  botUsername: string;
+  botUrl: string;
+  pollingActive: boolean;
+  isConfigured: boolean;
+  linkedUsersCount: number;
+  linkedHeroesCount: number;
+  linkedTocCount: number;
+  totalUsersCount: number;
+  sessionStats: {
+    appQrSessionsCreated: number;
+    appQrSessionsApproved: number;
+    botQrGenerated: number;
+    botQrClaimed: number;
+    directBotLogins: number;
+    activePendingAppSessions: number;
+    activePendingBotQrs: number;
+  };
+  generatedAt: string;
+};
+
+export const fetchTelegramBotStats = async () => {
+  return request<{ success: true; data: TelegramBotStatsData }>("/admin/comms/telegram/stats");
+};
+
+export const broadcastTelegramAnnouncementApi = async (payload: {
+  targetGroup: "ALL_USERS" | "VERIFIED_HEROES" | "TOC_ADMINS";
+  title: string;
+  message: string;
+}) => {
+  return request<{
+    success: true;
+    data: {
+      targetGroup: string;
+      targetCount: number;
+      deliveredCount: number;
+      failedCount: number;
+      sentAt: string;
+    };
+  }>("/admin/comms/telegram/broadcast", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
 
 

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_language.dart';
 import '../../core/app_strings.dart';
@@ -9,6 +11,7 @@ import '../../core/app_theme.dart';
 import '../../core/constants.dart';
 import '../../core/providers/app_provider.dart';
 import '../../services/native_auth_bridge.dart';
+import '../friends/universal_qr_scanner_screen.dart';
 import 'widgets/otp_pin_field.dart';
 
 enum _AuthMethod { gmail, password, telegram }
@@ -49,15 +52,21 @@ class _AuthPageState extends State<AuthPage> {
   bool _isLoggingInPassword = false;
   String? _passwordError;
 
-  // Telegram OTP state
+  // Telegram OTP + 1-Tap QR Login state (Nhóm 42)
   final _teleIdController = TextEditingController();
   final _teleOtpKey = GlobalKey<OtpPinFieldState>();
   int _teleStep = 0;
   String _teleOtpCode = '';
   bool _isSendingTeleOtp = false;
   bool _isVerifyingTeleOtp = false;
+  bool _showManualTeleOtp = false;
   String? _teleError;
   String? _teleNotice;
+  String? _teleQrSessionId;
+  String? _teleQrDeepLink;
+  int _teleQrRemainingSec = 0;
+  bool _isCreatingTeleQr = false;
+  Timer? _teleQrTimer;
 
   // Trusted Biometric quick login state
   bool _isBiometricUnlocking = false;
@@ -104,6 +113,7 @@ class _AuthPageState extends State<AuthPage> {
   void dispose() {
     NativeAuthBridge.registerMagicLinkHandler(null);
     _gmailTimer?.cancel();
+    _teleQrTimer?.cancel();
     _gmailController.dispose();
     _pwdIdentifierController.dispose();
     _pwdPasswordController.dispose();
@@ -464,6 +474,98 @@ class _AuthPageState extends State<AuthPage> {
     } finally {
       if (mounted) setState(() => _isLoggingInPassword = false);
     }
+  }
+
+  Future<void> _startTelegramQrLoginSession() async {
+    if (_isCreatingTeleQr) return;
+    _teleQrTimer?.cancel();
+    setState(() {
+      _isCreatingTeleQr = true;
+      _teleError = null;
+      _teleNotice = null;
+    });
+    try {
+      final data = await context.read<AppProvider>().createTelegramQrSession(mode: 'LOGIN');
+      if (!mounted) return;
+      final sid = data['sessionId']?.toString();
+      final link = data['deepLink']?.toString();
+      final ttl = (data['ttlSeconds'] as num?)?.toInt() ?? 300;
+      setState(() {
+        _teleQrSessionId = sid;
+        _teleQrDeepLink = link;
+        _teleQrRemainingSec = ttl;
+        _isCreatingTeleQr = false;
+      });
+      if (sid != null && sid.isNotEmpty) {
+        _teleQrTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+          if (!mounted || _teleQrSessionId == null) {
+            _teleQrTimer?.cancel();
+            return;
+          }
+          try {
+            final res = await context.read<AppProvider>().pollTelegramQrSession(_teleQrSessionId!);
+            if (!mounted) return;
+            final status = (res['status'] ?? '').toString().toUpperCase();
+            final rem = (res['remainingSeconds'] as num?)?.toInt() ?? 0;
+            setState(() => _teleQrRemainingSec = rem);
+            if (status == 'APPROVED' && res['data'] is Map) {
+              _teleQrTimer?.cancel();
+              await context.read<AppProvider>().completeTelegramQrLogin(
+                Map<String, dynamic>.from(res['data'] as Map),
+              );
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  backgroundColor: Color(0xFF059669),
+                  content: Text('Đăng nhập 1 chạm qua Telegram thành công!'),
+                ),
+              );
+            } else if (status == 'REJECTED') {
+              _teleQrTimer?.cancel();
+              setState(() {
+                _teleQrSessionId = null;
+                _teleQrDeepLink = null;
+                _teleError = 'Yêu cầu đăng nhập đã bị từ chối trên Telegram.';
+              });
+            } else if (status == 'EXPIRED') {
+              _teleQrTimer?.cancel();
+              setState(() {
+                _teleQrSessionId = null;
+                _teleQrDeepLink = null;
+              });
+            }
+          } catch (_) {}
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isCreatingTeleQr = false;
+        _teleError = _friendlyError(e);
+      });
+    }
+  }
+
+  Future<void> _openTelegramQrDeepLink() async {
+    if (_teleQrDeepLink == null) {
+      await _startTelegramQrLoginSession();
+    }
+    final link = _teleQrDeepLink;
+    if (link == null || link.isEmpty) return;
+    final uri = Uri.tryParse(link);
+    if (uri != null && await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } else if (mounted) {
+      setState(() {
+        _teleNotice = 'Hãy quét mã QR phía trên bằng camera hoặc mở Telegram @SFESOLOBot.';
+      });
+    }
+  }
+
+  Future<void> _openTelegramQrScanner() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const UniversalQrScannerScreen()),
+    );
   }
 
   Future<void> _sendTelegramOtp() async {
@@ -1465,11 +1567,16 @@ class _AuthPageState extends State<AuthPage> {
           Row(
             children: [
               Expanded(child: Divider(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0))),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Text(
-                  'hoặc nhập Gmail thủ công',
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: textSecondary),
+              Flexible(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Text(
+                    'hoặc nhập Gmail thủ công',
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: textSecondary),
+                  ),
                 ),
               ),
               Expanded(child: Divider(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0))),
@@ -1957,6 +2064,9 @@ class _AuthPageState extends State<AuthPage> {
     Color textPrimary,
     Color textSecondary,
   ) {
+    final borderCol = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+    final boxBg = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1977,112 +2087,229 @@ class _AuthPageState extends State<AuthPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Đăng nhập qua @SFESOLOBot',
-                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: textPrimary),
+                    'Đăng nhập nhanh với @SFESOLOBot',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: textPrimary),
                   ),
                   Text(
-                    'Nhận mã OTP 6 số trực tiếp từ Telegram Bot bảo vệ',
-                    style: TextStyle(fontSize: 12.5, color: textSecondary),
+                    'Quét mã QR hoặc mở Telegram xác nhận 1 chạm — không cần nhớ mã số',
+                    style: TextStyle(fontSize: 12, color: textSecondary),
                   ),
                 ],
               ),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
 
-        if (_teleStep == 0) ...[
-          TextField(
-            controller: _teleIdController,
-            onChanged: (_) => setState(() => _teleError = null),
-            decoration: InputDecoration(
-              labelText: 'Telegram Chat ID / @username / SĐT',
-              hintText: 'ví dụ: @ten_telegram hoặc Chat ID',
-              prefixIcon: const Icon(Icons.alternate_email_rounded),
-              filled: true,
-              fillColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-            ),
+        // Cách 1: Đăng nhập 1 chạm hoặc Quét QR qua Telegram
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: boxBg,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: borderCol),
           ),
-          if (_teleError != null) ...[
-            const SizedBox(height: 12),
-            _InlineBanner(text: _teleError!, isError: true),
-          ],
-          const SizedBox(height: 16),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0284C7),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 15),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              elevation: 0,
-            ),
-            onPressed: _isSendingTeleOtp ? null : _sendTelegramOtp,
-            icon: _isSendingTeleOtp
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                  )
-                : const Icon(Icons.send_rounded, size: 19),
-            label: const Text(
-              'Gửi mã OTP qua Telegram',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-            ),
-          ),
-        ] else ...[
-          if (_teleNotice != null) _InlineBanner(text: _teleNotice!, isError: false),
-          const SizedBox(height: 16),
-          OtpPinField(
-            key: _teleOtpKey,
-            accentColor: const Color(0xFF0284C7),
-            enabled: !_isVerifyingTeleOtp,
-            onChanged: (val) => setState(() {
-              _teleOtpCode = val;
-              _teleError = null;
-            }),
-            onCompleted: (val) {
-              _teleOtpCode = val;
-              _verifyTelegramOtp(val);
-            },
-          ),
-          if (_teleError != null) ...[
-            const SizedBox(height: 12),
-            _InlineBanner(text: _teleError!, isError: true),
-          ],
-          const SizedBox(height: 16),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0284C7),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 15),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              elevation: 0,
-            ),
-            onPressed: _isVerifyingTeleOtp ? null : () => _verifyTelegramOtp(),
-            child: _isVerifyingTeleOtp
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                  )
-                : const Text(
-                    'Xác nhận OTP Telegram',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+          child: Column(
+            children: [
+              if (_teleQrDeepLink != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFF0284C7).withValues(alpha: 0.35)),
                   ),
+                  child: QrImageView(
+                    data: _teleQrDeepLink!,
+                    size: 152,
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _teleQrRemainingSec > 0
+                      ? 'Đang chờ bạn bấm Chấp nhận trên Telegram (${_teleQrRemainingSec ~/ 60}:${(_teleQrRemainingSec % 60).toString().padLeft(2, '0')})'
+                      : 'Mã xác nhận đã hết hạn',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF0284C7)),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 10),
+              ],
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  key: const Key('telegram_1tap_login_btn'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    elevation: 0,
+                  ),
+                  onPressed: _isCreatingTeleQr ? null : _openTelegramQrDeepLink,
+                  icon: _isCreatingTeleQr
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.qr_code_2_rounded, size: 20),
+                  label: Text(
+                    _teleQrDeepLink == null
+                        ? 'Tạo mã QR & Mở Telegram đăng nhập'
+                        : 'Mở Telegram xác nhận ngay',
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const Key('telegram_scan_bot_qr_btn'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF059669),
+                    side: const BorderSide(color: Color(0xFF059669)),
+                    padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: _openTelegramQrScanner,
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 19),
+                  label: const Text(
+                    'Quét mã QR từ Bot Telegram (/qr)',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                  ),
+                ),
+              ),
+            ],
           ),
+        ),
+
+        if (_teleError != null) ...[
+          const SizedBox(height: 10),
+          _InlineBanner(text: _teleError!, isError: true),
+        ],
+        if (_teleNotice != null) ...[
+          const SizedBox(height: 10),
+          _InlineBanner(text: _teleNotice!, isError: false),
+        ],
+
+        // Cách 2 (thu gọn): Nhận mã 6 số truyền thống
+        const SizedBox(height: 10),
+        InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => setState(() => _showManualTeleOtp = !_showManualTeleOtp),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Text(
+                    _showManualTeleOtp
+                        ? 'Ẩn phần nhập tên Telegram / số điện thoại'
+                        : 'Hoặc nhập tên Telegram / SĐT nhận mã 6 số',
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: textSecondary),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  _showManualTeleOtp ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                  size: 18,
+                  color: textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        if (_showManualTeleOtp) ...[
           const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => setState(() {
-                _teleStep = 0;
+          if (_teleStep == 0) ...[
+            TextField(
+              controller: _teleIdController,
+              onChanged: (_) => setState(() => _teleError = null),
+              decoration: InputDecoration(
+                labelText: 'Tên Telegram (@username) hoặc Số điện thoại',
+                hintText: 'ví dụ: @ten_telegram hoặc 0912345678',
+                prefixIcon: const Icon(Icons.alternate_email_rounded),
+                filled: true,
+                fillColor: boxBg,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF0284C7),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                elevation: 0,
+              ),
+              onPressed: _isSendingTeleOtp ? null : _sendTelegramOtp,
+              icon: _isSendingTeleOtp
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.send_rounded, size: 18),
+              label: const Text(
+                'Gửi mã xác minh 6 số qua Telegram',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+              ),
+            ),
+          ] else ...[
+            OtpPinField(
+              key: _teleOtpKey,
+              accentColor: const Color(0xFF0284C7),
+              enabled: !_isVerifyingTeleOtp,
+              onChanged: (val) => setState(() {
+                _teleOtpCode = val;
                 _teleError = null;
               }),
-              icon: const Icon(Icons.arrow_back_rounded, size: 16),
-              label: const Text('Đổi tài khoản Telegram'),
+              onCompleted: (val) {
+                _teleOtpCode = val;
+                _verifyTelegramOtp(val);
+              },
             ),
-          ),
+            const SizedBox(height: 14),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF0284C7),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                elevation: 0,
+              ),
+              onPressed: _isVerifyingTeleOtp ? null : () => _verifyTelegramOtp(),
+              child: _isVerifyingTeleOtp
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text(
+                      'Xác nhận mã Telegram',
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                    ),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() {
+                  _teleStep = 0;
+                  _teleError = null;
+                }),
+                icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                label: const Text('Đổi tài khoản Telegram'),
+              ),
+            ),
+          ],
         ],
       ],
     );

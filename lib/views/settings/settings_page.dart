@@ -26,6 +26,7 @@ import 'widgets/settings_bento_grid.dart';
 import 'widgets/settings_profile_header.dart';
 import 'widgets/settings_tiles.dart';
 import 'widgets/settings_widget_gallery_sheet.dart';
+import 'widgets/telegram_hub_sheet.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -588,6 +589,18 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: (value) => _runGuarded(
             () => context.read<AppProvider>().setFcmPushEnabled(value),
           ),
+        ),
+      if (_matchesQuery('telegram bot ket noi qr thong bao nhac thuoc'))
+        SettingsActionTile(
+          icon: Icons.send_rounded,
+          accentColor: const Color(0xFF0284C7),
+          title: strings.text('Kết nối & Thông báo Telegram', 'Telegram connection & alerts'),
+          subtitle: strings.text(
+            'Quét mã QR để kết nối Bot, nhắc uống thuốc, báo động & nhận tin gia đình',
+            'Scan QR to link Bot, get pill reminders, safety alerts & family pings',
+          ),
+          valueText: strings.text('Mã QR', 'QR Setup'),
+          onTap: () => showTelegramHubSheet(context),
         ),
       if (_matchesQuery('tu dong goi cap cuu khan cap 115 nguoi than call phone'))
         SettingsSwitchTile(

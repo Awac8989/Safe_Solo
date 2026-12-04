@@ -28,9 +28,11 @@ import { Tag } from "@/components/Badge";
 import { OfflineQrCode } from "@/components/OfflineQrCode";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
+  broadcastTelegramAnnouncementApi,
   createTocTelegramBindLinkApi,
   fetchChannelHealth,
   fetchCommunicationLogs,
+  fetchTelegramBotStats,
   fetchTocTelegramBindings,
   retryCommunicationLogApi,
   revokeTocTelegramBindingApi,
@@ -146,6 +148,36 @@ function OmnichannelEnterprisePage() {
   const [testEmail, setTestEmail] = useState("");
   const [testTelegramChatId, setTestTelegramChatId] = useState("");
   const [digestEmail, setDigestEmail] = useState("");
+
+  // Nhóm 42 Broadcast state
+  const [broadcastGroup, setBroadcastGroup] = useState<"ALL_USERS" | "VERIFIED_HEROES" | "TOC_ADMINS">("ALL_USERS");
+  const [broadcastTitle, setBroadcastTitle] = useState("");
+  const [broadcastMessage, setBroadcastMessage] = useState("");
+
+  const telegramStatsQuery = useQuery({
+    queryKey: ["admin-telegram-bot-stats"],
+    queryFn: fetchTelegramBotStats,
+    refetchInterval: 20_000,
+  });
+
+  const broadcastMutation = useMutation({
+    mutationFn: () =>
+      broadcastTelegramAnnouncementApi({
+        targetGroup: broadcastGroup,
+        title: broadcastTitle.trim(),
+        message: broadcastMessage.trim(),
+      }),
+    onSuccess: (res) => {
+      setBroadcastTitle("");
+      setBroadcastMessage("");
+      setNotice(
+        `Đã phát Thông báo Telegram Broadcast tới ${res.data.targetGroup}: ${res.data.deliveredCount}/${res.data.targetCount} thành công!`,
+      );
+      setTimeout(() => setNotice(null), 5500);
+      void qc.invalidateQueries({ queryKey: ["admin-comms-logs"] });
+    },
+    onError: (err: Error) => setErrorMsg(err.message),
+  });
 
   const channelsQuery = useQuery({
     queryKey: ["channel-health"],
@@ -513,6 +545,105 @@ function OmnichannelEnterprisePage() {
                       {sendDigestMutation.isPending ? "Đang gửi..." : "Gửi SLA Digest"}
                     </button>
                   </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Nhóm 42: Telegram Super-Bot 3.0 Ecosystem Stats & Live Broadcast */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-5 rounded-xl border border-border bg-card p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold flex items-center gap-1.5">
+                    <Bot className="h-4 w-4 text-sky-500" />
+                    Telegram Super-Bot 3.0 (@{telegramStatsQuery.data?.data.botUsername || "SFESOLOBot"})
+                  </h3>
+                  <Tag tone={telegramStatsQuery.data?.data.isConfigured ? "success" : "warning"}>
+                    {telegramStatsQuery.data?.data.pollingActive ? "POLLING LIVE" : "READY"}
+                  </Tag>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg border border-border bg-background/60 p-2.5">
+                    <div className="text-[10.5px] text-muted-foreground">Người dùng App</div>
+                    <div className="font-mono text-lg font-bold text-sky-500">
+                      {telegramStatsQuery.data?.data.linkedUsersCount ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border bg-background/60 p-2.5">
+                    <div className="text-[10.5px] text-muted-foreground">Hiệp sĩ KYC</div>
+                    <div className="font-mono text-lg font-bold text-emerald-500">
+                      {telegramStatsQuery.data?.data.linkedHeroesCount ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border bg-background/60 p-2.5">
+                    <div className="text-[10.5px] text-muted-foreground">Phiên QR 2 chiều</div>
+                    <div className="font-mono text-lg font-bold text-primary">
+                      {(telegramStatsQuery.data?.data.sessionStats.appQrSessionsApproved ?? 0) +
+                        (telegramStatsQuery.data?.data.sessionStats.botQrClaimed ?? 0)}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 rounded-lg border border-border bg-background/50 p-3">
+                  <OfflineQrCode
+                    value={telegramStatsQuery.data?.data.botUrl || "https://t.me/SFESOLOBot"}
+                    size={88}
+                    label="Mở Bot"
+                  />
+                  <div className="text-[11px] text-muted-foreground space-y-1">
+                    <div className="font-semibold text-foreground">
+                      Quét mở nhanh @{telegramStatsQuery.data?.data.botUsername || "SFESOLOBot"}
+                    </div>
+                    <div>
+                      Hỗ trợ: Gửi ảnh PNG QR (<code>/qr</code>), Đăng nhập trực tiếp (<code>/login</code>), Tủ thuốc (<code>/meds</code>), Hồ sơ ICE (<code>/ice</code>), SoloCare AI (<code>/ask</code>), 8 công tắc Thông báo (<code>/notify</code>).
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 rounded-xl border border-border bg-card p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold flex items-center gap-1.5">
+                    <Send className="h-4 w-4 text-primary" />
+                    Phát Thông Báo Broadcast Telegram Theo Nhóm Vai Trò
+                  </h3>
+                  {!isSuperAdmin && <Tag tone="warning">Chỉ SuperAdmin</Tag>}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={broadcastGroup}
+                    onChange={(e) =>
+                      setBroadcastGroup(e.target.value as "ALL_USERS" | "VERIFIED_HEROES" | "TOC_ADMINS")
+                    }
+                    className="rounded-lg border border-border bg-background px-3 py-2 text-xs"
+                  >
+                    <option value="ALL_USERS">Toàn bộ Người dùng đã liên kết</option>
+                    <option value="VERIFIED_HEROES">Đội ngũ Hiệp sĩ KYC</option>
+                    <option value="TOC_ADMINS">Ban Chỉ huy TOC</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={broadcastTitle}
+                    onChange={(e) => setBroadcastTitle(e.target.value)}
+                    placeholder="Tiêu đề thông báo (VD: Cảnh báo mưa bão...)"
+                    className="sm:col-span-2 rounded-lg border border-border bg-background px-3 py-2 text-xs outline-none focus:border-primary"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={broadcastMessage}
+                  onChange={(e) => setBroadcastMessage(e.target.value)}
+                  placeholder="Nhập nội dung thông báo cộng đồng / chỉ đạo tác chiến sẽ gửi tức thì qua Telegram..."
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs outline-none focus:border-primary"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={!isSuperAdmin || broadcastMutation.isPending || !broadcastTitle.trim() || !broadcastMessage.trim()}
+                    onClick={() => broadcastMutation.mutate()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {broadcastMutation.isPending ? "Đang phát tin..." : "Phát Broadcast Telegram Ngay"}
+                  </button>
                 </div>
               </div>
             </div>

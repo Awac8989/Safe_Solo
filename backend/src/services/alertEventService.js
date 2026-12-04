@@ -58,6 +58,58 @@ async function createAlertEvent({ userId, level, status, source, title, message,
     console.warn('FCM alert dispatch skipped:', error.message);
   }
 
+  // Nhóm 42: Fan-out Thông báo Thời gian thực sang Telegram Super-Bot 3.0 theo đúng 8 nhóm công tắc người dùng
+  try {
+    const statusUpper = String(status || '').toUpperCase();
+    const levelUpper = String(level || '').toUpperCase();
+    let tgCategory = null;
+    let inlineKeyboard = null;
+    let bypassQuietHours = false;
+
+    if (['NEW_DEVICE_LOGIN', 'PASSWORD_RESET_SUCCESS', 'LOCKED', 'FORGOT_PASSWORD_REQUESTED'].includes(statusUpper)) {
+      tgCategory = 'securityAlerts';
+      bypassQuietHours = true;
+      if (statusUpper === 'NEW_DEVICE_LOGIN') {
+        inlineKeyboard = [
+          [{ text: '🚫 Đăng xuất tất cả thiết bị khác', callback_data: 'tg_sec:revoke_others' }],
+        ];
+      }
+    } else if (statusUpper.includes('VITALS') || statusUpper.includes('BATTERY') || statusUpper.includes('WATCH')) {
+      tgCategory = 'batteryAndWatchAlerts';
+      bypassQuietHours = levelUpper === 'CRITICAL' || statusUpper.includes('CRITICAL');
+    } else if (statusUpper.includes('JOURNEY')) {
+      tgCategory = 'journeyAlerts';
+      inlineKeyboard = [[{ text: '💚 Điểm danh an toàn ngay', callback_data: `checkin:${userId}` }]];
+    } else if (statusUpper.includes('DISASTER') || statusUpper.includes('HAZARD')) {
+      tgCategory = 'hazardAlerts';
+      inlineKeyboard = [[{ text: '💚 Tôi vẫn an toàn', callback_data: `checkin:${userId}` }]];
+    } else if (statusUpper.includes('FAMILY_PING')) {
+      tgCategory = 'familyPings';
+      inlineKeyboard = [
+        [
+          { text: '💚 Mình ổn!', callback_data: 'tg_fam:ping:SAFE' },
+          { text: '📞 Sẽ gọi lại', callback_data: 'tg_fam:ping:CALL_ME' },
+        ],
+      ];
+    } else if (statusUpper === 'AUTO_WIPE_DUE') {
+      tgCategory = 'securityAlerts';
+    }
+
+    if (tgCategory && userId) {
+      const telegramBotService = require('./telegramBotService');
+      await telegramBotService.sendSmartNotification(String(userId), tgCategory, {
+        title: title || 'Thông báo từ SafeSolo',
+        body: message || '',
+        bypassQuietHours,
+        inlineKeyboard,
+        dedupKey: `tg:alert:${userId}:${statusUpper}`,
+        dedupWindowMs: 45000,
+      });
+    }
+  } catch (tgErr) {
+    console.warn('Telegram smart notification fanout skipped:', tgErr.message);
+  }
+
   return mapped;
 }
 

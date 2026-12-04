@@ -1,6 +1,9 @@
 const https = require('https');
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const communicationHubService = require('./communicationHubService');
+const circuitBreakerService = require('./circuitBreakerService');
+const telegramSuperBotHandlers = require('./telegramSuperBotHandlers');
 const { getPublicWebBaseUrl } = require('./guardianResolverService');
 
 function formatVnTime(date) {
@@ -56,6 +59,7 @@ class TelegramBotService {
 
     this.userChatMap = new Map();
     this.mockInbox = [];
+    this.deletedMessageIds = [];
     this.recentCallbacks = new Map();
     this.pollingActive = false;
   }
@@ -113,28 +117,172 @@ class TelegramBotService {
     });
   }
 
+  /**
+   * Nhóm 42: Upload ảnh PNG trực tiếp tới Telegram Bot API (sendPhoto multipart/form-data 100% offline, zero temp files)
+   */
+  async _callTelegramMultipart(method, fields = {}, fileField = 'photo', fileBuffer = null, filename = 'safesolo_qr.png') {
+    this.reloadConfig();
+    if (!this.isConfigured) {
+      return null;
+    }
+
+    const boundary = `----SafeSoloTG${crypto.randomBytes(8).toString('hex')}`;
+    const chunks = [];
+    for (const [key, val] of Object.entries(fields)) {
+      if (val === undefined || val === null) continue;
+      const strVal = typeof val === 'object' ? JSON.stringify(val) : String(val);
+      chunks.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${strVal}\r\n`,
+          'utf8',
+        ),
+      );
+    }
+    if (fileBuffer && Buffer.isBuffer(fileBuffer)) {
+      chunks.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${fileField}"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`,
+          'utf8',
+        ),
+      );
+      chunks.push(fileBuffer);
+      chunks.push(Buffer.from('\r\n', 'utf8'));
+    }
+    chunks.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'));
+    const payloadBuf = Buffer.concat(chunks);
+
+    return circuitBreakerService.executeWithBreaker(
+      'TELEGRAM_API',
+      () =>
+        new Promise((resolve, reject) => {
+          const req = https.request(
+            {
+              hostname: 'api.telegram.org',
+              port: 443,
+              path: `/bot${this.token}/${method}`,
+              method: 'POST',
+              headers: {
+                'Content-Type': `multipart/form-data; boundary=${boundary}`,
+                'Content-Length': payloadBuf.length,
+              },
+              timeout: 15000,
+            },
+            (res) => {
+              let body = '';
+              res.on('data', (chunk) => (body += chunk));
+              res.on('end', () => {
+                try {
+                  resolve(JSON.parse(body));
+                } catch {
+                  resolve({ ok: false, error: 'JSON parse error', raw: body });
+                }
+              });
+            },
+          );
+          req.on('error', (err) => reject(err));
+          req.on('timeout', () => {
+            req.destroy();
+            reject(new Error('Telegram multipart timeout'));
+          });
+          req.write(payloadBuf);
+          req.end();
+        }),
+      ({ error }) => ({ ok: false, error: error?.message || 'Telegram multipart fallback' }),
+    );
+  }
+
+  async sendPhoto({ chatId, photoBuffer, filename = 'safesolo_qr.png', caption = '', parse_mode = 'HTML', reply_markup }) {
+    this.reloadConfig();
+    const resolvedChatId = await this.resolveChatId(chatId);
+    if (!resolvedChatId || !photoBuffer) {
+      return { ok: false, error: 'Missing chatId or photoBuffer' };
+    }
+    if (this.isConfigured && /^-?\d+$/.test(resolvedChatId)) {
+      return this._callTelegramMultipart(
+        'sendPhoto',
+        {
+          chat_id: resolvedChatId,
+          caption,
+          parse_mode,
+          ...(reply_markup ? { reply_markup } : {}),
+        },
+        'photo',
+        photoBuffer,
+        filename,
+      );
+    }
+    return {
+      ok: true,
+      channel: 'telegram-mock-photo',
+      chatId: resolvedChatId,
+      filename,
+      caption,
+      photoBytes: Buffer.isBuffer(photoBuffer) ? photoBuffer.length : 0,
+    };
+  }
+
+  async deleteMessage(chatId, messageId) {
+    if (!chatId || !messageId) return { ok: false };
+    this.deletedMessageIds.unshift({ chatId: String(chatId), messageId: Number(messageId), at: Date.now() });
+    if (this.deletedMessageIds.length > 50) this.deletedMessageIds.length = 50;
+    this.reloadConfig();
+    if (this.isConfigured && /^-?\d+$/.test(String(chatId))) {
+      return this._callTelegramApi('deleteMessage', {
+        chat_id: String(chatId),
+        message_id: Number(messageId),
+      }).catch(() => ({ ok: false }));
+    }
+    return { ok: true, channel: 'telegram-mock-delete' };
+  }
+
+  async sendSmartNotification(userOrId, category, payload = {}) {
+    return telegramSuperBotHandlers.sendSmartNotification(this, userOrId, category, payload);
+  }
+
+  async broadcastAdminAnnouncement(options = {}) {
+    return telegramSuperBotHandlers.broadcastAdminAnnouncement(this, options);
+  }
+
   async registerBotCommands() {
     if (!this.isConfigured) return;
     await this._callTelegramApi('setMyCommands', {
       commands: [
-        { command: 'start', description: 'Khởi động & Xem Chat ID / Liên kết 1 chạm' },
+        { command: 'start', description: 'Khởi động & Xem Menu SafeSolo Super-Bot' },
+        { command: 'qr', description: 'Lấy ảnh Mã QR để quét liên kết / đăng nhập App' },
+        { command: 'login', description: 'Đăng nhập trực tiếp tài khoản SafeSolo' },
         { command: 'checkin', description: 'Điểm danh bình an ngay' },
         { command: 'status', description: 'Xem trạng thái an toàn & hạn điểm danh' },
+        { command: 'meds', description: 'Xem tủ thuốc hôm nay & đánh dấu đã uống' },
+        { command: 'ice', description: 'Xem hồ sơ Y tế 115 & lấy ảnh QR ICE' },
+        { command: 'family', description: 'Vòng gia đình & gửi lời nhắn hỏi thăm 1 chạm' },
+        { command: 'notify', description: 'Bật/tắt 8 nhóm thông báo & giờ yên tĩnh' },
+        { command: 'ask', description: 'Hỏi trợ lý sơ cứu & an toàn thuốc SoloCare AI' },
+        { command: 'aed', description: 'Tìm & mở tủ máy sốc tim OpenAED gần nhất' },
+        { command: 'account', description: 'Quản lý tài khoản, thiết bị & bảo mật' },
+        { command: 'logout', description: 'Ngắt liên kết Telegram khỏi tài khoản' },
         { command: 'toc', description: '[TOC] Bảng Chỉ huy Readiness & SLA 115' },
         { command: 'cases', description: '[TOC] Danh sách ca SOS đang mở kèm lệnh tác chiến' },
-        { command: 'sla', description: '[TOC] Kiểm tra cảnh báo vi phạm SLA' },
-        { command: 'heroes_online', description: '[TOC] Danh sách Hiệp sĩ KYC đang sẵn sàng' },
         { command: 'nearby', description: '[Hiệp sĩ] Xem ca SOS lân cận (Tier-1)' },
-        { command: 'aed', description: 'Tìm tủ máy sốc tim OpenAED gần nhất' },
       ],
     }).catch(() => {});
   }
 
   /**
-   * Bàn phím Menu thích ứng theo đúng vai trò ('TOC_ADMIN' | 'HERO' | 'USER')
+   * Bàn phím Menu thích ứng 4 Trạng thái ('TOC_ADMIN' | 'HERO' | 'USER' | 'GUEST')
    */
   getMainMenuKeyboard(persona = 'USER') {
     const mode = persona === true ? 'HERO' : persona === false ? 'USER' : String(persona || 'USER').toUpperCase();
+
+    if (mode === 'GUEST') {
+      return {
+        keyboard: [
+          [{ text: '🔐 Đăng Nhập Tài Khoản' }, { text: '📱 Lấy Mã QR Quét App' }],
+          [{ text: '⚡ Tìm Máy Sốc Tim AED' }, { text: '🆘 Báo Động SOS' }],
+        ],
+        resize_keyboard: true,
+        is_persistent: true,
+      };
+    }
 
     if (mode === 'TOC_ADMIN') {
       return {
@@ -142,6 +290,7 @@ class TelegramBotService {
           [{ text: '🎖️ Bảng Chỉ Huy TOC' }, { text: '🚨 Ca SOS Đang Mở' }],
           [{ text: '⏱️ Kiểm Tra SLA 115' }, { text: '🛡️ Hiệp Sĩ Sẵn Sàng' }],
           [{ text: '📋 Hàng Đợi KYC' }, { text: '📊 Xem Trạng Thái' }],
+          [{ text: '🔔 Cài Đặt Thông Báo' }, { text: '📱 Mã QR & Tài Khoản' }],
         ],
         resize_keyboard: true,
         is_persistent: true,
@@ -154,6 +303,7 @@ class TelegramBotService {
           [{ text: '🚨 Ca SOS Lân Cận' }, { text: '⚡ Mở Tủ AED Gần Nhất' }],
           [{ text: '💳 Thẻ Ngành & Ví Quỹ' }, { text: '📊 Trạng Thái Trực Chiến' }],
           [{ text: '📍 Gửi Vị Trí Tác Chiến', request_location: true }, { text: '⚖️ Tra Cứu Pháp Lý 87' }],
+          [{ text: '🔔 Cài Đặt Thông Báo' }, { text: '📱 Mã QR & Tài Khoản' }],
         ],
         resize_keyboard: true,
         is_persistent: true,
@@ -162,10 +312,10 @@ class TelegramBotService {
 
     return {
       keyboard: [
-        [{ text: '💚 Điểm Danh An Toàn' }, { text: '📊 Xem Trạng Thái' }],
-        [{ text: '📍 Gửi Vị Trí GPS', request_location: true }, { text: '⏰ Gia Hạn 1 Giờ' }],
-        [{ text: '🆘 Báo Động SOS' }, { text: '🛡️ Đăng Ký Hiệp Sĩ KYC' }],
-        [{ text: '⚡ Tìm Máy Sốc Tim AED' }],
+        [{ text: '💚 Điểm Danh An Toàn' }, { text: '💊 Tủ Thuốc Hôm Nay' }],
+        [{ text: '🏥 Hồ Sơ Y Tế & QR ICE' }, { text: '👨‍👩‍👧‍👦 Vòng Gia Đình' }],
+        [{ text: '🤖 Hỏi SoloCare AI' }, { text: '🔔 Cài Đặt Thông Báo' }],
+        [{ text: '📱 Mã QR & Tài Khoản' }, { text: '🆘 Báo Động SOS' }],
       ],
       resize_keyboard: true,
       is_persistent: true,
@@ -869,6 +1019,18 @@ class TelegramBotService {
 
     const User = require('../models/User');
 
+    // 0. NHÓM 42 SUPER-BOT 3.0 CALLBACKS (tg_sess, tg_qr, tg_login, tg_logout, tg_med, tg_ice, tg_fam, tg_notify, tg_sec)
+    const superBotRes = await telegramSuperBotHandlers.handleSuperBotCallback(this, cbQuery, {
+      id,
+      data,
+      chatId,
+      messageId,
+      fromId,
+    });
+    if (superBotRes !== null) {
+      return superBotRes;
+    }
+
     // A. LỆNH CHỈ HUY TOC TRỰC TIẾP TRÊN TELEGRAM (toc_cmd:<action>:<incidentId>) — BẮT BUỘC XÁC THỰC RBAC
     if (data.startsWith('toc_cmd:')) {
       const [, action, incidentId] = data.split(':');
@@ -1428,7 +1590,22 @@ class TelegramBotService {
       });
     }
     const isVerifiedHero = Boolean(user && user.isKycVerified);
-    const activePersona = tocBinding ? 'TOC_ADMIN' : isVerifiedHero ? 'HERO' : 'USER';
+    const activePersona = tocBinding ? 'TOC_ADMIN' : isVerifiedHero ? 'HERO' : user ? 'USER' : 'GUEST';
+
+    // 1B. NHÓM 42 SUPER-BOT 3.0 COMMANDS & CONVERSATIONAL FSM (/start tgauth_..., /qr, /login, /logout, /meds, /ice, /family, /notify, /ask, /account)
+    const superMsgRes = await telegramSuperBotHandlers.handleSuperBotMessage(this, msg, {
+      chatId,
+      text,
+      lower,
+      fromName,
+      username,
+      user,
+      tocBinding,
+      activePersona,
+    });
+    if (superMsgRes !== null) {
+      return superMsgRes;
+    }
 
     // 2. CÁC LỆNH CHỈ HUY TOC (RBAC VERIFIED)
     if (
@@ -1630,15 +1807,19 @@ class TelegramBotService {
         ? `🎖️ <b>Vai trò hiện tại: CHỈ HUY TOC (${tocBinding.name} · ${tocBinding.badgeNumber})</b>`
         : isVerifiedHero
           ? `🛡️ <b>Vai trò hiện tại: HIỆP SĨ CỨU HỘ KYC (${user.fullName})</b>`
-          : `👤 <b>Vai trò hiện tại: NGƯỜI DÙNG / NGƯỜI BẢO HỘ SAFESOLO</b>`;
+          : user
+            ? `👤 <b>Tài khoản đã liên kết: ${user.fullName}</b>${user.safeId ? ` (<code>${user.safeId}</code>)` : ''}`
+            : `👋 <b>Chưa liên kết tài khoản SafeSolo</b>`;
       await this.sendMessage({
         chatId,
         text: [
-          `👋 Chào mừng <b>${fromName}</b> đến với <b>SafeSolo Tactical Bot</b>!`,
+          `🛡️ Chào mừng <b>${fromName}</b> đến với <b>SafeSolo Super-Bot 3.0</b>!`,
           roleBanner,
           `🆔 Telegram Chat ID: <code>${chatId}</code>`,
           ``,
-          `💡 Sử dụng các phím nhanh bên dưới hoặc gõ /checkin, /status, /aed${tocBinding ? ', /toc, /cases, /sla' : ''}.`,
+          user || tocBinding
+            ? `💡 Dùng bàn phím nhanh bên dưới hoặc gõ /qr, /checkin, /meds, /ice, /family, /notify, /ask${tocBinding ? ', /toc, /cases, /sla' : ''}.`
+            : `🚀 Kết nối trong 2 giây: bấm <b>📱 Lấy Mã QR Quét App</b> để quét từ điện thoại hoặc <b>🔐 Đăng Nhập Tài Khoản</b> ngay tại đây!`,
         ].join('\n'),
         parse_mode: 'HTML',
         reply_markup: this.getMainMenuKeyboard(activePersona),

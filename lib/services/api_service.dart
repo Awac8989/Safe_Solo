@@ -1130,6 +1130,125 @@ class ApiService {
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
+  // ===== Nhóm 42: Telegram Super-Bot 3.0 — QR 2 Chiều & Trung tâm Thông báo =====
+  Map<String, String> _telegramAuthHeaders({String? token, String? userId}) {
+    return {
+      'Content-Type': 'application/json',
+      'x-api-key': 'android-app-key-abc',
+      if (token != null && token.trim().isNotEmpty) 'Authorization': 'Bearer ${token.trim()}',
+      if (userId != null && userId.trim().isNotEmpty) 'x-user-id': userId.trim(),
+    };
+  }
+
+  Future<Map<String, dynamic>> createTelegramQrSession({
+    required String mode,
+    String? token,
+    String? userId,
+    String? deviceId,
+    String? deviceName,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/telegram/qr-session');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _telegramAuthHeaders(token: token, userId: userId),
+        body: jsonEncode({
+          'mode': mode,
+          if (deviceId != null) 'deviceId': deviceId,
+          if (deviceName != null) 'deviceName': deviceName,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> pollTelegramQrSession(String sessionId) async {
+    final uri = Uri.parse(
+      '${AppConstants.backendBaseUrl}/auth/telegram/qr-session/${Uri.encodeComponent(sessionId)}',
+    );
+    final response = await _safeRequest(
+      _client.get(uri, headers: _telegramAuthHeaders()),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> claimTelegramBotQr({
+    required String tokenOrUri,
+    String? authToken,
+    String? userId,
+    String? deviceId,
+    String? deviceName,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/telegram/qr-scan-claim');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _telegramAuthHeaders(token: authToken, userId: userId),
+        body: jsonEncode({
+          'token': tokenOrUri,
+          if (deviceId != null) 'deviceId': deviceId,
+          if (deviceName != null) 'deviceName': deviceName,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> getTelegramStatus({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/telegram/status');
+    final response = await _safeRequest(
+      _client.get(uri, headers: _telegramAuthHeaders(token: token, userId: userId)),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> updateTelegramNotificationPrefs({
+    required Map<String, dynamic> prefs,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/telegram/notification-prefs');
+    final response = await _safeRequest(
+      _client.patch(
+        uri,
+        headers: _telegramAuthHeaders(token: token, userId: userId),
+        body: jsonEncode(prefs),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> sendTelegramTestNotification({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/telegram/test-notification');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _telegramAuthHeaders(token: token, userId: userId),
+        body: jsonEncode({}),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> unlinkTelegramAccount({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/telegram/unlink');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _telegramAuthHeaders(token: token, userId: userId),
+        body: jsonEncode({}),
+      ),
+    );
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
   Future<Map<String, dynamic>> sendGmailOtp({
     required String email,
     String? deviceName,

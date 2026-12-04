@@ -2922,6 +2922,92 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     });
   }
 
+  // ===== Nhóm 42: Telegram Super-Bot 3.0 — QR 2 Chiều & Cài đặt Thông báo =====
+  Future<Map<String, dynamic>> createTelegramQrSession({required String mode}) async {
+    final identity = await NativeAuthBridge.getDeviceIdentity();
+    final res = await _api.createTelegramQrSession(
+      mode: mode,
+      token: _authToken,
+      userId: _user?.id,
+      deviceId: identity.deviceId,
+      deviceName: identity.deviceName,
+    );
+    return Map<String, dynamic>.from(res['data'] as Map? ?? res);
+  }
+
+  Future<Map<String, dynamic>> pollTelegramQrSession(String sessionId) async {
+    final res = await _api.pollTelegramQrSession(sessionId);
+    return Map<String, dynamic>.from(res['data'] as Map? ?? res);
+  }
+
+  Future<void> completeTelegramQrLogin(Map<String, dynamic> authPayload) async {
+    await _runBusy(() async {
+      final identity = await NativeAuthBridge.getDeviceIdentity();
+      final userData = authPayload['user'] as Map<String, dynamic>?;
+      if (userData == null) {
+        throw Exception('Không nhận được thông tin tài khoản từ phiên Telegram.');
+      }
+      await _finalizeAuthenticatedSession(
+        userData: userData,
+        token: authPayload['token'] as String?,
+        sessionId: authPayload['sessionId'] as String?,
+        trustedDeviceToken: authPayload['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
+    });
+  }
+
+  Future<Map<String, dynamic>> claimTelegramBotQr(String rawTokenOrUri) async {
+    final identity = await NativeAuthBridge.getDeviceIdentity();
+    final res = await _api.claimTelegramBotQr(
+      tokenOrUri: rawTokenOrUri,
+      authToken: _authToken,
+      userId: _user?.id,
+      deviceId: identity.deviceId,
+      deviceName: identity.deviceName,
+    );
+    final data = Map<String, dynamic>.from(res['data'] as Map? ?? res);
+    final action = (data['action'] ?? '').toString().toUpperCase();
+    if (action == 'LOGGED_IN' && data['user'] is Map<String, dynamic>) {
+      await _finalizeAuthenticatedSession(
+        userData: Map<String, dynamic>.from(data['user'] as Map),
+        token: data['token'] as String?,
+        sessionId: data['sessionId'] as String?,
+        trustedDeviceToken: data['trustedDeviceToken'] as String?,
+        deviceId: identity.deviceId,
+        deviceName: identity.deviceName,
+      );
+    } else if (action == 'LINKED') {
+      notifyListeners();
+    }
+    return data;
+  }
+
+  Future<Map<String, dynamic>> fetchTelegramStatus() async {
+    final res = await _api.getTelegramStatus(token: _authToken, userId: _user?.id);
+    return Map<String, dynamic>.from(res['data'] as Map? ?? res);
+  }
+
+  Future<Map<String, dynamic>> updateTelegramNotificationPrefs(Map<String, dynamic> prefs) async {
+    final res = await _api.updateTelegramNotificationPrefs(
+      prefs: prefs,
+      token: _authToken,
+      userId: _user?.id,
+    );
+    return Map<String, dynamic>.from(res['data'] as Map? ?? res);
+  }
+
+  Future<Map<String, dynamic>> sendTelegramTestNotification() async {
+    final res = await _api.sendTelegramTestNotification(token: _authToken, userId: _user?.id);
+    return Map<String, dynamic>.from(res['data'] as Map? ?? res);
+  }
+
+  Future<void> unlinkTelegramAccount() async {
+    await _api.unlinkTelegramAccount(token: _authToken, userId: _user?.id);
+    notifyListeners();
+  }
+
   Future<Map<String, dynamic>> sendGmailOtp(String email) async {
     final identity = await NativeAuthBridge.getDeviceIdentity();
     return _api.sendGmailOtp(

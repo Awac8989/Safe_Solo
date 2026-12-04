@@ -16,7 +16,15 @@ import '../../services/safe_call_service.dart';
 import '../../services/watch_sync_manager.dart';
 import 'friends_hub_page.dart';
 
-enum SafeSoloQrKind { connectFriend, watchPair, serverConfig, safeTagIce, externalLink, unknown }
+enum SafeSoloQrKind {
+  connectFriend,
+  watchPair,
+  serverConfig,
+  safeTagIce,
+  telegramQrAuth,
+  externalLink,
+  unknown,
+}
 
 class ParsedSafeSoloQr {
   const ParsedSafeSoloQr({
@@ -38,6 +46,11 @@ class SafeSoloQrRouter {
     }
     final lower = raw.toLowerCase();
 
+    if (lower.startsWith('safesolo://tg-link') ||
+        lower.startsWith('safesolo://tg-login') ||
+        RegExp(r'tgqr_[a-f0-9]{16}_[a-f0-9]{8}', caseSensitive: false).hasMatch(raw)) {
+      return ParsedSafeSoloQr(kind: SafeSoloQrKind.telegramQrAuth, raw: raw, value: raw);
+    }
     if (lower.startsWith('safesolo://watch-pair') || lower.contains('safesolo://watch-pair?')) {
       return ParsedSafeSoloQr(kind: SafeSoloQrKind.watchPair, raw: raw, value: raw);
     }
@@ -309,6 +322,22 @@ class _UniversalQrScannerScreenState extends State<UniversalQrScannerScreen>
             return;
           }
           break;
+
+        case SafeSoloQrKind.telegramQrAuth:
+          final res = await app.claimTelegramBotQr(parsed.raw);
+          if (!mounted) return;
+          final action = (res['action'] ?? '').toString().toUpperCase();
+          final tgHandle = (res['telegramUsername'] ?? '').toString().trim();
+          final handleLabel = tgHandle.isNotEmpty ? ' (@$tgHandle)' : '';
+          TopToast.show(
+            context,
+            message: action == 'LOGGED_IN'
+                ? '✅ Đăng nhập SafeSolo qua Mã QR Telegram$handleLabel thành công!'
+                : '✅ Đã liên kết tài khoản Telegram$handleLabel thành công!',
+            icon: Icons.send_rounded,
+          );
+          Navigator.of(context).pop(true);
+          return;
 
         case SafeSoloQrKind.safeTagIce:
           final tagCode = parsed.value;

@@ -11,6 +11,74 @@ const {
   deferOutOfQuietHours,
 } = require('../services/checkinPolicyService');
 
+/**
+ * Nhóm 42: Quét & gửi nhắc uống thuốc hằng ngày qua Telegram Super-Bot 3.0 kèm nút 1-chạm "✅ Đã uống"
+ */
+async function checkAndSendDailyMedicationReminders(now = new Date()) {
+  const vnNow = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const todayKey = vnNow.toISOString().slice(0, 10);
+  const currentHHmm = `${String(vnNow.getUTCHours()).padStart(2, '0')}:${String(vnNow.getUTCMinutes()).padStart(2, '0')}`;
+
+  const users = await User.find({
+    isActive: { $ne: false },
+    telegramChatId: { $regex: /^-?\d+$/ },
+    'dailyMedications.0': { $exists: true },
+  }).select('_id fullName telegramChatId telegramNotificationPrefs quietHoursStart quietHoursEnd dailyMedications lastTelegramMedReminderKeys');
+
+  if (!users.length) return 0;
+  const telegramBotService = require('../services/telegramBotService');
+  let sentCount = 0;
+
+  for (const u of users) {
+    const sentKeys = new Set(Array.isArray(u.lastTelegramMedReminderKeys) ? u.lastTelegramMedReminderKeys : []);
+    let dirty = false;
+
+    for (const med of u.dailyMedications || []) {
+      const takenDates = Array.isArray(med.takenDates) ? med.takenDates : [];
+      if (takenDates.includes(todayKey)) continue;
+
+      const scheduleTimes =
+        Array.isArray(med.times) && med.times.length > 0
+          ? med.times
+          : med.timeHHmm
+            ? [med.timeHHmm]
+            : [];
+
+      if (!scheduleTimes.includes(currentHHmm)) continue;
+
+      const medId = String(med.id || med._id || med.name);
+      const reminderKey = `${todayKey}|${medId}|${currentHHmm}`;
+      if (sentKeys.has(reminderKey)) continue;
+
+      const res = await telegramBotService.sendSmartNotification(u, 'medicationReminders', {
+        title: `Đến giờ uống thuốc (${currentHHmm})`,
+        body: `💊 Thuốc: ${med.name}${med.dosage ? ` (${med.dosage})` : ''}\n${med.notes ? `📝 Ghi chú: ${med.notes}` : 'Hãy uống đúng liều và bấm xác nhận bên dưới để đồng bộ lên App SafeSolo!'}`,
+        inlineKeyboard: [
+          [
+            { text: '✅ Đã uống ngay', callback_data: `tg_med:take:${medId}` },
+            { text: '⏰ Nhắc lại 15p', callback_data: `tg_med:snooze:${medId}` },
+          ],
+        ],
+        dedupKey: `tg:med:${u._id}:${reminderKey}`,
+        dedupWindowMs: 120000,
+      });
+
+      if (res?.ok) {
+        sentKeys.add(reminderKey);
+        sentCount += 1;
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      // Chỉ giữ các key của hôm nay để mảng không phình to theo thời gian
+      u.lastTelegramMedReminderKeys = [...sentKeys].filter((k) => k.startsWith(`${todayKey}|`)).slice(-30);
+      await u.save().catch(() => {});
+    }
+  }
+  return sentCount;
+}
+
 function startDeadManWorker(io) {
   const workerInterval = Number(process.env.WORKER_INTERVAL_MS || 60000);
 
@@ -25,6 +93,13 @@ function startDeadManWorker(io) {
         }
       } catch (journeyErr) {
         console.warn('[DeadManWorker] Journey escalation check error:', journeyErr.message);
+      }
+
+      // 1B. Nhóm 42: Nhắc uống thuốc hằng ngày qua Telegram Super-Bot 3.0
+      try {
+        await checkAndSendDailyMedicationReminders(new Date());
+      } catch (medErr) {
+        console.warn('[DeadManWorker] Medication Telegram reminder error:', medErr.message);
       }
 
       // 2. Chỉ quét các tài khoản ĐANG HOẠT ĐỘNG và CÓ BẬT giám sát Check-in
@@ -307,4 +382,4 @@ function startDeadManWorker(io) {
   console.log(`DeadMan worker (Nhóm 27 Smart 4-Tier Policy) started, interval=${workerInterval}ms`);
 }
 
-module.exports = { startDeadManWorker };
+module.exports = { startDeadManWorker, checkAndSendDailyMedicationReminders };

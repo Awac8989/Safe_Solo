@@ -1,4 +1,24 @@
+const jwt = require('jsonwebtoken');
 const authService = require('../services/authService');
+const telegramAuthSessionService = require('../services/telegramAuthSessionService');
+const User = require('../models/User');
+
+function resolveOptionalUserId(req) {
+  if (req.user?.id) return String(req.user.id);
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+  if (token) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'safesolo-dev-secret');
+      if (decoded?.id) return String(decoded.id);
+    } catch (_) {}
+  }
+  const devUser = req.headers['x-user-id'];
+  if (devUser && (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_USER_HEADER === 'true')) {
+    return String(devUser).trim();
+  }
+  return null;
+}
 
 class AuthController {
   async register(req, res, next) {
@@ -107,6 +127,185 @@ class AuthController {
       res.status(200).json(result);
     } catch (error) {
       next(error);
+    }
+  }
+
+  // ===== Nhóm 42: Telegram Super-Bot 3.0 QR 2 Chiều & Trung tâm Thông báo =====
+  async createTelegramQrSession(req, res, next) {
+    try {
+      const userId = resolveOptionalUserId(req);
+      const mode = String(req.body?.mode || (userId ? 'LINK' : 'LOGIN')).toUpperCase();
+      if (mode === 'LINK' && !userId) {
+        return res.status(401).json({
+          success: false,
+          error: 'Vui lòng đăng nhập ứng dụng SafeSolo để tạo mã liên kết Telegram.',
+        });
+      }
+      const data = telegramAuthSessionService.createAppQrSession({
+        mode,
+        userId,
+        deviceName: req.body?.deviceName || req.headers['user-agent'] || 'SafeSolo Mobile',
+        deviceId: req.body?.deviceId || null,
+        ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || '',
+      });
+      return res.status(201).json({ success: true, data });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async pollTelegramQrSession(req, res, next) {
+    try {
+      const data = telegramAuthSessionService.pollAppQrSession(req.params.sessionId);
+      return res.status(200).json({ success: true, data });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async claimTelegramBotQr(req, res, next) {
+    try {
+      const currentUserId = resolveOptionalUserId(req);
+      const rawTokenOrUri = req.body?.token || req.body?.qrPayload || req.body?.raw || '';
+      const result = await telegramAuthSessionService.claimBotQrFromMobileApp({
+        rawTokenOrUri,
+        currentUserId,
+        deviceName: req.body?.deviceName || req.headers['user-agent'] || 'SafeSolo Mobile',
+        deviceId: req.body?.deviceId || null,
+        ipAddress: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || '',
+      });
+
+      // Thông báo ngược sang Telegram Bot ngay khi App quét QR thành công
+      try {
+        const telegramBotService = require('../services/telegramBotService');
+        const persona = result.user?.isKycVerified ? 'HERO' : 'USER';
+        await telegramBotService.sendMessage({
+          chatId: result.chatId,
+          text:
+            result.action === 'LINKED'
+              ? `✅ <b>LIÊN KẾT ỨNG DỤNG SAFESOLO QUA MÃ QR THÀNH CÔNG!</b>\n👤 Tài khoản: <b>${result.user?.fullName || 'SafeSolo User'}</b>\n📱 Thiết bị: <i>${req.body?.deviceName || 'SafeSolo Mobile'}</i>\n\nBạn đã sẵn sàng nhận thông báo & dùng đầy đủ tính năng trên Bot!`
+              : `🔐 <b>ĐĂNG NHẬP SAFESOLO QUA MÃ QR THÀNH CÔNG!</b>\n👤 Tài khoản: <b>${result.user?.fullName || 'SafeSolo User'}</b>\n📱 Thiết bị: <i>${req.body?.deviceName || 'SafeSolo Mobile'}</i>`,
+          parse_mode: 'HTML',
+          reply_markup: telegramBotService.getMainMenuKeyboard(persona),
+        });
+      } catch (_) {}
+
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async getTelegramStatus(req, res, next) {
+    try {
+      const user = await User.findById(req.user.id)
+        .select('telegramChatId telegramUsername telegramLinkedAt telegramNotificationPrefs fullName quietHoursStart quietHoursEnd')
+        .lean();
+      if (!user) {
+        return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản.' });
+      }
+      const botUsername = String(process.env.TELEGRAM_BOT_USERNAME || 'SFESOLOBot').replace(/^@/, '');
+      return res.status(200).json({
+        success: true,
+        data: {
+          connected: Boolean(user.telegramChatId && /^-?\d+$/.test(String(user.telegramChatId))),
+          telegramChatId: user.telegramChatId || null,
+          telegramUsername: user.telegramUsername || null,
+          telegramLinkedAt: user.telegramLinkedAt || null,
+          botUsername,
+          botUrl: `https://t.me/${botUsername}`,
+          quietHoursStart: user.quietHoursStart || '23:00',
+          quietHoursEnd: user.quietHoursEnd || '06:00',
+          notificationPrefs: telegramAuthSessionService.normalizeTelegramNotificationPrefs(
+            user.telegramNotificationPrefs,
+          ),
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async updateTelegramNotificationPrefs(req, res, next) {
+    try {
+      const user = await User.findById(req.user.id);
+      if (!user) {
+        return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản.' });
+      }
+      const merged = telegramAuthSessionService.normalizeTelegramNotificationPrefs({
+        ...(user.telegramNotificationPrefs?.toObject?.() || user.telegramNotificationPrefs || {}),
+        ...(req.body || {}),
+      });
+      user.telegramNotificationPrefs = merged;
+      await user.save();
+      return res.status(200).json({
+        success: true,
+        data: { notificationPrefs: merged },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async sendTelegramTestNotification(req, res, next) {
+    try {
+      const user = await User.findById(req.user.id).lean();
+      if (!user || !user.telegramChatId) {
+        return res.status(400).json({
+          success: false,
+          error: 'Tài khoản chưa liên kết Telegram. Hãy quét mã QR hoặc bấm Mở Telegram để kết nối trước!',
+        });
+      }
+      const telegramBotService = require('../services/telegramBotService');
+      const result = await telegramBotService.sendSmartNotification(user, 'checkinReminders', {
+        title: 'Kiểm tra kết nối Thông báo SafeSolo',
+        body: `Xin chào ${user.fullName || 'bạn'}! Kênh thông báo Telegram Super-Bot 3.0 đang hoạt động ổn định.`,
+        bypassQuietHours: true,
+        inlineKeyboard: [
+          [
+            { text: '💚 Điểm danh bình an ngay', callback_data: `checkin:${user._id}` },
+            { text: '🔔 Mở cài đặt thông báo', callback_data: `tg_notify:open` },
+          ],
+        ],
+      });
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async unlinkTelegramAccount(req, res, next) {
+    try {
+      const user = await User.findById(req.user.id);
+      if (!user) {
+        return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản.' });
+      }
+      const oldChatId = user.telegramChatId;
+      user.telegramChatId = null;
+      user.telegramUsername = null;
+      user.telegramLinkedAt = null;
+      await user.save();
+
+      if (oldChatId) {
+        try {
+          const telegramBotService = require('../services/telegramBotService');
+          await telegramBotService.sendMessage({
+            chatId: oldChatId,
+            text: `🔓 <b>Đã ngắt liên kết tài khoản SafeSolo (${user.fullName}).</b>\nBạn có thể bấm <b>🔐 Đăng Nhập Tài Khoản</b> hoặc <b>📱 Lấy Mã QR Quét App</b> bất cứ lúc nào để kết nối lại.`,
+            parse_mode: 'HTML',
+            reply_markup: telegramBotService.getMainMenuKeyboard('GUEST'),
+          });
+        } catch (_) {}
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: { unlinked: true },
+      });
+    } catch (error) {
+      return next(error);
     }
   }
 
