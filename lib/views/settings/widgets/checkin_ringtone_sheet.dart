@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/app_theme.dart';
 import '../../../core/providers/app_provider.dart';
 import '../../../core/widgets/top_toast.dart';
 import '../../../services/native_alarm_bridge.dart';
@@ -38,13 +39,21 @@ Future<void> showCheckinRingtoneSheet(
     }
   }
 
+  final isDarkSheet = Theme.of(context).brightness == Brightness.dark;
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
+    backgroundColor: isDarkSheet ? AppDarkColors.surface : AppColors.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
     builder: (sheetCtx) {
       return Consumer<AppProvider>(
         builder: (ctx, provider, _) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final titleColor = isDark ? AppDarkColors.textPrimary : AppColors.textPrimary;
+          final subColor = isDark ? AppDarkColors.textSecondary : AppColors.textSecondary;
           final u = provider.user;
           final activeStyle = u?.checkinSoundStyle ?? 'GENTLE_CHIME';
           final activeLabel = checkinSoundStyleDisplayLabel(
@@ -59,21 +68,21 @@ Future<void> showCheckinRingtoneSheet(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
+                  Text(
                     'Nhạc Chuông & Báo Thức Điểm Danh',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: titleColor),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Âm lượng tăng dần êm ái — tách biệt hoàn toàn còi hú khẩn cấp SOS.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                    style: TextStyle(fontSize: 12, color: subColor),
                   ),
                   const SizedBox(height: 10),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                      color: const Color(0xFF10B981).withValues(alpha: isDark ? 0.16 : 0.12),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: const Color(0xFF10B981).withValues(alpha: 0.35),
@@ -88,10 +97,10 @@ Future<void> showCheckinRingtoneSheet(
                             'Nhạc chuông đang dùng: $activeLabel',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
-                              color: Color(0xFF059669),
+                              color: isDark ? AppDarkColors.primaryGlow : const Color(0xFF059669),
                             ),
                           ),
                         ),
@@ -164,7 +173,9 @@ Future<void> showCheckinRingtoneSheet(
                                 customRingtoneTitle: title,
                               ),
                             );
-                            TopToast.show(ctx, message: '🎶 Đã chọn nhạc: $title');
+                              if (ctx.mounted) {
+                                TopToast.show(ctx, message: '🎶 Đã chọn nhạc: $title');
+                              }
                             unawaited(
                               NativeAlarmBridge.instance.previewCheckinSound(
                                 soundStyle: 'CUSTOM_SYSTEM_RINGTONE',

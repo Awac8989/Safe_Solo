@@ -934,13 +934,14 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
 
   void _showAutoWipeDialog(BuildContext context) {
     final strings = _strings(context);
+    final options = <int>{0, 7, 30, 60, 90, 365, _autoWipeDays}.toList()..sort();
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(strings.text('Tự huỷ dữ liệu', 'Auto wipe')),
         content: DropdownButtonFormField<int>(
           initialValue: _autoWipeDays,
-          items: [0, 7, 30, 90, 365]
+          items: options
               .map(
                 (days) => DropdownMenuItem(
                   value: days,

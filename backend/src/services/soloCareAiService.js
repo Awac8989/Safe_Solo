@@ -1,59 +1,310 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const User = require('../models/User');
+const MedicalProfile = require('../models/MedicalProfile');
+const SafePointAsset = require('../models/SafePointAsset');
+const DisasterAlert = require('../models/DisasterAlert');
 const SoloCareChatLog = require('../models/SoloCareChatLog');
+const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
+const { haversineKm } = require('../lib/utils');
+const storageService = require('./storageService');
 
 const WOUND_UPLOAD_DIR = path.join(__dirname, '../../uploads/wounds');
 if (!fs.existsSync(WOUND_UPLOAD_DIR)) {
   fs.mkdirSync(WOUND_UPLOAD_DIR, { recursive: true });
 }
 
-function saveBase64WoundImage(imageBase64, mimeType = 'image/jpeg') {
+const VALID_ACTION_TYPES = new Set([
+  'CHECK_IN_NOW',
+  'OPEN_RINGTONE_SETTINGS',
+  'OPEN_SCHEDULE_SETTINGS',
+  'SET_GRACE_HOURS',
+  'TOGGLE_DARK_MODE',
+  'TOGGLE_NIGHT_SHIELD',
+  'START_SAFETY_TIMER',
+  'START_LIVE_JOURNEY',
+  'TRIGGER_FAKE_CALL',
+  'OPEN_SAFEPOINTS_MAP',
+  'OPEN_CPR_COACH',
+  'OPEN_DRUG_SHIELD',
+  'OPEN_FIRST_AID',
+  'OPEN_MEDICAL_PROFILE',
+  'OPEN_SETTINGS',
+  'CALL_115',
+  'TRIGGER_SOS',
+]);
+
+async function saveBase64WoundImage(imageBase64, mimeType = 'image/jpeg') {
   if (!imageBase64 || typeof imageBase64 !== 'string') return null;
   const cleaned = imageBase64.replace(/^data:image\/\w+;base64,/, '').trim();
   if (!cleaned || cleaned.length > 6 * 1024 * 1024) return null;
   const ext = mimeType.includes('png') ? '.png' : '.jpg';
   const filename = `wound-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
   const fullPath = path.join(WOUND_UPLOAD_DIR, filename);
-  fs.writeFileSync(fullPath, Buffer.from(cleaned, 'base64'));
+  await fs.promises.writeFile(fullPath, Buffer.from(cleaned, 'base64'));
+
+  if (typeof storageService.isAzureBlobEnabled === 'function' && storageService.isAzureBlobEnabled()) {
+    try {
+      const blobUrl = await storageService.uploadLocalFileToBlob(fullPath, `wounds/${filename}`, mimeType);
+      if (process.env.AZURE_STORAGE_KEEP_LOCAL !== 'true') {
+        fs.promises.unlink(fullPath).catch(() => {});
+      }
+      return blobUrl;
+    } catch (_) {
+      // Fallback safely to local /uploads/wounds path
+    }
+  }
   return `/uploads/wounds/${filename}`;
 }
 
-function checkAllergyConflict(text, allergiesText) {
+/**
+ * Nhóm 30: Mở rộng kiểm tra dị ứng & chống chỉ định bệnh nền (đồng bộ luật DrugShieldService)
+ */
+function checkDrugAndAllergyConflict(text, allergiesText = '', conditionsText = '', medicationsText = '') {
   const lowerQuery = String(text || '').toLowerCase();
   const rawAllergies = String(allergiesText || '').trim();
-  if (!rawAllergies || rawAllergies.toLowerCase().includes('chưa')) return '';
+  const lowerAllergies = rawAllergies.toLowerCase();
+  const lowerConds = String(conditionsText || '').toLowerCase();
+  const lowerMeds = String(medicationsText || '').toLowerCase();
 
-  const tokens = rawAllergies
-    .split(/[,;/\n]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2);
+  // 1. Kiểm tra trực tiếp từng dị nguyên trong hồ sơ
+  if (rawAllergies && !lowerAllergies.includes('chưa')) {
+    const tokens = rawAllergies
+      .split(/[,;/\n]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
 
-  for (const allergen of tokens) {
-    const lowerAllergen = allergen.toLowerCase();
-    if (lowerQuery.includes(lowerAllergen)) {
-      return `CẢNH BÁO DỊ ỨNG: Hồ sơ y tế của bạn ghi nhận dị ứng "${allergen}". Tuyệt đối KHÔNG tự ý dùng hoạt chất/thành phần này!`;
-    }
-    if (
-      (lowerAllergen.includes('penicillin') || lowerAllergen.includes('amoxicillin')) &&
-      (lowerQuery.includes('amox') || lowerQuery.includes('augmentin') || lowerQuery.includes('kháng sinh'))
-    ) {
-      return `CẢNH BÁO DỊ ỨNG KHÁNG SINH: Bạn dị ứng "${allergen}" — tránh nhóm Penicillin/Amoxicillin/Augmentin. Hãy hỏi bác sĩ nhóm thay thế an toàn.`;
-    }
-    if (
-      (lowerAllergen.includes('nsaid') || lowerAllergen.includes('ibuprofen') || lowerAllergen.includes('aspirin')) &&
-      (lowerQuery.includes('ibuprofen') || lowerQuery.includes('aspirin') || lowerQuery.includes('giảm đau'))
-    ) {
-      return `CẢNH BÁO DỊ ỨNG NSAID: Bạn có tiền sử dị ứng "${allergen}". Tránh Ibuprofen/Aspirin, cân nhắc Paracetamol đúng liều nếu không dị ứng.`;
+    for (const allergen of tokens) {
+      const lowerAllergen = allergen.toLowerCase();
+      if (lowerQuery.includes(lowerAllergen)) {
+        return `CẢNH BÁO DỊ ỨNG: Hồ sơ y tế của bạn ghi nhận dị ứng "${allergen}". Tuyệt đối KHÔNG tự ý dùng hoạt chất/thành phần này!`;
+      }
+      if (
+        (lowerAllergen.includes('penicillin') || lowerAllergen.includes('amoxicillin') || lowerAllergen.includes('beta-lactam')) &&
+        (lowerQuery.includes('amox') || lowerQuery.includes('augmentin') || lowerQuery.includes('ampicillin') || lowerQuery.includes('kháng sinh'))
+      ) {
+        return `CẢNH BÁO DỊ ỨNG KHÁNG SINH: Bạn dị ứng "${allergen}" — tránh nhóm Penicillin/Amoxicillin/Augmentin. Hãy hỏi bác sĩ nhóm thay thế an toàn.`;
+      }
+      if (
+        (lowerAllergen.includes('nsaid') || lowerAllergen.includes('ibuprofen') || lowerAllergen.includes('aspirin') || lowerAllergen.includes('diclofenac')) &&
+        (lowerQuery.includes('ibuprofen') || lowerQuery.includes('aspirin') || lowerQuery.includes('diclofenac') || lowerQuery.includes('meloxicam') || lowerQuery.includes('giảm đau'))
+      ) {
+        return `CẢNH BÁO DỊ ỨNG NSAID: Bạn có tiền sử dị ứng "${allergen}". Tránh Ibuprofen/Aspirin/Diclofenac, cân nhắc Paracetamol đúng liều nếu không dị ứng.`;
+      }
+      if (
+        (lowerAllergen.includes('sulfa') || lowerAllergen.includes('bactrim')) &&
+        (lowerQuery.includes('sulfa') || lowerQuery.includes('bactrim') || lowerQuery.includes('cotrim'))
+      ) {
+        return `CẢNH BÁO DỊ ỨNG SULFA: Bạn dị ứng nhóm "${allergen}". Tuyệt đối tránh Sulfamethoxazole/Bactrim.`;
+      }
     }
   }
+
+  // 2. Chống chỉ định theo bệnh nền & thuốc đang dùng (DrugShield rules)
+  const asksNsaid =
+    lowerQuery.includes('ibuprofen') ||
+    lowerQuery.includes('aspirin') ||
+    lowerQuery.includes('diclofenac') ||
+    lowerQuery.includes('nsaid');
+
+  if (asksNsaid && (lowerQuery.includes('sốt xuất huyết') || lowerConds.includes('sốt xuất huyết'))) {
+    return 'CHỐNG CHỈ ĐỊNH NGUY HIỂM: Nghi ngờ Sốt xuất huyết tuyệt đối KHÔNG dùng Aspirin/Ibuprofen (nguy cơ xuất huyết nặng). Chỉ dùng Paracetamol theo hướng dẫn bác sĩ.';
+  }
+  if (asksNsaid && (lowerConds.includes('dạ dày') || lowerConds.includes('loét') || lowerMeds.includes('warfarin') || lowerMeds.includes('chống đông'))) {
+    return 'CẢNH BÁO TƯƠNG TÁC THUỐC (DrugShield): Hồ sơ có bệnh dạ dày / thuốc chống đông — dùng Ibuprofen hoặc Aspirin tăng nguy cơ xuất huyết tiêu hóa!';
+  }
+  if (
+    (lowerQuery.includes('paracetamol') || lowerQuery.includes('efferalgan') || lowerQuery.includes('panadol') || lowerQuery.includes('hapacol')) &&
+    (lowerConds.includes('gan') || lowerConds.includes('xơ gan') || lowerConds.includes('viêm gan'))
+  ) {
+    return 'CẢNH BÁO BỆNH GAN (DrugShield): Hồ sơ ghi nhận bệnh lý gan — cần giảm liều tối đa Paracetamol và hỏi ý kiến bác sĩ trước khi dùng.';
+  }
+  if (
+    (lowerQuery.includes('propranolol') || lowerQuery.includes('chẹn beta') || lowerQuery.includes('beta-blocker')) &&
+    (lowerConds.includes('hen') || lowerConds.includes('suyễn'))
+  ) {
+    return 'CẢNH BÁO HEN SUYỄN (DrugShield): Thuốc chẹn beta có thể khởi phát cơn co thắt phế quản cấp ở người có tiền sử hen suyễn.';
+  }
+
   return '';
 }
 
-function buildStructuredFallback({ message, mode, hasImage, userName, allergies, conditions }) {
+function normalizeVietnamese(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+}
+
+/**
+ * Nhóm 30: Suy luận thẻ hành động tương tác trực tiếp trên UI từ câu nói người dùng
+ */
+function inferUiActions(message, mode = 'COMPANION', liveContext = {}, triageLevel = 'NONE') {
   const lower = String(message || '').toLowerCase();
-  const allergyWarning = checkAllergyConflict(message, allergies);
+  const ascii = normalizeVietnamese(message);
+  const actions = [];
+  const seen = new Set();
+
+  const pushAction = (type, label, subtitle = '', params = {}, destructive = false) => {
+    if (!VALID_ACTION_TYPES.has(type) || seen.has(type)) return;
+    seen.add(type);
+    actions.push({ type, label, subtitle, params, destructive });
+  };
+
+  if (triageLevel === 'RED_CALL_115_NOW') {
+    pushAction('CALL_115', 'Gọi cấp cứu 115 ngay', 'Kết nối khẩn cấp đường dây nóng 115', {}, true);
+    pushAction('TRIGGER_SOS', 'Kích hoạt SOS khẩn cấp', 'Báo người thân, Hiệp sĩ gần nhất & TOC', {}, true);
+  }
+
+  // 1. Điểm danh an toàn
+  if (
+    ascii.includes('diem danh') ||
+    ascii.includes('bao binh an') ||
+    ascii.includes('check in') ||
+    ascii.includes('check-in')
+  ) {
+    const mentionsRingtone =
+      ascii.includes('nhac') ||
+      ascii.includes('chuong') ||
+      ascii.includes('am thanh') ||
+      ascii.includes('ringtone');
+    const mentionsSchedule =
+      ascii.includes('lich') ||
+      ascii.includes('gio co dinh') ||
+      ascii.includes('chu ky') ||
+      ascii.includes('doi han') ||
+      ascii.includes('thoi gian cho');
+    const explicitCheckinCmd =
+      ascii.includes('diem danh ngay') ||
+      ascii.includes('diem danh giup') ||
+      ascii.includes('diem danh luon') ||
+      ascii.includes('toi an toan') ||
+      ascii.includes('check in ngay');
+
+    if (explicitCheckinCmd || (!mentionsRingtone && !mentionsSchedule)) {
+      pushAction('CHECK_IN_NOW', 'Điểm danh an toàn ngay', 'Xác nhận bạn đang bình an & đặt lại đồng hồ');
+    }
+    if (mentionsRingtone) {
+      pushAction('OPEN_RINGTONE_SETTINGS', 'Mở cài đặt Nhạc chuông', 'Chọn nhạc chuông, file MP3 & giọng nói nhắc');
+    }
+    if (mentionsSchedule) {
+      const hourMatch = ascii.match(/(\d{1,2})\s*(gio|tieng|h\b)/);
+      if (hourMatch) {
+        const hrs = Math.max(1, Math.min(72, Number(hourMatch[1])));
+        pushAction('SET_GRACE_HOURS', `Đặt chu kỳ điểm danh ${hrs} giờ`, `Cập nhật hạn điểm danh thành ${hrs}h ngay`, { hours: hrs });
+      }
+      pushAction('OPEN_SCHEDULE_SETTINGS', 'Mở Lịch cố định & Chu kỳ', 'Tùy chỉnh lịch điểm danh trong Cài đặt');
+    }
+  }
+
+  // 2. Nhạc chuông / Âm báo
+  if (
+    ascii.includes('nhac chuong') ||
+    ascii.includes('doi chuong') ||
+    ascii.includes('am bao') ||
+    ascii.includes('ringtone') ||
+    ascii.includes('chon nhac')
+  ) {
+    pushAction('OPEN_RINGTONE_SETTINGS', 'Mở cài đặt Nhạc chuông', 'Chọn chuông hệ thống, MP3 hoặc giọng nói');
+  }
+
+  // 3. Đổi chu kỳ nhanh không có chữ điểm danh
+  if (ascii.includes('chu ky') || ascii.includes('grace') || ascii.includes('han an toan') || ascii.includes('thoi gian cho')) {
+    const hourMatch = ascii.match(/(\d{1,2})\s*(gio|tieng|h\b)/);
+    if (hourMatch) {
+      const hrs = Math.max(1, Math.min(72, Number(hourMatch[1])));
+      pushAction('SET_GRACE_HOURS', `Đặt chu kỳ ${hrs} giờ`, `Áp dụng hạn điểm danh ${hrs} giờ ngay lập tức`, { hours: hrs });
+    }
+    pushAction('OPEN_SCHEDULE_SETTINGS', 'Tùy chỉnh Lịch điểm danh', 'Mở phần lịch cố định trong Cài đặt');
+  }
+
+  // 4. Chế độ tối / sáng
+  if (ascii.includes('che do toi') || ascii.includes('nen toi') || ascii.includes('dark mode')) {
+    const turnOff = ascii.includes('tat') || ascii.includes('sang');
+    pushAction(
+      'TOGGLE_DARK_MODE',
+      turnOff ? 'Chuyển sang Giao diện Sáng' : 'Bật Giao diện Tối (Dark Mode)',
+      'Áp dụng ngay cho toàn bộ ứng dụng',
+      { enabled: !turnOff },
+    );
+  } else if (ascii.includes('che do sang') || ascii.includes('nen sang') || ascii.includes('light mode')) {
+    pushAction('TOGGLE_DARK_MODE', 'Bật Giao diện Sáng', 'Chuyển màu sáng dịu mắt tức thì', { enabled: false });
+  }
+
+  // 5. Khiên đêm / Đi ngủ
+  if (ascii.includes('khien dem') || ascii.includes('night shield') || ascii.includes('di ngu') || ascii.includes('khoa dem')) {
+    const nextState = !liveContext.nightShieldActive;
+    pushAction(
+      'TOGGLE_NIGHT_SHIELD',
+      nextState ? 'Bật Khiên Đêm bảo vệ giấc ngủ' : 'Tắt Khiên Đêm (Bình minh)',
+      'Giám sát an toàn êm dịu ban đêm',
+      { enabled: nextState },
+    );
+  }
+
+  // 6. Đi về khuya / Hộ tống / Hẹn giờ an toàn / Cuộc gọi giả
+  if (ascii.includes('hen gio') || ascii.includes('safety timer')) {
+    const minMatch = ascii.match(/(\d{1,3})\s*(phut|p\b|min)/);
+    const mins = minMatch ? Math.max(5, Math.min(240, Number(minMatch[1]))) : 30;
+    pushAction('START_SAFETY_TIMER', `Bật Hẹn giờ an toàn ${mins} phút`, 'Đếm ngược bảo vệ cho tình huống ngắn hạn', { minutes: mins });
+  }
+  if (
+    ascii.includes('ve khuya') ||
+    ascii.includes('di mot minh') ||
+    ascii.includes('ho tong') ||
+    ascii.includes('duong toi') ||
+    ascii.includes('taxi') ||
+    ascii.includes('grab') ||
+    ascii.includes('theo doi') ||
+    ascii.includes('so hai') ||
+    ascii.includes('bat an')
+  ) {
+    pushAction('START_LIVE_JOURNEY', 'Bật Hộ tống về nhà (Live Journey)', 'Chia sẻ hành trình thời gian thực cho người thân');
+    pushAction('START_SAFETY_TIMER', 'Hẹn giờ an toàn 30 phút', 'Tự báo động nếu không tắt đúng hạn', { minutes: 30 });
+    pushAction('TRIGGER_FAKE_CALL', 'Tạo Cuộc gọi giả thoát hiểm', 'Đổ chuông giả để rời tình huống khó xử');
+  }
+
+  if (ascii.includes('goi gia') || ascii.includes('fake call') || ascii.includes('thoat hiem')) {
+    pushAction('TRIGGER_FAKE_CALL', 'Mở Cuộc gọi giả ngay', 'Giả lập cuộc gọi đến từ người thân');
+  }
+
+  // 7. Trạm AED / SafePoint / Bản đồ cứu hộ
+  if (ascii.includes('aed') || ascii.includes('tram an toan') || ascii.includes('safepoint') || ascii.includes('benh vien') || ascii.includes('nha thuoc')) {
+    pushAction('OPEN_SAFEPOINTS_MAP', 'Mở Bản đồ Trạm AED & SafePoint', 'Tìm máy sốc tim, bệnh viện & điểm trú ẩn gần nhất');
+  }
+
+  // 8. CPR / Ngừng tim / Ngừng thở
+  if (ascii.includes('cpr') || ascii.includes('ep tim') || ascii.includes('ngung tim') || ascii.includes('ngung tho') || ascii.includes('bat tinh')) {
+    pushAction('OPEN_CPR_COACH', 'Mở CPR Coach (110 nhịp/phút)', 'Máy đếm nhịp ép tim & hướng dẫn hồi sức từng giây');
+    pushAction('OPEN_SAFEPOINTS_MAP', 'Tìm máy AED gần nhất', 'Xem trạm có máy sốc tim tự động quanh đây');
+  }
+
+  // 9. Thuốc / Drug Shield / Hồ sơ y tế
+  if (mode === 'MEDICATION' || ascii.includes('thuoc') || ascii.includes('di ung') || ascii.includes('drug')) {
+    pushAction('OPEN_DRUG_SHIELD', 'Mở Drug Shield kiểm tra thuốc', 'Đối chiếu tương tác thuốc theo hồ sơ y tế');
+    pushAction('OPEN_MEDICAL_PROFILE', 'Xem Hồ sơ Y tế & Lịch thuốc', 'Cập nhật dị ứng, nhóm máu và giờ uống thuốc');
+  }
+
+  // 10. Cẩm nang sơ cứu
+  if (mode === 'WOUND' || ascii.includes('so cuu') || ascii.includes('cam nang')) {
+    pushAction('OPEN_FIRST_AID', 'Mở Cẩm nang Sơ cứu trực quan', 'Xem minh họa bước sơ cứu chuẩn ngoại viện');
+  }
+
+  // 11. Cài đặt chung
+  if (ascii.includes('cai dat') || ascii.includes('settings') || ascii.includes('tuy chinh')) {
+    pushAction('OPEN_SETTINGS', 'Đi tới trang Cài đặt', 'Quản lý toàn bộ âm báo, bảo mật và thiết bị');
+  }
+
+  return actions.slice(0, 3);
+}
+
+function buildStructuredFallback({ message, mode, hasImage, userName, allergies, conditions, medications, liveContext = {}, nearestAed = null }) {
+  const lower = String(message || '').toLowerCase();
+  const ascii = normalizeVietnamese(message);
+  const allergyWarning = checkDrugAndAllergyConflict(message, allergies, conditions, medications);
 
   // 1. Red-flag life-threatening detection across ALL modes
   const isRedFlag =
@@ -63,9 +314,17 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
     lower.includes('khó thở') ||
     lower.includes('sốc phản vệ') ||
     lower.includes('đau thắt ngực') ||
+    lower.includes('ngưng thở') ||
+    lower.includes('ngừng thở') ||
+    lower.includes('ngừng tim') ||
     lower.includes('gãy xương hở') ||
     lower.includes('bất tỉnh') ||
     lower.includes('ngất') ||
+    lower.includes('méo miệng') ||
+    lower.includes('yếu nửa người') ||
+    lower.includes('liệt nửa người') ||
+    lower.includes('nói ngọng') ||
+    lower.includes('đột quỵ') ||
     lower.includes('tự làm đau') ||
     lower.includes('không muốn sống');
 
@@ -73,9 +332,10 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
     return {
       reply:
         `🚨 **${userName} ơi, đây là dấu hiệu NGUY KỊCH cần hỗ trợ y tế ngay lập tức!**\n\n` +
-        `1. Bấm nút **GỌI 115** màu đỏ ngay bên dưới hoặc kích hoạt **SOS** để báo cho người thân & Hiệp sĩ gần nhất.\n` +
+        `1. Bấm nút **Gọi cấp cứu 115** hoặc **Kích hoạt SOS** ngay bên dưới để báo cho người thân & Hiệp sĩ gần nhất.\n` +
         `2. Giữ tư thế an toàn (ngồi tựa lưng nếu khó thở; dùng gạc sạch ép chặt trực tiếp lên vết thương nếu đang chảy máu nhiều).\n` +
-        `3. Mở chốt cửa chính nếu còn sức để lực lượng cứu hộ tiếp cận nhanh nhất.\n\n` +
+        `3. Mở chốt cửa chính nếu còn sức để lực lượng cứu hộ tiếp cận nhanh nhất.\n` +
+        `${nearestAed ? `\n📍 **Trạm AED gần bạn:** ${nearestAed.name} (cách ~${nearestAed.distanceKm} km).\n` : ''}\n` +
         `Mình vẫn ở ngay đây đồng hành cùng bạn trong lúc chờ 115!`,
       triageLevel: 'RED_CALL_115_NOW',
       triageTitle: '🔴 NGUY KỊCH — GỌI 115 NGAY',
@@ -88,14 +348,69 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       followUpSuggestions: [
         'Hướng dẫn tôi cầm máu trong lúc chờ 115',
         'Giúp tôi thở chậm để đỡ hoảng loạn',
-        'Cần báo thông tin gì cho bác sĩ 115?',
+        'Mở máy đếm nhịp ép tim CPR',
       ],
       suggestBreathing: true,
       suggest115: true,
+      actions: inferUiActions(message, mode, liveContext, 'RED_CALL_115_NOW'),
     };
   }
 
-  // 2. Wound consultation mode (with or without photo)
+  // 2. App Control / Copilot Intent (điểm danh, nhạc chuông, chu kỳ, dark mode, hộ tống, AED...)
+  const inferredActions = inferUiActions(message, mode, liveContext, 'NONE');
+  const isDirectAppControl =
+    mode === 'COPILOT' ||
+    inferredActions.some((a) =>
+      [
+        'CHECK_IN_NOW',
+        'OPEN_RINGTONE_SETTINGS',
+        'OPEN_SCHEDULE_SETTINGS',
+        'SET_GRACE_HOURS',
+        'TOGGLE_DARK_MODE',
+        'TOGGLE_NIGHT_SHIELD',
+        'START_LIVE_JOURNEY',
+        'START_SAFETY_TIMER',
+        'TRIGGER_FAKE_CALL',
+        'OPEN_SAFEPOINTS_MAP',
+        'OPEN_CPR_COACH',
+        'OPEN_SETTINGS',
+      ].includes(a.type),
+    );
+
+  if (isDirectAppControl && mode !== 'WOUND' && mode !== 'MEDICATION' && !hasImage) {
+    let customReply = `✨ **Mình đã chuẩn bị sẵn thao tác nhanh cho ${userName} rồi đây!**\n\n`;
+    if (ascii.includes('diem danh') && !ascii.includes('nhac') && !ascii.includes('chuong') && !ascii.includes('lich') && !ascii.includes('chu ky')) {
+      customReply += `Bạn chỉ cần chạm vào nút **Điểm danh an toàn ngay** bên dưới để xác nhận bình an và đặt lại đồng hồ đếm ngược nhé. ${liveContext.streak ? `Chuỗi an toàn của bạn đang là **${liveContext.streak} ngày** đó!` : ''}`;
+    } else if (ascii.includes('nhac chuong') || ascii.includes('doi chuong') || ascii.includes('ringtone')) {
+      customReply += `Tất cả tùy chọn nhạc chuông, chọn file MP3 và giọng nói nhắc điểm danh hiện đã được gom gọn trong **Cài đặt**. Bấm thẻ bên dưới để mở thẳng bảng chọn nhạc chuông nhé!`;
+    } else if (ascii.includes('ve khuya') || ascii.includes('di mot minh') || ascii.includes('ho tong') || ascii.includes('bat an')) {
+      customReply += `Đừng lo, mình đi cùng bạn nhé! Bạn có thể bật **Hộ tống về nhà** để người thân thấy GPS trực tiếp, đặt **Hẹn giờ an toàn 30 phút**, hoặc dùng **Cuộc gọi giả** bất cứ lúc nào thấy không thoải mái.`;
+    } else if (ascii.includes('aed') || ascii.includes('tram an toan')) {
+      customReply += nearestAed
+        ? `Trạm SafePoint/AED gần bạn nhất hiện là **${nearestAed.name}** (cách khoảng **${nearestAed.distanceKm} km**). Bấm nút bên dưới để mở bản đồ chỉ đường ngay!`
+        : `Mình đã sẵn sàng mở **Bản đồ Trạm AED & SafePoint** gần vị trí của bạn. Chạm vào thẻ bên dưới để xem khoảng cách và chỉ đường ngay nhé!`;
+    } else {
+      customReply += `Chạm trực tiếp vào thẻ hành động bên dưới để áp dụng ngay trên SafeSolo mà không cần tự tìm từng mục nhé!`;
+    }
+
+    return {
+      reply: customReply,
+      triageLevel: 'NONE',
+      triageTitle: '',
+      allergyWarning,
+      careChecklist: [],
+      followUpSuggestions: [
+        'Điểm danh an toàn giúp mình',
+        'Mở cài đặt nhạc chuông điểm danh',
+        'Kiểm tra trạng thái an toàn hiện tại',
+      ],
+      suggestBreathing: false,
+      suggest115: false,
+      actions: inferredActions,
+    };
+  }
+
+  // 3. Wound consultation mode (with or without photo)
   if (
     mode === 'WOUND' ||
     hasImage ||
@@ -131,6 +446,7 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
         ],
         suggestBreathing: false,
         suggest115: false,
+        actions: inferUiActions(message, 'WOUND', liveContext, 'YELLOW_SEE_DOCTOR_24H'),
       };
     }
 
@@ -158,6 +474,7 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
         ],
         suggestBreathing: false,
         suggest115: false,
+        actions: inferUiActions(message, 'WOUND', liveContext, 'YELLOW_SEE_DOCTOR_24H'),
       };
     }
 
@@ -165,10 +482,10 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       reply:
         `🩹 **Hướng dẫn sơ cứu & theo dõi vết thương${hasImage ? ' (đã ghi nhận ảnh đính kèm)' : ''}:**\n\n` +
         `1. **Cầm máu & rửa sạch:** Dùng gạc sạch ép trực tiếp 5–10 phút nếu còn rỉ máu, sau đó rửa sạch bụi bẩn dưới vòi nước sạch hoặc nước muối sinh lý 0.9%.\n` +
-        `2. **Sát khuẩn đúng cách:** Dùng **Povidone Iodine** hoặc dung dịch sát khuẩn nhẹ quanh vết thương (tránh đổ cồn 90° trực tiếp vào vết hở sâu gây xót và tổn thương mô).\n` +
+        `2. **Sát khuẩn đúng cách:** Dùng **Povidone Iodine** hoặc dung dịch sát khuẩn nhẹ quanh vết thương (tránh đổ cồn 90° trực tiếp vào vết hở sâu).\n` +
         `3. **Băng bảo vệ:** Dùng băng cá nhân hoặc gạc vô khuẩn che kín, thay băng mỗi ngày 1 lần và giữ khô ráo.\n\n` +
         `${allergies ? `🛡️ *Đã đối chiếu hồ sơ dị ứng:* **${allergies}**.\n` : ''}` +
-        `📌 *SoloCare chỉ hỗ trợ sơ cứu ban đầu, không thay thế bác sĩ. Nếu vết cắt sâu > 1cm, do vật gỉ sét, hoặc máu không cầm sau 15 phút, hãy đến cơ sở y tế ngay.*`,
+        `📌 *SoloCare hỗ trợ sơ cứu ban đầu, không thay thế bác sĩ. Nếu vết cắt sâu > 1cm, do vật gỉ sét, hoặc máu không cầm sau 15 phút, hãy đến cơ sở y tế ngay.*`,
       triageLevel: 'GREEN_HOME_CARE',
       triageTitle: '🟢 Có thể sơ cứu tại nhà · Theo dõi 48h',
       allergyWarning,
@@ -184,21 +501,22 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       ],
       suggestBreathing: false,
       suggest115: false,
+      actions: inferUiActions(message, 'WOUND', liveContext, 'GREEN_HOME_CARE'),
     };
   }
 
-  // 3. Medication mode
+  // 4. Medication mode
   if (mode === 'MEDICATION' || lower.includes('thuốc') || lower.includes('sốt') || lower.includes('đau đầu') || lower.includes('đau bụng')) {
     return {
       reply:
         `💊 **Tư vấn dùng thuốc an toàn cho ${userName}:**\n\n` +
         `${allergyWarning ? `🚨 **${allergyWarning}**\n\n` : ''}` +
-        `• **Hồ sơ đang đối chiếu:** Dị ứng: *${allergies || 'Chưa khai báo'}* · Bệnh nền: *${conditions || 'Chưa khai báo'}*.\n` +
+        `• **Hồ sơ đang đối chiếu:** Dị ứng: *${allergies || 'Chưa khai báo'}* · Bệnh nền: *${conditions || 'Chưa khai báo'}*${medications ? ` · Thuốc đang dùng: *${medications}*` : ''}.\n` +
         `• **Hạ sốt / giảm đau nhẹ:** Paracetamol 500mg (cách nhau ít nhất 4–6 giờ, tối đa 4g/24h nếu không bệnh gan và không dị ứng).\n` +
         `• **Bù nước khi sốt / rối loạn tiêu hóa:** Uống Oresol pha đúng tỷ lệ ghi trên gói từng ngụm nhỏ.\n` +
         `• **Lưu ý quan trọng:** Không phối hợp nhiều loại thuốc cảm cúm cùng chứa Paracetamol để tránh quá liều.`,
       triageLevel: allergyWarning ? 'YELLOW_SEE_DOCTOR_24H' : 'GREEN_HOME_CARE',
-      triageTitle: allergyWarning ? '🟡 Cảnh báo xung đột dị ứng thuốc' : '🟢 Hướng dẫn an toàn thuốc không kê đơn',
+      triageTitle: allergyWarning ? '🟡 Cảnh báo xung đột thuốc / dị ứng' : '🟢 Hướng dẫn an toàn thuốc không kê đơn',
       allergyWarning,
       careChecklist: [
         'Kiểm tra kỹ thành phần hoạt chất trên vỏ thuốc',
@@ -206,23 +524,24 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
         'Đi khám nếu sốt cao > 39°C không hạ sau 48h',
       ],
       followUpSuggestions: [
-        'Kiểm tra giúp tôi thuốc này có kỵ dị ứng không',
+        'Mở Drug Shield kiểm tra thuốc chi tiết',
         'Sốt bao nhiêu độ thì cần đi bệnh viện?',
         'Gợi ý đồ ăn nhẹ dễ tiêu khi đang ốm một mình',
       ],
       suggestBreathing: false,
       suggest115: false,
+      actions: inferUiActions(message, 'MEDICATION', liveContext, allergyWarning ? 'YELLOW_SEE_DOCTOR_24H' : 'GREEN_HOME_CARE'),
     };
   }
 
-  // 4. Empathetic Companion mode (tâm sự / cô đơn / mất ngủ / áp lực khi sống một mình)
+  // 5. Empathetic Companion mode
   if (lower.includes('ngủ') || lower.includes('khuya') || lower.includes('trằn trọc')) {
     return {
       reply:
         `🌙 **${userName} ơi, đêm khuya khó ngủ một mình dễ thấy lòng trống trải lắm...**\n\n` +
         `Mình ở đây nghe bạn nói chuyện cùng nhé. Đừng ép bản thân phải ngủ ngay lập tức vì càng cố càng tỉnh táo hơn.\n` +
         `• Thử hạ độ sáng điện thoại, đặt tay lên bụng và làm **3 nhịp thở 4-7-8** ngay thanh công cụ bên dưới.\n` +
-        `• Hoặc cứ gõ ra điều gì đang chạy trong đầu bạn lúc này — nói ra được sẽ nhẹ lòng đi phân nửa đó.`,
+        `• Bạn cũng có thể bật **Khiên Đêm** 1 chạm để yên tâm nghỉ ngơi mà vẫn được bảo vệ suốt đêm.`,
       triageLevel: 'NONE',
       triageTitle: '',
       allergyWarning: '',
@@ -234,6 +553,15 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       ],
       suggestBreathing: true,
       suggest115: false,
+      actions: [
+        {
+          type: 'TOGGLE_NIGHT_SHIELD',
+          label: 'Bật Khiên Đêm bảo vệ giấc ngủ',
+          subtitle: 'Giám sát an toàn nhẹ nhàng đến sáng',
+          params: { enabled: true },
+          destructive: false,
+        },
+      ],
     };
   }
 
@@ -242,7 +570,7 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       reply:
         `🫂 **Cảm ơn ${userName} đã chia sẻ thật lòng với mình.**\n\n` +
         `Sống một mình đôi khi rất tự do, nhưng những lúc mệt mỏi hay áp lực ập tới lại thấy chống chếnh hơn bình thường — cảm giác đó hoàn toàn dễ hiểu, bạn không hề yếu đuối đâu.\n\n` +
-        `Hôm nay bạn đã cố gắng rất nhiều rồi. Bạn muốn **kể chi tiết chuyện vừa xảy ra**, hay mình cùng bạn **gửi một ảnh Locket nhỏ cho người thân** / **thực hành 1 phút hít thở thả lỏng** nhé?`,
+        `Hôm nay bạn đã cố gắng rất nhiều rồi. Bạn muốn **kể chi tiết chuyện vừa xảy ra**, hay mình cùng bạn **thực hành 1 phút hít thở thả lỏng** nhé?`,
       triageLevel: 'NONE',
       triageTitle: '',
       allergyWarning: '',
@@ -254,51 +582,167 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       ],
       suggestBreathing: true,
       suggest115: false,
+      actions: inferredActions,
     };
   }
 
   return {
     reply:
       `💚 **Mình đang lắng nghe ${userName} đây!**\n\n` +
-      `Bạn có thể tâm sự thoải mái mọi chuyện trong ngày — từ chuyện học tập, công việc, nỗi nhớ nhà lúc sống một mình, cho tới chụp ảnh vết thương hoặc hỏi thuốc an toàn.\n\n` +
-      `Hôm nay điều gì đang khiến bạn suy nghĩ nhiều nhất?`,
+      `Bạn có thể tâm sự thoải mái mọi chuyện trong ngày, soi ảnh vết thương, kiểm tra tương tác thuốc, hoặc bảo mình thực hiện nhanh các thao tác như **điểm danh**, **đổi nhạc chuông**, **bật hộ tống về nhà** hay **tìm trạm AED gần nhất**.\n\n` +
+      `Mình giúp gì cho bạn ngay bây giờ nào?`,
     triageLevel: 'NONE',
     triageTitle: '',
     allergyWarning: '',
     careChecklist: [],
     followUpSuggestions: [
+      'Điểm danh an toàn giúp mình',
+      'Mở cài đặt nhạc chuông điểm danh',
       'Hôm nay mình hơi mệt và muốn tâm sự chút',
-      'Mình bị trầy/bỏng nhẹ, muốn gửi ảnh nhờ xem giúp',
-      'Đêm nay hơi khó ngủ, trò chuyện với mình nhé',
     ],
     suggestBreathing: false,
     suggest115: false,
+    actions: inferredActions,
   };
 }
 
 class SoloCareAiService {
+  async _loadEnrichedMedicalAndEnvContext(cleanUserId, payload = {}) {
+    const liveContext = payload.liveContext && typeof payload.liveContext === 'object' ? payload.liveContext : {};
+    const isDbReady = mongoose.connection.readyState === 1;
+
+    let user = null;
+    let medDoc = null;
+    let nearestAed = null;
+    let activeDisaster = null;
+
+    if (isDbReady && cleanUserId && cleanUserId !== 'anonymous') {
+      [user, medDoc] = await Promise.all([
+        User.findById(cleanUserId).lean().catch(() => null),
+        MedicalProfile.findOne({ userId: cleanUserId }).lean().catch(() => null),
+      ]);
+    }
+
+    const decryptedMed = medDoc ? decryptMedicalPayload(medDoc) : null;
+    const dailyMedsNames = Array.isArray(user?.dailyMedications)
+      ? user.dailyMedications.map((m) => m?.name).filter(Boolean).join(', ')
+      : '';
+    const seniorMeds = Array.isArray(user?.seniorSafety?.criticalMedications)
+      ? user.seniorSafety.criticalMedications.filter(Boolean).join(', ')
+      : '';
+
+    const allergies =
+      payload.medicalContext?.allergies ||
+      decryptedMed?.allergies ||
+      (Array.isArray(decryptedMed?.allergiesList) ? decryptedMed.allergiesList.join(', ') : '') ||
+      '';
+    const conditions =
+      payload.medicalContext?.conditions ||
+      decryptedMed?.conditions ||
+      (Array.isArray(decryptedMed?.medicalConditions) ? decryptedMed.medicalConditions.join(', ') : '') ||
+      '';
+    const bloodType = payload.medicalContext?.bloodType || decryptedMed?.bloodType || '';
+    const medications = [
+      payload.medicalContext?.medications,
+      decryptedMed?.medications,
+      dailyMedsNames,
+      seniorMeds,
+    ]
+      .filter((s) => typeof s === 'string' && s.trim().length > 0 && !s.toLowerCase().includes('chưa'))
+      .join('; ');
+
+    // Tra cứu Trạm AED gần nhất & Cảnh báo thiên tai đang mở nếu có GPS
+    const lat = Number(liveContext.lat ?? user?.lastLat);
+    const lng = Number(liveContext.lng ?? user?.lastLng);
+    if (isDbReady && Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0) {
+      try {
+        const [assets, alerts] = await Promise.all([
+          SafePointAsset.find({ status: 'READY' }).limit(20).lean().catch(() => []),
+          DisasterAlert.find({ status: 'ACTIVE' }).sort({ createdAt: -1 }).limit(3).lean().catch(() => []),
+        ]);
+        let bestDist = Infinity;
+        for (const a of assets) {
+          const aLat = Number(a.lat ?? a.location?.coordinates?.[1]);
+          const aLng = Number(a.lng ?? a.location?.coordinates?.[0]);
+          if (Number.isFinite(aLat) && Number.isFinite(aLng)) {
+            const d = haversineKm(lat, lng, aLat, aLng);
+            if (d < bestDist) {
+              bestDist = d;
+              nearestAed = {
+                name: a.name || a.assetName || 'Trạm SafePoint AED',
+                distanceKm: Number(d.toFixed(2)),
+              };
+            }
+          }
+        }
+        if (alerts.length > 0) {
+          activeDisaster = alerts[0].title || alerts[0].type || null;
+        }
+      } catch (_) {
+        // non-fatal grounding lookup
+      }
+    }
+
+    const userName =
+      user?.fullName ||
+      payload.userName ||
+      liveContext.userName ||
+      decryptedMed?.fullName ||
+      'bạn';
+
+    const ctxBits = [];
+    if (liveContext.activeTab) ctxBits.push(`Tab: ${liveContext.activeTab}`);
+    if (liveContext.remainingMinutes != null) ctxBits.push(`Còn ${liveContext.remainingMinutes}p điểm danh`);
+    const graceHours = liveContext.graceHours ?? liveContext.gracePeriodHours;
+    if (graceHours != null) ctxBits.push(`Chu kỳ ${graceHours}h`);
+    if (liveContext.streak) ctxBits.push(`Chuỗi ${liveContext.streak} ngày`);
+    const hr = liveContext.heartRate ?? liveContext.heartRateBpm;
+    if (hr) ctxBits.push(`Nhịp tim ${hr} BPM`);
+    if (liveContext.spo2) ctxBits.push(`SpO2 ${liveContext.spo2}%`);
+    if (liveContext.missedMedsCount > 0) ctxBits.push(`Còn ${liveContext.missedMedsCount} cữ thuốc chưa uống`);
+    if (liveContext.activeJourney) ctxBits.push('Đang bật Hộ tống về nhà');
+    if (liveContext.nightShieldActive || liveContext.isNightShieldOn) ctxBits.push('Khiên Đêm đang bật');
+    if (nearestAed) ctxBits.push(`Trạm AED gần nhất: ${nearestAed.name} (${nearestAed.distanceKm}km)`);
+    if (activeDisaster) ctxBits.push(`Cảnh báo khu vực: ${activeDisaster}`);
+
+    return {
+      user,
+      userName,
+      allergies,
+      conditions,
+      bloodType,
+      medications,
+      liveContext,
+      nearestAed,
+      activeDisaster,
+      contextSummary: ctxBits.join(' · '),
+    };
+  }
+
   async getProactiveSuggestions(userId, query = {}) {
-    const user = userId ? await User.findById(userId).lean().catch(() => null) : null;
+    const user = userId && mongoose.connection.readyState === 1
+      ? await User.findById(userId).lean().catch(() => null)
+      : null;
     const userName = user?.fullName ? user.fullName.split(' ').slice(-1)[0] : 'bạn';
     const hour = query.hour != null ? Number(query.hour) : new Date().getHours();
     const mood = String(query.mood || '').toLowerCase();
 
     let greeting = `Chào ${userName}, hôm nay của bạn thế nào?`;
-    let subtitle = 'Cần người tâm sự, giải tỏa mệt mỏi hay soi nhanh vết thương cứ nhắn mình nhé.';
+    let subtitle = 'Tâm sự, soi vết thương, kiểm tra thuốc hay nhờ mình bật nhanh tính năng SafeSolo đều được nhé.';
     let timeSlot = 'DAY';
 
     if (hour >= 22 || hour < 5) {
       timeSlot = 'LATE_NIGHT';
       greeting = `Khuya rồi ${userName} vẫn thức hả? 🌙`;
-      subtitle = 'Nếu khó ngủ hoặc thấy hơi trống trải khi ở một mình, tâm sự vài câu cùng SoloCare nhé.';
+      subtitle = 'Nếu khó ngủ hoặc cần bật Khiên Đêm / Hộ tống về nhà, nhắn mình hỗ trợ ngay nhé.';
     } else if (hour >= 5 && hour < 11) {
       timeSlot = 'MORNING';
       greeting = `Chào buổi sáng ${userName}! ☀️`;
-      subtitle = 'Bắt đầu ngày mới nhẹ nhàng — bạn muốn nạp năng lượng hay kiểm tra lịch thuốc/sức khỏe hôm nay?';
+      subtitle = 'Bạn muốn điểm danh nhanh, kiểm tra lịch thuốc hay xem tình trạng an toàn hôm nay?';
     } else if (hour >= 18 && hour < 22) {
       timeSlot = 'EVENING';
       greeting = `Tối nay của ${userName} ổn chứ? 🌆`;
-      subtitle = 'Đi làm/đi học về mệt rồi, kể mình nghe hôm nay có gì vui hoặc áp lực không?';
+      subtitle = 'Đi làm/đi học về mệt rồi, kể mình nghe hoặc để mình bật Hộ tống về nhà giúp bạn nhé.';
     }
 
     if (mood === 'tired' || mood === 'sick') {
@@ -308,22 +752,27 @@ class SoloCareAiService {
 
     const starters = [
       {
+        mode: 'COPILOT',
+        label: '✅ Điểm danh an toàn ngay',
+        prompt: 'Điểm danh an toàn giúp mình nhé!',
+      },
+      {
+        mode: 'COPILOT',
+        label: '🎵 Đổi nhạc chuông & chu kỳ',
+        prompt: 'Mở cài đặt nhạc chuông điểm danh giúp mình',
+      },
+      {
         mode: 'COMPANION',
-        label: timeSlot === 'LATE_NIGHT' ? '🌙 Khó ngủ, tâm sự chút nhé' : '💬 Tâm sự giải tỏa áp lực',
+        label: timeSlot === 'LATE_NIGHT' ? '🌙 Khó ngủ / Bật Khiên Đêm' : '💬 Tâm sự giải tỏa áp lực',
         prompt:
           timeSlot === 'LATE_NIGHT'
-            ? 'Khuya rồi mình vẫn chưa ngủ được, ở một mình hơi buồn và suy nghĩ nhiều. Trò chuyện cùng mình chút nhé?'
+            ? 'Khuya rồi mình vẫn chưa ngủ được, trò chuyện với mình chút và gợi ý bật Khiên Đêm nhé?'
             : 'Hôm nay mình thấy hơi mệt và áp lực khi sống một mình, mình muốn tâm sự chút.',
       },
       {
         mode: 'WOUND',
         label: '📷 Soi & sơ cứu vết thương',
         prompt: 'Mình vừa bị trầy xước / đứt tay nhẹ, nhờ SoloCare hướng dẫn cách rửa và băng bó an toàn.',
-      },
-      {
-        mode: 'WOUND',
-        label: '🔥 Bỏng bô xe / nước sôi',
-        prompt: 'Mình lỡ bị bỏng đỏ rát, cần làm gì ngay trong 15 phút đầu?',
       },
       {
         mode: 'MEDICATION',
@@ -340,7 +789,7 @@ class SoloCareAiService {
     };
   }
 
-  async _callGeminiVision({ systemPrompt, prompt, history, imageBase64, imageMimeType }) {
+  async _callGeminiStructured({ systemPrompt, prompt, history, imageBase64, imageMimeType }) {
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey || apiKey.includes('your_')) return null;
 
@@ -380,15 +829,30 @@ class SoloCareAiService {
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents,
-          generationConfig: { temperature: 0.65, maxOutputTokens: 900 },
+          generationConfig: {
+            temperature: 0.55,
+            maxOutputTokens: 1000,
+            responseMimeType: 'application/json',
+          },
         }),
         signal: controller.signal,
       });
       clearTimeout(timer);
       if (!resp.ok) return null;
       const data = await resp.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      return text.trim() || null;
+      const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+      if (!rawText) return null;
+
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed && typeof parsed.reply === 'string' && parsed.reply.trim()) {
+          return parsed;
+        }
+      } catch (_) {
+        // If Gemini returned plain text instead of strict JSON, still preserve reply cleanly
+        return { reply: rawText };
+      }
+      return null;
     } catch (_) {
       return null;
     }
@@ -396,8 +860,9 @@ class SoloCareAiService {
 
   async chat(userId, payload = {}) {
     const cleanUserId = String(userId || 'anonymous');
-    const mode = ['COMPANION', 'WOUND', 'MEDICATION'].includes(String(payload.mode || '').toUpperCase())
-      ? String(payload.mode).toUpperCase()
+    const requestedMode = String(payload.mode || '').toUpperCase();
+    const mode = ['COMPANION', 'WOUND', 'MEDICATION', 'COPILOT'].includes(requestedMode)
+      ? requestedMode
       : 'COMPANION';
     const rawMessage = String(payload.message || '').trim();
     const imageBase64 = typeof payload.imageBase64 === 'string' ? payload.imageBase64 : '';
@@ -412,53 +877,65 @@ class SoloCareAiService {
     const effectiveMessage =
       rawMessage || 'Nhờ SoloCare quan sát giúp vết thương trong ảnh này và hướng dẫn sơ cứu an toàn.';
 
-    const user = cleanUserId !== 'anonymous' ? await User.findById(cleanUserId).lean().catch(() => null) : null;
-    const userName = user?.fullName || payload.userName || 'bạn';
-    const allergies =
-      payload.medicalContext?.allergies || user?.medicalProfile?.allergies || '';
-    const conditions =
-      payload.medicalContext?.conditions || user?.medicalProfile?.conditions || '';
-    const bloodType =
-      payload.medicalContext?.bloodType || user?.medicalProfile?.bloodType || '';
+    const enriched = await this._loadEnrichedMedicalAndEnvContext(cleanUserId, payload);
+    const savedImageUrl = imageBase64 ? await saveBase64WoundImage(imageBase64, imageMimeType) : null;
 
-    const savedImageUrl = imageBase64 ? saveBase64WoundImage(imageBase64, imageMimeType) : null;
+    const isDbReady = mongoose.connection.readyState === 1;
+    let recentHistory = [];
+    let userTurn = null;
 
-    // Fetch recent history before saving new turn
-    const recentHistory = await SoloCareChatLog.find({ userId: cleanUserId })
-      .sort({ createdAt: -1 })
-      .limit(8)
-      .lean();
-    recentHistory.reverse();
+    if (isDbReady) {
+      recentHistory = await SoloCareChatLog.find({ userId: cleanUserId })
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .lean();
+      recentHistory.reverse();
 
-    // Save user message turn
-    const userTurn = await SoloCareChatLog.create({
-      userId: cleanUserId,
-      role: 'user',
-      mode,
-      content: effectiveMessage,
-      imageUrl: savedImageUrl,
-    });
+      userTurn = await SoloCareChatLog.create({
+        userId: cleanUserId,
+        role: 'user',
+        mode,
+        content: effectiveMessage,
+        imageUrl: savedImageUrl,
+        contextSummary: enriched.contextSummary,
+      });
+    }
 
-    // Build baseline structured triage & allergy safety analysis
+    // Deterministic baseline (triage + DrugShield allergy + interactive UI actions)
     const structured = buildStructuredFallback({
       message: effectiveMessage,
       mode,
       hasImage: Boolean(imageBase64),
-      userName,
-      allergies,
-      conditions,
+      userName: enriched.userName,
+      allergies: enriched.allergies,
+      conditions: enriched.conditions,
+      medications: enriched.medications,
+      liveContext: enriched.liveContext,
+      nearestAed: enriched.nearestAed,
     });
 
+    const lang = String(enriched.liveContext?.language || 'vi').toLowerCase() === 'en' ? 'English' : 'Tiếng Việt';
     const systemPrompt =
-      `Bạn là SoloCare AI — người bạn tâm sự ấm áp & trợ lý sơ cứu y tế ban đầu cho người sống một mình (SafeSolo).\n` +
+      `Bạn là SoloCare AI 3.0 — người bạn đồng hành ấm áp, trợ lý sơ cứu ban đầu và trợ lý điều khiển thông minh của ứng dụng an toàn cá nhân SafeSolo.\n` +
+      `Ngôn ngữ trả lời: ${lang}. Xưng hô gần gũi, chân thành, rõ ràng, không khô khan.\n` +
       `Chế độ hiện tại: ${mode}.\n` +
-      `Hồ sơ người dùng: Tên=${userName}, Nhóm máu=${bloodType || 'Chưa rõ'}, Dị ứng=${allergies || 'Chưa khai báo'}, Bệnh nền=${conditions || 'Chưa khai báo'}.\n` +
-      `- Nếu mode=COMPANION: Trò chuyện gần gũi, chân thành, không phán xét, lắng nghe và gợi mở dịu dàng.\n` +
-      `- Nếu mode=WOUND (đặc biệt khi có ảnh): Mô tả ngắn nhận xét trực quan thận trọng, đánh số bước sơ cứu 1-2-3 rõ ràng, cảnh báo dấu hiệu đỏ cần gọi 115, luôn nhắc AI không thay thế bác sĩ.\n` +
-      `- Nếu mode=MEDICATION: Luôn đối chiếu DỊ ỨNG (${allergies || 'không'}). Cảnh báo đỏ nếu xung đột.\n` +
-      `Trả lời bằng tiếng Việt tự nhiên, súc tích, dễ đọc trên di động.`;
+      `Hồ sơ y tế thật (đã giải mã): Tên=${enriched.userName}, Nhóm máu=${enriched.bloodType || 'Chưa rõ'}, Dị ứng=${enriched.allergies || 'Chưa khai báo'}, Bệnh nền=${enriched.conditions || 'Chưa khai báo'}, Thuốc đang dùng=${enriched.medications || 'Chưa khai báo'}.\n` +
+      `Ngữ cảnh thời gian thực: ${enriched.contextSummary || 'Bình thường'}.\n` +
+      `TRẢ VỀ DUY NHẤT JSON HỢP LỆ theo schema:\n` +
+      `{\n` +
+      `  "reply": "Câu trả lời thân thiện (dùng **đậm** gọn nhẹ, đánh số bước rõ ràng nếu sơ cứu)",\n` +
+      `  "triageLevel": "NONE | GREEN_HOME_CARE | YELLOW_SEE_DOCTOR_24H | RED_CALL_115_NOW",\n` +
+      `  "triageTitle": "Nhãn mức độ ngắn hoặc chuỗi rỗng",\n` +
+      `  "allergyWarning": "Cảnh báo dị ứng/thuốc nếu có hoặc chuỗi rỗng",\n` +
+      `  "careChecklist": ["Bước ngắn 1", "Bước ngắn 2"],\n` +
+      `  "followUpSuggestions": ["Gợi ý 1", "Gợi ý 2"],\n` +
+      `  "suggestBreathing": false,\n` +
+      `  "suggest115": false,\n` +
+      `  "actions": [{ "type": "CHECK_IN_NOW|OPEN_RINGTONE_SETTINGS|OPEN_SCHEDULE_SETTINGS|SET_GRACE_HOURS|TOGGLE_DARK_MODE|TOGGLE_NIGHT_SHIELD|START_SAFETY_TIMER|START_LIVE_JOURNEY|TRIGGER_FAKE_CALL|OPEN_SAFEPOINTS_MAP|OPEN_CPR_COACH|OPEN_DRUG_SHIELD|OPEN_FIRST_AID|OPEN_MEDICAL_PROFILE|OPEN_SETTINGS|CALL_115|TRIGGER_SOS", "label": "Nhãn nút ngắn", "subtitle": "Mô tả 1 dòng", "params": {} }]\n` +
+      `}\n` +
+      `Nguyên tắc an toàn: Nếu ảnh vết thương hoặc triệu chứng nguy kịch (máu phun, khó thở, bỏng sâu rộng, bất tỉnh) -> đặt triageLevel="RED_CALL_115_NOW", suggest115=true. Luôn đối chiếu DỊ ỨNG & THUỐC đang dùng.`;
 
-    const geminiText = await this._callGeminiVision({
+    const llmJson = await this._callGeminiStructured({
       systemPrompt,
       prompt: effectiveMessage,
       history: recentHistory,
@@ -466,39 +943,86 @@ class SoloCareAiService {
       imageMimeType,
     });
 
-    const finalReply = geminiText || structured.reply;
+    // Merge LLM structured result with deterministic safety floor (never downgrade RED triage or allergy warnings)
+    const validTriage = ['NONE', 'GREEN_HOME_CARE', 'YELLOW_SEE_DOCTOR_24H', 'RED_CALL_115_NOW'];
+    const triageRank = { NONE: 0, GREEN_HOME_CARE: 1, YELLOW_SEE_DOCTOR_24H: 2, RED_CALL_115_NOW: 3 };
 
-    const assistantTurn = await SoloCareChatLog.create({
-      userId: cleanUserId,
-      role: 'assistant',
-      mode,
-      content: finalReply,
-      triageLevel: structured.triageLevel,
-      triageTitle: structured.triageTitle,
-      allergyWarning: structured.allergyWarning,
-      careChecklist: structured.careChecklist,
-      followUpSuggestions: structured.followUpSuggestions,
-      suggestBreathing: structured.suggestBreathing,
-      suggest115: structured.suggest115,
-    });
+    const llmTriage = validTriage.includes(llmJson?.triageLevel) ? llmJson.triageLevel : structured.triageLevel;
+    const finalTriage = triageRank[llmTriage] >= triageRank[structured.triageLevel] ? llmTriage : structured.triageLevel;
+    const finalReply = (llmJson?.reply && String(llmJson.reply).trim()) || structured.reply;
+    const finalAllergyWarning = structured.allergyWarning || String(llmJson?.allergyWarning || '').trim();
+    const finalTriageTitle =
+      finalTriage === structured.triageLevel && structured.triageTitle
+        ? structured.triageTitle
+        : String(llmJson?.triageTitle || structured.triageTitle || '');
+    const finalChecklist =
+      Array.isArray(llmJson?.careChecklist) && llmJson.careChecklist.length > 0
+        ? llmJson.careChecklist.map(String).slice(0, 5)
+        : structured.careChecklist;
+    const finalFollowUps =
+      Array.isArray(llmJson?.followUpSuggestions) && llmJson.followUpSuggestions.length > 0
+        ? llmJson.followUpSuggestions.map(String).slice(0, 3)
+        : structured.followUpSuggestions;
+    const finalSuggest115 = Boolean(structured.suggest115 || llmJson?.suggest115 || finalTriage === 'RED_CALL_115_NOW');
+    const finalSuggestBreathing = Boolean(structured.suggestBreathing || llmJson?.suggestBreathing);
+
+    // Merge sanitized LLM actions with deterministic inferred actions (deduplicated)
+    const mergedActions = [];
+    const seenTypes = new Set();
+    const rawLlmActions = Array.isArray(llmJson?.actions) ? llmJson.actions : [];
+    for (const a of [...rawLlmActions, ...(structured.actions || [])]) {
+      const t = String(a?.type || '').toUpperCase();
+      if (!VALID_ACTION_TYPES.has(t) || seenTypes.has(t)) continue;
+      seenTypes.add(t);
+      mergedActions.push({
+        type: t,
+        label: String(a.label || t).slice(0, 60),
+        subtitle: String(a.subtitle || '').slice(0, 120),
+        params: a.params && typeof a.params === 'object' ? a.params : {},
+        destructive: t === 'CALL_115' || t === 'TRIGGER_SOS' || Boolean(a.destructive),
+      });
+      if (mergedActions.length >= 3) break;
+    }
+
+    let assistantTurn = null;
+    if (isDbReady) {
+      assistantTurn = await SoloCareChatLog.create({
+        userId: cleanUserId,
+        role: 'assistant',
+        mode,
+        content: finalReply,
+        triageLevel: finalTriage,
+        triageTitle: finalTriageTitle,
+        allergyWarning: finalAllergyWarning,
+        careChecklist: finalChecklist,
+        followUpSuggestions: finalFollowUps,
+        suggestBreathing: finalSuggestBreathing,
+        suggest115: finalSuggest115,
+        actions: mergedActions,
+        contextSummary: enriched.contextSummary,
+      });
+    }
 
     return {
       userMessage: userTurn,
       assistantMessage: assistantTurn,
       reply: finalReply,
       imageUrl: savedImageUrl,
-      usedLlm: Boolean(geminiText),
-      triageLevel: structured.triageLevel,
-      triageTitle: structured.triageTitle,
-      allergyWarning: structured.allergyWarning,
-      careChecklist: structured.careChecklist,
-      followUpSuggestions: structured.followUpSuggestions,
-      suggestBreathing: structured.suggestBreathing,
-      suggest115: structured.suggest115,
+      usedLlm: Boolean(llmJson),
+      triageLevel: finalTriage,
+      triageTitle: finalTriageTitle,
+      allergyWarning: finalAllergyWarning,
+      careChecklist: finalChecklist,
+      followUpSuggestions: finalFollowUps,
+      suggestBreathing: finalSuggestBreathing,
+      suggest115: finalSuggest115,
+      actions: mergedActions,
+      contextSummary: enriched.contextSummary,
     };
   }
 
   async getHistory(userId, limit = 40) {
+    if (mongoose.connection.readyState !== 1) return [];
     const safeLimit = Math.max(1, Math.min(100, Number(limit || 40)));
     const rows = await SoloCareChatLog.find({ userId: String(userId) })
       .sort({ createdAt: -1 })
@@ -508,9 +1032,17 @@ class SoloCareAiService {
   }
 
   async clearHistory(userId) {
+    if (mongoose.connection.readyState !== 1) return { deletedCount: 0 };
     const res = await SoloCareChatLog.deleteMany({ userId: String(userId) });
     return { deletedCount: Number(res.deletedCount || 0) };
   }
 }
 
-module.exports = new SoloCareAiService();
+const serviceInstance = new SoloCareAiService();
+serviceInstance._internals = {
+  checkDrugAndAllergyConflict,
+  inferUiActions,
+  buildStructuredFallback,
+};
+
+module.exports = serviceInstance;

@@ -8,7 +8,9 @@ import '../../core/widgets/app_shell.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../core/widgets/voice_waveform.dart';
 import '../audio/walkie_talkie_dialog.dart';
+import '../emergency/solocare_ai_sheet.dart';
 import '../friends/friends_hub_page.dart';
+import '../../services/ai_solocare_service.dart';
 import '../../services/watch_sync_manager.dart';
 import 'widgets/locket_circle_section.dart';
 import 'widgets/night_shield_bar.dart';
@@ -286,11 +288,14 @@ class _CirclePageState extends State<CirclePage> {
                 const SizedBox(width: 10),
                 _buildQuickActionCard(
                   context: context,
-                  icon: Icons.menu_book_rounded,
-                  color: AppColors.primary,
-                  title: strings.text('Cẩm nang an toàn', 'Safety Guides'),
-                  subtitle: strings.text('Kỹ năng tự vệ', 'Solo lifehacks'),
-                  onTap: () => Navigator.pushNamed(context, '/safety-guides'),
+                  icon: Icons.auto_awesome_rounded,
+                  color: const Color(0xFF8B5CF6),
+                  title: strings.text('Trợ lý SoloCare AI', 'SoloCare AI'),
+                  subtitle: strings.text('Tâm sự & Hỏi đáp', 'Chat & Help'),
+                  onTap: () => SoloCareAiSheet.show(
+                    context,
+                    initialMode: SoloCareMode.companion,
+                  ),
                 ),
                 const SizedBox(width: 10),
                 _buildQuickActionCard(

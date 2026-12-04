@@ -362,16 +362,20 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: isDark ? AppDarkColors.background : AppColors.background,
       appBar: AppBar(
         title: Text(
           strings.text('Hướng dẫn sử dụng SafeSolo', 'SafeSolo User Guide'),
-          style: AppTextStyles.h3.copyWith(fontSize: 18),
+          style: AppTextStyles.h3.copyWith(
+            fontSize: 18,
+            color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+          ),
         ),
-        backgroundColor: Colors.white,
-        foregroundColor: AppColors.textPrimary,
+        backgroundColor: isDark ? AppDarkColors.surface : Colors.white,
+        foregroundColor: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
         elevation: 0.5,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
@@ -387,11 +391,11 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
           const SizedBox(height: 16),
 
           // Thanh tìm kiếm
-          _buildSearchBar(strings),
+          _buildSearchBar(strings, isDark),
           const SizedBox(height: 14),
 
           // Bộ lọc danh mục
-          _buildCategoryChips(strings),
+          _buildCategoryChips(strings, isDark),
           const SizedBox(height: 18),
 
           // Tiêu đề danh sách
@@ -402,16 +406,18 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
                   strings.text('Cẩm nang & Thao tác chi tiết', 'Guides & Step-by-Step'),
                   overflow: TextOverflow.ellipsis,
                   style: AppTextStyles.caption.copyWith(
-                    color: AppColors.textSecondary,
+                    color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 0.5,
                   ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 '${_filteredGuides.length} ${strings.text('chủ đề', 'topics')}',
-                style: AppTextStyles.caption.copyWith(color: AppColors.textMuted),
+                style: AppTextStyles.caption.copyWith(
+                  color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,
+                ),
               ),
             ],
           ),
@@ -419,14 +425,14 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
 
           // Danh sách các mục hướng dẫn
           if (_filteredGuides.isEmpty)
-            _buildEmptyState(strings)
+            _buildEmptyState(strings, isDark)
           else
-            ..._filteredGuides.map((guide) => _buildGuideCard(guide, strings)),
+            ..._filteredGuides.map((guide) => _buildGuideCard(guide, strings, isDark)),
 
           const SizedBox(height: 24),
 
           // Đường dây nóng khẩn cấp
-          _buildEmergencyHotlinesCard(strings),
+          _buildEmergencyHotlinesCard(strings, isDark),
 
           const SizedBox(height: 32),
         ],
@@ -499,26 +505,43 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
     );
   }
 
-  Widget _buildSearchBar(AppStrings strings) {
+  Widget _buildSearchBar(AppStrings strings, bool isDark) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? AppDarkColors.card : Colors.white,
         borderRadius: BorderRadius.circular(16),
-        boxShadow: AppShadows.card,
-        border: Border.all(color: AppColors.border.withValues(alpha: 0.6)),
+        boxShadow: isDark ? const [] : AppShadows.card,
+        border: Border.all(
+          color: (isDark ? AppDarkColors.border : AppColors.border).withValues(alpha: 0.7),
+        ),
       ),
       child: TextField(
+        style: TextStyle(
+          color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+          fontSize: 13.5,
+        ),
         onChanged: (val) => setState(() => _searchQuery = val),
         decoration: InputDecoration(
           hintText: strings.text(
             'Tìm kiếm: điểm danh, còi hú, máy tính, sơ cứu...',
             'Search: check-in, siren, calculator, first aid...',
           ),
-          hintStyle: const TextStyle(fontSize: 13, color: AppColors.textMuted),
-          prefixIcon: const Icon(Icons.search_rounded, color: AppColors.textSecondary, size: 22),
+          hintStyle: TextStyle(
+            fontSize: 13,
+            color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,
+          ),
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+            size: 22,
+          ),
           suffixIcon: _searchQuery.isNotEmpty
               ? IconButton(
-                  icon: const Icon(Icons.clear_rounded, size: 18, color: AppColors.textMuted),
+                  icon: Icon(
+                    Icons.clear_rounded,
+                    size: 18,
+                    color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,
+                  ),
                   onPressed: () => setState(() => _searchQuery = ''),
                 )
               : null,
@@ -529,7 +552,7 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
     );
   }
 
-  Widget _buildCategoryChips(AppStrings strings) {
+  Widget _buildCategoryChips(AppStrings strings, bool isDark) {
     final categories = [
       {'key': 'all', 'label': strings.text('Tất cả', 'All'), 'icon': Icons.apps_rounded},
       {'key': 'checkin', 'label': strings.text('Điểm danh & Quả cầu', 'Check-in & Orb'), 'icon': Icons.lens_blur_rounded},
@@ -552,24 +575,30 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
               avatar: Icon(
                 cat['icon'] as IconData,
                 size: 16,
-                color: isSelected ? Colors.white : AppColors.textSecondary,
+                color: isSelected
+                    ? Colors.white
+                    : (isDark ? AppDarkColors.textSecondary : AppColors.textSecondary),
               ),
               label: Text(cat['label'] as String),
               selected: isSelected,
               onSelected: (val) {
                 setState(() => _selectedCategory = cat['key'] as String);
               },
-              backgroundColor: Colors.white,
+              backgroundColor: isDark ? AppDarkColors.card : Colors.white,
               selectedColor: AppColors.primary,
               labelStyle: TextStyle(
                 fontSize: 12.5,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? Colors.white : AppColors.textPrimary,
+                color: isSelected
+                    ? Colors.white
+                    : (isDark ? AppDarkColors.textPrimary : AppColors.textPrimary),
               ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
                 side: BorderSide(
-                  color: isSelected ? AppColors.primary : AppColors.border,
+                  color: isSelected
+                      ? AppColors.primary
+                      : (isDark ? AppDarkColors.border : AppColors.border),
                 ),
               ),
               showCheckmark: false,
@@ -581,17 +610,19 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
     );
   }
 
-  Widget _buildGuideCard(GuideItem guide, AppStrings strings) {
+  Widget _buildGuideCard(GuideItem guide, AppStrings strings, bool isDark) {
     final isExpanded = _expandedIds.contains(guide.id);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? AppDarkColors.card : Colors.white,
         borderRadius: BorderRadius.circular(18),
-        boxShadow: AppShadows.card,
+        boxShadow: isDark ? const [] : AppShadows.card,
         border: Border.all(
-          color: isExpanded ? guide.accentColor.withValues(alpha: 0.35) : AppColors.border.withValues(alpha: 0.6),
+          color: isExpanded
+              ? guide.accentColor.withValues(alpha: 0.45)
+              : (isDark ? AppDarkColors.border : AppColors.border).withValues(alpha: 0.7),
           width: isExpanded ? 1.5 : 1.0,
         ),
       ),
@@ -609,7 +640,7 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
                     width: 44,
                     height: 44,
                     decoration: BoxDecoration(
-                      color: guide.accentColor.withValues(alpha: 0.12),
+                      color: guide.accentColor.withValues(alpha: isDark ? 0.18 : 0.12),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(guide.icon, color: guide.accentColor, size: 24),
@@ -621,12 +652,19 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
                       children: [
                         Text(
                           guide.title,
-                          style: AppTextStyles.title.copyWith(fontSize: 15, fontWeight: FontWeight.w700),
+                          style: AppTextStyles.title.copyWith(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                          ),
                         ),
                         const SizedBox(height: 3),
                         Text(
                           guide.subtitle,
-                          style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary, height: 1.3),
+                          style: AppTextStyles.caption.copyWith(
+                            color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                            height: 1.3,
+                          ),
                         ),
                       ],
                     ),
@@ -635,7 +673,11 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
                   AnimatedRotation(
                     turns: isExpanded ? 0.5 : 0.0,
                     duration: const Duration(milliseconds: 200),
-                    child: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.textMuted, size: 24),
+                    child: Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,
+                      size: 24,
+                    ),
                   ),
                 ],
               ),
@@ -644,7 +686,7 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
 
           // Nội dung chi tiết mở rộng
           if (isExpanded) ...[
-            const Divider(height: 1, color: AppColors.border),
+            Divider(height: 1, color: isDark ? AppDarkColors.border : AppColors.border),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
               child: Column(
@@ -684,7 +726,7 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
                               stepText,
                               style: AppTextStyles.body.copyWith(
                                 fontSize: 13.5,
-                                color: AppColors.textPrimary,
+                                color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
                                 height: 1.45,
                               ),
                             ),
@@ -700,21 +742,27 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFEF3C7).withValues(alpha: 0.6),
+                        color: isDark
+                            ? const Color(0xFFF59E0B).withValues(alpha: 0.14)
+                            : const Color(0xFFFEF3C7).withValues(alpha: 0.6),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFFDE68A)),
+                        border: Border.all(
+                          color: isDark
+                              ? const Color(0xFFF59E0B).withValues(alpha: 0.35)
+                              : const Color(0xFFFDE68A),
+                        ),
                       ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(Icons.lightbulb_rounded, color: Color(0xFFD97706), size: 18),
+                          const Icon(Icons.lightbulb_rounded, color: Color(0xFFF59E0B), size: 18),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               guide.tip!,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12.5,
-                                color: Color(0xFF92400E),
+                                color: isDark ? const Color(0xFFFDE68A) : const Color(0xFF92400E),
                                 height: 1.4,
                                 fontWeight: FontWeight.w500,
                               ),
@@ -758,30 +806,34 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
     );
   }
 
-  Widget _buildEmptyState(AppStrings strings) {
+  Widget _buildEmptyState(AppStrings strings, bool isDark) {
     return Container(
       padding: const EdgeInsets.all(32),
       alignment: Alignment.center,
       child: Column(
         children: [
-          const Icon(Icons.search_off_rounded, size: 48, color: AppColors.textMuted),
+          Icon(Icons.search_off_rounded, size: 48, color: isDark ? AppDarkColors.textMuted : AppColors.textMuted),
           const SizedBox(height: 12),
           Text(
             strings.text('Không tìm thấy hướng dẫn phù hợp', 'No matching guide found'),
-            style: AppTextStyles.title.copyWith(color: AppColors.textSecondary),
+            style: AppTextStyles.title.copyWith(
+              color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+            ),
           ),
           const SizedBox(height: 6),
           Text(
             strings.text('Hãy thử tìm với từ khóa khác như "điểm danh", "còi hú", "sos"', 'Try searching for "check-in", "siren", "sos"'),
             textAlign: TextAlign.center,
-            style: AppTextStyles.caption.copyWith(color: AppColors.textMuted),
+            style: AppTextStyles.caption.copyWith(
+              color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildEmergencyHotlinesCard(AppStrings strings) {
+  Widget _buildEmergencyHotlinesCard(AppStrings strings, bool isDark) {
     final hotlines = [
       {'number': '115', 'name': strings.text('Cấp cứu Y tế', 'Ambulance'), 'color': const Color(0xFFDC2626), 'icon': Icons.medical_services_rounded},
       {'number': '113', 'name': strings.text('Cảnh sát / Công an', 'Police'), 'color': const Color(0xFF2563EB), 'icon': Icons.local_police_rounded},
@@ -793,10 +845,12 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? AppDarkColors.card : Colors.white,
         borderRadius: BorderRadius.circular(20),
-        boxShadow: AppShadows.card,
-        border: Border.all(color: AppColors.border.withValues(alpha: 0.6)),
+        boxShadow: isDark ? const [] : AppShadows.card,
+        border: Border.all(
+          color: (isDark ? AppDarkColors.border : AppColors.border).withValues(alpha: 0.7),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -806,7 +860,7 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: AppColors.destructive.withValues(alpha: 0.1),
+                  color: AppColors.destructive.withValues(alpha: 0.12),
                   shape: BoxShape.circle,
                 ),
                 child: const Icon(Icons.phone_in_talk_rounded, color: AppColors.destructive, size: 20),
@@ -818,12 +872,17 @@ class _AppUserGuidePageState extends State<AppUserGuidePage> {
                   children: [
                     Text(
                       strings.text('Đường dây nóng Khẩn cấp Quốc gia', 'National Emergency Hotlines'),
-                      style: AppTextStyles.title.copyWith(fontSize: 16),
+                      style: AppTextStyles.title.copyWith(
+                        fontSize: 16,
+                        color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       strings.text('Bấm trực tiếp để gọi ngay khi gặp nguy hiểm tính mạng', 'Tap directly to dial during emergencies'),
-                      style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary),
+                      style: AppTextStyles.caption.copyWith(
+                        color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                      ),
                     ),
                   ],
                 ),

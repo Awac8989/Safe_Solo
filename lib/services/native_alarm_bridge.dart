@@ -378,4 +378,43 @@ class NativeAlarmBridge {
       return {'scheduled': false, 'reason': 'ERROR'};
     }
   }
+
+  /// Nhóm 30: Đọc phản hồi SoloCare AI bằng Android TextToSpeech (Việt/Anh).
+  Future<bool> speakAiText(String text, {String language = 'vi-VN'}) async {
+    if (kIsWeb || text.trim().isEmpty) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('speakAiText', {
+        'text': text,
+        'language': language,
+      });
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Nhóm 30: Dừng giọng đọc SoloCare AI (không ảnh hưởng còi hú/loa SOS).
+  Future<void> stopAiSpeech() async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod('stopAiSpeech');
+    } catch (_) {}
+  }
+
+  /// Nhóm 30: Mở nhận diện giọng nói tiếng Việt Native (RecognizerIntent) cho ô nhập SoloCare AI.
+  Future<Map<String, dynamic>> startVoiceDictation({
+    String prompt = 'Nói câu hỏi cho SoloCare AI...',
+    String language = 'vi-VN',
+  }) async {
+    if (kIsWeb) return {'ok': false, 'code': 'WEB'};
+    try {
+      final res = await _channel.invokeMethod<Map>('startVoiceDictation', {
+        'prompt': prompt,
+        'language': language,
+      });
+      return Map<String, dynamic>.from(res ?? const {'ok': false, 'code': 'EMPTY'});
+    } catch (_) {
+      return {'ok': false, 'code': 'UNAVAILABLE'};
+    }
+  }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../views/circle/circle_page.dart';
+import '../../views/emergency/widgets/solocare_floating_orb.dart';
 import '../../views/heroes/heroes_page.dart';
 import '../../views/home/home_page.dart';
 import '../../views/messenger/messenger_page.dart';
@@ -58,10 +59,15 @@ class _MainNavigationState extends State<MainNavigation> {
 
     return Scaffold(
       extendBody: false,
-      body: PageView(
-        controller: _pageController,
-        physics: const NeverScrollableScrollPhysics(),
-        children: _pages,
+      body: Stack(
+        children: [
+          PageView(
+            controller: _pageController,
+            physics: const NeverScrollableScrollPhysics(),
+            children: _pages,
+          ),
+          SoloCareFloatingOrb(activeTab: _active),
+        ],
       ),
       bottomNavigationBar: CustomBottomNav(
         active: _active,

@@ -24,6 +24,7 @@ import 'views/watch/smartwatch_connection_page.dart';
 import 'views/wear_os/wear_os_watch_page.dart';
 import 'views/vault/vault_page.dart';
 import 'views/emergency/first_aid_guide_page.dart';
+import 'views/emergency/solocare_ai_sheet.dart';
 import 'views/emergency/checkin_alarm_page.dart';
 import 'views/journey/active_journey_page.dart';
 import 'views/community/hazard_feed_page.dart';
@@ -177,6 +178,7 @@ class SafeSoloApp extends StatelessWidget {
               '/circle': (_) => const FamilyCircleHubPage(),
               '/drug-shield': (_) => const DrugShieldPage(),
               '/vneid-nfc': (_) => const VneidNfcScanPage(),
+              '/solocare-ai': (_) => const SoloCareAiSheet(fullScreen: true),
             },
             onGenerateRoute: (settings) {
               if (settings.name == '/' || settings.name == null) {

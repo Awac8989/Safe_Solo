@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/providers/app_provider.dart';
+import '../../services/ai_solocare_service.dart';
 import '../../services/drug_shield_service.dart';
+import '../emergency/solocare_ai_sheet.dart';
 
 /// ============================================================================
 /// SAFESOLO — MÀN HÌNH KHÓA CHỐNG CHỈ ĐỊNH THUỐC HIỆN TRƯỜNG (PHÂN HỆ 140)
@@ -69,6 +71,27 @@ class _DrugShieldPageState extends State<DrugShieldPage> {
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           onPressed: () => Navigator.of(context).pop(),
         ),
+        actions: [
+          TextButton.icon(
+            key: const Key('drug_shield_ask_ai_btn'),
+            onPressed: () {
+              final drug = _drugController.text.trim();
+              SoloCareAiSheet.show(
+                context,
+                initialMode: SoloCareMode.medication,
+                activeTab: 'Drug Shield',
+                initialPrompt: drug.isNotEmpty
+                    ? 'Kiểm tra giúp tôi thuốc $drug có kỵ dị ứng hoặc bệnh nền trong hồ sơ không?'
+                    : null,
+              );
+            },
+            icon: const Icon(Icons.auto_awesome_rounded, size: 16, color: Color(0xFF48CAE4)),
+            label: const Text(
+              'Hỏi AI',
+              style: TextStyle(color: Color(0xFF48CAE4), fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),

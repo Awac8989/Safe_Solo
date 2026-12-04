@@ -1039,6 +1039,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   bool get directCallEmergencyEnabled => _directCallEmergencyEnabled;
   bool _committeeDemoModeEnabled = false;
   bool get committeeDemoModeEnabled => _committeeDemoModeEnabled;
+  bool _aiFloatingOrbEnabled = true;
+  bool get aiFloatingOrbEnabled => _aiFloatingOrbEnabled;
+  bool _aiAutoSpeakEnabled = false;
+  bool get aiAutoSpeakEnabled => _aiAutoSpeakEnabled;
   Map<String, dynamic>? _activeIncomingGuardianSos;
   Map<String, dynamic>? get activeIncomingGuardianSos =>
       _activeIncomingGuardianSos == null ? null : Map<String, dynamic>.from(_activeIncomingGuardianSos!);
@@ -1069,6 +1073,54 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     notifyListeners();
   }
 
+  Future<void> setAiFloatingOrbEnabled(bool enabled) async {
+    _aiFloatingOrbEnabled = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('${_realSafetyPrefsKey}_ai_floating_orb', enabled);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> setAiAutoSpeakEnabled(bool enabled) async {
+    _aiAutoSpeakEnabled = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('${_realSafetyPrefsKey}_ai_auto_speak', enabled);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// Nhóm 30: Đóng gói ngữ cảnh sống thực tế gửi lên SoloCare AI 3.0 để cá nhân hóa & gợi ý thao tác 1 chạm.
+  Map<String, dynamic> buildSoloCareLiveContext({String? activeTab}) {
+    final now = DateTime.now();
+    final deadline = _user?.nextDeadline ?? now.add(Duration(hours: graceHours));
+    final remainingMinutes = deadline.difference(now).inMinutes;
+    final hr = WearOsService.instance.heartRate;
+    final spo2 = WearOsService.instance.spO2;
+    final lat = _liveHeroLat ?? _user?.lastKnownLocation?.lat;
+    final lng = _liveHeroLng ?? _user?.lastKnownLocation?.lng;
+
+    return {
+      if (activeTab != null && activeTab.trim().isNotEmpty) 'activeTab': activeTab.trim(),
+      'userName': _user?.name ?? '',
+      'graceHours': graceHours,
+      'remainingMinutes': remainingMinutes,
+      'streak': _streak,
+      if (hr > 0) 'heartRate': hr,
+      if (spo2 > 0) 'spo2': spo2,
+      'stepsToday': stepsToday,
+      'isVacation': isVacation,
+      'nightShieldActive': _isNightShieldActive,
+      'activeJourney': _activeJourney != null,
+      'isDarkMode': _isDarkMode,
+      'guardiansCount': _user?.emergencyContacts.length ?? 0,
+      'ringtoneStyle': _user?.checkinSoundStyle ?? 'GENTLE_CHIME',
+      if (lat != null && lat != 0) 'lat': lat,
+      if (lng != null && lng != 0) 'lng': lng,
+    };
+  }
+
   Map<String, dynamic>? _pendingWelfareCheck;
   Map<String, dynamic>? get pendingWelfareCheck => _pendingWelfareCheck;
   String? _customRingtoneTitle;
@@ -1091,6 +1143,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           prefs.getBool('${_realSafetyPrefsKey}_direct_call') ?? false;
       _committeeDemoModeEnabled =
           prefs.getBool('${_realSafetyPrefsKey}_demo_mode') ?? false;
+      _aiFloatingOrbEnabled =
+          prefs.getBool('${_realSafetyPrefsKey}_ai_floating_orb') ?? true;
+      _aiAutoSpeakEnabled =
+          prefs.getBool('${_realSafetyPrefsKey}_ai_auto_speak') ?? false;
       final savedRingtoneTitle = prefs.getString('safesolo_custom_ringtone_title');
       if (savedRingtoneTitle != null && savedRingtoneTitle.trim().isNotEmpty) {
         _customRingtoneTitle = savedRingtoneTitle.trim();
@@ -1113,6 +1169,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _pendingChatTargetUserId = targetUserId;
     _pendingChatTargetName = targetName;
     _requestedTabIndex = 2; // BottomTab.messages
+    notifyListeners();
+  }
+
+  /// Nhóm 30: Chuyển trực tiếp sang một tab chính (0: Home, 1: Circle, 2: Messages, 3: Heroes, 4: Settings).
+  void requestTabSwitch(int index) {
+    if (index < 0 || index > 4) return;
+    _requestedTabIndex = index;
     notifyListeners();
   }
 
@@ -3545,9 +3608,18 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (current == null) {
       return;
     }
+    final clampedHours = hours.clamp(1, 168);
     await _runBusy(() async {
-      final updated = await _api.updateTimer(current.id, hours * 60);
-      _user = User.fromUserModel(updated, email: current.email);
+      if (!WatchSyncManager.kIsTesting) {
+        try {
+          final updated = await _api.updateTimer(current.id, clampedHours * 60);
+          _user = User.fromUserModel(updated, email: current.email);
+        } catch (_) {
+          _user = current.copyWith(timerIntervalMinutes: clampedHours * 60);
+        }
+      } else {
+        _user = current.copyWith(timerIntervalMinutes: clampedHours * 60);
+      }
       await _evaluateSafetyAutomation();
       await _saveToStorage();
       unawaited(syncNativeCheckinAlarms());
@@ -5039,6 +5111,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
     await _saveToStorage();
     notifyListeners();
+  }
+
+  Future<void> setNightShieldEnabled(bool enabled) async {
+    if (_isNightShieldActive == enabled) return;
+    await toggleNightShield();
   }
 
   Future<void> checkinMorningSunlight() async {

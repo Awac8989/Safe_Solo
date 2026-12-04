@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../services/api_service.dart';
-import '../../services/widget_service.dart';
 
 import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
@@ -34,11 +33,9 @@ import '../emergency/sos_dry_run_drill_sheet.dart';
 import '../heroes/hero_workspace_page.dart';
 import '../../services/survival_siren_service.dart';
 import '../../services/native_alarm_bridge.dart';
-import '../settings/widgets/checkin_ringtone_sheet.dart';
 import 'widgets/disaster_alert_card.dart';
 import 'widgets/disaster_live_feed_section.dart';
 import 'widgets/quick_safety_convenience_dock.dart';
-import 'widgets/widget_gallery_sheet.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -481,10 +478,15 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Tooltip(
-                        message: strings.text('Nhạc chuông & báo thức điểm danh', 'Check-in ringtone & alarm'),
+                        message: strings.text('Trợ lý SoloCare AI', 'SoloCare AI Assistant'),
                         child: AppRoundIconButton(
-                          icon: Icons.music_note_rounded,
-                          onPressed: () => showCheckinRingtoneSheet(context),
+                          key: const Key('home_header_ai_btn'),
+                          icon: Icons.auto_awesome_rounded,
+                          onPressed: () => SoloCareAiSheet.show(
+                            context,
+                            initialMode: SoloCareMode.companion,
+                            activeTab: 'Trang chủ',
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -526,11 +528,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                             ],
                           );
                         },
-                      ),
-                      const SizedBox(width: 8),
-                      AppRoundIconButton(
-                        icon: Icons.account_circle_outlined,
-                        onPressed: () => Navigator.pushNamed(context, '/settings'),
                       ),
                     ],
                   ),
@@ -757,85 +754,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           Center(
             child: _buildAdaptiveRiskBadge(context, appProvider, strings),
           ),
-          if (user != null && user.checkinEnabled && !appProvider.isVacation) ...[
-            const SizedBox(height: 8),
-            Center(
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => Navigator.pushNamed(context, '/settings'),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF0284C7).withValues(alpha: 0.16)
-                            : const Color(0xFFE0F2FE),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: const Color(0xFF0284C7).withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.alarm_rounded, size: 14, color: Color(0xFF0284C7)),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Lịch cố định: ${user.checkinScheduleTimes.join(", ")} · Mốc kế: ${_formatTime(nextDeadline)}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => showCheckinRingtoneSheet(context),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF10B981).withValues(alpha: 0.16)
-                            : const Color(0xFFECFDF5),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.40),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.music_note_rounded, size: 14, color: Color(0xFF10B981)),
-                          const SizedBox(width: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 210),
-                            child: Text(
-                              'Nhạc điểm danh: ${checkinSoundStyleDisplayLabel(user.checkinSoundStyle, customTitle: appProvider.customRingtoneTitle)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
           const SizedBox(height: 10),
           Center(
             child: Text(
@@ -893,9 +811,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           _buildActiveSafetyTimerBanner(context, isDark),
           const SizedBox(height: 12),
           _buildQuickCheckInActionBar(context, appProvider, strings),
-          const SizedBox(height: 18),
-          _buildHomeScreenWidgetSyncCard(context, strings, appProvider),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           if (guardians.isEmpty)
             InkWell(
               key: const Key('home_guardians_card'),
@@ -3125,7 +3041,25 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                       '💊 Hỏi thuốc',
                       style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFD97706)),
                     ),
-                    onPressed: () => SoloCareAiSheet.show(context, initialMode: SoloCareMode.medication),
+                    onPressed: () => SoloCareAiSheet.show(
+                      context,
+                      initialMode: SoloCareMode.medication,
+                      activeTab: 'Trang chủ',
+                    ),
+                  ),
+                  ActionChip(
+                    key: const Key('home_ai_copilot_btn'),
+                    backgroundColor: const Color(0xFF0284C7).withValues(alpha: isDark ? 0.25 : 0.12),
+                    side: BorderSide(color: const Color(0xFF0284C7).withValues(alpha: 0.4)),
+                    label: const Text(
+                      '✨ Điều khiển App',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF0284C7)),
+                    ),
+                    onPressed: () => SoloCareAiSheet.show(
+                      context,
+                      initialMode: SoloCareMode.copilot,
+                      activeTab: 'Trang chủ',
+                    ),
                   ),
                 ],
               ),
@@ -3828,403 +3762,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           ),
         );
       },
-    );
-  }
-
-  Widget _buildHomeScreenWidgetSyncCard(
-    BuildContext context,
-    AppStrings strings,
-    AppProvider appProvider,
-  ) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final nextDeadline = appProvider.user?.nextDeadline ??
-        DateTime.now().add(Duration(minutes: appProvider.user?.timerIntervalMinutes ?? 720));
-    final diff = nextDeadline.difference(DateTime.now());
-    final isOkay = !diff.isNegative;
-    final diffStr = diff.isNegative ? 'Quá hạn' : '${diff.inHours}h ${(diff.inMinutes % 60).toString().padLeft(2, '0')}m';
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        gradient: isDark
-            ? const LinearGradient(
-                colors: [Color(0xFF0F172A), Color(0xFF131D31)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              )
-            : const LinearGradient(
-                colors: [Color(0xFFFFFFFF), Color(0xFFF3FBF7)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: isDark ? Colors.black.withValues(alpha: 0.15) : const Color(0x0A059669),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF10B981).withValues(alpha: isDark ? 0.18 : 0.15),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.widgets_rounded,
-                    color: Color(0xFF10B981),
-                    size: 20,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              strings.text('Tiện ích Màn hình chính', 'Home Screen Widget'),
-                              style: TextStyle(
-                                color: isDark ? Colors.white : AppColors.textPrimary,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: const Text(
-                              'LIVE',
-                              style: TextStyle(
-                                color: Color(0xFF10B981),
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        strings.text(
-                          'Hỗ trợ 1-Chạm SOS & Điểm danh ngoài màn hình điện thoại',
-                          'Supports 1-Tap SOS & Check-in right from Home Screen',
-                        ),
-                        style: TextStyle(
-                          color: isDark ? Colors.white70 : AppColors.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: strings.text('Hướng dẫn ghim', 'Pin guide'),
-                  icon: const Icon(Icons.help_outline_rounded, size: 20, color: Color(0xFF94A3B8)),
-                  onPressed: () {
-                    showModalBottomSheet(
-                      context: context,
-                      backgroundColor: isDark ? const Color(0xFF0F172A) : Colors.white,
-                      shape: const RoundedRectangleBorder(
-                        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                      ),
-                      builder: (ctx) => Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 20, 24, 32),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                const Icon(Icons.widgets_rounded, color: Color(0xFF10B981)),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    strings.text('Cách thêm Widget ra Màn hình chính', 'How to add Widget to Home Screen'),
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            Text(
-                              strings.text(
-                                '1. Ra ngoài màn hình chính điện thoại, nhấn giữ vào khoảng trống.\n'
-                                '2. Chọn biểu tượng "Tiện ích" (Widgets).\n'
-                                '3. Tìm ứng dụng "SafeSolo" và kéo thả Tiện ích ra màn hình.\n'
-                                '4. Bạn có thể điểm danh hoặc bấm SOS khẩn cấp tức thì mà không cần mở app!',
-                                '1. Long press on an empty space on your phone home screen.\n'
-                                '2. Tap "Widgets".\n'
-                                '3. Find "SafeSolo" and drag the widget to your home screen.\n'
-                                '4. You can now check in or trigger SOS immediately without opening the app!',
-                              ),
-                              style: TextStyle(
-                                height: 1.5,
-                                fontSize: 13,
-                                color: isDark ? Colors.white70 : AppColors.textPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF0B132B) : const Color(0xFF1E293B),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: isOkay ? const Color(0xFF10B981) : const Color(0xFFEF4444),
-                  width: 1.2,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: (isOkay ? const Color(0xFF10B981) : const Color(0xFFEF4444)).withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          isOkay ? '● ĐANG AN TOÀN' : '● QUÁ HẠN ĐIỂM DANH',
-                          style: TextStyle(
-                            color: isOkay ? const Color(0xFF34D399) : const Color(0xFFEF4444),
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: Text(
-                            appProvider.user?.name.isNotEmpty == true ? appProvider.user!.name : 'SafeSolo',
-                            style: TextStyle(
-                              color: isDark ? Colors.white54 : Colors.white60,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'DEAD-MAN SWITCH: $diffStr',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    WearOsService.instance.heartRate > 0
-                        ? '❤️ ${WearOsService.instance.heartRate} BPM${WearOsService.instance.spO2 > 0 ? " • 🫁 ${WearOsService.instance.spO2}%" : ""}${WearOsService.instance.battery > 0 ? " • ⌚ ${WearOsService.instance.battery}%" : ""}'
-                        : '⌚ Chưa kết nối đồng hồ sinh trắc',
-                    style: const TextStyle(color: Color(0xFF93C5FD), fontSize: 11),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    appProvider.user?.emergencyContacts.isNotEmpty == true
-                        ? '🛡️ Người bảo hộ: ${appProvider.user!.emergencyContacts.take(2).map((c) => c.name).join(" • ")}'
-                        : '🛡️ Chưa thêm người bảo hộ SOS',
-                    style: const TextStyle(color: Color(0xFF6EE7B7), fontSize: 10.5, fontWeight: FontWeight.w500),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF0284C7),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                            minimumSize: Size.zero,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onPressed: () {
-                            HapticFeedback.lightImpact();
-                            WidgetGallerySheet.show(context);
-                          },
-                          icon: const Icon(Icons.widgets_rounded, size: 14),
-                          label: Text(
-                            strings.text('4 Mẫu Widget', '4 Widgets'),
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF10B981),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                            minimumSize: Size.zero,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onPressed: () async {
-                            HapticFeedback.mediumImpact();
-                            final success = await WidgetService.requestPinSafeSoloWidget();
-                            if (context.mounted) {
-                              if (success) {
-                                TopToast.show(
-                                  context,
-                                  message: strings.text(
-                                    'Đã gửi yêu cầu ghim Widget! Chạm "Thêm" trên thông báo để đặt ra màn hình chính.',
-                                    'Pin request sent! Tap "Add" to place Widget on Home screen.',
-                                  ),
-                                  icon: Icons.push_pin_rounded,
-                                );
-                              } else {
-                                TopToast.show(
-                                  context,
-                                  message: strings.text(
-                                    'Không thể tự ghim. Hãy nhấn giữ màn hình chính để thêm Widget thủ công.',
-                                    'Auto-pin not supported. Please long-press home screen to add manually.',
-                                  ),
-                                  icon: Icons.info_outline_rounded,
-                                );
-                              }
-                            }
-                          },
-                          icon: const Icon(Icons.push_pin_rounded, size: 14),
-                          label: Text(
-                            strings.text('Ghim Widget', 'Pin Widget'),
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF34D399),
-                        side: const BorderSide(color: Color(0xFF10B981)),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        minimumSize: Size.zero,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: () async {
-                        HapticFeedback.lightImpact();
-                        final activeMembers = appProvider.orbitMembers;
-                        final emergency = appProvider.user?.emergencyContacts ?? const [];
-                        final totalGuardians = activeMembers.isNotEmpty ? activeMembers.length : emergency.length;
-                        final guardiansHeader = '🛡️ BẢO HỘ ONLINE ($totalGuardians)';
-
-                        String g1 = '';
-                        String g2 = '';
-                        String g3 = '';
-
-                        if (activeMembers.isNotEmpty) {
-                          final m1 = activeMembers[0];
-                          g1 = '🟢 ${m1.name}: ${m1.batteryLevel}% ${m1.isCharging ? '⚡' : '🔋'} • ${m1.relation}';
-                          if (activeMembers.length > 1) {
-                            final m2 = activeMembers[1];
-                            g2 = '🟢 ${m2.name}: ${m2.batteryLevel}% ${m2.isCharging ? '⚡' : '🔋'} • ${m2.relation}';
-                          }
-                          if (activeMembers.length > 2) {
-                            final m3 = activeMembers[2];
-                            g3 = '🟢 ${m3.name}: ${m3.batteryLevel}% 🔋 • ${m3.locationLabel}';
-                          }
-                        } else if (emergency.isNotEmpty) {
-                          g1 = '🟢 ${emergency[0].name} (${emergency[0].relation})';
-                          if (emergency.length > 1) {
-                            g2 = '🟢 ${emergency[1].name} (${emergency[1].relation})';
-                          }
-                        } else {
-                          g1 = 'Chưa có người bảo hộ SOS';
-                          g2 = '';
-                        }
-
-                        await WidgetService.updateWidgetStatus(
-                          isOkay: isOkay,
-                          timeRemaining: diffStr,
-                          heartRate: WearOsService.instance.heartRate > 0 ? WearOsService.instance.heartRate : null,
-                          steps: appProvider.stepsToday > 0 ? appProvider.stepsToday : null,
-                          batteryLevel: WearOsService.instance.battery > 0 ? WearOsService.instance.battery : null,
-                          spo2: WearOsService.instance.spO2 > 0 ? WearOsService.instance.spO2 : null,
-                          isVacation: appProvider.isVacation,
-                          isNightShield: appProvider.isNightShieldActive,
-                          userName: appProvider.user?.name.isNotEmpty == true ? appProvider.user!.name : 'SafeSolo',
-                          guardiansHeader: guardiansHeader,
-                          guardian1: g1,
-                          guardian2: g2,
-                          guardian3: g3,
-                        );
-                        if (context.mounted) {
-                          TopToast.show(
-                            context,
-                            message: strings.text(
-                              'Đã đồng bộ dữ liệu mới nhất ra Tiện ích màn hình chính!',
-                              'Synced fresh data to Home Screen Widget!',
-                            ),
-                            icon: Icons.check_circle_rounded,
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.sync_rounded, size: 14),
-                      label: Text(
-                        strings.text('Đồng bộ dữ liệu ra Widget', 'Sync data to Widget'),
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

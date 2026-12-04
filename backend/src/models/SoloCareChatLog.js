@@ -1,6 +1,17 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 
+const SoloCareActionSchema = new mongoose.Schema(
+  {
+    type: { type: String, required: true },
+    label: { type: String, required: true },
+    subtitle: { type: String, default: '' },
+    params: { type: mongoose.Schema.Types.Mixed, default: {} },
+    destructive: { type: Boolean, default: false },
+  },
+  { _id: false },
+);
+
 const SoloCareChatLogSchema = new mongoose.Schema(
   {
     _id: { type: String, default: () => crypto.randomUUID() },
@@ -8,7 +19,7 @@ const SoloCareChatLogSchema = new mongoose.Schema(
     role: { type: String, enum: ['user', 'assistant'], required: true },
     mode: {
       type: String,
-      enum: ['COMPANION', 'WOUND', 'MEDICATION'],
+      enum: ['COMPANION', 'WOUND', 'MEDICATION', 'COPILOT'],
       default: 'COMPANION',
     },
     content: { type: String, required: true, trim: true },
@@ -24,6 +35,8 @@ const SoloCareChatLogSchema = new mongoose.Schema(
     followUpSuggestions: { type: [String], default: [] },
     suggestBreathing: { type: Boolean, default: false },
     suggest115: { type: Boolean, default: false },
+    actions: { type: [SoloCareActionSchema], default: [] },
+    contextSummary: { type: String, default: '' },
   },
   {
     timestamps: true,

@@ -1440,9 +1440,12 @@ class ApiService {
     throw Exception(message);
   }
 
-  Future<http.Response> _safeRequest(Future<http.Response> future) async {
+  Future<http.Response> _safeRequest(
+    Future<http.Response> future, {
+    Duration? timeout,
+  }) async {
     try {
-      return await future.timeout(_timeout);
+      return await future.timeout(timeout ?? _timeout);
     } on TimeoutException {
       throw Exception(
         'Không kết nối được backend. Hãy bật backend và kiểm tra API_BASE_URL (${AppConstants.backendBaseUrl}).',
@@ -3269,6 +3272,7 @@ class ApiService {
     String? imageBase64,
     String imageMimeType = 'image/jpeg',
     Map<String, dynamic>? medicalContext,
+    Map<String, dynamic>? liveContext,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/chat');
     final response = await _safeRequest(
@@ -3281,8 +3285,10 @@ class ApiService {
           if (imageBase64 != null && imageBase64.isNotEmpty) 'imageBase64': imageBase64,
           'imageMimeType': imageMimeType,
           if (medicalContext != null) 'medicalContext': medicalContext,
+          if (liveContext != null) 'liveContext': liveContext,
         }),
       ),
+      timeout: const Duration(seconds: 22),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;

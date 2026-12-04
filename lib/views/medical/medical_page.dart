@@ -8,7 +8,9 @@ import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
+import '../../services/ai_solocare_service.dart';
 import '../../services/api_service.dart';
+import '../emergency/solocare_ai_sheet.dart';
 import '../../services/notification_service.dart';
 import '../../services/solo_health_guardian_service.dart';
 import '../../services/vneid_nfc_service.dart';
@@ -258,6 +260,16 @@ class _MedicalPageState extends State<MedicalPage> {
           ),
         ),
         actions: [
+          IconButton(
+            key: const Key('medical_ask_ai_btn'),
+            tooltip: strings.text('Hỏi SoloCare AI về thuốc & dị ứng', 'Ask SoloCare AI'),
+            icon: const Icon(Icons.auto_awesome_rounded, color: Color(0xFF8B5CF6)),
+            onPressed: () => SoloCareAiSheet.show(
+              context,
+              initialMode: SoloCareMode.medication,
+              activeTab: 'Hồ sơ y tế',
+            ),
+          ),
           TextButton(
             onPressed: _showQrCode,
             child: Text(strings.text('Tạo QR', 'Create QR')),

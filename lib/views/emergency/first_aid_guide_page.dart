@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import '../../core/app_theme.dart';
+import '../../services/ai_solocare_service.dart';
 import '../../services/cpr_metronome_service.dart';
 import 'fast_ai_assessment_dialog.dart';
 import 'cpr_coach_screen.dart';
+import 'solocare_ai_sheet.dart';
 import 'stroke_timelock_widget.dart';
 
 class FirstAidGuidePage extends StatefulWidget {
@@ -31,6 +33,21 @@ class _FirstAidGuidePageState extends State<FirstAidGuidePage> with SingleTicker
         backgroundColor: Colors.white,
         foregroundColor: AppColors.textPrimary,
         elevation: 0.5,
+        actions: [
+          TextButton.icon(
+            key: const Key('first_aid_ask_ai_btn'),
+            onPressed: () => SoloCareAiSheet.show(
+              context,
+              initialMode: SoloCareMode.wound,
+              activeTab: 'Sơ cứu',
+            ),
+            icon: const Icon(Icons.auto_awesome_rounded, size: 16, color: Color(0xFF059669)),
+            label: const Text(
+              'Hỏi AI',
+              style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF059669)),
+            ),
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           labelColor: AppColors.destructive,

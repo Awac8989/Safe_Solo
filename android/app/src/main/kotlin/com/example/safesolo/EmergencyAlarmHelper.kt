@@ -835,6 +835,59 @@ object EmergencyAlarmHelper {
         }
     }
 
+    /**
+     * Nhóm 30: Đọc phản hồi của Trợ lý SoloCare AI bằng giọng nói tự nhiên (Android TTS).
+     * Tự động làm sạch ký tự Markdown/Emoji và không bao giờ cắt ngang loa cứu hộ SOS đang phát.
+     */
+    fun speakAiReply(context: Context, rawText: String, languageTag: String = "vi-VN"): Boolean {
+        if (isBystanderSpeaking) return false
+        val cleanText = rawText
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("[*_`#~>|\\[\\]]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(1200)
+        if (cleanText.isEmpty()) return false
+
+        val locale = if (languageTag.lowercase(Locale.US).startsWith("en")) {
+            Locale.US
+        } else {
+            Locale("vi", "VN")
+        }
+
+        val speakNow = {
+            mainHandler.post {
+                try {
+                    val engine = tts ?: return@post
+                    engine.language = locale
+                    engine.setSpeechRate(0.98f)
+                    engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "safesolo_ai_reply")
+                } catch (e: Exception) {
+                    Log.w(TAG, "AI TTS speak error: ${e.message}")
+                }
+            }
+        }
+
+        if (tts != null && ttsReady) {
+            speakNow()
+            return true
+        }
+        tts = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                speakNow()
+            }
+        }
+        return true
+    }
+
+    fun stopAiSpeech() {
+        if (isBystanderSpeaking) return
+        try {
+            tts?.stop()
+        } catch (_: Exception) {}
+    }
+
     fun showCheckinAlarmNotification(
         context: Context,
         level: Int,

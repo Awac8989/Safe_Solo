@@ -2,33 +2,45 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_theme.dart';
 import '../../core/constants.dart';
 import '../../core/providers/app_provider.dart';
+import '../../core/widgets/top_toast.dart';
 import '../../services/ai_solocare_service.dart';
+import '../../services/native_alarm_bridge.dart';
 import '../../services/watch_sync_manager.dart';
+import 'widgets/solocare_action_executor.dart';
+import 'widgets/solocare_markdown_text.dart';
 
-/// Nhóm 17C — Trợ lý AI SoloCare 2.0:
-/// 3 Chế độ: 💬 Tâm sự & Đồng hành | 🩹 Tư vấn Vết thương (Chụp ảnh Vision) | 💊 Thuốc & Dị ứng
-/// Tích hợp Thẻ phân tầng nguy hiểm 🟢/🟡/🔴(115), Checklist sơ cứu, Bài thở 4-7-8 & Neo giác quan 5-4-3-2-1.
+/// Nhóm 30 — Trợ lý AI SoloCare 3.0:
+/// - Giao diện Sáng/Tối tự thích ứng (không còn ép Dark Mode ban ngày), mở rộng toàn màn hình.
+/// - 4 Chế độ: 💬 Tâm sự | 🩹 Sơ cứu & Ảnh | 💊 Thuốc & Dị ứng | ✨ Trợ lý Điều khiển App.
+/// - Render Markdown sạch (0 ký tự `**` thô), Interactive Action Cards 1 chạm, Giọng nói STT & TTS Native.
 class SoloCareAiSheet extends StatefulWidget {
   const SoloCareAiSheet({
     super.key,
     this.initialMode = SoloCareMode.companion,
     this.initialPrompt,
+    this.activeTab = 'home',
+    this.fullScreen = false,
   });
 
   final SoloCareMode initialMode;
   final String? initialPrompt;
+  final String activeTab;
+  final bool fullScreen;
 
   static Future<void> show(
     BuildContext context, {
     SoloCareMode initialMode = SoloCareMode.companion,
     String? initialPrompt,
+    String activeTab = 'home',
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -37,6 +49,7 @@ class SoloCareAiSheet extends StatefulWidget {
       builder: (_) => SoloCareAiSheet(
         initialMode: initialMode,
         initialPrompt: initialPrompt,
+        activeTab: activeTab,
       ),
     );
   }
@@ -46,16 +59,23 @@ class SoloCareAiSheet extends StatefulWidget {
 }
 
 class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProviderStateMixin {
+  static const String _checkedStepsPrefsKey = 'safesolo_solocare_checked_steps_v1';
+
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final ImagePicker _picker = ImagePicker();
 
   final List<SoloCareMessage> _messages = [];
   final Set<String> _checkedSteps = {};
+  final Set<String> _executedActionKeys = {};
 
   late SoloCareMode _activeMode;
   String? _pendingImagePath;
   bool _isLoading = false;
+  bool _isExpanded = false;
+  bool _isVoiceListening = false;
+  String? _speakingMessageKey;
+  String? _lastFailedPrompt;
 
   // Bài tập thở 4-7-8
   bool _isBreathingActive = false;
@@ -83,7 +103,9 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
   void initState() {
     super.initState();
     _activeMode = widget.initialMode;
+    _isExpanded = widget.fullScreen;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _loadCheckedSteps();
       await _initConversation();
       if (widget.initialPrompt != null && widget.initialPrompt!.trim().isNotEmpty && mounted) {
         await _handleSendMessage(widget.initialPrompt!.trim());
@@ -97,12 +119,37 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     _scrollController.dispose();
     _breathingTimer?.cancel();
     _pulseController.dispose();
+    if (!WatchSyncManager.kIsTesting) {
+      NativeAlarmBridge.instance.stopAiSpeech();
+    }
     super.dispose();
+  }
+
+  Future<void> _loadCheckedSteps() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_checkedStepsPrefsKey);
+      if (saved != null && mounted) {
+        setState(() => _checkedSteps.addAll(saved));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveCheckedSteps() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = _checkedSteps.toList();
+      final trimmed = list.length > 80 ? list.sublist(list.length - 80) : list;
+      await prefs.setStringList(_checkedStepsPrefsKey, trimmed);
+    } catch (_) {}
   }
 
   Future<void> _initConversation() async {
     final app = context.read<AppProvider>();
-    final proactive = SoloCareAiService.instance.buildProactivePrompt(app);
+    final proactive = SoloCareAiService.instance.buildProactivePrompt(
+      app,
+      activeTab: widget.activeTab,
+    );
     final med = app.medical;
     final allergyNote = med.allergies.trim().isNotEmpty
         ? '\n🛡️ *Đã nạp hồ sơ dị ứng thật:* **${med.allergies}** (tự động cảnh báo đỏ nếu xung đột thuốc).'
@@ -124,10 +171,12 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             role: 'assistant',
             mode: _activeMode,
             content: '${proactive.greeting}\n\n${proactive.subtitle}\n\n'
-                '• 💬 **Tâm sự & Đồng hành**: Kể chuyện đời thường, giải tỏa áp lực, khó ngủ lúc sống một mình.\n'
-                '• 🩹 **Tư vấn Vết thương (Có Ảnh)**: Chụp ảnh vết cắt, bỏng, trầy xước để phân tầng sơ cứu 1-2-3.\n'
-                '• 💊 **Thuốc & Dị ứng**: Tra cứu liều dùng an toàn theo hồ sơ y tế.$allergyNote',
+                '- 💬 **Tâm sự & Đồng hành**: Kể chuyện đời thường, giải tỏa áp lực, khó ngủ.\n'
+                '- 🩹 **Sơ cứu & Ảnh vết thương**: Chụp ảnh vết cắt, bỏng, trầy xước để phân tầng 1-2-3.\n'
+                '- 💊 **Thuốc & Dị ứng (DrugShield)**: Đối chiếu tương tác thuốc theo hồ sơ y tế.\n'
+                '- ✨ **Trợ lý Điều khiển App**: Nhắn hoặc nói để điểm danh, đổi nhạc chuông, chỉnh cài đặt ngay.$allergyNote',
             timestamp: DateTime.now(),
+            actions: _welcomeActionsForContext(),
             followUpSuggestions: proactive.starters.map((s) => s['prompt']!).take(3).toList(),
           ),
         );
@@ -136,57 +185,97 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     _scrollToBottom();
   }
 
+  List<SoloCareUiAction> _welcomeActionsForContext() {
+    if (_activeMode == SoloCareMode.copilot ||
+        widget.activeTab == 'settings' ||
+        widget.activeTab == 'Cài đặt') {
+      return const [
+        SoloCareUiAction(
+          type: 'CHECK_IN_NOW',
+          label: 'Điểm danh an toàn ngay',
+          subtitle: 'Báo bình an & làm mới đồng hồ đếm ngược',
+        ),
+        SoloCareUiAction(
+          type: 'OPEN_RINGTONE_SETTINGS',
+          label: 'Chọn nhạc chuông điểm danh',
+          subtitle: 'Nghe thử & chọn nhạc từ máy',
+        ),
+      ];
+    }
+    if (widget.activeTab == 'heroes' || widget.activeTab == 'Hiệp sĩ') {
+      return const [
+        SoloCareUiAction(
+          type: 'OPEN_CPR_COACH',
+          label: 'Mở CPR Coach (110 nhịp/phút)',
+          subtitle: 'Hỗ trợ ép tim chuẩn cấp cứu',
+        ),
+        SoloCareUiAction(
+          type: 'OPEN_SAFEPOINTS_MAP',
+          label: 'Tìm trạm AED & Bệnh viện gần nhất',
+          subtitle: 'Xem bản đồ điểm sơ cứu quanh bạn',
+        ),
+      ];
+    }
+    return const [];
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent + 120,
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOut,
-        );
-      }
+      if (!_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
     });
   }
 
   Color get _modeAccent {
     switch (_activeMode) {
       case SoloCareMode.companion:
-        return const Color(0xFF8B5CF6); // Warm soothing violet
+        return const Color(0xFF7C3AED); // Warm soothing violet
       case SoloCareMode.wound:
-        return const Color(0xFF10B981); // Medical emerald
+        return const Color(0xFF059669); // Medical emerald
       case SoloCareMode.medication:
-        return const Color(0xFFF59E0B); // Amber pill shield
+        return const Color(0xFFD97706); // Amber pill shield
+      case SoloCareMode.copilot:
+        return const Color(0xFF0284C7); // Crisp SafeSolo teal-blue
     }
   }
 
   Future<void> _pickWoundPhoto() async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sheetBg = isDark ? const Color(0xFF0F172A) : Colors.white;
+    final titleColor = isDark ? Colors.white : AppColors.textPrimary;
+    final subColor = isDark ? Colors.white60 : AppColors.textSecondary;
+
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
-      backgroundColor: const Color(0xFF0F172A),
+      backgroundColor: sheetBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
       builder: (ctx) => SafeArea(
         child: Wrap(
           children: [
-            const ListTile(
+            ListTile(
               title: Text(
                 'Đính kèm ảnh vết thương để SoloCare phân tích',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14),
+                style: TextStyle(color: titleColor, fontWeight: FontWeight.w800, fontSize: 14),
               ),
               subtitle: Text(
                 'Ảnh chỉ dùng hỗ trợ sơ cứu ban đầu, không thay thế khám bác sĩ trực tiếp.',
-                style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                style: TextStyle(color: subColor, fontSize: 11.5),
               ),
             ),
             ListTile(
               leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF10B981)),
-              title: const Text('Chụp ảnh vết thương (Camera)', style: TextStyle(color: Colors.white)),
+              title: Text('Chụp ảnh vết thương (Camera)', style: TextStyle(color: titleColor)),
               onTap: () => Navigator.pop(ctx, ImageSource.camera),
             ),
             ListTile(
-              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF38BDF8)),
-              title: const Text('Chọn ảnh từ thư viện', style: TextStyle(color: Colors.white)),
+              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF0284C7)),
+              title: Text('Chọn ảnh từ thư viện', style: TextStyle(color: titleColor)),
               onTap: () => Navigator.pop(ctx, ImageSource.gallery),
             ),
           ],
@@ -208,6 +297,82 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     }
   }
 
+  Future<void> _startVoiceInput() async {
+    if (_isLoading || _isVoiceListening) return;
+    HapticFeedback.selectionClick();
+    final app = context.read<AppProvider>();
+    final langTag = app.language.name == 'en' ? 'en-US' : 'vi-VN';
+
+    setState(() => _isVoiceListening = true);
+    final res = await NativeAlarmBridge.instance.startVoiceDictation(
+      language: langTag,
+    );
+    if (!mounted) return;
+    setState(() => _isVoiceListening = false);
+
+    final transcript = (res['text'] ?? '').toString().trim();
+    if (res['ok'] == true && transcript.isNotEmpty) {
+      _textController.text = transcript;
+      _textController.selection = TextSelection.fromPosition(
+        TextPosition(offset: _textController.text.length),
+      );
+      await _handleSendMessage(transcript);
+    } else {
+      TopToast.show(
+        context,
+        message: 'Chưa nhận được giọng nói — bạn có thể thử lại hoặc nhập trực tiếp.',
+        icon: Icons.mic_none_rounded,
+      );
+    }
+  }
+
+  Future<void> _toggleSpeakMessage(SoloCareMessage message, String msgKey) async {
+    if (_speakingMessageKey == msgKey) {
+      await NativeAlarmBridge.instance.stopAiSpeech();
+      if (mounted) setState(() => _speakingMessageKey = null);
+      return;
+    }
+
+    final app = context.read<AppProvider>();
+    final langTag = app.language.name == 'en' ? 'en-US' : 'vi-VN';
+    setState(() => _speakingMessageKey = msgKey);
+    final ok = await NativeAlarmBridge.instance.speakAiText(
+      message.content,
+      language: langTag,
+    );
+    if (!mounted) return;
+    if (!ok) {
+      setState(() => _speakingMessageKey = null);
+      TopToast.show(
+        context,
+        message: 'Đọc giọng nói khả dụng trên thiết bị Android thật.',
+        icon: Icons.volume_up_rounded,
+      );
+    }
+  }
+
+  Future<void> _executeAction(SoloCareUiAction action, String actionKey) async {
+    final result = await SoloCareActionExecutor.execute(
+      context,
+      action,
+      onCloseSheet: () {
+        if (mounted && !widget.fullScreen && Navigator.canPop(context)) {
+          Navigator.pop(context);
+        }
+      },
+    );
+    if (!mounted) return;
+    if (result.executed) {
+      setState(() => _executedActionKeys.add(actionKey));
+    } else if (result.feedback.isNotEmpty) {
+      TopToast.show(
+        context,
+        message: result.feedback,
+        icon: Icons.info_outline_rounded,
+      );
+    }
+  }
+
   Future<void> _handleSendMessage([String? quickText]) async {
     final rawText = quickText ?? _textController.text.trim();
     final attachedPath = _pendingImagePath;
@@ -221,6 +386,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     _textController.clear();
     setState(() {
       _pendingImagePath = null;
+      _lastFailedPrompt = null;
       _messages.add(
         SoloCareMessage(
           role: 'user',
@@ -234,31 +400,52 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     });
     _scrollToBottom();
 
-    final app = context.read<AppProvider>();
-    final aiReply = await SoloCareAiService.instance.askSoloCareRich(
-      prompt: effectiveText,
-      appProvider: app,
-      history: _messages,
-      mode: _activeMode,
-      imagePath: attachedPath,
-    );
+    try {
+      final app = context.read<AppProvider>();
+      final aiReply = await SoloCareAiService.instance.askSoloCareRich(
+        prompt: effectiveText,
+        appProvider: app,
+        history: _messages,
+        mode: _activeMode,
+        imagePath: attachedPath,
+        activeTab: widget.activeTab,
+      );
 
-    if (!mounted) return;
-    setState(() {
-      _isLoading = false;
-      _messages.add(aiReply);
-    });
-    _scrollToBottom();
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _messages.add(aiReply);
+      });
+      _scrollToBottom();
+
+      // Auto-speak AI reply if user enabled hands-free TTS in Settings or header
+      if (app.aiAutoSpeakEnabled && !WatchSyncManager.kIsTesting) {
+        final langTag = app.language.name == 'en' ? 'en-US' : 'vi-VN';
+        final msgKey = '${aiReply.timestamp.millisecondsSinceEpoch}:${aiReply.content.hashCode}';
+        setState(() => _speakingMessageKey = msgKey);
+        await NativeAlarmBridge.instance.speakAiText(aiReply.content, language: langTag);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _lastFailedPrompt = effectiveText;
+      });
+    }
   }
 
   Future<void> _clearConversation() async {
     final userId = context.read<AppProvider>().user?.id;
+    await NativeAlarmBridge.instance.stopAiSpeech();
     await SoloCareAiService.instance.clearHistory(userId);
     if (!mounted) return;
     setState(() {
       _messages.clear();
       _checkedSteps.clear();
+      _executedActionKeys.clear();
+      _speakingMessageKey = null;
     });
+    await _saveCheckedSteps();
     await _initConversation();
   }
 
@@ -333,8 +520,8 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
           {'label': '🌙 Đêm nay khó ngủ quá', 'prompt': 'Khuya rồi mình vẫn chưa ngủ được, ở một mình hơi trống trải. Trò chuyện cùng mình chút nhé?'},
           {'label': '🩹 Đứt tay chảy máu', 'prompt': 'Tôi vừa bị đứt tay chảy máu, hướng dẫn sơ cứu và băng bó an toàn giúp tôi.'},
           {'label': '🔥 Bỏng bô xe máy', 'prompt': 'Tôi bị bỏng bô xe máy đỏ rát, cần sơ cứu cấp tốc thế nào?'},
+          {'label': '✨ Điểm danh giúp mình', 'prompt': 'Điểm danh an toàn giúp mình ngay nhé!'},
           {'label': '🫂 Hôm nay áp lực quá', 'prompt': 'Hôm nay công việc và cuộc sống một mình làm mình rất mệt mỏi và áp lực, mình muốn tâm sự chút.'},
-          {'label': '✨ Gợi ý chuyện nhẹ nhàng', 'prompt': 'Kể hoặc gợi ý giúp mình 3 việc nhỏ nhẹ nhàng tối nay để tâm trạng tốt hơn nhé.'},
         ];
       case SoloCareMode.wound:
         return const [
@@ -349,64 +536,115 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
           {'label': '🤢 Đau bụng / tiêu hóa', 'prompt': 'Tôi bị đau bụng âm ỉ, nên uống Oresol hay thuốc gì không kê đơn?'},
           {'label': '🛡️ Kiểm tra thuốc kỵ dị ứng', 'prompt': 'Hãy nhắc lại danh sách dị ứng trong hồ sơ của tôi và những nhóm thuốc tôi cần tránh.'},
         ];
+      case SoloCareMode.copilot:
+        return const [
+          {'label': '✅ Điểm danh ngay', 'prompt': 'Điểm danh an toàn giúp mình ngay nhé'},
+          {'label': '🎵 Đổi nhạc chuông', 'prompt': 'Mở cài đặt nhạc chuông điểm danh giúp mình'},
+          {'label': '⏱️ Chu kỳ 12 giờ', 'prompt': 'Đổi chu kỳ điểm danh sang 12 giờ'},
+          {'label': '🌙 Bật Khiên Đêm', 'prompt': 'Bật Khiên Đêm bảo vệ giấc ngủ giúp mình'},
+          {'label': '🚶 Hẹn giờ 30 phút', 'prompt': 'Mình đi về khuya, bật hẹn giờ an toàn 30 phút nhé'},
+          {'label': '🏥 Tìm trạm AED', 'prompt': 'Mở bản đồ trạm AED và bệnh viện gần nhất'},
+        ];
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final provider = context.watch<AppProvider>();
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final screenHeight = MediaQuery.of(context).size.height;
     final accent = _modeAccent;
 
-    return Theme(
-      data: AppTheme.dark,
-      child: Container(
-        height: MediaQuery.of(context).size.height * 0.92,
-        decoration: const BoxDecoration(
-          color: Color(0xFF0B1329),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-          boxShadow: [
-            BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, -6)),
-          ],
-        ),
+    // Adaptive surface tokens
+    final sheetBg = isDark ? const Color(0xFF0B1329) : const Color(0xFFF8FAFC);
+    final headerBg = isDark ? const Color(0xFF0F172A) : Colors.white;
+    final borderColor = isDark ? Colors.white12 : const Color(0xFFE2E8F0);
+    final textPrimary = isDark ? Colors.white : AppColors.textPrimary;
+    final textSecondary = isDark ? Colors.white60 : AppColors.textSecondary;
+    final surfaceCard = isDark ? const Color(0xFF1E293B) : Colors.white;
+
+    final container = Container(
+      height: widget.fullScreen
+          ? screenHeight
+          : screenHeight * (_isExpanded ? 0.96 : 0.90),
+      decoration: BoxDecoration(
+        color: sheetBg,
+        borderRadius: widget.fullScreen
+            ? BorderRadius.zero
+            : const BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: widget.fullScreen
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.55 : 0.16),
+                  blurRadius: 24,
+                  offset: const Offset(0, -6),
+                ),
+              ],
+      ),
+      child: SafeArea(
+        top: widget.fullScreen,
+        bottom: false,
         child: Column(
           children: [
-            // Drag Handle
-            Container(
-              margin: const EdgeInsets.only(top: 10, bottom: 4),
-              width: 44,
-              height: 4,
-              decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2)),
-            ),
+            // Drag Handle (only in bottom-sheet mode)
+            if (!widget.fullScreen)
+              Container(
+                margin: const EdgeInsets.only(top: 10, bottom: 4),
+                width: 44,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
 
-            // Header
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            // Friendly Adaptive Header
+            Container(
+              padding: const EdgeInsets.fromLTRB(14, 6, 10, 8),
+              decoration: BoxDecoration(
+                color: headerBg,
+                borderRadius: widget.fullScreen
+                    ? BorderRadius.zero
+                    : const BorderRadius.vertical(top: Radius.circular(28)),
+                border: Border(bottom: BorderSide(color: borderColor)),
+              ),
               child: Row(
                 children: [
                   Stack(
                     alignment: Alignment.center,
                     children: [
                       ScaleTransition(
-                        scale: Tween(begin: 0.9, end: 1.15).animate(_pulseController),
+                        scale: Tween(begin: 0.92, end: 1.12).animate(_pulseController),
                         child: Container(
                           width: 40,
                           height: 40,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: accent.withValues(alpha: 0.25),
+                            color: accent.withValues(alpha: isDark ? 0.24 : 0.14),
                           ),
                         ),
                       ),
                       Container(
                         width: 34,
                         height: 34,
-                        decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: LinearGradient(
+                            colors: [accent, accent.withValues(alpha: 0.78)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                        ),
                         child: Icon(
                           _activeMode == SoloCareMode.companion
                               ? Icons.favorite_rounded
                               : _activeMode == SoloCareMode.wound
                                   ? Icons.healing_rounded
-                                  : Icons.medication_rounded,
+                                  : _activeMode == SoloCareMode.medication
+                                      ? Icons.medication_rounded
+                                      : Icons.auto_awesome_rounded,
                           color: Colors.white,
                           size: 18,
                         ),
@@ -414,33 +652,75 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                     ],
                   ),
                   const SizedBox(width: 10),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            Text(
-                              'SoloCare AI',
-                              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                            Flexible(
+                              child: Text(
+                                'SoloCare AI',
+                                style: TextStyle(
+                                  color: textPrimary,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                            SizedBox(width: 6),
-                            Icon(Icons.verified_rounded, color: Color(0xFF10B981), size: 14),
+                            const SizedBox(width: 5),
+                            const Icon(Icons.verified_rounded, color: Color(0xFF10B981), size: 14),
                           ],
                         ),
                         Text(
-                          'Tâm sự đồng hành · Soi vết thương · Thuốc an toàn',
-                          style: TextStyle(color: Colors.white54, fontSize: 10.5),
+                          'Luôn lắng nghe · Hiểu hồ sơ & điều khiển 1 chạm',
+                          style: TextStyle(color: textSecondary, fontSize: 10.5),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
                   ),
+                  // Auto-speak TTS toggle
+                  IconButton(
+                    key: const Key('solocare_autospeak_btn'),
+                    tooltip: provider.aiAutoSpeakEnabled
+                        ? 'Đang tự đọc giọng nói (nhấn để tắt)'
+                        : 'Bật tự đọc câu trả lời AI (TTS)',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      provider.aiAutoSpeakEnabled
+                          ? Icons.volume_up_rounded
+                          : Icons.volume_off_outlined,
+                      color: provider.aiAutoSpeakEnabled ? const Color(0xFF10B981) : textSecondary,
+                      size: 20,
+                    ),
+                    onPressed: () {
+                      provider.setAiAutoSpeakEnabled(!provider.aiAutoSpeakEnabled);
+                      if (provider.aiAutoSpeakEnabled) {
+                        NativeAlarmBridge.instance.stopAiSpeech();
+                      }
+                    },
+                  ),
+                  if (!widget.fullScreen)
+                    IconButton(
+                      key: const Key('solocare_expand_btn'),
+                      tooltip: _isExpanded ? 'Thu gọn' : 'Mở rộng toàn màn hình',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        _isExpanded ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded,
+                        color: textSecondary,
+                        size: 18,
+                      ),
+                      onPressed: () => setState(() => _isExpanded = !_isExpanded),
+                    ),
                   IconButton(
                     key: const Key('solocare_clear_history_btn'),
                     tooltip: 'Cuộc trò chuyện mới',
-                    icon: const Icon(Icons.delete_sweep_outlined, color: Colors.white54, size: 20),
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.delete_sweep_outlined, color: textSecondary, size: 20),
                     onPressed: _clearConversation,
                   ),
                   ElevatedButton.icon(
@@ -448,53 +728,60 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFFDC2626),
                       foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
                       minimumSize: Size.zero,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
                       elevation: 0,
                     ),
-                    icon: const Icon(Icons.emergency_rounded, size: 14),
-                    label: const Text('115', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    icon: const Icon(Icons.emergency_rounded, size: 13),
+                    label: const Text('115', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11.5)),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, color: Colors.white60, size: 22),
-                    onPressed: () => Navigator.pop(context),
-                  ),
+                  if (Navigator.canPop(context))
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.close_rounded, color: textSecondary, size: 21),
+                      onPressed: () => Navigator.pop(context),
+                    ),
                 ],
               ),
             ),
 
-            // 3 Mode Tab Switcher (Tâm sự | Vết thương có Ảnh | Thuốc)
+            // 4 Mode Tab Switcher (Tâm sự | Sơ cứu | Thuốc | Trợ lý App)
             Padding(
               key: const Key('solocare_mode_tabs'),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
               child: Row(
                 children: SoloCareMode.values.map((m) {
                   final selected = _activeMode == m;
                   return Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      padding: const EdgeInsets.symmetric(horizontal: 2.5),
                       child: InkWell(
                         key: Key('solocare_mode_${m.name}'),
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(13),
                         onTap: () => setState(() => _activeMode = m),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          padding: const EdgeInsets.symmetric(vertical: 7.5, horizontal: 2),
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: selected ? accent.withValues(alpha: 0.24) : const Color(0xFF1E293B),
-                            borderRadius: BorderRadius.circular(14),
+                            color: selected
+                                ? accent.withValues(alpha: isDark ? 0.24 : 0.14)
+                                : surfaceCard,
+                            borderRadius: BorderRadius.circular(13),
                             border: Border.all(
-                              color: selected ? accent : Colors.white10,
+                              color: selected ? accent : borderColor,
                               width: selected ? 1.4 : 1,
                             ),
                           ),
-                          child: Text(
-                            m.labelVi,
-                            style: TextStyle(
-                              color: selected ? Colors.white : Colors.white60,
-                              fontSize: 12,
-                              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              m.labelVi,
+                              style: TextStyle(
+                                color: selected ? (isDark ? Colors.white : accent) : textSecondary,
+                                fontSize: 11.5,
+                                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                              ),
                             ),
                           ),
                         ),
@@ -508,25 +795,29 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             // Wound Camera Callout Banner when in WOUND mode
             if (_activeMode == SoloCareMode.wound)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 2),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(14),
                   onTap: _pickWoundPhoto,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                      color: const Color(0xFF10B981).withValues(alpha: isDark ? 0.16 : 0.10),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.45)),
                     ),
-                    child: const Row(
+                    child: Row(
                       children: [
-                        Icon(Icons.add_a_photo_rounded, color: Color(0xFF34D399), size: 18),
-                        SizedBox(width: 8),
+                        const Icon(Icons.add_a_photo_rounded, color: Color(0xFF10B981), size: 18),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             'Chạm để chụp hoặc chọn ảnh vết thương — AI sẽ phân tầng mức độ & hướng dẫn sơ cứu',
-                            style: TextStyle(color: Color(0xFFD1FAE5), fontSize: 11.5, fontWeight: FontWeight.w600),
+                            style: TextStyle(
+                              color: isDark ? const Color(0xFFD1FAE5) : const Color(0xFF065F46),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ],
@@ -535,18 +826,18 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                 ),
               ),
 
-            if (_isBreathingActive) _buildBreathingWidget(),
-            if (_isGroundingActive) _buildGroundingWidget(),
+            if (_isBreathingActive) _buildBreathingWidget(isDark),
+            if (_isGroundingActive) _buildGroundingWidget(isDark),
 
             // Mode-Aware Quick Chips
             SizedBox(
               height: 40,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                 physics: const BouncingScrollPhysics(),
                 children: _modeQuickChips()
-                    .map((c) => _buildQuickChip(c['label']!, c['prompt']!))
+                    .map((c) => _buildQuickChip(c['label']!, c['prompt']!, isDark, surfaceCard, borderColor, textPrimary))
                     .toList(),
               ),
             ),
@@ -555,37 +846,39 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             Expanded(
               child: ListView.builder(
                 controller: _scrollController,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
                 physics: const BouncingScrollPhysics(),
                 itemCount: _messages.length,
                 itemBuilder: (context, index) {
                   final message = _messages[index];
                   final isUser = message.role == 'user';
                   final isLatest = index == _messages.length - 1;
-                  return _buildMessageBubble(message, isUser, isLatest);
+                  return _buildMessageBubble(message, isUser, isLatest, isDark);
                 },
               ),
             ),
 
-            if (_isLoading)
+            // Animated Typing Indicator
+            if (_isLoading) _buildTypingIndicator(isDark, accent, textSecondary),
+
+            // Error Retry Strip
+            if (_lastFailedPrompt != null && !_isLoading)
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                 child: Row(
                   children: [
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: accent),
-                    ),
-                    const SizedBox(width: 10),
+                    const Icon(Icons.wifi_off_rounded, color: Color(0xFFEF4444), size: 15),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        _activeMode == SoloCareMode.wound
-                            ? 'SoloCare AI đang quan sát & phân tầng sơ cứu...'
-                            : 'SoloCare AI đang lắng nghe và soạn câu trả lời...',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 12),
+                        'Kết nối tạm gián đoạn.',
+                        style: TextStyle(color: textSecondary, fontSize: 11.5),
                       ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _handleSendMessage(_lastFailedPrompt),
+                      icon: const Icon(Icons.refresh_rounded, size: 14),
+                      label: const Text('Thử lại', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                     ),
                   ],
                 ),
@@ -593,7 +886,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
 
             // Wellness Toolbar: 4-7-8 Breathing + 5-4-3-2-1 Grounding
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -602,7 +895,8 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                       icon: Icons.air_rounded,
                       label: _isBreathingActive ? 'Tắt bài thở 4-7-8' : '🧘 Luyện thở 4-7-8 hạ nhịp tim',
                       active: _isBreathingActive,
-                      color: const Color(0xFF10B981),
+                      color: const Color(0xFF059669),
+                      isDark: isDark,
                       onTap: _toggleBreathingExercise,
                     ),
                     const SizedBox(width: 8),
@@ -611,7 +905,8 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                       icon: Icons.spa_outlined,
                       label: _isGroundingActive ? 'Tắt Neo 5-4-3-2-1' : '🌿 Neo giác quan 5-4-3-2-1',
                       active: _isGroundingActive,
-                      color: const Color(0xFF8B5CF6),
+                      color: const Color(0xFF7C3AED),
+                      isDark: isDark,
                       onTap: _toggleGroundingExercise,
                     ),
                   ],
@@ -622,10 +917,10 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             // Attached Wound Photo Preview Bar
             if (_pendingImagePath != null)
               Container(
-                margin: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+                margin: const EdgeInsets.fromLTRB(12, 2, 12, 4),
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B),
+                  color: surfaceCard,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.6)),
                 ),
@@ -638,26 +933,26 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                           : const SizedBox(width: 44, height: 44, child: Icon(Icons.image)),
                     ),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         'Đã đính kèm ảnh vết thương · Nhấn Gửi để AI phân tích',
-                        style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                        style: TextStyle(color: textPrimary, fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.close_rounded, color: Colors.white70, size: 18),
+                      icon: Icon(Icons.close_rounded, color: textSecondary, size: 18),
                       onPressed: () => setState(() => _pendingImagePath = null),
                     ),
                   ],
                 ),
               ),
 
-            // Composer Row (Attach Photo + Text Input + Send)
+            // Multimodal Composer Row (Photo + Voice Mic + Text Input + Send)
             Container(
-              padding: EdgeInsets.fromLTRB(12, 6, 12, 10 + bottomInset),
-              decoration: const BoxDecoration(
-                color: Color(0xFF0F172A),
-                border: Border(top: BorderSide(color: Colors.white10)),
+              padding: EdgeInsets.fromLTRB(8, 6, 10, 10 + bottomInset),
+              decoration: BoxDecoration(
+                color: headerBg,
+                border: Border(top: BorderSide(color: borderColor)),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -667,37 +962,59 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                       IconButton(
                         key: const Key('solocare_attach_photo_btn'),
                         tooltip: 'Chụp / Chọn ảnh vết thương',
-                        icon: const Icon(Icons.add_a_photo_outlined, color: Color(0xFF34D399), size: 22),
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.add_a_photo_outlined, color: Color(0xFF10B981), size: 21),
                         onPressed: _isLoading ? null : _pickWoundPhoto,
+                      ),
+                      IconButton(
+                        key: const Key('solocare_voice_input_btn'),
+                        tooltip: 'Nói với SoloCare AI (Giọng nói)',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(
+                          _isVoiceListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                          color: _isVoiceListening ? const Color(0xFFEF4444) : accent,
+                          size: 22,
+                        ),
+                        onPressed: _isLoading ? null : _startVoiceInput,
                       ),
                       Expanded(
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF1E293B),
+                            color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
                             borderRadius: BorderRadius.circular(22),
-                            border: Border.all(color: Colors.white12),
+                            border: Border.all(color: borderColor),
                           ),
                           child: TextField(
                             key: const Key('solocare_input_field'),
                             controller: _textController,
-                            style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                            style: TextStyle(color: textPrimary, fontSize: 13.5),
                             cursorColor: accent,
-                            keyboardAppearance: Brightness.dark,
+                            keyboardAppearance: isDark ? Brightness.dark : Brightness.light,
                             maxLines: 3,
                             minLines: 1,
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) => _handleSendMessage(),
                             decoration: InputDecoration(
-                              hintText: _activeMode == SoloCareMode.companion
-                                  ? 'Kể mình nghe chuyện hôm nay hoặc tâm sự...'
-                                  : _activeMode == SoloCareMode.wound
-                                      ? 'Mô tả vết thương hoặc bấm icon máy ảnh...'
-                                      : 'Nhập tên thuốc hoặc triệu chứng cần hỏi...',
-                              hintStyle: const TextStyle(color: Colors.white38, fontSize: 12.5),
+                              hintText: _isVoiceListening
+                                  ? 'Đang lắng nghe giọng nói của bạn...'
+                                  : _activeMode == SoloCareMode.companion
+                                      ? 'Kể mình nghe chuyện hôm nay hoặc hỏi bất cứ gì...'
+                                      : _activeMode == SoloCareMode.wound
+                                          ? 'Mô tả vết thương hoặc bấm icon máy ảnh...'
+                                          : _activeMode == SoloCareMode.medication
+                                              ? 'Nhập tên thuốc hoặc triệu chứng cần kiểm tra...'
+                                              : 'Nhắn lệnh: điểm danh, đổi nhạc chuông, bật chế độ tối...',
+                              hintStyle: TextStyle(
+                                color: isDark ? Colors.white38 : const Color(0xFF94A3B8),
+                                fontSize: 12.5,
+                              ),
                               filled: false,
                               isDense: true,
                               border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
                               contentPadding: const EdgeInsets.symmetric(vertical: 10),
                             ),
                           ),
@@ -705,7 +1022,10 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                       ),
                       const SizedBox(width: 8),
                       Container(
-                        decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: accent,
+                        ),
                         child: IconButton(
                           key: const Key('solocare_send_btn'),
                           icon: const Icon(Icons.send_rounded, color: Colors.white, size: 18),
@@ -715,9 +1035,12 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                     ],
                   ),
                   const SizedBox(height: 5),
-                  const Text(
-                    'SoloCare AI hỗ trợ tâm sự & sơ cứu ban đầu, không thay thế chẩn đoán bác sĩ. Nguy kịch hãy gọi 115.',
-                    style: TextStyle(color: Colors.white38, fontSize: 9.5),
+                  Text(
+                    'SoloCare AI hỗ trợ tâm sự, sơ cứu ban đầu & điều khiển nhanh, không thay thế bác sĩ. Nguy kịch gọi 115.',
+                    style: TextStyle(
+                      color: isDark ? Colors.white38 : const Color(0xFF94A3B8),
+                      fontSize: 9.5,
+                    ),
                     textAlign: TextAlign.center,
                   ),
                 ],
@@ -725,6 +1048,54 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             ),
           ],
         ),
+      ),
+    );
+
+    if (widget.fullScreen) {
+      return Scaffold(body: container);
+    }
+    return container;
+  }
+
+  Widget _buildTypingIndicator(bool isDark, Color accent, Color textSecondary) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+      child: Row(
+        children: [
+          AnimatedBuilder(
+            animation: _pulseController,
+            builder: (context, _) {
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: List.generate(3, (i) {
+                  final phase = (_pulseController.value + i * 0.25) % 1.0;
+                  final opacity = 0.35 + 0.65 * (1 - (phase - 0.5).abs() * 2);
+                  return Container(
+                    margin: const EdgeInsets.only(right: 4),
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: accent.withValues(alpha: opacity.clamp(0.25, 1.0)),
+                    ),
+                  );
+                }),
+              );
+            },
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _activeMode == SoloCareMode.wound
+                  ? 'SoloCare AI đang quan sát & phân tầng sơ cứu...'
+                  : _activeMode == SoloCareMode.copilot
+                      ? 'SoloCare AI đang chuẩn bị thao tác 1 chạm cho bạn...'
+                      : 'SoloCare AI đang lắng nghe và soạn câu trả lời...',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: textSecondary, fontSize: 12),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -735,6 +1106,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     required String label,
     required bool active,
     required Color color,
+    required bool isDark,
     required VoidCallback onTap,
   }) {
     return InkWell(
@@ -742,23 +1114,27 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
         decoration: BoxDecoration(
-          color: active ? color.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+          color: active
+              ? color.withValues(alpha: isDark ? 0.24 : 0.14)
+              : (isDark ? Colors.white.withValues(alpha: 0.06) : Colors.white),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: active ? color : Colors.white12),
+          border: Border.all(
+            color: active ? color : (isDark ? Colors.white12 : const Color(0xFFE2E8F0)),
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 14, color: active ? color : Colors.white70),
+            Icon(icon, size: 14, color: active ? color : (isDark ? Colors.white70 : AppColors.textSecondary)),
             const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
                 fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: active ? color : Colors.white70,
+                fontWeight: FontWeight.w700,
+                color: active ? color : (isDark ? Colors.white70 : AppColors.textPrimary),
               ),
             ),
           ],
@@ -767,29 +1143,45 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     );
   }
 
-  Widget _buildQuickChip(String label, String prompt) {
+  Widget _buildQuickChip(
+    String label,
+    String prompt,
+    bool isDark,
+    Color surfaceCard,
+    Color borderColor,
+    Color textPrimary,
+  ) {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: ActionChip(
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: surfaceCard,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: Colors.white12),
+          side: BorderSide(color: borderColor),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        label: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+        label: Text(
+          label,
+          style: TextStyle(color: isDark ? Colors.white70 : textPrimary, fontSize: 11.5, fontWeight: FontWeight.w600),
+        ),
         onPressed: () => _handleSendMessage(prompt),
       ),
     );
   }
 
-  Widget _buildMessageBubble(SoloCareMessage message, bool isUser, bool isLatest) {
+  Widget _buildMessageBubble(SoloCareMessage message, bool isUser, bool isLatest, bool isDark) {
     final triageColor = switch (message.triageLevel) {
       'RED_CALL_115_NOW' => const Color(0xFFEF4444),
-      'YELLOW_SEE_DOCTOR_24H' => const Color(0xFFF59E0B),
-      'GREEN_HOME_CARE' => const Color(0xFF10B981),
+      'YELLOW_SEE_DOCTOR_24H' => const Color(0xFFD97706),
+      'GREEN_HOME_CARE' => const Color(0xFF059669),
       _ => Colors.transparent,
     };
+
+    final assistantBg = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final assistantText = isDark ? Colors.white : AppColors.textPrimary;
+    final assistantBorder = isDark ? Colors.white12 : const Color(0xFFE2E8F0);
+    final msgKey = '${message.timestamp.millisecondsSinceEpoch}:${message.content.hashCode}';
+    final isSpeaking = _speakingMessageKey == msgKey;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -810,9 +1202,9 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                 ),
               Flexible(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                   decoration: BoxDecoration(
-                    color: isUser ? const Color(0xFF0284C7) : const Color(0xFF1E293B),
+                    color: isUser ? const Color(0xFF0284C7) : assistantBg,
                     borderRadius: BorderRadius.only(
                       topLeft: const Radius.circular(18),
                       topRight: const Radius.circular(18),
@@ -823,9 +1215,18 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                       color: isUser
                           ? Colors.transparent
                           : (triageColor != Colors.transparent
-                              ? triageColor.withValues(alpha: 0.5)
-                              : Colors.white12),
+                              ? triageColor.withValues(alpha: 0.55)
+                              : assistantBorder),
                     ),
+                    boxShadow: isDark
+                        ? null
+                        : [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.04),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -865,9 +1266,9 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                           margin: const EdgeInsets.only(bottom: 8),
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: triageColor.withValues(alpha: 0.18),
+                            color: triageColor.withValues(alpha: isDark ? 0.18 : 0.10),
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: triageColor.withValues(alpha: 0.6)),
+                            border: Border.all(color: triageColor.withValues(alpha: 0.55)),
                           ),
                           child: Row(
                             children: [
@@ -900,29 +1301,45 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                       if (!isUser && message.allergyWarning.isNotEmpty)
                         Container(
                           margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.all(8),
+                          padding: const EdgeInsets.all(9),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF7F1D1D).withValues(alpha: 0.55),
+                            color: isDark
+                                ? const Color(0xFF7F1D1D).withValues(alpha: 0.55)
+                                : const Color(0xFFFEF2F2),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(color: const Color(0xFFEF4444)),
                           ),
                           child: Text(
                             '⚠️ ${message.allergyWarning}',
-                            style: const TextStyle(color: Color(0xFFFECACA), fontSize: 12, fontWeight: FontWeight.w700),
+                            style: TextStyle(
+                              color: isDark ? const Color(0xFFFECACA) : const Color(0xFF991B1B),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
 
-                      SelectableText(
-                        message.content,
-                        style: const TextStyle(color: Colors.white, fontSize: 13, height: 1.45),
+                      // Clean Markdown Text Renderer (Zero raw `**`)
+                      SoloCareMarkdownText(
+                        text: message.content,
+                        baseStyle: TextStyle(
+                          color: isUser ? Colors.white : assistantText,
+                          fontSize: 13.5,
+                          height: 1.48,
+                        ),
+                        accentColor: isUser ? Colors.white : _modeAccent,
                       ),
 
                       // Interactive Care Checklist
                       if (!isUser && message.careChecklist.isNotEmpty) ...[
                         const SizedBox(height: 10),
-                        const Text(
+                        Text(
                           'Checklist sơ cứu từng bước:',
-                          style: TextStyle(color: Color(0xFF34D399), fontSize: 11.5, fontWeight: FontWeight.w800),
+                          style: TextStyle(
+                            color: isDark ? const Color(0xFF34D399) : const Color(0xFF047857),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                         const SizedBox(height: 4),
                         for (final step in message.careChecklist)
@@ -936,6 +1353,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                                   _checkedSteps.add(key);
                                 }
                               });
+                              _saveCheckedSteps();
                             },
                             child: Padding(
                               padding: const EdgeInsets.symmetric(vertical: 3),
@@ -946,7 +1364,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                                     _checkedSteps.contains('${message.timestamp.millisecondsSinceEpoch}:$step')
                                         ? Icons.check_box_rounded
                                         : Icons.check_box_outline_blank_rounded,
-                                    color: const Color(0xFF34D399),
+                                    color: const Color(0xFF10B981),
                                     size: 16,
                                   ),
                                   const SizedBox(width: 6),
@@ -955,8 +1373,8 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                                       step,
                                       style: TextStyle(
                                         color: _checkedSteps.contains('${message.timestamp.millisecondsSinceEpoch}:$step')
-                                            ? Colors.white54
-                                            : Colors.white,
+                                            ? (isDark ? Colors.white54 : const Color(0xFF94A3B8))
+                                            : assistantText,
                                         decoration: _checkedSteps.contains('${message.timestamp.millisecondsSinceEpoch}:$step')
                                             ? TextDecoration.lineThrough
                                             : null,
@@ -968,6 +1386,171 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                               ),
                             ),
                           ),
+                      ],
+
+                      // Interactive 1-Tap UI Action Cards inside Assistant Bubble
+                      if (!isUser && message.actions.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Column(
+                          key: isLatest ? const Key('solocare_action_cards') : null,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: message.actions.map((action) {
+                            final actionKey = '$msgKey:${action.type}';
+                            final done = _executedActionKeys.contains(actionKey);
+                            final cardColor = action.destructive
+                                ? const Color(0xFFDC2626)
+                                : done
+                                    ? const Color(0xFF059669)
+                                    : _modeAccent;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  key: Key('solocare_action_${action.type.toLowerCase()}'),
+                                  borderRadius: BorderRadius.circular(13),
+                                  onTap: () => _executeAction(action, actionKey),
+                                  child: Ink(
+                                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                                    decoration: BoxDecoration(
+                                      color: cardColor.withValues(alpha: isDark ? 0.18 : 0.09),
+                                      borderRadius: BorderRadius.circular(13),
+                                      border: Border.all(
+                                        color: cardColor.withValues(alpha: done ? 0.7 : 0.45),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 32,
+                                          height: 32,
+                                          decoration: BoxDecoration(
+                                            color: cardColor.withValues(alpha: isDark ? 0.28 : 0.16),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            done
+                                                ? Icons.check_rounded
+                                                : SoloCareActionExecutor.iconForType(action.type),
+                                            color: cardColor,
+                                            size: 17,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                done ? '✓ Đã áp dụng · ${action.label}' : action.label,
+                                                style: TextStyle(
+                                                  color: isDark ? Colors.white : AppColors.textPrimary,
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                              if (action.subtitle.isNotEmpty)
+                                                Text(
+                                                  action.subtitle,
+                                                  style: TextStyle(
+                                                    color: isDark ? Colors.white60 : AppColors.textSecondary,
+                                                    fontSize: 11,
+                                                  ),
+                                                  maxLines: 2,
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        Icon(
+                                          done ? Icons.verified_rounded : Icons.chevron_right_rounded,
+                                          color: cardColor,
+                                          size: 18,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
+
+                      // Per-Message Utility Bar (Speak TTS + Copy)
+                      if (!isUser) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () => _toggleSpeakMessage(message, msgKey),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      isSpeaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined,
+                                      size: 14,
+                                      color: isSpeaking
+                                          ? const Color(0xFFEF4444)
+                                          : (isDark ? Colors.white54 : AppColors.textSecondary),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      isSpeaking ? 'Dừng' : 'Nghe',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: isSpeaking
+                                            ? const Color(0xFFEF4444)
+                                            : (isDark ? Colors.white54 : AppColors.textSecondary),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () async {
+                                await Clipboard.setData(ClipboardData(text: message.content));
+                                if (mounted) {
+                                  TopToast.show(
+                                    context,
+                                    message: 'Đã sao chép câu trả lời.',
+                                    icon: Icons.copy_rounded,
+                                  );
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.copy_rounded,
+                                      size: 13,
+                                      color: isDark ? Colors.white54 : AppColors.textSecondary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Sao chép',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: isDark ? Colors.white54 : AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ],
                   ),
@@ -987,9 +1570,18 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                 runSpacing: 6,
                 children: message.followUpSuggestions.map((s) {
                   return ActionChip(
-                    backgroundColor: const Color(0xFF172554).withValues(alpha: 0.7),
-                    side: BorderSide(color: _modeAccent.withValues(alpha: 0.45)),
-                    label: Text(s, style: const TextStyle(color: Colors.white, fontSize: 11.5)),
+                    backgroundColor: isDark
+                        ? const Color(0xFF172554).withValues(alpha: 0.72)
+                        : _modeAccent.withValues(alpha: 0.08),
+                    side: BorderSide(color: _modeAccent.withValues(alpha: 0.4)),
+                    label: Text(
+                      s,
+                      style: TextStyle(
+                        color: isDark ? Colors.white : AppColors.textPrimary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                     onPressed: () => _handleSendMessage(s),
                   );
                 }).toList(),
@@ -1001,17 +1593,17 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     );
   }
 
-  Widget _buildBreathingWidget() {
+  Widget _buildBreathingWidget(bool isDark) {
     final phaseNames = ['Hít vào sâu...', 'Giữ hơi thở...', 'Thở ra chậm rãi...'];
-    final phaseColors = [const Color(0xFF38BDF8), const Color(0xFFF59E0B), const Color(0xFF10B981)];
+    final phaseColors = [const Color(0xFF0284C7), const Color(0xFFD97706), const Color(0xFF059669)];
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: phaseColors[_breathingPhase].withValues(alpha: 0.5)),
+        border: Border.all(color: phaseColors[_breathingPhase].withValues(alpha: 0.55)),
       ),
       child: Row(
         children: [
@@ -1020,7 +1612,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             height: 46,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: phaseColors[_breathingPhase].withValues(alpha: 0.2),
+              color: phaseColors[_breathingPhase].withValues(alpha: 0.16),
               border: Border.all(color: phaseColors[_breathingPhase], width: 2),
             ),
             alignment: Alignment.center,
@@ -1038,15 +1630,15 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                   phaseNames[_breathingPhase],
                   style: TextStyle(color: phaseColors[_breathingPhase], fontSize: 14, fontWeight: FontWeight.bold),
                 ),
-                const Text(
+                Text(
                   'Hít 4s · Giữ 7s · Thở 8s giúp hạ nhịp tim và dịu lo âu.',
-                  style: TextStyle(color: Colors.white60, fontSize: 11),
+                  style: TextStyle(color: isDark ? Colors.white60 : AppColors.textSecondary, fontSize: 11),
                 ),
               ],
             ),
           ),
           IconButton(
-            icon: const Icon(Icons.close_rounded, color: Colors.white54, size: 18),
+            icon: Icon(Icons.close_rounded, color: isDark ? Colors.white54 : AppColors.textSecondary, size: 18),
             onPressed: _toggleBreathingExercise,
           ),
         ],
@@ -1054,14 +1646,14 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     );
   }
 
-  Widget _buildGroundingWidget() {
+  Widget _buildGroundingWidget(bool isDark) {
     final item = _groundingSteps[_groundingStep];
     return Container(
       key: const Key('solocare_grounding_card'),
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1B4B),
+        color: isDark ? const Color(0xFF1E1B4B) : const Color(0xFFF5F3FF),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: const Color(0xFF8B5CF6).withValues(alpha: 0.6)),
       ),
@@ -1069,7 +1661,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
         children: [
           CircleAvatar(
             radius: 22,
-            backgroundColor: const Color(0xFF8B5CF6),
+            backgroundColor: const Color(0xFF7C3AED),
             child: Text(
               item['count']!,
               style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w900),
@@ -1082,12 +1674,20 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
               children: [
                 Text(
                   'NEO GIÁC QUAN · ${item['sense']}',
-                  style: const TextStyle(color: Color(0xFFC4B5FD), fontSize: 11.5, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   item['prompt']!,
-                  style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.3),
+                  style: TextStyle(
+                    color: isDark ? Colors.white : AppColors.textPrimary,
+                    fontSize: 12,
+                    height: 1.3,
+                  ),
                 ),
               ],
             ),
@@ -1104,7 +1704,10 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             },
             child: Text(
               _groundingStep < _groundingSteps.length - 1 ? 'Tiếp ›' : 'Xong ✓',
-              style: const TextStyle(color: Color(0xFFC4B5FD), fontWeight: FontWeight.w800),
+              style: TextStyle(
+                color: isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],

@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.util.Log
 import android.view.WindowManager
 import java.io.File
@@ -73,6 +74,7 @@ class MainActivity : FlutterActivity() {
     private var pendingAccountPickerResult: MethodChannel.Result? = null
     private var pendingRingtonePickerResult: MethodChannel.Result? = null
     private var pendingMusicFilePickerResult: MethodChannel.Result? = null
+    private var pendingVoiceDictationResult: MethodChannel.Result? = null
     private var authMethodChannel: MethodChannel? = null
     private var alarmMethodChannel: MethodChannel? = null
     private var pendingAuthMagicLink: Map<String, String>? = null
@@ -81,6 +83,7 @@ class MainActivity : FlutterActivity() {
 
     private val REQ_CODE_PICK_RINGTONE = 2027
     private val REQ_CODE_PICK_MUSIC_FILE = 2028
+    private val REQ_CODE_VOICE_DICTATION = 2029
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -178,6 +181,22 @@ class MainActivity : FlutterActivity() {
                 }
             } else {
                 cb?.success(mapOf("selected" to false, "code" to "CANCELLED"))
+            }
+            return
+        }
+        if (requestCode == REQ_CODE_VOICE_DICTATION) {
+            val cb = pendingVoiceDictationResult
+            pendingVoiceDictationResult = null
+            if (resultCode == android.app.Activity.RESULT_OK && data != null) {
+                val matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                val transcript = matches?.firstOrNull()?.trim() ?: ""
+                if (transcript.isNotEmpty()) {
+                    cb?.success(mapOf("ok" to true, "text" to transcript))
+                } else {
+                    cb?.success(mapOf("ok" to false, "code" to "EMPTY_TRANSCRIPT"))
+                }
+            } else {
+                cb?.success(mapOf("ok" to false, "code" to "CANCELLED"))
             }
             return
         }
@@ -990,6 +1009,40 @@ class MainActivity : FlutterActivity() {
                         val payload = pendingEmergencyLaunchPayload
                         pendingEmergencyLaunchPayload = null
                         result.success(payload)
+                    }
+                    "speakAiText" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val language = call.argument<String>("language") ?: "vi-VN"
+                        result.success(EmergencyAlarmHelper.speakAiReply(this, text, language))
+                    }
+                    "stopAiSpeech" -> {
+                        EmergencyAlarmHelper.stopAiSpeech()
+                        result.success(true)
+                    }
+                    "startVoiceDictation" -> {
+                        val prompt = call.argument<String>("prompt") ?: "Nói câu hỏi cho SoloCare AI..."
+                        val language = call.argument<String>("language") ?: "vi-VN"
+                        pendingVoiceDictationResult?.success(mapOf("ok" to false, "code" to "SUPERSEDED"))
+                        pendingVoiceDictationResult = result
+                        try {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+                                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_CODE_VOICE_DICTATION)
+                        } catch (e: Exception) {
+                            pendingVoiceDictationResult = null
+                            result.success(
+                                mapOf(
+                                    "ok" to false,
+                                    "code" to "UNAVAILABLE",
+                                    "error" to (e.message ?: "Thiết bị không hỗ trợ nhận diện giọng nói")
+                                )
+                            )
+                        }
                     }
                     else -> result.notImplemented()
                 }
