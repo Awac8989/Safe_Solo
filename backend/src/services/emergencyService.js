@@ -41,34 +41,32 @@ function mapMemo(doc) {
 }
 
 class EmergencyService {
-  async createSilentSosIncident(userId) {
+  async createSilentSosIncident(userId, options = {}) {
     const user = await User.findById(userId);
     ensure(user, 'User not found', 404);
 
-    const lat = Number.isFinite(Number(user.lastKnownLocation?.lat))
-      ? Number(user.lastKnownLocation.lat)
-      : null;
-    const lng = Number.isFinite(Number(user.lastKnownLocation?.lng))
-      ? Number(user.lastKnownLocation.lng)
-      : null;
+    // Nhóm 31: Nhận trực tiếp lat/lng từ request body nếu có (fallback sang lastKnownLocation -> 0,0 để LUÔN tạo RescueIncident cho TOC!)
+    const lat = Number.isFinite(Number(options.lat))
+      ? Number(options.lat)
+      : (Number.isFinite(Number(user.lastKnownLocation?.lat)) ? Number(user.lastKnownLocation.lat) : 0);
+    const lng = Number.isFinite(Number(options.lng))
+      ? Number(options.lng)
+      : (Number.isFinite(Number(user.lastKnownLocation?.lng)) ? Number(user.lastKnownLocation.lng) : 0);
 
-    let broadcastResult = null;
-    if (lat != null && lng != null) {
-      broadcastResult = await radarService.broadcastSOS(
-        userId,
-        'DURESS_SILENT_SOS',
-        lat,
-        lng,
-        {
-          severity: 1,
-          severityLevel: 'P0_SILENT',
-          source: 'SILENT_SOS',
-          batteryLevel: user.batteryLevel,
-          approxAddress: decryptUserSensitivePayload(user).approxAddress,
-          skipOmnichannelSos: true,
-        },
-      );
-    }
+    const broadcastResult = await radarService.broadcastSOS(
+      userId,
+      'DURESS_SILENT_SOS',
+      lat,
+      lng,
+      {
+        severity: 1,
+        severityLevel: 'P0_SILENT',
+        source: 'SILENT_SOS',
+        batteryLevel: options.batteryLevel ?? user.batteryLevel,
+        approxAddress: options.approxAddress || decryptUserSensitivePayload(user).approxAddress,
+        skipOmnichannelSos: true,
+      },
+    );
 
     const { triggerSosForUser } = require('./sosService');
     await triggerSosForUser(null, user, {
@@ -79,7 +77,7 @@ class EmergencyService {
       source: 'SILENT_SOS',
       severityLevel: 'P0_SILENT',
       covert: true,
-      location: lat != null && lng != null ? { lat, lng } : null,
+      location: { lat, lng },
       skipRadarBroadcast: Boolean(broadcastResult),
       forceAllowWhileSos: true,
     });
@@ -324,8 +322,24 @@ class EmergencyService {
     const user = await User.findById(userId);
     ensure(user, 'User not found', 404);
 
-    let incidentId = payload.incidentId;
-    if (!incidentId) {
+    let incidentId = payload.incidentId || null;
+    if (incidentId) {
+      // Nhóm 31 P0: Chống bơm bằng chứng giả vào sự cố của người khác!
+      const targetInc = await RescueIncident.findById(incidentId)
+        .select('victimId assignedVolunteerId backupVolunteerIds')
+        .lean();
+      ensure(targetInc, 'Incident not found', 404);
+      const isVictim = String(targetInc.victimId) === String(userId);
+      const isHero =
+        String(targetInc.assignedVolunteerId || '') === String(userId) ||
+        (Array.isArray(targetInc.backupVolunteerIds) &&
+          targetInc.backupVolunteerIds.some((id) => String(id) === String(userId)));
+      ensure(
+        isVictim || isHero || user.role === 'admin',
+        'Bạn không có quyền tải bằng chứng lên sự cố này',
+        403,
+      );
+    } else {
       const active = await RescueIncident.findOne({
         victimId: userId,
         status: { $in: RescueIncident.ACTIVE_STATUSES },
@@ -341,14 +355,31 @@ class EmergencyService {
     const prevHash = prevRecord?.evidenceHash || '0'.repeat(64);
     const sequenceNumber = (prevRecord?.sequenceNumber || 0) + 1;
 
+    const finalLat = payload.lat != null ? Number(payload.lat) : (user.lastKnownLocation?.lat ?? null);
+    const finalLng = payload.lng != null ? Number(payload.lng) : (user.lastKnownLocation?.lng ?? null);
+    const photoUrl = payload.photoUrl || null;
+    const audioUrl = payload.audioUrl || null;
     const photoDigest = payload.photoBase64
       ? crypto.createHash('sha256').update(String(payload.photoBase64)).digest('hex')
-      : 'NO_PHOTO';
+      : (photoUrl ? crypto.createHash('sha256').update(String(photoUrl)).digest('hex') : 'NO_PHOTO');
     const audioDigest = payload.audioBase64
       ? crypto.createHash('sha256').update(String(payload.audioBase64)).digest('hex')
-      : 'NO_AUDIO';
-    const chainInput = `${prevHash}|${sequenceNumber}|${userId}|${incidentId || 'NO_INC'}|${triggerSource}|${capturedAt}|${photoDigest}|${audioDigest}`;
+      : (audioUrl ? crypto.createHash('sha256').update(String(audioUrl)).digest('hex') : 'NO_AUDIO');
+    const metaPayload = {
+      ...(payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}),
+      approxAddress: decryptUserSensitivePayload(user).approxAddress,
+      batteryLevel: user.batteryLevel,
+      capturedAt,
+      photoDigest,
+      audioDigest,
+    };
+    const metaDigest = crypto.createHash('sha256').update(JSON.stringify(metaPayload)).digest('hex');
+
+    // Nhóm 31: Băm SHA-256 + Server HMAC-SHA256 phủ cả lat, lng, photoUrl, audioUrl, metadata
+    const chainInput = `${prevHash}|${sequenceNumber}|${userId}|${incidentId || 'NO_INC'}|${triggerSource}|${capturedAt}|${finalLat ?? 'NA'}|${finalLng ?? 'NA'}|${photoDigest}|${audioDigest}|${metaDigest}`;
     const evidenceHash = crypto.createHash('sha256').update(chainInput).digest('hex');
+    const evidenceSecret = process.env.EVIDENCE_HMAC_SECRET || process.env.JWT_SECRET || 'safesolo-evidence-hmac-v31';
+    const serverHmac = crypto.createHmac('sha256', evidenceSecret).update(chainInput).digest('hex');
 
     const evidence = await EmergencyEvidence.create({
       userId,
@@ -356,35 +387,40 @@ class EmergencyService {
       triggerSource,
       photoBase64: payload.photoBase64 || null,
       audioBase64: payload.audioBase64 || null,
-      lat: payload.lat != null ? Number(payload.lat) : (user.lastKnownLocation?.lat || null),
-      lng: payload.lng != null ? Number(payload.lng) : (user.lastKnownLocation?.lng || null),
+      photoUrl,
+      audioUrl,
+      lat: finalLat,
+      lng: finalLng,
       sequenceNumber,
       prevHash,
       evidenceHash,
-      metadata: {
-        ...(payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}),
-        approxAddress: decryptUserSensitivePayload(user).approxAddress,
-        batteryLevel: user.batteryLevel,
-        capturedAt,
-        photoDigest,
-        audioDigest,
-      },
+      serverHmac,
+      sealedAt: new Date(),
+      legalHold: true,
+      metadata: metaPayload,
     });
 
+    // Nhóm 31 P0: Scope sự kiện bằng chứng về đúng phòng (KHÔNG io.emit toàn mạng!)
     const io = getIo();
     if (io) {
-      io.emit('emergency:evidence_ready', {
+      const evPayload = {
         evidenceId: evidence._id,
         incidentId,
         userId,
         triggerSource: evidence.triggerSource,
         evidenceHash,
+        serverHmac,
         prevHash,
         sequenceNumber,
-        hasPhoto: Boolean(evidence.photoBase64),
-        hasAudio: Boolean(evidence.audioBase64),
+        hasPhoto: Boolean(evidence.photoBase64 || evidence.photoUrl),
+        hasAudio: Boolean(evidence.audioBase64 || evidence.audioUrl),
         createdAt: toIso(evidence.createdAt),
-      });
+      };
+      io.to('admin_toc').emit('emergency:evidence_ready', evPayload);
+      io.to(`user:${userId}`).emit('emergency:evidence_ready', evPayload);
+      if (incidentId) {
+        io.to(`incident:${incidentId}`).emit('emergency:evidence_ready', evPayload);
+      }
     }
 
     return {
@@ -394,8 +430,10 @@ class EmergencyService {
       sequenceNumber,
       prevHash,
       evidenceHash,
-      hasPhoto: Boolean(evidence.photoBase64),
-      hasAudio: Boolean(evidence.audioBase64),
+      serverHmac,
+      sealedAt: toIso(evidence.sealedAt),
+      hasPhoto: Boolean(evidence.photoBase64 || evidence.photoUrl),
+      hasAudio: Boolean(evidence.audioBase64 || evidence.audioUrl),
       createdAt: toIso(evidence.createdAt),
     };
   }
@@ -7892,14 +7930,15 @@ class EmergencyService {
     const token = String(shareToken || '').trim();
     ensure(token, 'Tracking token is required', 400);
 
-    const incident = await RescueIncident.findOne({
-      $or: [{ shareToken: token }, { _id: token }],
-    }).lean();
+    // Nhóm 31 P0: Chỉ tra cứu theo shareToken thật (KHÔNG nhận raw _id!) + kiểm tra hết hạn / đã thu hồi
+    const incident = await RescueIncident.findOne({ shareToken: token }).lean();
 
     if (incident) {
       const victim = await User.findById(incident.victimId).lean();
       const closedStatuses = ['RESOLVED_SAFE', 'CANCELLED_FALSE_ALARM', 'RECONCILED_TIMEOUT', 'RESOLVED', 'HANDED_OVER_115'];
-      const isLocked = closedStatuses.includes(incident.status);
+      const isRevoked = Boolean(incident.shareTokenRevokedAt);
+      const isExpired = Boolean(incident.shareTokenExpiresAt && new Date(incident.shareTokenExpiresAt) < new Date());
+      const isLocked = closedStatuses.includes(incident.status) || isRevoked || isExpired;
       const maskedPhone = victim?.phoneNumber
         ? String(victim.phoneNumber).replace(/(\d{3})\d{4}(\d+)/, '$1****$2')
         : null;
@@ -7911,13 +7950,17 @@ class EmergencyService {
           shareToken: incident.shareToken || token,
           status: incident.status,
           isLocked: true,
+          isRevoked,
+          isExpired,
           victimName: victim?.fullName || 'Người dùng SafeSolo',
           incidentType: incident.incidentType,
           severityLevel: incident.severityLevel,
           guardianAckStatus: incident.guardianAckStatus || 'PENDING',
           guardianResponses: incident.guardianResponses || [],
-          closedAt: toIso(incident.resolvedAt || incident.updatedAt),
-          summary: 'Ca khẩn cấp đã được xử lý và đóng an toàn. Tọa độ chi tiết đã được khóa bảo mật.',
+          closedAt: toIso(incident.resolvedAt || incident.shareTokenRevokedAt || incident.updatedAt),
+          summary: isRevoked
+            ? 'Đường link theo dõi đã được chủ sự cố thu hồi để bảo vệ quyền riêng tư.'
+            : 'Ca khẩn cấp đã được xử lý và đóng an toàn. Tọa độ chi tiết đã được khóa bảo mật.',
         };
       }
 
@@ -7933,6 +7976,13 @@ class EmergencyService {
       const heroUser = incident.assignedVolunteerId
         ? await User.findById(incident.assignedVolunteerId).lean()
         : null;
+      const maskedHeroPhone = heroUser?.phoneNumber
+        ? String(heroUser.phoneNumber).replace(/(\d{3})\d{4}(\d+)/, '$1****$2')
+        : null;
+      const backupIds = Array.isArray(incident.backupVolunteerIds) ? incident.backupVolunteerIds : [];
+      const backupUsers = backupIds.length
+        ? await User.find({ _id: { $in: backupIds } }).select('fullName heroTier isKycVerified').lean()
+        : [];
 
       return {
         kind: 'SOS_INCIDENT',
@@ -7954,15 +8004,29 @@ class EmergencyService {
           spO2: victim?.spO2 ?? null,
           battery: incident.batteryLevel ?? victim?.batteryLevel ?? null,
         },
+        handshake: {
+          verified: Boolean(incident.handshake?.verified),
+          verifiedAt: incident.handshake?.verifiedAt || null,
+          breakGlassUnlocked: Boolean(incident.handshake?.breakGlassUnlocked),
+        },
         hero: heroUser
           ? {
               name: heroUser.fullName || 'Hiệp sĩ SafeSolo',
-              phone: heroUser.phoneNumber || null,
+              phoneMasked: maskedHeroPhone,
+              isKycVerified: Boolean(heroUser.isKycVerified),
+              heroTier: heroUser.heroTier || 'TIER_1_BLS',
               distanceMeters: heroResp?.distanceMeters ?? null,
               etaSeconds: heroResp?.etaSeconds ?? null,
               status: heroResp?.status || 'EN_ROUTE',
+              lat: heroResp?.lastLocationUpdate?.lat ?? null,
+              lng: heroResp?.lastLocationUpdate?.lng ?? null,
             }
           : null,
+        backupHeroes: backupUsers.map((b) => ({
+          name: b.fullName || 'Hiệp sĩ hỗ trợ',
+          heroTier: b.heroTier || 'TIER_1_BLS',
+          isKycVerified: Boolean(b.isKycVerified),
+        })),
         guardianAckStatus: incident.guardianAckStatus || 'PENDING',
         guardianEscalationStep: incident.guardianEscalationStep || 1,
         guardianResponses: incident.guardianResponses || [],

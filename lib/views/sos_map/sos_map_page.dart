@@ -16,6 +16,7 @@ import '../../core/widgets/voice_waveform.dart';
 import '../../models/rescue_incident_model.dart';
 import '../../services/api_service.dart';
 import '../../services/audio_note_service.dart';
+import '../../services/blackbox_service.dart';
 import '../../services/chat_service.dart';
 import '../../services/ghost_mode_service.dart';
 import '../../services/native_alarm_bridge.dart';
@@ -25,6 +26,8 @@ import '../../services/wear_os_service.dart';
 import '../emergency/emergency_ice_sheet.dart';
 import '../emergency/first_aid_guide_page.dart';
 import '../emergency/offline_emergency_sheet.dart';
+import 'widgets/covert_sos_decoy_overlay.dart';
+import 'widgets/victim_hero_safety_sheets.dart';
 
 /// ============================================================================
 /// SAFESOLO - BÀN TÁC CHIẾN CỨU NẠN THỜI GIAN THỰC (EMERGENCY WAR ROOM)
@@ -68,6 +71,7 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
   double? _lastSentVictimLat;
   double? _lastSentVictimLng;
   bool _verifyingHandshake = false;
+  bool _covertDecoyActive = false;
   String? _joinedChatRoomId;
   AppProvider? _appProviderRef;
 
@@ -302,11 +306,13 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
 
     return Scaffold(
       backgroundColor: const Color(0xFF0A0F1D),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // 1. BANNER CHỈ HUY KHẨN CẤP ĐA TẦNG (TACTICAL MISSION HEADER)
-            _buildMissionHeader(
+      body: Stack(
+        children: [
+          SafeArea(
+            child: Column(
+              children: [
+                // 1. BANNER CHỈ HUY KHẨN CẤP ĐA TẦNG (TACTICAL MISSION HEADER)
+                _buildMissionHeader(
               context,
               strings: strings,
               displayName: displayName,
@@ -459,6 +465,12 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
             ),
           ],
         ),
+      ),
+          if (_covertDecoyActive)
+            CovertSosDecoyOverlay(
+              onExitDecoy: () => setState(() => _covertDecoyActive = false),
+            ),
+        ],
       ),
     );
   }
@@ -813,6 +825,19 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                     context,
                     MaterialPageRoute<void>(builder: (_) => const FirstAidGuidePage()),
                   );
+                },
+              ),
+              const SizedBox(height: 8),
+
+              // Nhóm 31: Nút Ngụy trang SOS Im lặng (Covert Decoy Mode)
+              _QuickActionCircleButton(
+                key: const Key('sos_covert_decoy_btn'),
+                icon: Icons.visibility_off_rounded,
+                color: const Color(0xFFF59E0B),
+                tooltip: 'Ngụy trang Im lặng (Màn hình Ghi chú, tắt còi, giữ GPS & Hộp đen)',
+                onTap: () {
+                  unawaited(_sirenService.stopAll());
+                  setState(() => _covertDecoyActive = true);
                 },
               ),
               const SizedBox(height: 8),
@@ -1228,9 +1253,56 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                     : 'Hiệp sĩ đã nhận ca cứu hộ và đang di chuyển tới bạn'))
             : 'Đã phát cảnh báo tới Người bảo hộ & đang mở rộng bán kính 1.5km → 5.0km';
 
+    final primaryHeroId = team.isNotEmpty
+        ? team.first.id
+        : (incident?.assignedVolunteerId ?? '').trim();
+    final primaryKycVerified = team.isEmpty || team.first.isKycVerified;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // Nhóm 31: Trạng thái niêm phong Hộp đen Bằng chứng
+        ValueListenableBuilder<Map<String, dynamic>?>(
+          valueListenable: BlackboxService.instance.lastEvidenceStatusNotifier,
+          builder: (context, bbStatus, _) {
+            final sealed = bbStatus?['sealed'] == true;
+            final queued = bbStatus?['queuedOffline'] == true;
+            return Container(
+              key: const Key('sos_blackbox_badge'),
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: (sealed ? const Color(0xFF064E3B) : const Color(0xFF1E293B)).withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: (sealed ? const Color(0xFF10B981) : const Color(0xFF475569)).withValues(alpha: 0.6),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    sealed ? Icons.verified_user_rounded : Icons.fiber_manual_record_rounded,
+                    size: 14,
+                    color: sealed ? const Color(0xFF34D399) : const Color(0xFFF87171),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      sealed
+                          ? (queued
+                              ? '● Hộp đen đã niêm phong cục bộ (sẽ đồng bộ ngay khi có mạng)'
+                              : '● Hộp đen đã niêm phong HMAC-SHA256 lên Trung tâm TOC')
+                          : '● Hộp đen đang sẵn sàng ghi nhận & bảo vệ bằng chứng',
+                      style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -1306,6 +1378,20 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                                 ),
                               ),
                             ],
+                            if (hasRealHero && primaryKycVerified) ...[
+                              const SizedBox(width: 5),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0284C7).withValues(alpha: 0.25),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  '✓ KYC',
+                                  style: TextStyle(color: Color(0xFF7DD3FC), fontSize: 9.5, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                         if (team.isNotEmpty) ...[
@@ -1351,6 +1437,64 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                   ),
                 ],
               ),
+
+              // Nhóm 31: Quyền Chủ động của Nạn nhân — Đổi Hiệp sĩ / Báo cáo Mất an toàn (không cần hủy SOS)
+              if (hasRealHero && primaryHeroId.isNotEmpty && incident != null) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('sos_reject_hero_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFFBBF24),
+                          side: const BorderSide(color: Color(0xFFD97706)),
+                          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () async {
+                          final changed = await RejectHeroSheet.show(
+                            context,
+                            incidentId: incident.id,
+                            heroId: primaryHeroId,
+                            heroName: heroName,
+                          );
+                          if (changed == true && mounted) {
+                            unawaited(context.read<AppProvider>().syncActiveIncidentFromBackend());
+                          }
+                        },
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 15),
+                        label: const Text('Đổi Hiệp sĩ', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('sos_report_hero_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFFCA5A5),
+                          side: const BorderSide(color: Color(0xFFDC2626)),
+                          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () async {
+                          final reported = await ReportHeroSheet.show(
+                            context,
+                            incidentId: incident.id,
+                            heroId: primaryHeroId,
+                            heroName: heroName,
+                          );
+                          if (reported == true && mounted) {
+                            unawaited(context.read<AppProvider>().syncActiveIncidentFromBackend());
+                          }
+                        },
+                        icon: const Icon(Icons.report_gmailerrorred_rounded, size: 15),
+                        label: const Text('Báo cáo', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
 
               // Nếu là Tổ 2 Hiệp sĩ (Hiệp sĩ 2 đi lấy AED / dẫn đường 115)
               if (team.length > 1) ...[
@@ -1565,6 +1709,8 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
 
                 // Nhóm 29: Giao toàn bộ kiểm tra Real PIN & Duress PIN (kể cả server bcrypt) cho resolveActiveRescueIncident!
                 try {
+                  final activeIncBeforeClose =
+                      widget.incident ?? context.read<AppProvider>().activeRescueIncident;
                   final isSafeRealCancel =
                       await context.read<AppProvider>().resolveActiveRescueIncident(pin: input);
                   await _sirenService.stopAll();
@@ -1580,6 +1726,23 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                     );
                     Navigator.of(context).pop();
                     return;
+                  }
+                  if (!context.mounted) return;
+                  final assignedHeroId = activeIncBeforeClose?.teamResponders.isNotEmpty == true
+                      ? activeIncBeforeClose!.teamResponders.first.id
+                      : (activeIncBeforeClose?.assignedVolunteerId ?? '');
+                  final assignedHeroName = activeIncBeforeClose?.teamResponders.isNotEmpty == true
+                      ? activeIncBeforeClose!.teamResponders.first.fullName
+                      : (activeIncBeforeClose?.assignedVolunteerName ?? 'Hiệp sĩ SafeSolo');
+                  if (!WatchSyncManager.kIsTesting &&
+                      activeIncBeforeClose != null &&
+                      assignedHeroId.isNotEmpty) {
+                    await PostRescueReviewSheet.show(
+                      context,
+                      incidentId: activeIncBeforeClose.id,
+                      heroId: assignedHeroId,
+                      heroName: assignedHeroName,
+                    );
                   }
                   if (!context.mounted) return;
                   TopToast.show(
@@ -1638,6 +1801,7 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
 
 class _QuickActionCircleButton extends StatelessWidget {
   const _QuickActionCircleButton({
+    super.key,
     required this.icon,
     required this.color,
     required this.tooltip,

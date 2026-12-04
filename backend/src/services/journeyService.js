@@ -98,13 +98,21 @@ class JourneyService {
 
     const io = getIo();
     if (io) {
-      io.emit('journey:started', {
+      const startPayload = {
         journeyId: journey._id,
         userId,
         destinationLabel: journey.destinationLabel,
         shareToken: journey.shareToken,
         expectedArrivalAt: toIso(journey.expectedArrivalAt),
-      });
+      };
+      io.to(`user:${userId}`).emit('journey:started', startPayload);
+      io.to('admin_toc').emit('journey:started', startPayload);
+      // Tự chia sẻ link theo dõi cho Người bảo hộ liên kết khi bắt đầu hành trình
+      const { resolveGuardiansForUser } = require('./guardianResolverService');
+      const guardians = await resolveGuardiansForUser(userId).catch(() => []);
+      for (const g of guardians) {
+        if (g.userId) io.to(`user:${g.userId}`).emit('journey:started', startPayload);
+      }
     }
 
     return this._formatJourney(journey);
@@ -217,14 +225,37 @@ class JourneyService {
 
       try {
         const io = getIo();
-        io.emit('journey:watch_check', {
+        const checkPayload = {
           journeyId: journey._id,
           userId,
           ...detectedAnomaly,
           prompt: 'Bạn ổn chứ?',
           responseTimeoutSeconds: 30,
-        });
+        };
+        io.to(`user:${userId}`).emit('journey:watch_check', checkPayload);
+        io.to('admin_toc').emit('journey:watch_check', checkPayload);
       } catch (_) {}
+    }
+
+    // Nhóm 31: Tự nhận diện Đã đến nơi an toàn (Safe Arrival < 80m tới tọa độ đích)
+    if (
+      journey.status === 'IN_TRANSIT' &&
+      journey.destinationLat != null &&
+      journey.destinationLng != null &&
+      journey.currentLat != null &&
+      journey.currentLng != null
+    ) {
+      const distToDest = haversineMeters(
+        journey.currentLat,
+        journey.currentLng,
+        journey.destinationLat,
+        journey.destinationLng,
+      );
+      if (distToDest <= 80) {
+        journey.status = 'ARRIVED_SAFE';
+        journey.arrivedAt = now;
+        journey.deviationAlertTriggered = false;
+      }
     }
 
     // Check if overdue
@@ -232,12 +263,15 @@ class JourneyService {
       journey.status = 'OVERDUE_ALARM';
       const io = getIo();
       if (io) {
-        io.emit('journey:overdue', {
+        const overduePayload = {
           journeyId: journey._id,
           userId,
           shareToken: journey.shareToken,
           message: 'Hành trình đã quá hạn dự kiến mà chưa xác nhận đến nơi an toàn!',
-        });
+        };
+        io.to(`user:${userId}`).emit('journey:overdue', overduePayload);
+        io.to(`journey_${journey.shareToken}`).emit('journey:overdue', overduePayload);
+        io.to('admin_toc').emit('journey:overdue', overduePayload);
       }
     }
 
@@ -524,7 +558,7 @@ class JourneyService {
       }
 
       if (io) {
-        io.emit('journey:overdue', {
+        const overduePayload = {
           journeyId: journey._id,
           userId: journey.userId,
           destinationLabel: journey.destinationLabel,
@@ -532,7 +566,9 @@ class JourneyService {
           lng: journey.currentLng,
           shareToken: journey.shareToken,
           message: 'Hành trình đã quá hạn dự kiến mà không xác nhận an toàn! Tín hiệu định vị cứu hộ đã được phát tới người thân.',
-        });
+        };
+        io.to(`user:${journey.userId}`).emit('journey:overdue', overduePayload);
+        io.to('admin_toc').emit('journey:overdue', overduePayload);
         io.to(`journey_${journey.shareToken}`).emit('journey:update', {
           lat: journey.currentLat,
           lng: journey.currentLng,
@@ -543,6 +579,60 @@ class JourneyService {
     }
 
     return overdueJourneys.length;
+  }
+
+  /**
+   * Nhóm 31: Worker 30 giây tự động leo thang SOS nếu người dùng bị lệch tuyến (>300m) / đứng yên (>3p)
+   * và KHÔNG bấm xác nhận "Tôi ổn" trong 30 giây!
+   */
+  async checkAndEscalateUnansweredAnomalies(io) {
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - 30 * 1000);
+    const unanswered = await LiveJourney.find({
+      status: 'IN_TRANSIT',
+      deviationAlertTriggered: true,
+      lastAnomalyDetectedAt: { $ne: null, $lte: cutoff },
+    }).limit(25);
+
+    for (const journey of unanswered) {
+      journey.status = 'OVERDUE_ALARM';
+      await journey.save();
+      const userDoc = await User.findById(journey.userId);
+      if (userDoc) {
+        try {
+          const { triggerSosForUser } = require('./sosService');
+          await triggerSosForUser(io, userDoc, {
+            incidentType: 'JOURNEY_ROUTE_DEVIATION_SOS',
+            triggerSource: 'JOURNEY_ANOMALY_TIMEOUT',
+            location:
+              journey.currentLat != null && journey.currentLng != null
+                ? { lat: journey.currentLat, lng: journey.currentLng, address: journey.destinationLabel }
+                : null,
+          });
+        } catch (err) {
+          console.error('[JourneyService] Anomaly escalation SOS error:', err.message);
+        }
+      }
+      if (io) {
+        const payload = {
+          journeyId: journey._id,
+          userId: journey.userId,
+          reason: journey.anomalyReason || 'Không phản hồi kiểm tra lệch tuyến sau 30 giây',
+          lat: journey.currentLat,
+          lng: journey.currentLng,
+          status: 'OVERDUE_ALARM',
+        };
+        io.to('admin_toc').emit('journey:anomaly_escalated', payload);
+        io.to(`user:${journey.userId}`).emit('journey:anomaly_escalated', payload);
+        io.to(`journey_${journey.shareToken}`).emit('journey:update', {
+          lat: journey.currentLat,
+          lng: journey.currentLng,
+          status: 'OVERDUE_ALARM',
+          timestamp: toIso(now),
+        });
+      }
+    }
+    return unanswered.length;
   }
   /**
    * Tính toán Tuyến đường An toàn Đêm khuya (Nighttime Safe Route Routing)
@@ -577,6 +667,13 @@ class JourneyService {
   async checkGhostCompanionAnomaly(journeyId, currentLat, currentLng, opts = {}) {
     const journey = await LiveJourney.findById(journeyId);
     ensure(journey, 'Không tìm thấy hành trình', 404);
+    if (opts.requesterId) {
+      ensure(
+        String(journey.userId) === String(opts.requesterId),
+        'Bạn không có quyền thao tác trên hành trình của người khác',
+        403,
+      );
+    }
 
     const origin = (journey.waypoints && journey.waypoints[0]) || { lat: currentLat, lng: currentLng };
     const hasDest = journey.destinationLat != null && journey.destinationLng != null;
@@ -640,6 +737,11 @@ class JourneyService {
   async handleAnomalyAck(journeyId, userId, action = 'CONFIRM_SAFE', reason = '') {
     const journey = await LiveJourney.findById(journeyId);
     ensure(journey, 'Không tìm thấy hành trình', 404);
+    ensure(
+      userId && String(journey.userId) === String(userId),
+      'Bạn không có quyền xác nhận hành trình của người khác',
+      403,
+    );
     const io = getIo();
 
     if (action === 'CONFIRM_SAFE') {
@@ -648,11 +750,13 @@ class JourneyService {
       journey.lastPingAt = new Date();
       await journey.save();
       if (io) {
-        io.emit('journey:anomaly_resolved', {
+        const resPayload = {
           journeyId: journey._id,
           userId: journey.userId,
           status: 'CONFIRMED_SAFE',
-        });
+        };
+        io.to(`user:${journey.userId}`).emit('journey:anomaly_resolved', resPayload);
+        io.to('admin_toc').emit('journey:anomaly_resolved', resPayload);
       }
       return {
         journeyId: journey._id,
@@ -694,13 +798,15 @@ class JourneyService {
     }
 
     if (io) {
-      io.emit('journey:anomaly_escalated', {
+      const escPayload = {
         journeyId: journey._id,
         userId: journey.userId,
         reason: journey.anomalyReason,
         lat: journey.currentLat,
         lng: journey.currentLng,
-      });
+      };
+      io.to('admin_toc').emit('journey:anomaly_escalated', escPayload);
+      io.to(`user:${journey.userId}`).emit('journey:anomaly_escalated', escPayload);
     }
 
     return {

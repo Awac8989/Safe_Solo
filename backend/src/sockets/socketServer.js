@@ -219,10 +219,27 @@ function initializeSocket(server) {
     });
 
     // 3. SafeCall 2-Way Voice & Video Calling (Galaxy A53 <-> Galaxy A71)
-    socket.on('call:invite', (payload = {}) => {
+    socket.on('call:invite', async (payload = {}) => {
       const callerId = String(socket.userId || payload.callerId || '').trim();
       const calleeId = String(payload.calleeId || '').trim();
       if (!callerId || !calleeId) return;
+
+      // Nhóm 31 P0: Chặn gọi nếu người nhận đã chặn người gọi trong blockedHeroIds
+      try {
+        const UserModel = require('../models/User');
+        const calleeDoc = await UserModel.findById(calleeId).select('blockedHeroIds').lean();
+        if (Array.isArray(calleeDoc?.blockedHeroIds) && calleeDoc.blockedHeroIds.includes(callerId)) {
+          socket.emit('call:rejected', {
+            callId: payload.callId || null,
+            calleeId,
+            reason: 'BLOCKED_BY_USER',
+            message: 'Người nhận đã bật chế độ chặn an toàn.',
+          });
+          return;
+        }
+      } catch (_e) {
+        // non-blocking
+      }
 
       const callId = String(payload.callId || crypto.randomUUID());
       const callType = String(payload.callType || 'VOICE').toUpperCase() === 'VIDEO' ? 'VIDEO' : 'VOICE';

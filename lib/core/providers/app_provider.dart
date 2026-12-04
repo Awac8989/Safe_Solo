@@ -1575,7 +1575,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         lng: loc?.lng,
         overrideCooldown: overrideCooldown,
       );
-      if (res['cooldownWarning'] == true) {
+      if (res['success'] == false ||
+          res['cooldownWarning'] == true ||
+          res['code'] == 'HERO_COOLDOWN_LOCKED' ||
+          res['code'] == 'HERO_QUARANTINED') {
         _isHeroOnDuty = false;
         notifyListeners();
         return res;
@@ -1588,8 +1591,31 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await fetchHeroes();
       return res;
     } catch (e) {
+      if (isOnline) {
+        _isHeroOnDuty = false;
+        notifyListeners();
+      }
       return {'success': false, 'error': e.toString()};
     }
+  }
+  final Map<String, Map<String, dynamic>> _guardianLiveRescueByIncident = {};
+  Map<String, dynamic>? getGuardianLiveRescueState(String incidentId) =>
+      _guardianLiveRescueByIncident[incidentId];
+
+  @visibleForTesting
+  void setGuardianLiveRescueForTest(String incidentId, Map<String, dynamic> state) {
+    _guardianLiveRescueByIncident[incidentId] = Map<String, dynamic>.from(state);
+    notifyListeners();
+  }
+
+  void _mergeGuardianLiveRescue(String incidentId, Map<String, dynamic> patch) {
+    if (incidentId.isEmpty) return;
+    final prev = _guardianLiveRescueByIncident[incidentId] ?? const <String, dynamic>{};
+    _guardianLiveRescueByIncident[incidentId] = {
+      ...prev,
+      ...patch,
+      'updatedAt': DateTime.now().toIso8601String(),
+    };
   }
   List<RadarIncident> _radarIncidents = const [];
   RescueIncidentModel? _activeRescueIncident;
@@ -4306,6 +4332,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         unawaited(
           BlackboxService.instance.captureAndUploadEvidence(
             userId: current.id,
+            incidentId: createdIncident?.id,
             triggerSource: incidentType,
             position: Position(
               latitude: position.lat,
@@ -5289,6 +5316,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       final heroName = '${heroCardMap?['fullName'] ?? volunteer['fullName'] ?? volunteer['name'] ?? 'Hiệp sĩ SafeSolo'}';
       final heroPhone = '${heroCardMap?['phoneNumber'] ?? volunteer['phoneNumber'] ?? volunteer['phone'] ?? ''}';
       final handshakeCode = data['handshakeCode']?.toString();
+      if (incId.isNotEmpty) {
+        _mergeGuardianLiveRescue(incId, {
+          'status': eventName == 'BUDDY_PAIRED' ? 'BUDDY_PAIRED' : 'HERO_ACCEPTED',
+          'heroName': heroName,
+          if (heroPhone.isNotEmpty) 'heroPhone': heroPhone,
+          'heroTier': '${heroCardMap?['heroTier'] ?? volunteer['heroTier'] ?? ''}',
+          'etaMinutes': heroCardMap?['etaMinutes'] ?? data['etaMinutes'],
+          'distanceMeters': heroCardMap?['distanceMeters'] ?? data['distanceMeters'],
+        });
+      }
       if (_activeRescueIncident != null &&
           (incId.isEmpty || _activeRescueIncident!.id == incId)) {
         final existingTeam = List<RescueTeamHeroCard>.from(_activeRescueIncident!.teamResponders);
@@ -5325,6 +5362,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     if (eventName == 'HANDSHAKE_VERIFIED') {
       final incId = '${data['incidentId'] ?? ''}';
+      if (incId.isNotEmpty) {
+        _mergeGuardianLiveRescue(incId, {
+          'status': 'HANDSHAKE_VERIFIED',
+          'handshakeVerified': true,
+        });
+      }
       if (_activeRescueIncident != null &&
           (incId.isEmpty || _activeRescueIncident!.id == incId)) {
         _activeRescueIncident = _activeRescueIncident!.copyWith(
@@ -5338,6 +5381,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     if (eventName == 'SCENE_HAZARD_ALERT' || eventName == 'SCENE_SAFETY_UPDATED') {
       final incId = '${data['incidentId'] ?? ''}';
+      final ssRaw = data['sceneSafety'] is Map
+          ? Map<String, dynamic>.from(data['sceneSafety'] as Map)
+          : null;
+      if (incId.isNotEmpty && ssRaw != null) {
+        _mergeGuardianLiveRescue(incId, {
+          'status': ssRaw['isSafeToEnter'] == false ? 'SCENE_HAZARD_HOLD' : 'SCENE_SAFE',
+          'sceneHazard': ssRaw['isSafeToEnter'] == false,
+          'hazardFlags': ssRaw['hazardFlags'],
+        });
+      }
       if (_activeRescueIncident != null &&
           (incId.isEmpty || _activeRescueIncident!.id == incId)) {
         final ss = data['sceneSafety'] is Map
@@ -5367,6 +5420,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     if (eventName == 'INCIDENT_HANDED_OVER') {
       final incId = '${data['incidentId'] ?? ''}';
+      if (incId.isNotEmpty) {
+        _mergeGuardianLiveRescue(incId, {
+          'status': 'HANDED_OVER_115',
+          'handedOver115': true,
+          'handoffRecord': data['handoffRecord'],
+        });
+      }
       if (_activeRescueIncident != null &&
           (incId.isEmpty || _activeRescueIncident!.id == incId)) {
         _activeRescueIncident = _activeRescueIncident!.copyWith(
@@ -5401,6 +5461,18 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       final hLng = (data['lng'] as num?)?.toDouble();
       final distM = (data['distanceRemainingMeters'] as num?)?.toDouble();
       final speedKmh = (data['speedKmh'] as num?)?.toDouble() ?? 20.0;
+      if (incId.isNotEmpty) {
+        final etaMinCalc = distM != null
+            ? math.max(1, ((distM / 1000.0) / math.max(speedKmh, 12.0) * 60.0).ceil())
+            : null;
+        _mergeGuardianLiveRescue(incId, {
+          'status': '${data['status'] ?? 'EN_ROUTE'}',
+          if (distM != null) 'distanceMeters': distM,
+          if (etaMinCalc != null) 'etaMinutes': etaMinCalc,
+          if (hLat != null) 'heroLat': hLat,
+          if (hLng != null) 'heroLng': hLng,
+        });
+      }
       if (_activeRescueIncident != null &&
           (incId.isEmpty || _activeRescueIncident!.id == incId)) {
         _liveHeroLat = hLat;
@@ -5422,6 +5494,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     if (eventName == 'HERO_ARRIVED') {
       final incId = '${data['incidentId'] ?? ''}';
+      if (incId.isNotEmpty) {
+        _mergeGuardianLiveRescue(incId, {
+          'status': 'ON_SCENE',
+          'heroArrived': true,
+          'distanceMeters': 0,
+        });
+      }
       if (_activeRescueIncident != null &&
           (incId.isEmpty || _activeRescueIncident!.id == incId)) {
         _activeRescueIncident = _activeRescueIncident!.copyWith(

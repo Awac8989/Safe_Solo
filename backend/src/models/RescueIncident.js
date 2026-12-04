@@ -177,6 +177,55 @@ const RescueIncidentSchema = new mongoose.Schema(
       sparse: true,
       index: true,
     },
+    // Nhóm 31: Hạn dùng & Thu hồi link theo dõi công khai, Danh sách từ chối/báo cáo & Chứng nhận Good Samaritan
+    shareTokenExpiresAt: {
+      type: Date,
+      default: () => new Date(Date.now() + 24 * 60 * 60 * 1000),
+    },
+    shareTokenRevokedAt: { type: Date, default: null },
+    riskFlag: { type: String, default: null }, // 'WATCHLIST_USER' | 'RAPID_SOS_BURST' | null
+    rejectedHeroIds: { type: [String], default: [] },
+    heroShieldCheckins: [
+      {
+        volunteerId: { type: String, required: true },
+        status: { type: String, enum: ['SAFE_OK', 'NEED_BACKUP', 'HERO_PANIC'], default: 'SAFE_OK' },
+        note: { type: String, default: '' },
+        lat: { type: Number, default: null },
+        lng: { type: Number, default: null },
+        checkedInAt: { type: Date, default: Date.now },
+      },
+    ],
+    fakeSosReports: [
+      {
+        reportedBy: { type: String, required: true },
+        reason: { type: String, default: '' },
+        notes: { type: String, default: '' },
+        status: { type: String, enum: ['OPEN', 'REVIEWED', 'DISMISSED', 'ACTIONED'], default: 'OPEN' },
+        resolvedBy: { type: String, default: null },
+        resolutionNote: { type: String, default: '' },
+        resolvedAt: { type: Date, default: null },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
+    goodSamaritanCertificates: [
+      {
+        volunteerId: { type: String, required: true },
+        responderRole: { type: String, default: 'PRIMARY_RESPONDER' },
+        certificateCode: { type: String, required: true },
+        auditRootHash: { type: String, default: null },
+        signatureHash: { type: String, required: true },
+        legalBasis: {
+          type: String,
+          default: 'Điều 87 Luật Khám bệnh, chữa bệnh 2023 & Điều 23 Bộ luật Hình sự 2015',
+        },
+        issuedAt: { type: Date, default: Date.now },
+      },
+    ],
+    victimRating: {
+      score: { type: Number, default: null, min: 1, max: 5 },
+      comment: { type: String, default: '' },
+      ratedAt: { type: Date, default: null },
+    },
     guardianAckStatus: {
       type: String,
       enum: ['PENDING', 'ACK_SAFE', 'ACK_EN_ROUTE', 'ACK_NEED_115'],

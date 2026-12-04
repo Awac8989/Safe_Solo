@@ -14,6 +14,7 @@ router.use(auth);
 // SOS broadcast and incident management
 router.post('/broadcast', validate(radarSchemas.broadcast), radarController.broadcastSOS);
 router.get('/nearby', validate(radarSchemas.nearby, 'query'), radarController.getNearbyIncidents);
+router.get('/my-missions', radarController.getMyHeroMissions);
 
 // Incident-specific routes
 router.post('/:incidentId/accept', radarController.acceptIncident);
@@ -23,6 +24,14 @@ router.post('/:incidentId/handshake-verify', radarController.verifyHandshake);
 router.post('/:incidentId/break-glass', radarController.unlockBreakGlass);
 router.post('/:incidentId/victim-telemetry', radarController.updateVictimTelemetry);
 router.post('/:incidentId/request-backup', radarController.requestBackup);
+router.post('/:incidentId/hero-checkin', radarController.heroSafetyCheckin);
+router.post('/:incidentId/hero-panic', radarController.triggerHeroPanic);
+router.post('/:incidentId/reject-hero', radarController.rejectAssignedHero);
+router.post('/:incidentId/report-hero', radarController.reportUnsafeHero);
+router.post('/:incidentId/report-fake-sos', radarController.reportFakeSosByHero);
+router.post('/:incidentId/rate-hero', radarController.rateRescueHero);
+router.post('/:incidentId/revoke-share', radarController.revokeShareToken);
+router.get('/:incidentId/good-samaritan-certificate', radarController.getGoodSamaritanCertificate);
 router.get('/:incidentId', radarController.getIncidentDetails);
 router.put('/:incidentId/resolve', radarController.resolveIncident);
 

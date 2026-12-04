@@ -120,6 +120,43 @@ const TOC_EVENTS: Array<{
     severity: "info",
     invalidateKeys: [["hero-fleet"], ["hero-radar"]],
   },
+  // Nhóm 31: Bảo vệ Hiệp sĩ thời gian thực & Kiểm duyệt An toàn
+  {
+    name: "HERO_PANIC_ALERT",
+    label: "🆘 BÁO ĐỘNG ĐỎ P0: HIỆP SĨ ĐANG GẶP NGUY HIỂM HIỆN TRƯỜNG (HERO PANIC)!",
+    severity: "critical",
+    invalidateKeys: [["admin-overview"], ["heroshield-live-sessions"], ["hero-fleet"]],
+  },
+  {
+    name: "HEROSHIELD_CHECKIN_OVERDUE",
+    label: "⚠️ QUÁ HẠN CHECK-IN AN TOÀN 5 PHÚT (HEROSHIELD LIVE) — GỌI XÁC MINH HIỆP SĨ NGAY!",
+    severity: "critical",
+    invalidateKeys: [["admin-overview"], ["heroshield-live-sessions"]],
+  },
+  {
+    name: "VICTIM_REJECTED_HERO",
+    label: "Nạn nhân vừa yêu cầu Đổi Hiệp sĩ (giữ nguyên SOS) — Đang tái điều phối",
+    severity: "warning",
+    invalidateKeys: [["admin-overview"], ["hero-fleet"]],
+  },
+  {
+    name: "SAFETY_REPORT_CREATED",
+    label: "🚨 CÓ BÁO CÁO AN TOÀN MỚI (Nạn nhân / Hiệp sĩ) — Đã đưa vào hàng đợi kiểm duyệt TOC!",
+    severity: "critical",
+    invalidateKeys: [["safety-reports"], ["hero-fleet"]],
+  },
+  {
+    name: "heroshield:voucher_issued",
+    label: "Đã tự động cấp Voucher bồi hoàn vật tư SBAR cho Hiệp sĩ",
+    severity: "info",
+    invalidateKeys: [["hero-vouchers"]],
+  },
+  {
+    name: "heroshield:claim_filed",
+    label: "Có hồ sơ yêu cầu bảo hiểm HeroShield / PEP 72h mới cần thẩm định",
+    severity: "warning",
+    invalidateKeys: [["hero-claims"], ["hero-policies"]],
+  },
 ];
 
 export function useTocRescueSocket(options?: {

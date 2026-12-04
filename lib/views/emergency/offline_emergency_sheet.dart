@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -8,6 +9,7 @@ import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../services/offline_resilience_service.dart';
 import '../../services/offline_sos_service.dart';
+import '../../services/watch_sync_manager.dart';
 import 'ble_mesh_radar_sheet.dart';
 
 class OfflineEmergencySheet extends StatefulWidget {
@@ -32,6 +34,35 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
     vsync: this,
     duration: const Duration(milliseconds: 700),
   )..repeat(reverse: true);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncRealLastKnownLocation();
+    });
+  }
+
+  Future<void> _syncRealLastKnownLocation() async {
+    final app = context.read<AppProvider>();
+    final userLoc = app.user?.lastKnownLocation;
+    if (userLoc != null && (userLoc.lat != 0 || userLoc.lng != 0)) {
+      _resilience.recordGpsPosition(
+        lat: userLoc.lat,
+        lng: userLoc.lng,
+      );
+      if (mounted) setState(() {});
+      return;
+    }
+    if (WatchSyncManager.kIsTesting) return;
+    try {
+      final pos = await Geolocator.getLastKnownPosition();
+      if (pos != null && (pos.latitude != 0 || pos.longitude != 0)) {
+        _resilience.recordGpsPosition(lat: pos.latitude, lng: pos.longitude);
+        if (mounted) setState(() {});
+      }
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -72,31 +103,49 @@ class _OfflineEmergencySheetState extends State<OfflineEmergencySheet> with Sing
   }
 
   Future<void> _sendOfflineEmergencySms(BuildContext context) async {
+    await _syncRealLastKnownLocation();
+    if (!context.mounted) return;
     final app = context.read<AppProvider>();
     final victimName = app.user?.name ?? 'Người dùng SafeSolo';
     final med = app.medical;
-    final primaryGuardianPhone = app.user?.emergencyContacts.isNotEmpty == true
-        ? app.user!.emergencyContacts.first.phone
-        : '';
-    final guardianPhone = primaryGuardianPhone.isNotEmpty
-        ? primaryGuardianPhone
-        : (med.emergencyPhone.isNotEmpty ? med.emergencyPhone : '115');
+
+    // Nhóm 31: Gửi tới TẤT CẢ Người bảo hộ thật; TUYỆT ĐỐI không gửi SMS tới 115/113/114 (VN không hỗ trợ SMS đầu số 3 chữ số)
+    final recipients = <String>{};
+    for (final c in app.user?.emergencyContacts ?? const <EmergencyContact>[]) {
+      final cleaned = c.phone.replaceAll(RegExp(r'[^0-9+]'), '');
+      if (cleaned.length >= 8 && cleaned != '115' && cleaned != '113' && cleaned != '114') {
+        recipients.add(cleaned);
+      }
+    }
+    final medPhone = med.emergencyPhone.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (medPhone.length >= 8 && medPhone != '115' && medPhone != '113' && medPhone != '114') {
+      recipients.add(medPhone);
+    }
+
+    if (recipients.isEmpty) {
+      TopToast.show(
+        context,
+        message: 'Chưa có SĐT Người bảo hộ! Hãy bấm nút đỏ GỌI 115 trực tiếp (115 không nhận tin nhắn SMS).',
+        icon: Icons.warning_amber_rounded,
+      );
+      return;
+    }
 
     final smsBody = _resilience.formatComprehensiveOfflineSms(
       victimName: victimName,
       bloodType: med.bloodType,
       criticalAllergy: med.allergies,
-      batteryLevel: 85,
     );
 
+    final targetList = recipients.join(';');
     final launched = await OfflineSosService.instance.sendEmergencySms(
-      phoneNumber: guardianPhone,
+      phoneNumber: targetList,
       message: smsBody,
     );
 
     if (!context.mounted) return;
     if (!launched) {
-      TopToast.show(context, message: 'SMS Sẵn sàng: $smsBody', icon: Icons.sms_rounded);
+      TopToast.show(context, message: 'SMS gửi ${recipients.length} người thân: $smsBody', icon: Icons.sms_rounded);
     }
   }
 

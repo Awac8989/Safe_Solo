@@ -673,6 +673,37 @@ async function updateHeroGovernance(req, res, next) {
   }
 }
 
+async function listSafetyReports(_req, res, next) {
+  try {
+    const data = await adminPortalService.listSafetyReports();
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function resolveSafetyReport(req, res, next) {
+  try {
+    const data = await adminPortalService.resolveSafetyReport(
+      req.params.id,
+      req.body || {},
+      req.adminUser || {},
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function listHeroShieldLiveSessions(_req, res, next) {
+  try {
+    const data = await adminPortalService.listHeroShieldLiveSessions();
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getOverview,
   listUsers,
@@ -740,4 +771,7 @@ module.exports = {
   reassignHeroForIncident,
   escalateIncidentTo115,
   updateHeroGovernance,
+  listSafetyReports,
+  resolveSafetyReport,
+  listHeroShieldLiveSessions,
 };

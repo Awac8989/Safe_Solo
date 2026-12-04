@@ -95,6 +95,7 @@ router.post('/:id/ghost-check', async (req, res, next) => {
   try {
     const { lat = 10.7769, lng = 106.7009, stationarySeconds = 0, forceTest = false } = req.body || {};
     const data = await journeyService.checkGhostCompanionAnomaly(req.params.id, lat, lng, {
+      requesterId: req.user?.id || null,
       stationarySeconds: Number(stationarySeconds) || 0,
       forceTest: Boolean(forceTest),
     });

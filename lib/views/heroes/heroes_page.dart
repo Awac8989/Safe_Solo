@@ -16,6 +16,7 @@ import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
 import '../../services/api_service.dart';
+import '../../services/watch_sync_manager.dart';
 import 'hero_workspace_page.dart';
 
 enum _HeroesFilter { ranking, nearby }
@@ -32,6 +33,7 @@ class _HeroesPageState extends State<HeroesPage> {
   String _selectedSpecialty = 'ALL';
   bool _onlineOnly = false;
   Map<String, dynamic>? _impactSummary;
+  Map<String, dynamic>? _kycStatusData;
 
   static const List<Map<String, String>> _specialtyOptions = [
     {'id': 'ALL', 'label': 'Tất cả'},
@@ -49,7 +51,21 @@ class _HeroesPageState extends State<HeroesPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       context.read<AppProvider>().fetchHeroes();
+      if (!WatchSyncManager.kIsTesting) {
+        _loadKycStatus();
+      }
     });
+  }
+
+  Future<void> _loadKycStatus() async {
+    final userId = context.read<AppProvider>().user?.id;
+    if (userId == null || userId.isEmpty) return;
+    try {
+      final data = await ApiService.instance.getKycStatus(userId: userId);
+      if (mounted) {
+        setState(() => _kycStatusData = data);
+      }
+    } catch (_) {}
   }
 
   Future<void> _applyFilter(String optionId) async {
@@ -428,6 +444,7 @@ class _HeroesPageState extends State<HeroesPage> {
 
                     DropdownButtonFormField<String>(
                       initialValue: selectedCategory,
+                      isExpanded: true,
                       dropdownColor: const Color(0xFF0F172A),
                       style: const TextStyle(color: Colors.white, fontSize: 12),
                       decoration: InputDecoration(
@@ -441,19 +458,19 @@ class _HeroesPageState extends State<HeroesPage> {
                       items: const [
                         DropdownMenuItem(
                           value: 'MEDICAL_NURSE',
-                          child: Text('🏥 Y tế & Cấp cứu Ngoại viện (Bác sĩ, Điều dưỡng, Paramedic)'),
+                          child: Text('🏥 Y tế & Cấp cứu Ngoại viện (Bác sĩ, Điều dưỡng, Paramedic)', maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                         DropdownMenuItem(
                           value: 'POLICE_SECURITY',
-                          child: Text('🛡️ Công an & Lực lượng An ninh Trật tự (CAND, CSGT, CSCĐ)'),
+                          child: Text('🛡️ Công an & Lực lượng An ninh Trật tự (CAND, CSGT, CSCĐ)', maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                         DropdownMenuItem(
                           value: 'FIRE_RESCUE',
-                          child: Text('🚒 Cảnh sát PCCC & Cứu nạn Cứu hộ (CNCH chuyên nghiệp)'),
+                          child: Text('🚒 Cảnh sát PCCC & Cứu nạn Cứu hộ (CNCH chuyên nghiệp)', maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                         DropdownMenuItem(
                           value: 'WILDERNESS_EXPLORER',
-                          child: Text('🧭 Thám hiểm & Cứu hộ Dã ngoại (Wilderness WFR, Sinh tồn)'),
+                          child: Text('🧭 Thám hiểm & Cứu hộ Dã ngoại (Wilderness WFR, Sinh tồn)', maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                       ],
                       onChanged: (val) {
@@ -645,6 +662,7 @@ class _HeroesPageState extends State<HeroesPage> {
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
+                        key: const Key('hero_kyc_submit_btn'),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF0284C7),
                           foregroundColor: Colors.white,
@@ -653,7 +671,12 @@ class _HeroesPageState extends State<HeroesPage> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        onPressed: (isSubmitting || frontImage == null || backImage == null || !scopeAgreed)
+                        onPressed: (isSubmitting ||
+                                frontImage == null ||
+                                backImage == null ||
+                                certImage == null ||
+                                !examTaken ||
+                                !scopeAgreed)
                             ? null
                             : () async {
                                 setModalState(() => isSubmitting = true);
@@ -705,6 +728,15 @@ class _HeroesPageState extends State<HeroesPage> {
                               ),
                       ),
                     ),
+                    if (frontImage == null || backImage == null || certImage == null || !examTaken || !scopeAgreed)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'Cần đủ: Ảnh CCCD 2 mặt + Ảnh chứng chỉ hành nghề + Đạt sát hạch >=18/20 + Cam kết Điều 87.',
+                          style: TextStyle(color: Colors.amber.shade200, fontSize: 10.5),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1649,7 +1681,13 @@ class _HeroesPageState extends State<HeroesPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        isKycVerified ? 'Hiệp sĩ đã xác thực danh tính' : 'Đăng ký làm Hiệp sĩ Cứu hộ',
+                        isKycVerified
+                            ? 'Hiệp sĩ đã xác thực danh tính'
+                            : (_kycStatusData?['kycStatus'] == 'PENDING'
+                                ? 'Hồ sơ KYC đang chờ TOC thẩm định'
+                                : (_kycStatusData?['kycStatus'] == 'REJECTED'
+                                    ? 'Hồ sơ KYC cần bổ sung lại'
+                                    : 'Đăng ký làm Hiệp sĩ Cứu hộ')),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 14,
@@ -1660,7 +1698,11 @@ class _HeroesPageState extends State<HeroesPage> {
                       Text(
                         isKycVerified
                             ? 'Tài khoản đã định danh đầy đủ, sẵn sàng nhận ca điều phối.'
-                            : 'Xác minh CCCD/Passport để tham gia mạng lưới cứu hộ.',
+                            : (_kycStatusData?['kycStatus'] == 'PENDING'
+                                ? 'Trung tâm TOC đang đối chiếu CCCD & chứng chỉ hành nghề của bạn.'
+                                : (_kycStatusData?['kycStatus'] == 'REJECTED'
+                                    ? 'Lý do: ${_kycStatusData?['rejectionReason'] ?? 'Vui lòng chụp rõ CCCD & chứng chỉ'}.'
+                                    : 'Xác minh CCCD, chứng chỉ & thi sát hạch >=18/20 để gia nhập đội cứu hộ.')),
                         style: TextStyle(
                           color: Colors.white.withValues(alpha: 0.7),
                           fontSize: 11,
@@ -1774,6 +1816,69 @@ class _HeroesPageState extends State<HeroesPage> {
                 ),
               ),
             ),
+          // Nhóm 31: ÔN LUYỆN NGHIỆP VỤ SƠ CỨU & CPR 110 BPM
+          const SizedBox(height: 12),
+          Container(
+            key: const Key('hero_training_drill_card'),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F172A),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFF1E3A5F)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.school_rounded, color: Color(0xFF38BDF8), size: 18),
+                    SizedBox(width: 8),
+                    Text(
+                      'ÔN LUYỆN SƠ CỨU & DIỄN TẬP CPR 110 BPM',
+                      style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Giữ vững phản xạ vàng AHA/PHTLS giữa các ca trực chiến.',
+                  style: TextStyle(color: Colors.white60, fontSize: 11),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF7DD3FC),
+                          side: const BorderSide(color: Color(0xFF0284C7)),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () => Navigator.pushNamed(context, '/first-aid'),
+                        icon: const Icon(Icons.menu_book_rounded, size: 15),
+                        label: const Text('Sổ tay Sơ cứu', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFDC2626),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () => Navigator.pushNamed(context, '/cpr-coach'),
+                        icon: const Icon(Icons.favorite_rounded, size: 15),
+                        label: const Text('Luyện CPR 110 BPM', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 18),
           if (rows.isNotEmpty)
             AppCard(

@@ -29,6 +29,10 @@ router.use((req, res, next) => {
 router.get('/impact-summary', communityController.getImpactSummary);
 router.get('/heroes', communityController.listHeroes);
 router.patch('/heroes/duty-status', communityController.updateDutyStatus);
+router.patch('/heroes/readiness', communityController.updateHeroReadiness);
+router.get('/blocked-heroes', communityController.listBlockedHeroes);
+router.post('/heroes/:id/block', communityController.blockHero);
+router.delete('/heroes/:id/block', communityController.unblockHero);
 router.get('/heroes/:id', communityController.getHeroProfile);
 router.post('/heroes/:id/thank-you', validate(communitySchemas.thankYou), communityController.postThankYou);
 

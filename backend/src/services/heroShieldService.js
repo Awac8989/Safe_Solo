@@ -508,18 +508,20 @@ class HeroShieldService {
       await policy.save();
     } catch (_) {}
 
-    // Bắn socket thông báo
+    // Bắn socket có phạm vi rõ ràng (không io.emit toàn mạng)
     try {
       const { getIo } = require('../sockets/socketServer');
       const io = getIo();
-      io.emit('heroshield:voucher_issued', {
+      const voucherPayload = {
         heroId,
         incidentId,
         voucherCode,
         items: itemsApproved,
         totalEstimatedValueVND,
         issuedAt: now.toISOString(),
-      });
+      };
+      io.to('admin_toc').emit('heroshield:voucher_issued', voucherPayload);
+      io.to(`user:${heroId}`).emit('heroshield:voucher_issued', voucherPayload);
     } catch (_) {}
 
     const voucherData = {
@@ -649,13 +651,15 @@ class HeroShieldService {
     try {
       const { getIo } = require('../sockets/socketServer');
       const io = getIo();
-      io.emit('heroshield:claim_filed', {
+      const claimPayload = {
         policyId: policy._id,
         policyNumber: policy.policyNumber,
         volunteerId: policy.volunteerId,
         claimType,
         estimatedLossVND,
-      });
+      };
+      io.to('admin_toc').emit('heroshield:claim_filed', claimPayload);
+      io.to(`user:${policy.volunteerId}`).emit('heroshield:claim_filed', claimPayload);
     } catch (_) {}
 
     return policy;
@@ -711,13 +715,15 @@ class HeroShieldService {
     try {
       const { getIo } = require('../sockets/socketServer');
       const io = getIo();
-      io.emit('heroshield:claim_settled', {
+      const settledPayload = {
         policyId: policy._id,
         policyNumber: policy.policyNumber,
         volunteerId: policy.volunteerId,
         payoutAmountVND: amount,
         settledAt: now.toISOString(),
-      });
+      };
+      io.to('admin_toc').emit('heroshield:claim_settled', settledPayload);
+      io.to(`user:${policy.volunteerId}`).emit('heroshield:claim_settled', settledPayload);
     } catch (_) {}
 
     return policy;
@@ -735,22 +741,66 @@ class HeroShieldService {
     consumedSuppliesNote,
     proofImageBase64,
   }) {
+    const RescueIncident = require('../models/RescueIncident');
+    const VolunteerResponse = require('../models/VolunteerResponse');
+
+    // Nhóm 31 P0: Vá lỗ hổng farm tiền/điểm vô hạn — bắt buộc xác minh sự cố & phân công Hiệp sĩ thật!
+    if (!incidentId || !volunteerId) {
+      const err = new Error('Thiếu incidentId hoặc volunteerId để xác nhận hoàn thành nhiệm vụ.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const incident = await RescueIncident.findById(incidentId).lean();
+    if (!incident) {
+      const err = new Error('Không tìm thấy sự cố tương ứng để chi trả thưởng nhiệm vụ.');
+      err.statusCode = 404;
+      throw err;
+    }
+    const responseDoc = await VolunteerResponse.findOne({
+      incidentId,
+      volunteerId,
+      status: { $in: ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'ON_SCENE', 'COMPLETED'] },
+    }).lean();
+    const isAssigned =
+      String(incident.assignedVolunteerId || '') === String(volunteerId) ||
+      (Array.isArray(incident.backupVolunteerIds) &&
+        incident.backupVolunteerIds.some((id) => String(id) === String(volunteerId))) ||
+      Boolean(responseDoc);
+    if (!isAssigned) {
+      const err = new Error('Bạn không nằm trong danh sách Hiệp sĩ tham gia sự cố này.');
+      err.statusCode = 403;
+      throw err;
+    }
+
     // 1. Tạo hoặc lấy policy
     let policy = await HeroInsurancePolicy.findOne({ incidentId, volunteerId });
     if (!policy) {
       policy = await this.issuePolicyOnDispatch(incidentId, volunteerId);
     }
 
-    // 2. Phát hành voucher bồi hoàn vật tư y tế
-    const voucher = await this.issueRestockVoucherFromSbar({
-      heroId: volunteerId,
-      incidentId,
-      consumedSuppliesNote: consumedSuppliesNote || 'Sơ cứu chấn thương & Bàn giao Kíp 115',
-    });
+    // 2. Phát hành voucher bồi hoàn vật tư y tế (chỉ cấp nếu chưa có voucher)
+    let voucher = null;
+    if (!policy?.restockVoucher?.voucherCode) {
+      voucher = await this.issueRestockVoucherFromSbar({
+        heroId: volunteerId,
+        incidentId,
+        consumedSuppliesNote: consumedSuppliesNote || 'Sơ cứu chấn thương & Bàn giao Kíp 115',
+      });
+    } else {
+      voucher = {
+        voucherCode: policy.restockVoucher.voucherCode,
+        status: policy.restockVoucher.status,
+      };
+    }
 
-    // 3. Cập nhật User trong DB theo đúng thang chuẩn 0-100 (+20 Trust Score, +200.000đ Quỹ Hiệp sĩ, chống cộng đúp nếu đã thưởng)
-    const alreadyRewarded = Boolean(policy?.metadata?.bountyAwarded);
-    if (!alreadyRewarded) {
+    // 3. Chống cộng đúp nguyên tử bằng trường schema thật `bountyAwarded` trên HeroInsurancePolicy
+    const lockedPolicy = await HeroInsurancePolicy.findOneAndUpdate(
+      { _id: policy._id, bountyAwarded: { $ne: true } },
+      { $set: { bountyAwarded: true, bountyAwardedAt: new Date(), bountyAmountVND: 200000 } },
+      { new: true },
+    );
+    const awardedNow = Boolean(lockedPolicy);
+    if (awardedNow) {
       try {
         const user = await User.findById(volunteerId);
         if (user) {
@@ -759,14 +809,10 @@ class HeroShieldService {
           user.walletBalance = Number(user.walletBalance || 0) + 200000;
           await user.save();
         }
-        if (policy) {
-          policy.metadata = { ...(policy.metadata || {}), bountyAwarded: true };
-          await policy.save().catch(() => null);
-        }
       } catch (_) {}
     }
 
-    // 4. Phát socket có phạm vi rõ ràng tới Web Admin TOC và Hiệp sĩ (KHÔNG io.emit toàn mạng)
+    // 4. Phát socket có phạm vi rõ ràng tới Web Admin TOC và Hiệp sĩ
     try {
       const { getIo } = require('../sockets/socketServer');
       const io = getIo();
@@ -776,7 +822,7 @@ class HeroShieldService {
         ambulancePlate,
         doctorName,
         verificationHash,
-        voucherCode: voucher.voucherCode,
+        voucherCode: voucher?.voucherCode || null,
         completedAt: new Date().toISOString(),
       };
       io.to('admin_toc').emit('heroshield:mission_completed', completedPayload);
@@ -785,10 +831,13 @@ class HeroShieldService {
 
     return {
       success: true,
-      message: 'Đã hoàn tất ca cứu nạn và xuất phiếu bồi hoàn vật tư y tế thành công!',
+      alreadyRewarded: !awardedNow,
+      message: awardedNow
+        ? 'Đã hoàn tất ca cứu nạn và xuất phiếu bồi hoàn vật tư y tế thành công!'
+        : 'Nhiệm vụ này đã được ghi nhận và chi trả thưởng trước đó.',
       voucher,
-      trustScoreAdded: 20,
-      rewardAmountVND: 200000,
+      trustScoreAdded: awardedNow ? 20 : 0,
+      rewardAmountVND: awardedNow ? 200000 : 0,
     };
   }
 

@@ -24,6 +24,7 @@ class BlackboxService {
   final ApiService _api = ApiService.instance;
   final List<Map<String, dynamic>> _sensorRingBuffer = [];
   bool _isRecording = false;
+  final ValueNotifier<Map<String, dynamic>?> lastEvidenceStatusNotifier = ValueNotifier(null);
 
   bool get isRecording => _isRecording;
   List<Map<String, dynamic>> get sensorPreBuffer => List.unmodifiable(_sensorRingBuffer);
@@ -195,22 +196,37 @@ class BlackboxService {
           method: 'POST',
           body: payload,
         );
-        return {
+        final queuedStatus = {
           'success': true,
+          'sealed': true,
           'queuedOffline': true,
+          'incidentId': incidentId,
           'realPhotoCaptured': photoBase64 != null,
           'realAudioCaptured': audioBase64 != null,
           'preBufferCount': preBufferSnapshot.length,
+          'capturedAt': DateTime.now().toIso8601String(),
         };
+        lastEvidenceStatusNotifier.value = queuedStatus;
+        return queuedStatus;
       }
 
       debugPrint('[BlackboxService] Evidence result: $uploadResult');
-      return {
+      final evData = uploadResult['evidence'] is Map
+          ? Map<String, dynamic>.from(uploadResult['evidence'] as Map)
+          : const <String, dynamic>{};
+      final sealedStatus = {
         ...uploadResult,
+        'sealed': uploadResult['success'] == true || evData['evidenceHash'] != null,
+        'incidentId': incidentId,
+        'evidenceHash': evData['evidenceHash'] ?? uploadResult['evidenceHash'],
+        'serverHmac': evData['serverHmac'] ?? uploadResult['serverHmac'],
         'realPhotoCaptured': photoBase64 != null,
         'realAudioCaptured': audioBase64 != null,
         'preBufferCount': preBufferSnapshot.length,
+        'capturedAt': DateTime.now().toIso8601String(),
       };
+      lastEvidenceStatusNotifier.value = sealedStatus;
+      return sealedStatus;
     } catch (e) {
       debugPrint('[BlackboxService] Evidence capture/upload error: $e');
       return {'success': false, 'error': e.toString()};
@@ -226,5 +242,6 @@ class BlackboxService {
     audioCaptureOverrideForTest = null;
     uploadOverrideForTest = null;
     _isRecording = false;
+    lastEvidenceStatusNotifier.value = null;
   }
 }

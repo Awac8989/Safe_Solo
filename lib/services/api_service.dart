@@ -3246,6 +3246,18 @@ class ApiService {
         }),
       ),
     );
+    if (response.statusCode == 403 || response.statusCode == 409) {
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          return {
+            ...decoded,
+            'success': false,
+            'statusCode': response.statusCode,
+          };
+        }
+      } catch (_) {}
+    }
     _throwIfFailed(response);
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
@@ -3365,5 +3377,223 @@ class ApiService {
     );
     _throwIfFailed(response);
     return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  // ==================== NHÓM 31: HERO CRAFT 3.0, HEROSHIELD LIVE & VICTIM PROTECTION ====================
+
+  Future<Map<String, dynamic>> heroSafetyCheckin({
+    required String userId,
+    required String incidentId,
+    String status = 'SAFE_OK',
+    String note = '',
+    double? lat,
+    double? lng,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/hero-checkin');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          'status': status,
+          if (note.isNotEmpty) 'note': note,
+          if (lat != null) 'lat': lat,
+          if (lng != null) 'lng': lng,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> triggerHeroPanic({
+    required String userId,
+    required String incidentId,
+    String reason = 'AMBUSH_OR_THREAT',
+    String note = '',
+    double? lat,
+    double? lng,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/hero-panic');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          'reason': reason,
+          if (note.isNotEmpty) 'note': note,
+          if (lat != null) 'lat': lat,
+          if (lng != null) 'lng': lng,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> rejectAssignedHero({
+    required String userId,
+    required String incidentId,
+    String? volunteerId,
+    String reason = 'FEEL_UNSAFE',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/reject-hero');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          if (volunteerId != null && volunteerId.isNotEmpty) 'volunteerId': volunteerId,
+          'reason': reason,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> reportUnsafeHero({
+    required String userId,
+    required String incidentId,
+    String? volunteerId,
+    String reason = 'UNSAFE_BEHAVIOR',
+    String severity = 'HIGH',
+    String notes = '',
+    bool blockHero = true,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/report-hero');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          if (volunteerId != null && volunteerId.isNotEmpty) 'volunteerId': volunteerId,
+          'reason': reason,
+          'severity': severity,
+          'notes': notes,
+          'blockHero': blockHero,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> reportFakeSosByHero({
+    required String userId,
+    required String incidentId,
+    String reason = 'SUSPECTED_TRAP_OR_PRANK',
+    String notes = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/report-fake-sos');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          'reason': reason,
+          'notes': notes,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> rateRescueHero({
+    required String userId,
+    required String incidentId,
+    required int score,
+    String comment = '',
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/rate-hero');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({'score': score, 'comment': comment}),
+      ),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> revokeIncidentShareToken({
+    required String userId,
+    required String incidentId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/revoke-share');
+    final response = await _safeRequest(
+      _client.post(uri, headers: _userHeaders(userId)),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> getGoodSamaritanCertificate({
+    required String userId,
+    required String incidentId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/good-samaritan-certificate');
+    final response = await _safeRequest(_client.get(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> getMyHeroMissions(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/my-missions');
+    final response = await _safeRequest(_client.get(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> updateHeroReadiness({
+    required String userId,
+    String? heroVehicleType,
+    List<String>? heroEquipment,
+    int? maxShiftHours,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/heroes/readiness');
+    final response = await _safeRequest(
+      _client.patch(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          if (heroVehicleType != null) 'heroVehicleType': heroVehicleType,
+          if (heroEquipment != null) 'heroEquipment': heroEquipment,
+          if (maxShiftHours != null) 'maxShiftHours': maxShiftHours,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    return (jsonDecode(response.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> blockHero({
+    required String userId,
+    required String heroId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/heroes/$heroId/block');
+    final response = await _safeRequest(_client.post(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> unblockHero({
+    required String userId,
+    required String heroId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/heroes/$heroId/block');
+    final response = await _safeRequest(_client.delete(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<List<Map<String, dynamic>>> listBlockedHeroes(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/blocked-heroes');
+    final response = await _safeRequest(_client.get(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
+    final raw = (jsonDecode(response.body) as Map<String, dynamic>)['data'] as List? ?? [];
+    return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 }

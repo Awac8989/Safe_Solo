@@ -7,6 +7,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
+import '../../services/native_alarm_bridge.dart';
+import '../../services/watch_sync_manager.dart';
 
 /// ============================================================================
 /// SAFESOLO - THẺ Y TẾ CẤP CỨU MÀN HÌNH KHÓA & MÃ QR 115
@@ -15,8 +17,36 @@ import '../../core/widgets/top_toast.dart';
 /// Tác giả: Đoàn Minh Quân - MSSV: 2224801030137 - KTPM03
 /// ============================================================================
 
-class LockscreenMedicalCardPage extends StatelessWidget {
+class LockscreenMedicalCardPage extends StatefulWidget {
   const LockscreenMedicalCardPage({super.key});
+
+  @override
+  State<LockscreenMedicalCardPage> createState() => _LockscreenMedicalCardPageState();
+}
+
+class _LockscreenMedicalCardPageState extends State<LockscreenMedicalCardPage> {
+  @override
+  void initState() {
+    super.initState();
+    if (!WatchSyncManager.kIsTesting) {
+      NativeAlarmBridge.instance.setEmergencyLockScreenMode(true);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (!WatchSyncManager.kIsTesting) {
+      NativeAlarmBridge.instance.setEmergencyLockScreenMode(false);
+    }
+    super.dispose();
+  }
+
+  String _maskCitizenId(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return 'Chưa cập nhật';
+    if (clean.length <= 6) return '***${clean.substring(clean.length > 2 ? clean.length - 2 : 0)}';
+    return '${clean.substring(0, 3)}***${clean.substring(clean.length - 4)}';
+  }
 
   Future<void> _makeCall(BuildContext context, String phone) async {
     final cleanPhone = phone.replaceAll(RegExp(r'[^0-9+]'), '');
@@ -236,7 +266,8 @@ class LockscreenMedicalCardPage extends StatelessWidget {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Năm sinh: ${med.birthYear.isNotEmpty ? med.birthYear : "Chưa cập nhật"}  •  CCCD: ${med.citizenId.isNotEmpty ? med.citizenId : "Chưa cập nhật"}',
+                            'Năm sinh: ${med.birthYear.isNotEmpty ? med.birthYear : "Chưa cập nhật"}  •  CCCD: ${_maskCitizenId(med.citizenId)}',
+                            key: const Key('lockscreen_masked_cccd_text'),
                             style: const TextStyle(
                               fontSize: 12,
                               color: Color(0xFF94A3B8),

@@ -136,15 +136,17 @@ function initializeChatSocket(io) {
           return socket.emit('error', { message: 'Authentication required for incident room' });
         }
         const incident = await RescueIncident.findById(cleanId)
-          .select('victimId assignedVolunteerId backupVolunteerIds')
+          .select('victimId assignedVolunteerId backupVolunteerIds status')
           .lean();
         if (!incident) {
           return socket.emit('error', { message: 'Incident not found' });
         }
+        const isIncidentActive = RescueIncident.ACTIVE_STATUSES.includes(incident.status);
         const isVictim = incident.victimId === socket.userId;
         const isHero =
-          incident.assignedVolunteerId === socket.userId ||
-          (Array.isArray(incident.backupVolunteerIds) && incident.backupVolunteerIds.includes(socket.userId));
+          isIncidentActive &&
+          (incident.assignedVolunteerId === socket.userId ||
+            (Array.isArray(incident.backupVolunteerIds) && incident.backupVolunteerIds.includes(socket.userId)));
         let isGuardian = false;
         if (!isVictim && !isHero) {
           const guardians = await resolveGuardiansForUser(incident.victimId).catch(() => []);

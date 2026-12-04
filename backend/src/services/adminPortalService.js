@@ -914,27 +914,61 @@ class AdminPortalService {
             const hResp = itemResps.find((r) => String(r.volunteerId) === String(hid));
             return {
               id: String(hid),
+              volunteerId: String(hid),
               name: hUser ? fullName(hUser) : 'Hiệp sĩ SafeSolo',
               phone: hUser?.phoneNumber || '',
               heroTier: hUser?.heroTier || 'TIER_1_BLS',
+              heroVehicleType: hUser?.heroVehicleType || 'MOTORBIKE',
+              heroEquipment: Array.isArray(hUser?.heroEquipment) ? hUser.heroEquipment : [],
               trustScore: Math.min(100, Number(hUser?.trustScore || 70)),
               responderRole: hResp?.responderRole || 'PRIMARY_RESPONDER',
               status: hResp?.status || 'EN_ROUTE',
               distanceMeters: hResp?.distanceMeters ?? null,
               etaMinutes: hResp?.etaSeconds != null ? Math.max(1, Math.ceil(hResp.etaSeconds / 60)) : null,
+              heroPanicActive: Boolean(hResp?.heroPanicActive),
+              heroPanicReason: hResp?.heroPanicReason || '',
+              safetyAlertOverdue: Boolean(hResp?.safetyAlertOverdue),
+              safetyCheckinDueAt: toIso(hResp?.safetyCheckinDueAt),
+              lastSafetyCheckinAt: toIso(hResp?.lastSafetyCheckinAt),
             };
           });
+          const rawScene = item.sceneSafety || null;
+          const normalizedSceneSafety = rawScene
+            ? {
+                ...rawScene,
+                isSafeToEnter: rawScene.isSafeToEnter !== false,
+                isSafe: rawScene.isSafeToEnter !== false,
+                hazardFlags: Array.isArray(rawScene.hazardFlags) ? rawScene.hazardFlags : [],
+                hazardType:
+                  Array.isArray(rawScene.hazardFlags) && rawScene.hazardFlags.length > 0
+                    ? rawScene.hazardFlags.join(', ')
+                    : rawScene.hazardType || 'HAZARD',
+                safetyNotes: rawScene.safetyNotes || rawScene.notes || '',
+                notes: rawScene.safetyNotes || rawScene.notes || '',
+              }
+            : null;
+          const rawPreArrival = item.hospitalPreArrival || null;
+          const normalizedPreArrival = rawPreArrival
+            ? {
+                ...rawPreArrival,
+                targetHospitalName: rawPreArrival.targetHospitalName || rawPreArrival.hospitalName || '',
+                hospitalName: rawPreArrival.targetHospitalName || rawPreArrival.hospitalName || '',
+              }
+            : null;
           return {
             ...base,
             rescueStatus: item.status,
             severityLevel: item.severityLevel || 'P1_CRITICAL',
             duressEscalated: Boolean(item.duressEscalated || item.severityLevel === 'P0_SILENT'),
-            sceneSafety: item.sceneSafety || null,
+            riskFlag: item.riskFlag || null,
+            sceneSafety: normalizedSceneSafety,
             handshake: item.handshake || null,
-            hospitalPreArrival: item.hospitalPreArrival || null,
+            hospitalPreArrival: normalizedPreArrival,
             maxResponders: item.maxResponders || 1,
             teamResponders,
             assignedHero: teamResponders[0] || null,
+            hasHeroPanic: teamResponders.some((t) => t.heroPanicActive),
+            hasOverdueHeroCheckin: teamResponders.some((t) => t.safetyAlertOverdue),
           };
         }),
       )
@@ -956,12 +990,33 @@ class AdminPortalService {
       KYCDocument.countDocuments({ status: 'PENDING' }),
     ]);
 
+    const heroPanicAlerts = [];
+    for (const inc of incidents) {
+      for (const resp of inc.teamResponders || []) {
+        if (resp.heroPanicActive || resp.safetyAlertOverdue) {
+          heroPanicAlerts.push({
+            incidentId: inc.id,
+            victimName: inc.name,
+            heroId: resp.volunteerId || resp.id,
+            heroName: resp.name,
+            heroPhone: resp.phone,
+            type: resp.heroPanicActive ? 'HERO_PANIC' : 'CHECKIN_OVERDUE',
+            reason: resp.heroPanicReason || 'Quá hạn Check-in an toàn HeroShield 5 phút!',
+            address: inc.address,
+            location: inc.location,
+          });
+        }
+      }
+    }
+
     const stats = {
       totalUsers: mongoUsers.length,
       monitoredUsers: mongoUsers.length,
       activeIncidents: incidents.length,
       kycPending: kycPending ?? 0,
       heroesVerified: verifiedHeroesCount,
+      activeHeroPanics: heroPanicAlerts.filter((a) => a.type === 'HERO_PANIC').length,
+      overdueHeroCheckins: heroPanicAlerts.filter((a) => a.type === 'CHECKIN_OVERDUE').length,
       alertsToday: (await listAlertEvents({ page: 1, limit: 200 })).items.filter((item) =>
         String(item.createdAt).startsWith(new Date().toISOString().slice(0, 10)),
       ).length,
@@ -970,6 +1025,7 @@ class AdminPortalService {
     return {
       stats,
       incidents,
+      heroPanicAlerts,
     };
   }
 
@@ -1544,9 +1600,6 @@ class AdminPortalService {
         certificateType: document.credentialName || 'FIRST_AID_STANDARD',
         specialtyTier: document.specialtyTier || user?.heroTier || 'TIER_PARAMEDIC_MEDIC',
         skillsList: document.skillsList || user?.heroSkills || ['CPR_AED', 'AIRWAY_CHOKING'],
-        expiryDate: document.expiryDate ? toIso(document.expiryDate) : null,
-        theoryExamScore: document.theoryExamScore !== undefined ? document.theoryExamScore : 20,
-        theoryExamPassed: Boolean(document.theoryExamPassed !== undefined ? document.theoryExamPassed : true),
       };
     });
   }
@@ -2150,21 +2203,66 @@ class AdminPortalService {
   }
 
   async getIncidentDossier(incidentId) {
-    const overview = await this.getOverview();
-    const incident = overview.incidents.find((item) => String(item.id) === String(incidentId)) || overview.incidents[0];
+    // Nhóm 31: Luôn đọc trực tiếp từ MongoDB trước (hỗ trợ cả ca đã đóng / bàn giao 115, KHÔNG rơi về overview.incidents[0]!)
+    const dbIncident = await RescueIncident.findById(incidentId).lean().catch(() => null);
+    let incident = null;
+    if (!dbIncident) {
+      const overview = await this.getOverview();
+      incident = overview.incidents.find((item) => String(item.id) === String(incidentId)) || null;
+    } else {
+      const overview = await this.getOverview().catch(() => ({ incidents: [] }));
+      incident = overview.incidents.find((item) => String(item.id) === String(incidentId)) || null;
+    }
 
-    // Truy vấn dữ liệu ca thực tế từ MongoDB nếu có
-    const dbIncident = await RescueIncident.findById(incidentId).catch(() => null);
+    if (!dbIncident && !incident) {
+      const err = new Error('Không tìm thấy hồ sơ sự cố trong hệ thống');
+      err.statusCode = 404;
+      throw err;
+    }
 
-    // Kiểm toán chuỗi bằng chứng pháp y SHA-256 (EmergencyEvidence Hash Chain)
-    const resolvedIncId = dbIncident?._id ? String(dbIncident._id) : String(incidentId || incident.id || '');
+    const victimUser = dbIncident?.victimId
+      ? await User.findById(dbIncident.victimId).lean().catch(() => null)
+      : null;
+    const victimMed = dbIncident?.victimId
+      ? await MedicalProfile.findOne({ userId: String(dbIncident.victimId) }).lean().catch(() => null)
+      : null;
+
+    const resolvedIncId = dbIncident?._id ? String(dbIncident._id) : String(incident?.id || incidentId);
+
+    // Đọc danh sách Hiệp sĩ THẬT từng nhận ca từ VolunteerResponse
+    const rawResponses = await VolunteerResponse.find({ incidentId: resolvedIncId }).sort({ createdAt: 1 }).lean().catch(() => []);
+    const heroIds = [...new Set(rawResponses.map((r) => String(r.volunteerId)).filter(Boolean))];
+    const heroUsers = heroIds.length > 0
+      ? await User.find({ _id: { $in: heroIds } }).lean().catch(() => [])
+      : [];
+    const heroById = new Map(heroUsers.map((u) => [String(u._id), u]));
+
+    const assignedHeroes = rawResponses.map((r) => {
+      const hu = heroById.get(String(r.volunteerId));
+      return {
+        id: String(r.volunteerId),
+        volunteerId: String(r.volunteerId),
+        name: hu ? fullName(hu) : 'Hiệp sĩ SafeSolo',
+        phone: hu?.phoneNumber || '--',
+        heroTier: hu?.heroTier || 'TIER_1_BLS',
+        responderRole: r.responderRole || 'PRIMARY_RESPONDER',
+        status: r.status || 'ACCEPTED',
+        distance: r.distanceMeters != null ? `${Math.round(r.distanceMeters)}m` : '--',
+        eta: r.etaSeconds != null ? `${Math.max(1, Math.ceil(r.etaSeconds / 60))} phút` : '--',
+        trustScore: Math.min(100, Number(hu?.trustScore || 75)),
+        heroPanicActive: Boolean(r.heroPanicActive),
+        safetyCheckinCount: Number(r.safetyCheckinCount || 0),
+      };
+    });
+
+    // Kiểm toán chuỗi bằng chứng pháp y SHA-256 + Server HMAC (bảo toàn ảnh & âm thanh Hộp đen cho TOC!)
     let rawEvidenceRows = resolvedIncId
       ? await EmergencyEvidence.find({ incidentId: resolvedIncId })
         .sort({ sequenceNumber: 1, createdAt: 1 })
         .lean()
       : [];
     if (rawEvidenceRows.length === 0) {
-      const fallbackUserId = dbIncident?.victimId || incident.userId;
+      const fallbackUserId = dbIncident?.victimId || incident?.userId;
       if (fallbackUserId) {
         rawEvidenceRows = await EmergencyEvidence.find({ userId: String(fallbackUserId), incidentId: null })
           .sort({ sequenceNumber: 1, createdAt: 1 })
@@ -2202,8 +2300,13 @@ class AdminPortalService {
         triggerSource: ev.triggerSource || 'SOS_BUTTON',
         prevHash: ev.prevHash || '0'.repeat(64),
         evidenceHash: ev.evidenceHash || recomputedHash,
-        hasPhoto: Boolean(ev.photoBase64),
-        hasAudio: Boolean(ev.audioBase64),
+        serverHmac: ev.serverHmac || null,
+        hasPhoto: Boolean(ev.photoBase64 || ev.photoUrl),
+        hasAudio: Boolean(ev.audioBase64 || ev.audioUrl),
+        photoUrl: ev.photoUrl || (ev.photoBase64 ? `data:image/jpeg;base64,${ev.photoBase64}` : null),
+        audioUrl: ev.audioUrl || (ev.audioBase64 ? `data:audio/mp4;base64,${ev.audioBase64}` : null),
+        lat: ev.lat ?? null,
+        lng: ev.lng ?? null,
         hashValid,
         createdAt: toIso(ev.createdAt),
       };
@@ -2218,99 +2321,101 @@ class AdminPortalService {
     };
 
     const timestamp = new Date().toISOString();
-    const hashData = `${incident.id}:${incident.type}:${incident.name}:${timestamp}:SAFE_SOLO_LEGAL_EVIDENCE`;
+    const resolvedType = dbIncident?.incidentType || incident?.type || 'SOS_EMERGENCY';
+    const resolvedSeverity = dbIncident?.severityLevel || incident?.severity || 'P1_CRITICAL';
+    const victimName = victimUser ? fullName(victimUser) : (incident?.name || 'Nạn nhân SafeSolo');
+    const hashData = `${resolvedIncId}:${resolvedType}:${victimName}:${timestamp}:SAFE_SOLO_LEGAL_EVIDENCE`;
     const legalHash = dbIncident?.handoffRecord?.qrVerificationHash || `0x${crypto.createHash('sha256').update(hashData).digest('hex')}`;
 
-    const plate = dbIncident?.handoffRecord?.ambulancePlate || '51B-115.99';
-    const paramedic = dbIncident?.handoffRecord?.paramedicName || 'BS. CKI Trần Minh Tuấn (TT Cấp Cứu 115)';
+    // Nhật ký diễn tiến 100% TỪ AUDIT TRAIL THẬT trong MongoDB (không dùng kịch bản giả)
+    const realAuditTrail = Array.isArray(dbIncident?.auditTrail) ? dbIncident.auditTrail : [];
+    const originTimeMs = dbIncident?.createdAt ? new Date(dbIncident.createdAt).getTime() : Date.now();
+    const timeline = realAuditTrail.length > 0
+      ? realAuditTrail.map((entry) => {
+          const tMs = entry.timestamp ? new Date(entry.timestamp).getTime() : originTimeMs;
+          const diffSec = Math.max(0, Math.round((tMs - originTimeMs) / 1000));
+          const mm = String(Math.floor(diffSec / 60)).padLeft ? String(Math.floor(diffSec / 60)).padStart(2, '0') : String(Math.floor(diffSec / 60)).padStart(2, '0');
+          const ss = String(diffSec % 60).padStart(2, '0');
+          return {
+            time: `T+${mm}:${ss}`,
+            timestamp: toIso(entry.timestamp),
+            action: entry.action || 'EVENT',
+            event: entry.details || entry.action || 'Ghi nhận hệ thống',
+            entryHash: entry.entryHash || null,
+          };
+        })
+      : [
+          {
+            time: 'T+00:00',
+            timestamp: toIso(dbIncident?.createdAt || new Date()),
+            action: 'INCIDENT_CREATED',
+            event: `Khởi tạo sự cố ${resolvedType} (${resolvedSeverity}) · Trạng thái: ${dbIncident?.status || incident?.status || 'ACTIVE'}`,
+          },
+        ];
 
-    const proofSvg = `data:image/svg+xml;utf8,${encodeURIComponent(`
-      <svg xmlns="http://www.w3.org/2000/svg" width="600" height="320" viewBox="0 0 600 320">
-        <rect width="600" height="320" rx="14" fill="#090d16"/>
-        <rect x="15" y="15" width="570" height="290" rx="10" fill="#131c2e" stroke="#10b981" stroke-width="2"/>
-        <circle cx="55" cy="55" r="22" fill="#ef4444"/>
-        <path d="M55 42 v26 M42 55 h26" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
-        <text x="95" y="52" fill="#ffffff" font-family="Arial, sans-serif" font-size="16" font-weight="bold">BẰNG CHỨNG XE CẤP CỨU 115 TIẾP NHẬN</text>
-        <text x="95" y="70" fill="#38bdf8" font-family="Arial, sans-serif" font-size="11">ĐỐI SOÁT HỘP ĐEN PHÁP LÝ · ĐIỀU 87 LUẬT KHÁM CHỮA BỆNH</text>
-        
-        <rect x="30" y="95" width="540" height="135" rx="8" fill="#080e1a" stroke="#1e293b"/>
-        <text x="50" y="125" fill="#94a3b8" font-family="Arial, sans-serif" font-size="12">Biển số xe 115:</text>
-        <text x="190" y="125" fill="#facc15" font-family="Courier, monospace" font-size="16" font-weight="bold">${plate}</text>
-        
-        <text x="50" y="155" fill="#94a3b8" font-family="Arial, sans-serif" font-size="12">Kíp trưởng tiếp nhận:</text>
-        <text x="190" y="155" fill="#ffffff" font-family="Arial, sans-serif" font-size="13" font-weight="bold">${paramedic}</text>
-        
-        <text x="50" y="185" fill="#94a3b8" font-family="Arial, sans-serif" font-size="12">Sơ cứu thực hiện:</text>
-        <text x="190" y="185" fill="#34d399" font-family="Arial, sans-serif" font-size="12">Ép tim CPR chu kỳ 5, Nẹp cổ C-Spine, Garô CAT</text>
-        
-        <text x="50" y="215" fill="#94a3b8" font-family="Arial, sans-serif" font-size="12">Mã băm SHA-256:</text>
-        <text x="190" y="215" fill="#38bdf8" font-family="Courier, monospace" font-size="11">${legalHash.slice(0, 34)}...</text>
+    const rawHandoff = dbIncident?.handoffRecord;
+    const handoffRecord = rawHandoff && (rawHandoff.ambulancePlate || rawHandoff.paramedicName || rawHandoff.qrVerificationHash)
+      ? {
+          ambulancePlate: rawHandoff.ambulancePlate || '115-VN',
+          paramedicName: rawHandoff.paramedicName || 'Kíp Cấp cứu 115',
+          handedOverAt: toIso(rawHandoff.handedOverAt || dbIncident?.updatedAt || new Date()),
+          qrVerificationHash: rawHandoff.qrVerificationHash || legalHash,
+          notes: rawHandoff.notes || 'Đã bàn giao lâm sàng SBAR chuẩn SOP cho kíp 115.',
+          proofImageUrl: rawHandoff.proofImageUrl || null,
+          cprCyclesCount: dbIncident?.clinicalAssessment?.cprDetails?.cyclesCount || 0,
+          patientStatusOnTransfer: rawHandoff.sbarSummary?.assessment || 'Đã chuyển tiếp 115',
+        }
+      : null;
 
-        <rect x="30" y="245" width="540" height="45" rx="6" fill="#064e3b" opacity="0.6"/>
-        <text x="50" y="273" fill="#86efac" font-family="Arial, sans-serif" font-size="11.5" font-weight="bold">✓ ĐÃ KÝ SỐ ĐIỆN TỬ BÀN GIAO THÀNH CÔNG VÀO HỆ THỐNG EMR 115</text>
-      </svg>
-    `)}`;
-
-    const handoffRecord = {
-      ambulancePlate: plate,
-      paramedicName: paramedic,
-      handedOverAt: dbIncident?.handoffRecord?.handedOverAt ? dbIncident.handoffRecord.handedOverAt.toISOString() : new Date().toISOString(),
-      qrVerificationHash: legalHash,
-      notes: dbIncident?.handoffRecord?.notes || 'Bàn giao lâm sàng SBAR chuẩn SOP: Đã ép tim CPR 5 chu kỳ (30:2), nẹp cổ C-Spine, Garô CAT. Đã chụp ảnh biển số xe 115 đối soát.',
-      proofImageUrl: dbIncident?.handoffRecord?.proofImageUrl || proofSvg,
-      cprCyclesCount: 5,
-      patientStatusOnTransfer: 'Nhịp tim 96 bpm, SpO2 95%, tri giác cải thiện (AVPU: V), mạch rõ',
-    };
+    const firstEmergencyContact = Array.isArray(victimUser?.emergencyContacts) && victimUser.emergencyContacts.length > 0
+      ? victimUser.emergencyContacts[0]
+      : null;
 
     return {
-      dossierId: `DOS-${incident.id}`,
-      incidentId: incident.id,
+      dossierId: `DOS-${resolvedIncId}`,
+      incidentId: resolvedIncId,
+      status: dbIncident?.status || incident?.status || 'ACTIVE',
       generatedAt: timestamp,
       legalVerificationHash: legalHash,
-      jurisdiction: 'TP. Hồ Chí Minh, Việt Nam',
-      incidentType: incident.type,
-      severity: incident.severity,
+      jurisdiction: 'Việt Nam · SafeSolo TOC',
+      incidentType: resolvedType,
+      severity: resolvedSeverity,
       victim: {
-        name: incident.name,
-        phone: incident.phoneNumber,
-        bloodType: incident.blood || 'O+',
-        allergies: incident.allergies || 'Không có',
-        approxLocation: incident.address,
-        exactGps: incident.location,
+        name: victimName,
+        phone: victimUser?.phoneNumber || incident?.phoneNumber || '',
+        bloodType: dbIncident?.medicalSnapshot?.bloodType || victimMed?.bloodType || incident?.blood || 'Chưa cập nhật',
+        allergies: (dbIncident?.medicalSnapshot?.allergies || victimMed?.allergies || []).join(', ') || incident?.allergies || 'Không ghi nhận',
+        approxLocation: dbIncident?.approxAddress || incident?.address || 'Chưa xác định địa chỉ',
+        exactGps: dbIncident?.exactLat != null
+          ? { lat: dbIncident.exactLat, lng: dbIncident.exactLng }
+          : (incident?.location || null),
         emergencyContact: {
-          name: incident.emergencyContactName,
-          phone: incident.emergencyContactPhone,
+          name: firstEmergencyContact?.name || incident?.emergencyContactName || 'Chưa thiết lập',
+          phone: firstEmergencyContact?.phone || incident?.emergencyContactPhone || '',
         },
       },
       vitalsTelemetry: {
-        device: incident.vitals?.device || 'Samsung Galaxy Watch 5 (WearOS)',
-        heartRate: incident.vitals?.heartRate || 124,
-        spo2: incident.vitals?.spo2 || 91,
-        hrvRmssd: incident.vitals?.hrvRmssd || 18,
-        battery: incident.vitals?.battery || 78,
-        strokeRisk: incident.vitals?.strokeRisk || 'NGUY CƠ CAO (Rung nhĩ AFib)',
-        fallDetected: true,
+        device: incident?.vitals?.device || 'Ứng dụng SafeSolo',
+        heartRate: Number(incident?.vitals?.heartRate || 0),
+        spo2: Number(incident?.vitals?.spo2 || 0),
+        hrvRmssd: Number(incident?.vitals?.hrvRmssd || 0),
+        battery: Number(dbIncident?.batteryLevel ?? incident?.vitals?.battery ?? 0),
+        strokeRisk: incident?.vitals?.strokeRisk || resolvedType,
+        fallDetected: String(resolvedType).includes('FALL'),
       },
-      timeline: [
-        { time: 'T-00:00:00', event: 'Nạn nhân kích hoạt SOS / Galaxy Watch 5 phát hiện té ngã chấn thương & AFib nhịp tim 124 bpm.' },
-        { time: 'T+00:00:02', event: 'Hệ thống AI SafeSolo tự động phân loại P1_CRITICAL (Độ tin cậy 96%), khởi động đếm ngược HITL 30 giây.' },
-        { time: 'T+00:00:05', event: 'Đồng bộ vị trí GPS & gửi thông báo khẩn cấp đa kênh (Telegram Bot, Gmail SMTP, SMS) tới Người thân.' },
-        { time: 'T+00:00:12', event: 'Điều phối viên Đoàn Minh Quân (SUP-0137) xác thực tín hiệu sinh tồn, duyệt điều phối tức thì (Bypass countdown).' },
-        { time: 'T+00:00:18', event: 'Giao nhiệm vụ khẩn cấp cho Hiệp sĩ Lê Hữu Phước (cách 320m) và Hiệp sĩ Phan Thị Mai (cách 480m).' },
-        { time: 'T+00:00:25', event: 'Xác nhận chữ ký số Tier 3 Gate: Kích hoạt điều động Xe Cấp Cứu 115 Bệnh viện Chợ Rẫy.' },
-        { time: 'T+00:03:40', event: 'Hiệp sĩ tiếp cận hiện trường, thực hiện sơ cứu BLS (Ép tim CPR 30:2, nẹp cổ, băng ép).' },
-        { time: 'T+00:05:15', event: 'Kết nối Tele-FirstAid với BS. CKI Trần Minh Tuấn, truyền video trực tiếp hiện trường.' },
-        { time: 'T+00:08:20', event: `Xe Cấp cứu 115 (${plate}) đến hiện trường. Hiệp sĩ chụp ảnh biển số xe và xuất mã QR SBAR.` },
-        { time: 'T+00:09:10', event: 'Kíp 115 quét mã QR EMR, hoàn tất bàn giao người bệnh an toàn. Lưu vết chữ ký số SHA-256.' },
-      ],
-      assignedHeroes: incident.nearbyHeroes || [],
+      handshake: dbIncident?.handshake || null,
+      sceneSafety: dbIncident?.sceneSafety || null,
+      heroShieldCheckins: Array.isArray(dbIncident?.heroShieldCheckins) ? dbIncident.heroShieldCheckins : [],
+      goodSamaritanCertificates: Array.isArray(dbIncident?.goodSamaritanCertificates) ? dbIncident.goodSamaritanCertificates : [],
+      timeline,
+      assignedHeroes: assignedHeroes.length > 0 ? assignedHeroes : (incident?.nearbyHeroes || []),
       handoffRecord,
       evidenceChain,
       supervisorSignature: {
-        supervisorName: 'Đoàn Minh Quân (Trưởng ca trực)',
-        supervisorId: 'SUP-0137',
+        supervisorName: 'Trung tâm Điều phối SafeSolo TOC',
+        supervisorId: 'TOC-VERIFIED',
         digitalSeal: legalHash.slice(0, 18),
-        auditStandard: 'ISO 27001 & HITL SafeSolo Security Standard',
+        auditStandard: 'ISO 27001 · Điều 87 Luật KCB 2023 & Nghị định 13/2023/NĐ-CP',
       },
     };
   }
@@ -2968,10 +3073,14 @@ class AdminPortalService {
 
   async getHeroFleet() {
     const SafePointAsset = require('../models/SafePointAsset');
-    const [radarData, cooldownDocs, realAssets, completedRescuesCount] = await Promise.all([
+    const now = new Date();
+    const [radarData, extraHeroDocs, realAssets, completedRescuesCount, allResponses] = await Promise.all([
       this.getHeroRadar(),
       mongoose.connection.readyState === 1
-        ? User.find({ heroCooldownUntil: { $gt: new Date() } }).select('_id heroCooldownUntil heroCooldownReason lastDebriefStressScore').lean().catch(() => [])
+        ? User.find({ $or: [{ isKycVerified: true }, { role: 'hero' }] })
+            .select('_id heroCooldownUntil heroCooldownReason lastDebriefStressScore heroVehicleType heroEquipment shiftStartedAt maxShiftHours heroSafetyScore heroRatingAvg heroRatingCount heroQuarantinedUntil heroQuarantineReason heroAbuseReports')
+            .lean()
+            .catch(() => [])
         : [],
       mongoose.connection.readyState === 1
         ? SafePointAsset.find({}).sort({ updatedAt: -1 }).limit(20).lean().catch(() => [])
@@ -2979,21 +3088,57 @@ class AdminPortalService {
       mongoose.connection.readyState === 1
         ? RescueIncident.countDocuments({ status: { $in: ['HANDED_OVER_115', 'RESOLVED_SAFE', 'RESOLVED'] } }).catch(() => 0)
         : 0,
+      mongoose.connection.readyState === 1
+        ? VolunteerResponse.find({}).select('volunteerId status etaSeconds acceptedAt arrivedAt safetyAlertOverdue').lean().catch(() => [])
+        : [],
     ]);
-    const cooldownMap = new Map(cooldownDocs.map((d) => [String(d._id), d]));
+    const extraMap = new Map(extraHeroDocs.map((d) => [String(d._id), d]));
     const realHeroes = radarData || [];
 
+    // Tính SLA thật từng Hiệp sĩ từ lịch sử VolunteerResponse
+    const respByHero = new Map();
+    for (const r of allResponses) {
+      const hid = String(r.volunteerId);
+      if (!respByHero.has(hid)) respByHero.set(hid, []);
+      respByHero.get(hid).push(r);
+    }
+
     const fleet = realHeroes.map((hero) => {
-      const cd = cooldownMap.get(String(hero.id));
-      const fleetStatus = hero.isSuspended
-        ? 'SUSPENDED'
-        : hero.isDispatched
-          ? 'ON_MISSION'
-          : cd
-            ? 'COOLING_DOWN'
-            : hero.isOnlineForRescue
-              ? 'ON_DUTY'
-              : 'OFF_DUTY';
+      const ex = extraMap.get(String(hero.id)) || {};
+      const isQuarantined = Boolean(ex.heroQuarantinedUntil && new Date(ex.heroQuarantinedUntil) > now);
+      const isCooling = Boolean(ex.heroCooldownUntil && new Date(ex.heroCooldownUntil) > now);
+      const fleetStatus = isQuarantined
+        ? 'QUARANTINED'
+        : hero.isSuspended
+          ? 'SUSPENDED'
+          : hero.isDispatched
+            ? 'ON_MISSION'
+            : isCooling
+              ? 'COOLING_DOWN'
+              : hero.isOnlineForRescue
+                ? 'ON_DUTY'
+                : 'OFF_DUTY';
+
+      const heroResps = respByHero.get(String(hero.id)) || [];
+      const acceptedCount = heroResps.filter((r) => !['DECLINED', 'CANCELLED', 'REJECTED'].includes(r.status)).length;
+      const acceptanceRatePct = heroResps.length > 0 ? Math.round((acceptedCount / heroResps.length) * 100) : 100;
+      const etaMinutesList = heroResps
+        .map((r) => {
+          if (r.acceptedAt && r.arrivedAt) {
+            return Math.max(1, (new Date(r.arrivedAt).getTime() - new Date(r.acceptedAt).getTime()) / 60000);
+          }
+          return r.etaSeconds != null ? Math.max(1, r.etaSeconds / 60) : null;
+        })
+        .filter((v) => v != null)
+        .sort((a, b) => a - b);
+      const medianEtaMinutes = etaMinutesList.length > 0
+        ? Number(etaMinutesList[Math.floor(etaMinutesList.length / 2)].toFixed(1))
+        : null;
+      const shiftHoursActive = hero.isOnlineForRescue && ex.shiftStartedAt
+        ? Number(((now.getTime() - new Date(ex.shiftStartedAt).getTime()) / 3600000).toFixed(1))
+        : 0;
+      const openReportsCount = (ex.heroAbuseReports || []).filter((rp) => (rp.status || 'OPEN') === 'OPEN').length;
+
       return {
         id: hero.id,
         name: hero.name,
@@ -3009,40 +3154,91 @@ class AdminPortalService {
         isSuspended: hero.isSuspended,
         heroSuspendedUntil: hero.heroSuspendedUntil,
         heroSuspensionReason: hero.heroSuspensionReason,
+        isQuarantined,
+        heroQuarantinedUntil: toIso(ex.heroQuarantinedUntil),
+        heroQuarantineReason: ex.heroQuarantineReason || '',
+        openReportsCount,
         heroStrikes: hero.heroStrikes,
         activeIncidentId: hero.activeIncidentId,
-        heroCooldownUntil: cd?.heroCooldownUntil || null,
-        heroCooldownReason: cd?.heroCooldownReason || '',
-        lastDebriefStressScore: cd?.lastDebriefStressScore ?? null,
+        heroCooldownUntil: toIso(ex.heroCooldownUntil),
+        heroCooldownReason: ex.heroCooldownReason || '',
+        lastDebriefStressScore: ex.lastDebriefStressScore ?? null,
+        vehicleType: ex.heroVehicleType || 'MOTORBIKE',
+        shiftHoursActive,
+        maxShiftHours: Number(ex.maxShiftHours || 8),
+        acceptanceRatePct,
+        medianEtaMinutes,
+        safetyComplianceScore: Number(ex.heroSafetyScore ?? 100),
         location: hero.location,
         zone: hero.location?.district || 'Chưa cập nhật GPS',
-        responseEta: hero.distanceMeters != null ? `${Math.max(1, Math.ceil(hero.distanceMeters / 330))} phút` : `Bán kính ${hero.dutyRadiusKm}km`,
+        responseEta: medianEtaMinutes != null
+          ? `${medianEtaMinutes} phút`
+          : (hero.distanceMeters != null ? `${Math.max(1, Math.ceil(hero.distanceMeters / 330))} phút` : `Bán kính ${hero.dutyRadiusKm}km`),
         battery: hero.battery ?? 100,
-        equippedGear: hero.skills.length ? hero.skills : ['Sơ cấp cứu BLS'],
+        equippedGear: Array.isArray(ex.heroEquipment) && ex.heroEquipment.length > 0
+          ? ex.heroEquipment
+          : (hero.skills.length ? hero.skills : ['IFAK_TOURNIQUET', 'POCKET_MASK']),
         availableBountyVND: hero.walletBalance,
-        ratingStars: Number((Math.min(100, hero.trustScore) / 20).toFixed(1)),
+        ratingStars: ex.heroRatingCount > 0 && ex.heroRatingAvg != null
+          ? Number(Number(ex.heroRatingAvg).toFixed(1))
+          : Number((Math.min(100, hero.trustScore) / 20).toFixed(1)),
+        ratingCount: Number(ex.heroRatingCount || 0),
       };
     });
 
-    const safeHavensInventory = realAssets.map((a) => ({
-      id: String(a._id),
-      name: a.name || a.assetName || 'Trạm SafePoint AED',
-      aedStatus: a.status === 'READY' ? 'SẴN SÀNG' : (a.status || 'CẦN KIỂM TRA'),
-      oxygenStatus: a.hasOxygen ? 'Sẵn sàng' : 'Không trang bị',
-      firstAidKit: a.status === 'READY' ? 'Đầy đủ' : 'Đang bảo trì',
-    }));
+    // Tính vùng trắng phủ sóng Hiệp sĩ (Coverage Dead-Zones) theo cụm quận trọng điểm
+    const keyDistricts = [
+      { name: 'Quận 1 / Trung tâm', lat: 10.7769, lng: 106.7009 },
+      { name: 'Quận 5 / Chợ Rẫy', lat: 10.7575, lng: 106.6660 },
+      { name: 'Bình Thạnh', lat: 10.8038, lng: 106.7090 },
+      { name: 'TP. Thủ Đức', lat: 10.8506, lng: 106.7719 },
+      { name: 'Tân Bình / Sân bay', lat: 10.8014, lng: 106.6526 },
+    ];
+    const activeOnlineHeroes = fleet.filter((h) => ['ON_DUTY', 'ON_MISSION'].includes(h.status));
+    const coverageDeadZones = keyDistricts
+      .map((zone) => {
+        const heroesWithin5Km = activeOnlineHeroes.filter((h) => {
+          const hLat = Number(h.location?.lat);
+          const hLng = Number(h.location?.lng);
+          if (!Number.isFinite(hLat) || !Number.isFinite(hLng) || (hLat === 0 && hLng === 0)) return false;
+          return haversineKm(zone.lat, zone.lng, hLat, hLng) <= 5.0;
+        }).length;
+        return { zone: zone.name, heroesWithin5Km };
+      })
+      .filter((z) => z.heroesWithin5Km === 0);
+
+    const safeHavensInventory = realAssets.map((a) => {
+      const rawStatus = String(a.aedStatus || a.status || 'READY').toUpperCase();
+      const isReady = rawStatus === 'READY' || rawStatus === 'OPERATIONAL';
+      return {
+        id: String(a._id),
+        name: a.name || a.assetName || 'Trạm SafePoint AED',
+        rawAedStatus: rawStatus,
+        isReady,
+        aedStatus: isReady ? 'SẴN SÀNG' : rawStatus,
+        oxygenStatus: a.hasOxygen ? 'Sẵn sàng' : 'Không trang bị',
+        firstAidKit: isReady ? 'Đầy đủ' : 'Cần kiểm tra / bảo trì',
+      };
+    });
 
     const totalWalletVnd = fleet.reduce((sum, h) => sum + Number(h.availableBountyVND || 0), 0);
+    const validEtas = fleet.map((h) => h.medianEtaMinutes).filter((v) => v != null);
+    const avgEtaReal = validEtas.length > 0
+      ? Number((validEtas.reduce((s, v) => s + v, 0) / validEtas.length).toFixed(1))
+      : 0;
 
     return {
       fleet,
+      coverageDeadZones,
       stats: {
         totalHeroes: fleet.length,
         onDutyCount: fleet.filter((h) => h.status === 'ON_DUTY').length,
         onMissionCount: fleet.filter((h) => h.status === 'ON_MISSION').length,
         suspendedCount: fleet.filter((h) => h.status === 'SUSPENDED').length,
+        quarantinedCount: fleet.filter((h) => h.status === 'QUARANTINED').length,
+        coolingDownCount: fleet.filter((h) => h.status === 'COOLING_DOWN').length,
         totalRescuesThisMonth: completedRescuesCount,
-        averageResponseTimeMinutes: 3.0,
+        averageResponseTimeMinutes: avgEtaReal,
         bountyFundPoolVND: 50000000,
         bountyDisbursedThisMonthVND: totalWalletVnd,
       },
@@ -3258,6 +3454,9 @@ class AdminPortalService {
     } else if (action === 'CLEAR_COOLDOWN') {
       user.heroCooldownUntil = null;
       user.heroCooldownReason = '';
+    } else if (action === 'CLEAR_QUARANTINE') {
+      user.heroQuarantinedUntil = null;
+      user.heroQuarantineReason = '';
     } else if (action === 'UPDATE_TIER' && payload.heroTier) {
       user.heroTier = String(payload.heroTier);
     } else {
@@ -3278,8 +3477,185 @@ class AdminPortalService {
       isOnlineForRescue: Boolean(user.isOnlineForRescue),
       heroSuspendedUntil: toIso(user.heroSuspendedUntil),
       heroSuspensionReason: user.heroSuspensionReason || '',
+      heroQuarantinedUntil: toIso(user.heroQuarantinedUntil),
+      heroQuarantineReason: user.heroQuarantineReason || '',
       heroStrikes: Number(user.heroStrikes || 0),
       heroCooldownUntil: toIso(user.heroCooldownUntil),
+    };
+  }
+
+  /**
+   * Nhóm 31: Hàng đợi Kiểm duyệt Báo cáo An toàn (Nạn nhân báo Hiệp sĩ + Hiệp sĩ báo Bẫy SOS giả)
+   */
+  async listSafetyReports() {
+    const [reportedHeroes, fakeSosIncidents] = await Promise.all([
+      User.find({ 'heroAbuseReports.0': { $exists: true } })
+        .select('_id fullName firstName lastName phoneNumber heroTier heroQuarantinedUntil heroQuarantineReason heroAbuseReports')
+        .lean()
+        .catch(() => []),
+      RescueIncident.find({ 'fakeSosReports.0': { $exists: true } })
+        .select('_id victimId incidentType approxAddress fakeSosReports createdAt')
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean()
+        .catch(() => []),
+    ]);
+
+    const items = [];
+    for (const h of reportedHeroes) {
+      for (let i = 0; i < (h.heroAbuseReports || []).length; i++) {
+        const rp = h.heroAbuseReports[i];
+        items.push({
+          id: `HERO_RP:${h._id}:${rp._id || i}`,
+          reportType: 'VICTIM_REPORTED_HERO',
+          targetUserId: String(h._id),
+          targetUserName: fullName(h),
+          targetUserPhone: h.phoneNumber || '',
+          heroQuarantinedUntil: toIso(h.heroQuarantinedUntil),
+          reporterId: rp.reportedBy ? String(rp.reportedBy) : '',
+          incidentId: rp.incidentId ? String(rp.incidentId) : '',
+          severity: rp.severity || 'HIGH',
+          reason: rp.reason || 'UNSAFE_BEHAVIOR',
+          notes: rp.notes || '',
+          status: rp.status || 'OPEN',
+          resolutionAction: rp.resolutionAction || '',
+          resolutionNotes: rp.resolutionNotes || '',
+          createdAt: toIso(rp.reportedAt || new Date()),
+        });
+      }
+    }
+
+    for (const inc of fakeSosIncidents) {
+      for (let i = 0; i < (inc.fakeSosReports || []).length; i++) {
+        const fr = inc.fakeSosReports[i];
+        items.push({
+          id: `FAKE_SOS:${inc._id}:${i}`,
+          reportType: 'HERO_REPORTED_FAKE_SOS',
+          targetUserId: String(inc.victimId || ''),
+          targetUserName: `Tài khoản SOS (${inc.victimId})`,
+          targetUserPhone: '',
+          reporterId: String(fr.heroId || ''),
+          incidentId: String(inc._id),
+          severity: fr.reason === 'SUSPECTED_AMBUSH' ? 'CRITICAL' : 'MEDIUM',
+          reason: fr.reason || 'PRANK_CALL',
+          notes: fr.notes || inc.approxAddress || '',
+          status: fr.status || 'OPEN',
+          resolutionAction: fr.resolutionAction || '',
+          resolutionNotes: '',
+          createdAt: toIso(fr.reportedAt || inc.createdAt || new Date()),
+        });
+      }
+    }
+
+    items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return {
+      total: items.length,
+      openCount: items.filter((i) => i.status === 'OPEN').length,
+      items,
+    };
+  }
+
+  async resolveSafetyReport(reportId, { action = 'DISMISS', notes = '' } = {}, adminUser = {}) {
+    const normalizedAction = String(action || 'DISMISS').toUpperCase();
+    const parts = String(reportId || '').split(':');
+    const kind = parts[0];
+    const targetId = parts[1];
+    const subId = parts[2];
+
+    if (kind === 'HERO_RP' && targetId) {
+      const hero = await User.findById(targetId);
+      if (!hero) throw new Error('Không tìm thấy tài khoản Hiệp sĩ bị báo cáo');
+      const report = (hero.heroAbuseReports || []).find((r, idx) => String(r._id || idx) === String(subId));
+      if (report) {
+        report.status = normalizedAction === 'DISMISS' ? 'DISMISSED' : 'RESOLVED';
+        report.resolvedAt = new Date();
+        report.resolvedBy = adminUser.id || 'toc-admin';
+        report.resolutionAction = normalizedAction;
+        report.resolutionNotes = String(notes || '');
+      }
+      if (normalizedAction === 'CLEAR_QUARANTINE' || normalizedAction === 'DISMISS') {
+        hero.heroQuarantinedUntil = null;
+        hero.heroQuarantineReason = '';
+      } else if (normalizedAction === 'SUSPEND_7D') {
+        hero.heroSuspendedUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        hero.heroSuspensionReason = notes || 'Đình chỉ 7 ngày sau kiểm duyệt báo cáo an toàn TOC';
+        hero.isOnlineForRescue = false;
+      } else if (normalizedAction === 'REVOKE_KYC') {
+        hero.isKycVerified = false;
+        hero.isOnlineForRescue = false;
+        hero.heroSuspensionReason = notes || 'Thu hồi quyền Hiệp sĩ vĩnh viễn do vi phạm an toàn';
+      } else if (normalizedAction === 'WARN') {
+        hero.heroStrikes = Number(hero.heroStrikes || 0) + 1;
+        hero.heroQuarantinedUntil = null;
+      }
+      await hero.save();
+    } else if (kind === 'FAKE_SOS' && targetId) {
+      const inc = await RescueIncident.findById(targetId);
+      if (inc && Array.isArray(inc.fakeSosReports) && inc.fakeSosReports[Number(subId)]) {
+        inc.fakeSosReports[Number(subId)].status = 'RESOLVED';
+        inc.fakeSosReports[Number(subId)].resolutionAction = normalizedAction;
+        await inc.save();
+      }
+    } else {
+      throw new Error('Mã báo cáo an toàn không hợp lệ');
+    }
+
+    await SystemLog.create({
+      actionType: 'SAFETY_REPORT_RESOLVED',
+      description: `TOC (${adminUser.name || 'Moderator'}) resolved safety report ${reportId} with action=${normalizedAction}`,
+      metadata: { reportId, action: normalizedAction, notes, adminId: adminUser.id },
+    }).catch(() => null);
+
+    return { reportId, action: normalizedAction, resolvedAt: new Date().toISOString() };
+  }
+
+  async listHeroShieldLiveSessions() {
+    const activeResponses = await VolunteerResponse.find({
+      status: { $in: ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE'] },
+    })
+      .sort({ heroPanicActive: -1, safetyAlertOverdue: -1, updatedAt: -1 })
+      .lean()
+      .catch(() => []);
+
+    const heroIds = [...new Set(activeResponses.map((r) => String(r.volunteerId)).filter(Boolean))];
+    const incIds = [...new Set(activeResponses.map((r) => String(r.incidentId)).filter(Boolean))];
+    const [heroes, incidents] = await Promise.all([
+      heroIds.length ? User.find({ _id: { $in: heroIds } }).select('_id fullName firstName lastName phoneNumber heroTier heroVehicleType').lean().catch(() => []) : [],
+      incIds.length ? RescueIncident.find({ _id: { $in: incIds } }).select('_id incidentType status approxAddress exactLat exactLng').lean().catch(() => []) : [],
+    ]);
+    const heroMap = new Map(heroes.map((h) => [String(h._id), h]));
+    const incMap = new Map(incidents.map((i) => [String(i._id), i]));
+
+    const sessions = activeResponses.map((r) => {
+      const hu = heroMap.get(String(r.volunteerId));
+      const inc = incMap.get(String(r.incidentId));
+      return {
+        id: String(r._id),
+        incidentId: String(r.incidentId),
+        incidentType: inc?.incidentType || 'SOS',
+        incidentStatus: inc?.status || 'ACTIVE',
+        approxAddress: inc?.approxAddress || 'Đang cập nhật',
+        heroId: String(r.volunteerId),
+        heroName: hu ? fullName(hu) : 'Hiệp sĩ SafeSolo',
+        heroPhone: hu?.phoneNumber || '',
+        heroTier: hu?.heroTier || 'TIER_1_BLS',
+        responderRole: r.responderRole || 'PRIMARY_RESPONDER',
+        status: r.status,
+        heroPanicActive: Boolean(r.heroPanicActive),
+        heroPanicAt: toIso(r.heroPanicAt),
+        heroPanicReason: r.heroPanicReason || '',
+        safetyAlertOverdue: Boolean(r.safetyAlertOverdue),
+        safetyCheckinDueAt: toIso(r.safetyCheckinDueAt),
+        lastSafetyCheckinAt: toIso(r.lastSafetyCheckinAt),
+        safetyCheckinCount: Number(r.safetyCheckinCount || 0),
+      };
+    });
+
+    return {
+      total: sessions.length,
+      panicCount: sessions.filter((s) => s.heroPanicActive).length,
+      overdueCount: sessions.filter((s) => s.safetyAlertOverdue).length,
+      sessions,
     };
   }
 

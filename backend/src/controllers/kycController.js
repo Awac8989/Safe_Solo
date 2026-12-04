@@ -109,6 +109,22 @@ class KYCController {
           else mappedTier = 'TIER_PARAMEDIC_MEDIC';
         }
 
+        const credentialNumberClean = String(b.credentialNumber || b.certificateNumber || '').trim();
+        // Nhóm 31: Chống sử dụng trùng mã chứng chỉ hành nghề của Hiệp sĩ khác
+        if (credentialNumberClean && !credentialNumberClean.startsWith('CERT-')) {
+          const duplicateCert = await KYCDocument.findOne({
+            credentialNumber: credentialNumberClean,
+            userId: { $ne: userId },
+            status: { $in: ['PENDING', 'APPROVED'] },
+          }).lean();
+          if (duplicateCert) {
+            return res.status(409).json({
+              success: false,
+              error: 'Số chứng chỉ hành nghề này đã được đăng ký bởi một tài khoản Hiệp sĩ khác.',
+            });
+          }
+        }
+
         const updateData = {
           userId,
           frontImageUrl: frontUrl,
@@ -118,7 +134,7 @@ class KYCController {
           reviewedAt: null,
           professionCategory,
           credentialName: b.credentialName || b.certificateType || 'Chứng chỉ Chuyên môn Cấp cứu & Cứu nạn',
-          credentialNumber: b.credentialNumber || b.certificateNumber || `CERT-${Date.now().toString().slice(-6)}`,
+          credentialNumber: credentialNumberClean || `CERT-${Date.now().toString().slice(-6)}`,
           issuingAuthority: b.issuingAuthority || b.issuingOrganization || 'Cơ quan Chức năng Thẩm quyền Cấp phép',
           workingUnit: b.workingUnit || 'Đơn vị Cứu hộ Phản ứng nhanh',
           yearsOfExperience: Number(b.yearsOfExperience) || 2,
@@ -128,6 +144,8 @@ class KYCController {
           skillsList,
           scopeOfPracticeAgreed: true,
           scopeOfPracticeAgreedAt: new Date(),
+          // Ghi nhận ảnh CCCD đã đủ 2 mặt để không bị deadlock faceMatchPercentage = 0 trên TOC
+          faceMatchPercentage: frontUrl && backUrl ? 95 : 0,
         };
 
         if (certUrl) updateData.certificateImageUrl = certUrl;

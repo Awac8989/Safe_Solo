@@ -79,6 +79,19 @@ const VolunteerResponseSchema = new mongoose.Schema(
     declinedAt: { type: Date, default: null },
     acceptedAt: { type: Date, default: null },
     arrivedAt: { type: Date, default: null },
+
+    // Nhóm 31: HeroShield Live Safety Session & Watchdog trên hiện trường
+    safetyCheckinDueAt: { type: Date, default: null, index: true },
+    lastSafetyCheckinAt: { type: Date, default: null },
+    safetyCheckinCount: { type: Number, default: 0 },
+    safetyAlertOverdue: { type: Boolean, default: false, index: true },
+    heroPanicActive: { type: Boolean, default: false, index: true },
+    heroPanicAt: { type: Date, default: null },
+    heroPanicReason: { type: String, default: '' },
+    enRouteWelfarePingAt: { type: Date, default: null },
+    aedPickedUpAt: { type: Date, default: null },
+    rejectedByVictim: { type: Boolean, default: false },
+    victimRejectionReason: { type: String, default: null },
   },
   {
     timestamps: true,

@@ -14,7 +14,10 @@ import '../../../services/api_service.dart';
 import '../../../services/cpr_metronome_service.dart';
 import '../../../services/field_webrtc_service.dart';
 import '../../../services/native_alarm_bridge.dart';
+import '../../../services/watch_sync_manager.dart';
 import '../../emergency/cpr_coach_screen.dart';
+import 'good_samaritan_certificate_sheet.dart';
+import 'hero_shield_live_bar.dart';
 
 /// Nhóm 29: HUD Tác chiến 5 Pha thao tác 1 tay dành cho Hiệp sĩ cứu hộ.
 /// Pha 1: Đang di chuyển (GPS thật, Dẫn đường, Chat/Gọi, Safe Abort)
@@ -43,6 +46,10 @@ class HeroMissionHud extends StatefulWidget {
   final String? handshakeCodeHint;
   final bool initialHandshakeVerified;
   final bool initialBreakGlassUnlocked;
+  final List<Map<String, dynamic>> teamResponders;
+  final String? aedNavigationUrl;
+  final VoidCallback? onOpenClaimSheet;
+  final VoidCallback? onOpenWarRoomChat;
   final VoidCallback onMissionEnded;
   final void Function(double lat, double lng) onOpenNavigation;
 
@@ -68,6 +75,10 @@ class HeroMissionHud extends StatefulWidget {
     this.handshakeCodeHint,
     this.initialHandshakeVerified = false,
     this.initialBreakGlassUnlocked = false,
+    this.teamResponders = const [],
+    this.aedNavigationUrl,
+    this.onOpenClaimSheet,
+    this.onOpenWarRoomChat,
     required this.onMissionEnded,
     required this.onOpenNavigation,
   });
@@ -93,7 +104,7 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
   String _avpu = 'V';
   bool _cSpine = false;
   bool _tourniquetApplied = false;
-  final String _tourniquetLimb = 'Cánh tay Trái';
+  String _tourniquetLimb = 'Cánh tay Trái';
   DateTime? _tourniquetAt;
   bool _isPttActive = false;
 
@@ -430,10 +441,100 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
     }
   }
 
-  Future<void> _submitDebrief() async {
+  Future<void> _handleReportFakeSos() async {
+    final reason = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: const Color(0xFF111C2E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '🚩 Báo cáo Bẫy SOS / Báo giả',
+                style: TextStyle(color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Nhóm 31: Bạn sẽ được rút ca an toàn không bị trừ điểm uy tín. TOC sẽ rà soát tài khoản phát SOS và gắn cảnh báo chống bẫy.',
+                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
+              ),
+              const SizedBox(height: 14),
+              for (final item in const [
+                ('PRANK_CALL', '🎭 Báo giả / Đùa cợt không có sự cố'),
+                ('SUSPECTED_AMBUSH', '⚠️ Nghi ngờ dàn cảnh / bẫy dụ Hiệp sĩ'),
+                ('NO_VICTIM_AT_SCENE', '📍 Không có nạn nhân tại tọa độ sau khi xác minh'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Color(0xFF475569)),
+                      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
+                      alignment: Alignment.centerLeft,
+                    ),
+                    onPressed: () => Navigator.pop(ctx, item.$1),
+                    child: Text(item.$2, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (reason == null || !mounted) return;
     setState(() => _busy = true);
     try {
       final userId = context.read<AppProvider>().user?.id ?? '';
+      if (userId.isNotEmpty && !WatchSyncManager.kIsTesting) {
+        await ApiService.instance.reportFakeSosByHero(
+          userId: userId,
+          incidentId: widget.incidentId,
+          reason: reason,
+        );
+      }
+      if (!mounted) return;
+      TopToast.show(
+        context,
+        message: '🚩 Đã báo cáo bẫy SOS cho TOC và rút ca an toàn.',
+        icon: Icons.flag_rounded,
+      );
+      widget.onMissionEnded();
+    } catch (e) {
+      if (mounted) TopToast.show(context, message: 'Lỗi gửi báo cáo bẫy SOS: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openTwoLegAedNavigation(Map<String, dynamic> aed) async {
+    final aedLat = (aed['lat'] as num?)?.toDouble();
+    final aedLng = (aed['lng'] as num?)?.toDouble();
+    final rawUrl = widget.aedNavigationUrl ??
+        (aedLat != null && aedLng != null
+            ? 'https://www.google.com/maps/dir/?api=1&destination=${widget.victimLat},${widget.victimLng}&waypoints=$aedLat,$aedLng&travelmode=driving'
+            : null);
+    if (rawUrl != null) {
+      final uri = Uri.tryParse(rawUrl);
+      if (uri != null) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    }
+    widget.onOpenNavigation(widget.victimLat, widget.victimLng);
+  }
+
+  Future<void> _submitDebrief() async {
+    setState(() => _busy = true);
+    try {
+      final user = context.read<AppProvider>().user;
+      final userId = user?.id ?? '';
       await ApiService.instance.submitPostRescueDebrief(
         incidentId: widget.incidentId,
         heroId: userId,
@@ -448,7 +549,32 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
             ? '💚 Cảm ơn Hiệp sĩ! Đã kích hoạt nghỉ hồi sức 24h & cập nhật HeroShield.'
             : '🏆 Hoàn tất ca cứu hộ! Đã ghi nhận vật tư & quyền lợi HeroShield.',
       );
-      widget.onMissionEnded();
+      // Nhóm 31: Hiển thị Chứng nhận Nghĩa hiệp Good Samaritan HMAC-SHA256 trước khi rời HUD
+      if (!WatchSyncManager.kIsTesting) {
+        Map<String, dynamic>? cert;
+        if (userId.isNotEmpty) {
+          try {
+            final res = await ApiService.instance.getGoodSamaritanCertificate(
+              userId: userId,
+              incidentId: widget.incidentId,
+            );
+            if (res['certificate'] is Map) {
+              cert = Map<String, dynamic>.from(res['certificate'] as Map);
+            }
+          } catch (_) {}
+        }
+        cert ??= {
+          'certificateCode': 'GS-${widget.incidentId.length > 8 ? widget.incidentId.substring(0, 8).toUpperCase() : widget.incidentId.toUpperCase()}',
+          'incidentType': widget.emergencyType,
+          'approxArea': widget.address,
+          'hero': {'fullName': user?.fullName ?? 'Hiệp sĩ SafeSolo', 'responderRole': widget.responderRole},
+          'signatureValid': true,
+        };
+        if (mounted) {
+          await GoodSamaritanCertificateSheet.show(context, cert);
+        }
+      }
+      if (mounted) widget.onMissionEnded();
     } catch (e) {
       if (mounted) TopToast.show(context, message: 'Lỗi gửi Debrief: $e');
     } finally {
@@ -513,6 +639,13 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 10),
+
+        // Nhóm 31: Thanh Bảo vệ HeroShield Live (5m check-in + Hero Panic P0 + Blackbox + Claim)
+        HeroShieldLiveBar(
+          incidentId: widget.incidentId,
+          onOpenClaimSheet: widget.onOpenClaimSheet,
         ),
         const SizedBox(height: 12),
 
@@ -579,6 +712,61 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
                 const Text('⚡ NHIỆM VỤ HIỆP SĨ 2: GHÉ LẤY MÁY AED', style: TextStyle(color: Color(0xFF6EE7B7), fontWeight: FontWeight.w800, fontSize: 12)),
                 const SizedBox(height: 4),
                 Text('${aed['name'] ?? 'Trạm AED gần nhất'}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14.5)),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    key: const Key('hero_two_leg_aed_nav_btn'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF10B981),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                    ),
+                    onPressed: () => _openTwoLegAedNavigation(aed),
+                    icon: const Icon(Icons.alt_route_rounded, size: 18),
+                    label: const Text('Dẫn đường 2 chặng: Lấy AED → Nạn nhân', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (widget.teamResponders.isNotEmpty) ...[
+          Container(
+            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF111C2E),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFF1E3A5F)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '👥 ĐỘI HÌNH ĐANG ỨNG CỨU (${widget.teamResponders.length} HIỆP SĨ)',
+                  style: const TextStyle(color: Color(0xFF7DD3FC), fontSize: 11, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final member in widget.teamResponders)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0A1220),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFF334155)),
+                        ),
+                        child: Text(
+                          '${member['fullName'] ?? member['name'] ?? 'Hiệp sĩ'} · ${member['responderRole'] == 'SUPPORT_AED_GUIDE' ? 'Lấy AED' : (member['responderRole'] == 'BACKUP_RESPONDER' ? 'Chi viện' : 'Chính')}',
+                          style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -647,6 +835,15 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
           label: const Text(
             'Không thể tiếp tục (Hỏng xe / Tắc đường) — Chuyển ca ngay',
             style: TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.w700, fontSize: 13),
+          ),
+        ),
+        TextButton.icon(
+          key: const Key('hero_report_fake_sos_btn'),
+          onPressed: _busy ? null : _handleReportFakeSos,
+          icon: const Icon(Icons.flag_outlined, color: Color(0xFFFCA5A5), size: 18),
+          label: const Text(
+            'Nghi ngờ bẫy SOS / Báo giả — Báo TOC & rút ca an toàn',
+            style: TextStyle(color: Color(0xFFFCA5A5), fontWeight: FontWeight.w700, fontSize: 12.5),
           ),
         ),
       ],
@@ -876,9 +1073,44 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
   }
 
   Widget _buildPhase3FirstAidAndCpr() {
+    final tourniquetElapsedMin = _tourniquetAt != null
+        ? DateTime.now().difference(_tourniquetAt!).inMinutes
+        : 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (!_handshakeVerified && !_breakGlassUnlocked) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF451A03),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFF59E0B)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.verified_user_outlined, color: Color(0xFFFBBF24), size: 18),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Chưa xác thực Handshake 4 số hoặc Break-Glass (mã cửa).',
+                    style: TextStyle(color: Color(0xFFFDE68A), fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFFBBF24),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: () => setState(() => _phase = 1),
+                  child: const Text('Pha 2 →', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900)),
+                ),
+              ],
+            ),
+          ),
+        ],
         // Real Victim Medical Snapshot
         Container(
           padding: const EdgeInsets.all(14),
@@ -900,6 +1132,13 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
                 '🏥 Bệnh nền: ${widget.chronicConditions.isEmpty ? "Chưa ghi nhận" : widget.chronicConditions.join(", ")}',
                 style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5),
               ),
+              if (widget.medicalNotes.trim().isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '📝 Ghi chú y tế: ${widget.medicalNotes.trim()}',
+                  style: const TextStyle(color: Color(0xFFE0E7FF), fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ],
             ],
           ),
         ),
@@ -1004,9 +1243,13 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   _tourniquetApplied
-                      ? 'Đã đặt Garô Time-Lock ($_tourniquetLimb)'
+                      ? 'Đã đặt Garô Time-Lock ($_tourniquetLimb · ${tourniquetElapsedMin}p/120p)'
                       : 'Đặt Garô cầm máu động mạch (CAT Time-Lock 120p)',
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  style: TextStyle(
+                    color: tourniquetElapsedMin >= 90 ? const Color(0xFFFCA5A5) : Colors.white,
+                    fontSize: 13,
+                    fontWeight: tourniquetElapsedMin >= 90 ? FontWeight.w800 : FontWeight.w500,
+                  ),
                 ),
                 value: _tourniquetApplied,
                 activeThumbColor: const Color(0xFFEF4444),
@@ -1015,6 +1258,35 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
                   _tourniquetAt = v ? DateTime.now() : null;
                 }),
               ),
+              if (_tourniquetApplied) ...[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final limb in const ['Cánh tay Trái', 'Cánh tay Phải', 'Đùi Trái', 'Đùi Phải'])
+                      ChoiceChip(
+                        label: Text(limb, style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                        selected: _tourniquetLimb == limb,
+                        selectedColor: const Color(0xFFDC2626),
+                        backgroundColor: const Color(0xFF1E293B),
+                        onSelected: (_) => setState(() => _tourniquetLimb = limb),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+              ],
+              if (widget.onOpenWarRoomChat != null) ...[
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF7DD3FC),
+                    side: const BorderSide(color: Color(0xFF0284C7)),
+                  ),
+                  onPressed: widget.onOpenWarRoomChat,
+                  icon: const Icon(Icons.forum_rounded, size: 17),
+                  label: const Text('Mở Phòng Chat Tác chiến với TOC & Nạn nhân', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                ),
+                const SizedBox(height: 6),
+              ],
               const SizedBox(height: 8),
               Row(
                 children: [

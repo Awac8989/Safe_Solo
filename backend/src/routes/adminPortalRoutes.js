@@ -112,4 +112,9 @@ router.post('/incidents/:id/reassign-hero', allowDispatchRoles, controller.reass
 router.post('/incidents/:id/escalate-115', allowDispatchRoles, controller.escalateIncidentTo115);
 router.patch('/heroes/:id/governance', allowDispatchRoles, controller.updateHeroGovernance);
 
+// Nhóm 31: Kiểm duyệt An toàn Hiệp sĩ/Nạn nhân & Giám sát HeroShield Live
+router.get('/safety-reports', allowAllTocRoles, controller.listSafetyReports);
+router.post('/safety-reports/:id/resolve', allowKycRoles, controller.resolveSafetyReport);
+router.get('/heroshield/live-sessions', allowAllTocRoles, controller.listHeroShieldLiveSessions);
+
 module.exports = router;

@@ -42,6 +42,11 @@ class RescueTeamHeroCard {
   final String responseStatus;
   final double? distanceMeters;
   final int? etaMinutes;
+  final bool isKycVerified;
+  final double? heroSafetyScore;
+  final double? heroRatingAvg;
+  final String? heroVehicleType;
+  final List<String> heroEquipment;
 
   const RescueTeamHeroCard({
     required this.id,
@@ -59,6 +64,11 @@ class RescueTeamHeroCard {
     this.responseStatus = 'EN_ROUTE',
     this.distanceMeters,
     this.etaMinutes,
+    this.isKycVerified = true,
+    this.heroSafetyScore,
+    this.heroRatingAvg,
+    this.heroVehicleType,
+    this.heroEquipment = const [],
   });
 
   String get roleLabelVi {
@@ -91,6 +101,13 @@ class RescueTeamHeroCard {
       distanceMeters: (json['distanceMeters'] as num?)?.toDouble(),
       etaMinutes: (json['etaMinutes'] as num?)?.toInt() ??
           (etaSec != null ? (etaSec / 60).ceil().clamp(1, 99) : null),
+      isKycVerified: json['isKycVerified'] != false,
+      heroSafetyScore: (json['heroSafetyScore'] as num?)?.toDouble(),
+      heroRatingAvg: (json['heroRatingAvg'] as num?)?.toDouble(),
+      heroVehicleType: json['heroVehicleType']?.toString(),
+      heroEquipment: json['heroEquipment'] is List
+          ? List<String>.from((json['heroEquipment'] as List).map((e) => e.toString()))
+          : const [],
     );
   }
 }

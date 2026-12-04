@@ -161,8 +161,21 @@ export type AdminOverviewResponse = {
       activeIncidents: number;
       kycPending: number;
       heroesVerified: number;
+      activeHeroPanics?: number;
+      overdueHeroCheckins?: number;
       alertsToday: number;
     };
+    heroPanicAlerts?: Array<{
+      incidentId: string;
+      victimName: string;
+      heroId: string;
+      heroName: string;
+      heroPhone: string;
+      type: "HERO_PANIC" | "CHECKIN_OVERDUE";
+      reason: string;
+      address: string;
+      location?: { lat: number; lng: number } | null;
+    }>;
     incidents: Array<{
       id: string;
       userId?: string | null;
@@ -232,8 +245,11 @@ export type AdminOverviewResponse = {
       duressEscalated?: boolean;
       sceneSafety?: {
         isSafe?: boolean;
+        isSafeToEnter?: boolean;
         hazardType?: string;
+        hazardFlags?: string[];
         notes?: string;
+        safetyNotes?: string;
         assessedAt?: string;
         assessedBy?: string;
       } | null;
@@ -247,6 +263,7 @@ export type AdminOverviewResponse = {
       } | null;
       hospitalPreArrival?: {
         hospitalName?: string;
+        targetHospitalName?: string;
         hospitalId?: string;
         etaMinutes?: number;
         alertStatus?: string;
@@ -254,15 +271,21 @@ export type AdminOverviewResponse = {
       } | null;
       maxResponders?: number;
       teamResponders?: Array<{
+        id?: string;
         volunteerId: string;
         name: string;
         phone?: string;
         heroTier?: string;
+        heroVehicleType?: string;
+        heroEquipment?: string[];
         trustScore?: number;
         responderRole: string;
         status: string;
         distanceMeters?: number | null;
         etaMinutes?: number | null;
+        heroPanicActive?: boolean;
+        heroPanicReason?: string;
+        safetyAlertOverdue?: boolean;
       }>;
       assignedHero?: {
         volunteerId: string;
@@ -799,12 +822,30 @@ export type IncidentDossier = {
       triggerSource: string;
       prevHash: string;
       evidenceHash: string;
+      serverHmac?: string | null;
       hasPhoto: boolean;
       hasAudio: boolean;
+      photoUrl?: string | null;
+      audioUrl?: string | null;
+      lat?: number | null;
+      lng?: number | null;
       hashValid: boolean;
       createdAt: string;
     }>;
   };
+  goodSamaritanCertificates?: Array<{
+    certificateCode: string;
+    heroId: string;
+    heroName?: string;
+    responderRole?: string;
+    signatureHash?: string;
+    issuedAt?: string;
+  }>;
+  heroShieldCheckins?: Array<{
+    heroId: string;
+    status: string;
+    at: string;
+  }>;
   supervisorSignature: {
     supervisorName: string;
     supervisorId: string;
@@ -1066,17 +1107,28 @@ export type HeroFleetItem = {
   certificateExpiry?: string | null;
   trustScore: number;
   rescuesCount: number;
-  status: "ON_DUTY" | "AVAILABLE" | "ON_MISSION" | "RESTING" | "COOLING_DOWN" | "OFF_DUTY" | "SUSPENDED";
+  status: "ON_DUTY" | "AVAILABLE" | "ON_MISSION" | "RESTING" | "COOLING_DOWN" | "OFF_DUTY" | "SUSPENDED" | "QUARANTINED";
   isOnlineForRescue?: boolean;
   dutyRadiusKm?: number;
   isSuspended?: boolean;
   heroSuspendedUntil?: string | null;
   heroSuspensionReason?: string;
+  isQuarantined?: boolean;
+  heroQuarantinedUntil?: string | null;
+  heroQuarantineReason?: string;
+  openReportsCount?: number;
   heroStrikes?: number;
   activeIncidentId?: string | null;
   heroCooldownUntil?: string | null;
   heroCooldownReason?: string;
   lastDebriefStressScore?: number | null;
+  vehicleType?: string;
+  shiftHoursActive?: number;
+  maxShiftHours?: number;
+  acceptanceRatePct?: number;
+  medianEtaMinutes?: number | null;
+  safetyComplianceScore?: number;
+  ratingCount?: number;
   location: { lat: number; lng: number; district?: string };
   zone: string;
   responseEta: string;
@@ -1090,18 +1142,27 @@ export type HeroFleetResponse = {
   success: true;
   data: {
     fleet: HeroFleetItem[];
+    coverageDeadZones?: Array<{
+      zone: string;
+      heroesWithin5Km: number;
+    }>;
     stats: {
       totalHeroes: number;
       onDutyCount: number;
       onMissionCount: number;
       suspendedCount?: number;
+      quarantinedCount?: number;
+      coolingDownCount?: number;
       totalRescuesThisMonth: number;
       averageResponseTimeMinutes: number;
       bountyFundPoolVND: number;
       bountyDisbursedThisMonthVND: number;
     };
     safeHavensInventory: Array<{
+      id?: string;
       name: string;
+      rawAedStatus?: string;
+      isReady?: boolean;
       aedStatus: string;
       oxygenStatus: string;
       firstAidKit: string;
@@ -4230,6 +4291,7 @@ export type HeroGovernanceAction =
   | "UNSUSPEND_HERO"
   | "FORCE_OFFLINE"
   | "CLEAR_COOLDOWN"
+  | "CLEAR_QUARANTINE"
   | "UPDATE_TIER";
 
 export const updateHeroGovernanceApi = async (
@@ -4249,6 +4311,8 @@ export const updateHeroGovernanceApi = async (
       isOnlineForRescue: boolean;
       heroSuspendedUntil: string | null;
       heroSuspensionReason: string;
+      heroQuarantinedUntil?: string | null;
+      heroQuarantineReason?: string;
       heroStrikes: number;
       heroCooldownUntil: string | null;
     };
@@ -4256,4 +4320,75 @@ export const updateHeroGovernanceApi = async (
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+};
+
+export type SafetyReportItem = {
+  id: string;
+  reportType: "VICTIM_REPORTED_HERO" | "HERO_REPORTED_FAKE_SOS";
+  targetUserId: string;
+  targetUserName: string;
+  targetUserPhone?: string;
+  heroQuarantinedUntil?: string | null;
+  reporterId?: string;
+  incidentId?: string;
+  severity: string;
+  reason: string;
+  notes?: string;
+  status: string;
+  resolutionAction?: string;
+  resolutionNotes?: string;
+  createdAt: string;
+};
+
+export const fetchSafetyReports = async () => {
+  return request<{
+    success: true;
+    data: { total: number; openCount: number; items: SafetyReportItem[] };
+  }>("/admin/safety-reports");
+};
+
+export const resolveSafetyReportApi = async (
+  reportId: string,
+  payload: {
+    action: "DISMISS" | "WARN" | "SUSPEND_7D" | "REVOKE_KYC" | "CLEAR_QUARANTINE";
+    notes?: string;
+  },
+) => {
+  return request<{ success: true; data: any }>(`/admin/safety-reports/${encodeURIComponent(reportId)}/resolve`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
+export type HeroShieldLiveSession = {
+  id: string;
+  incidentId: string;
+  incidentType: string;
+  incidentStatus: string;
+  approxAddress: string;
+  heroId: string;
+  heroName: string;
+  heroPhone: string;
+  heroTier: string;
+  responderRole: string;
+  status: string;
+  heroPanicActive: boolean;
+  heroPanicAt?: string | null;
+  heroPanicReason?: string;
+  safetyAlertOverdue: boolean;
+  safetyCheckinDueAt?: string | null;
+  lastSafetyCheckinAt?: string | null;
+  safetyCheckinCount: number;
+};
+
+export const fetchHeroShieldLiveSessions = async () => {
+  return request<{
+    success: true;
+    data: {
+      total: number;
+      panicCount: number;
+      overdueCount: number;
+      sessions: HeroShieldLiveSession[];
+    };
+  }>("/admin/heroshield/live-sessions");
 };

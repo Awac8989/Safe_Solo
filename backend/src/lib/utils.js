@@ -81,18 +81,68 @@ function sanitizeUser(user) {
     walletBalance: Number(user.walletBalance || 0),
     bountyClaimed: Number(user.bountyClaimed || 0),
     heroSkills: user.heroSkills || [],
+    heroVehicleType: user.heroVehicleType || 'MOTORBIKE',
+    heroEquipment: Array.isArray(user.heroEquipment) ? user.heroEquipment : [],
+    shiftStartedAt: user.shiftStartedAt || null,
+    maxShiftHours: Number(user.maxShiftHours || 8),
+    heroSafetyScore: Number(user.heroSafetyScore ?? 100),
+    heroQuarantinedUntil: user.heroQuarantinedUntil || null,
+    heroQuarantineReason: user.heroQuarantineReason || '',
+    heroSuspendedUntil: user.heroSuspendedUntil || null,
+    heroSuspensionReason: user.heroSuspensionReason || '',
+    heroRatingAvg: Number(user.heroRatingAvg || 0),
+    heroRatingCount: Number(user.heroRatingCount || 0),
+    blockedHeroIds: Array.isArray(user.blockedHeroIds) ? user.blockedHeroIds : [],
     certificateExpiry: user.certificateExpiry || null,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
 }
 
-function fuzzCoordinates(lat, lng) {
-  const latOffset = (Math.random() - 0.5) * 0.001;
-  const lngOffset = (Math.random() - 0.5) * 0.001;
+/**
+ * Nhóm 31: Trả về thông tin tối thiểu an toàn khi hiển thị chéo giữa Nạn nhân ↔ Hiệp sĩ ↔ Chat.
+ * Tuyệt đối KHÔNG lộ live lastLat/lastLng, phoneNumber, email, emergencyContacts, walletBalance, dateOfBirth.
+ */
+function sanitizeCrossPartyUser(user) {
+  if (!user) return null;
+  const merged = mergeUserSensitivePayload(user);
+  const name = fullName(merged);
   return {
-    fuzzedLat: Number((lat + latOffset).toFixed(6)),
-    fuzzedLng: Number((lng + lngOffset).toFixed(6)),
+    id: merged.id || merged._id,
+    fullName: name || 'Thành viên SafeSolo',
+    name: name || 'Thành viên SafeSolo',
+    avatar: merged.avatar || null,
+    isHero: Boolean(merged.isHero),
+    isKycVerified: Boolean(merged.isKycVerified),
+    heroTier: merged.heroTier || 'NONE',
+    professionCategory: merged.professionCategory || null,
+    credentialNumber: merged.credentialNumber || '',
+    workingUnit: merged.workingUnit || '',
+    trustScore: Number(merged.trustScore || 0),
+    heroSafetyScore: Number(merged.heroSafetyScore ?? 100),
+    heroRatingAvg: Number(merged.heroRatingAvg || 0),
+    heroRatingCount: Number(merged.heroRatingCount || 0),
+    rescuesCount: Number(merged.rescuesCount || 0),
+    heroSkills: Array.isArray(merged.heroSkills) ? merged.heroSkills : [],
+    heroVehicleType: merged.heroVehicleType || 'MOTORBIKE',
+    heroEquipment: Array.isArray(merged.heroEquipment) ? merged.heroEquipment : [],
+    isOnlineForRescue: Boolean(merged.isOnlineForRescue),
+    dutyRadiusKm: Number(merged.dutyRadiusKm || 3),
+    heroBio: merged.heroBio || '',
+  };
+}
+
+/**
+ * Nhóm 31: Làm mờ tọa độ Tier-1 chuẩn ±150m đến ±220m trước khi Hiệp sĩ nhận ca (chống rò rỉ địa chỉ chính xác).
+ */
+function fuzzCoordinates(lat, lng) {
+  const latDeg = 0.0016 + Math.random() * 0.0005; // ~178m - 233m
+  const lngDeg = 0.0016 + Math.random() * 0.0005;
+  const latSign = Math.random() < 0.5 ? -1 : 1;
+  const lngSign = Math.random() < 0.5 ? -1 : 1;
+  return {
+    fuzzedLat: Number((lat + latSign * latDeg).toFixed(6)),
+    fuzzedLng: Number((lng + lngSign * lngDeg).toFixed(6)),
   };
 }
 
@@ -130,6 +180,7 @@ module.exports = {
   splitFullName,
   normalizeEmail,
   sanitizeUser,
+  sanitizeCrossPartyUser,
   fuzzCoordinates,
   haversineKm,
   paginate,

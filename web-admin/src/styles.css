@@ -109,3 +109,16 @@
     linear-gradient(90deg, color-mix(in oklab, var(--info) 8%, transparent) 1px, transparent 1px);
   background-size: 40px 40px;
 }
+
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print,
+  nav,
+  aside {
+    display: none !important;
+  }
+}

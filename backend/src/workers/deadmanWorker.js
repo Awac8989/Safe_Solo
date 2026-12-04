@@ -16,10 +16,13 @@ function startDeadManWorker(io) {
 
   setInterval(async () => {
     try {
-      // 1. Kiểm tra và xử lý khẩn cấp các hành trình lộ trình quá hạn (Journey Check-in)
+      // 1. Kiểm tra và xử lý khẩn cấp các hành trình lộ trình quá hạn & lệch tuyến >30s không phản hồi
       try {
         const journeyService = require('../services/journeyService');
         await journeyService.checkAndEscalateOverdueJourneys(io);
+        if (typeof journeyService.checkAndEscalateUnansweredAnomalies === 'function') {
+          await journeyService.checkAndEscalateUnansweredAnomalies(io);
+        }
       } catch (journeyErr) {
         console.warn('[DeadManWorker] Journey escalation check error:', journeyErr.message);
       }

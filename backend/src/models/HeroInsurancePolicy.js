@@ -47,6 +47,11 @@ const heroInsurancePolicySchema = new mongoose.Schema(
       payoutAmountVND: Number,
       settledAt: Date,
     },
+
+    // Nhóm 31: Chống nhận thưởng trùng / farm tiền trên complete-mission
+    bountyAwarded: { type: Boolean, default: false, index: true },
+    bountyAwardedAt: { type: Date, default: null },
+    bountyAmountVND: { type: Number, default: 0 },
   },
   {
     timestamps: true,

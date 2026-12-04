@@ -100,7 +100,28 @@ class SafeTagService {
 
     const requester = await User.findById(doctorOrHeroUserId);
     if (!requester || (requester.heroTier === 'NONE' && requester.role !== 'admin' && requester.role !== 'doctor')) {
-      throw new Error('Bạn không có thẩm quyền chuyên môn y tế để truy cập hồ sơ chi tiết');
+      const err = new Error('Bạn không có thẩm quyền chuyên môn y tế để truy cập hồ sơ chi tiết');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Nhóm 31 P0: Hiệp sĩ bắt buộc phải đang được giao một sự cố ACTIVE của đúng nạn nhân này mới được mở Tầng 2!
+    if (requester.role !== 'admin' && requester.role !== 'doctor') {
+      const RescueIncident = require('../models/RescueIncident');
+      const activeIncident = await RescueIncident.findOne({
+        ...(incidentId ? { _id: incidentId } : {}),
+        victimId: safeTag.userId,
+        status: { $in: RescueIncident.ACTIVE_STATUSES },
+        $or: [
+          { assignedVolunteerId: String(doctorOrHeroUserId) },
+          { backupVolunteerIds: String(doctorOrHeroUserId) },
+        ],
+      }).lean();
+      if (!activeIncident) {
+        const err = new Error('Hiệp sĩ chỉ được mở hồ sơ SafeTag Tầng 2 trong thời gian đang trực tiếp ứng cứu sự cố khẩn cấp của nạn nhân.');
+        err.statusCode = 403;
+        throw err;
+      }
     }
 
     const rawMed = await MedicalProfile.findOne({ userId: safeTag.userId });
@@ -242,6 +263,21 @@ class SafeTagService {
 
     const safeTag = await SafeTag.findOne({ tagCode, status: 'ACTIVE' });
     if (!safeTag) throw new Error('Thẻ SafeTag không tồn tại hoặc đã bị khóa');
+
+    // Nhóm 31 P0: Chỉ nhân viên y tế / Hiệp sĩ đã xác thực KYC / Admin mới được gọi Emergency Bypass (cấm user thường nhập chuỗi giả!)
+    if (paramedicId) {
+      const caller = await User.findById(paramedicId).lean();
+      const allowed =
+        caller &&
+        (caller.role === 'admin' ||
+          caller.role === 'doctor' ||
+          (caller.isKycVerified && ['TIER_3_MEDIC', 'TIER_PARAMEDIC_MEDIC', 'TIER_2_PHTLS'].includes(caller.heroTier)));
+      if (!allowed) {
+        const err = new Error('Chỉ Bác sĩ 115, Điều phối viên TOC hoặc Hiệp sĩ y tế đã xác thực mới được giải tỏa khẩn cấp SafeTag.');
+        err.statusCode = 403;
+        throw err;
+      }
+    }
 
     // Lưu vào lịch sử giải tỏa y tế khẩn cấp
     safeTag.emergencyAccessBypasses.push({

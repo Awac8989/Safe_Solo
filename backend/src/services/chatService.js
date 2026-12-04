@@ -6,7 +6,7 @@ const EmergencyLog = require('../models/EmergencyLog');
 const RescueIncident = require('../models/RescueIncident');
 const User = require('../models/User');
 const { AppError } = require('../lib/errors');
-const { sanitizeUser } = require('../lib/utils');
+const { sanitizeCrossPartyUser } = require('../lib/utils');
 const { decryptMessagePayload, encryptMessagePayload } = require('../lib/sensitivePayloadCodec');
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
 const { resolveGuardiansForUser } = require('./guardianResolverService');
@@ -113,14 +113,21 @@ class ChatService {
       return this.getOrCreateFamilyRoom(cleanA);
     }
 
+    const users = await User.find({ _id: { $in: [cleanA, cleanB] } }).lean();
+    const userMap = new Map(users.map((u) => [String(u._id), u]));
+    // Nhóm 31 P0: Chặn tạo phòng DM nếu 1 trong 2 người đã chặn nhau (blockedHeroIds)
+    const userABlocked = Array.isArray(userMap.get(cleanA)?.blockedHeroIds) && userMap.get(cleanA).blockedHeroIds.includes(cleanB);
+    const userBBlocked = Array.isArray(userMap.get(cleanB)?.blockedHeroIds) && userMap.get(cleanB).blockedHeroIds.includes(cleanA);
+    if (userABlocked || userBBlocked) {
+      throw new AppError('Không thể nhắn tin vì một trong hai người đã bật chế độ chặn an toàn.', 403);
+    }
+
     let room = await ChatRoom.findOne({
       roomType: 'DIRECT',
       participantIds: { $all: [cleanA, cleanB], $size: 2 },
     });
 
     if (!room) {
-      const users = await User.find({ _id: { $in: [cleanA, cleanB] } }).lean();
-      const userMap = new Map(users.map((u) => [String(u._id), u]));
       const nameA = userMap.get(cleanA)?.fullName || 'Người dùng';
       const nameB = userMap.get(cleanB)?.fullName || 'Người thân';
       room = await ChatRoom.create({
@@ -287,7 +294,7 @@ class ChatService {
     const senders = senderIds.length
       ? await User.find({ _id: { $in: senderIds } }).lean()
       : [];
-    const senderMap = new Map(senders.map((item) => [item._id, sanitizeUser(item)]));
+    const senderMap = new Map(senders.map((item) => [item._id, sanitizeCrossPartyUser(item)]));
 
     return messages.map((message) => {
       const sanitized = message.senderId ? senderMap.get(message.senderId) || null : null;
@@ -296,11 +303,25 @@ class ChatService {
         id: message._id,
         ...decryptMessagePayload(message),
         sender: sanitized,
-        senderName: sanitized?.fullName || (message.senderId ? 'Người thân' : 'Hệ thống'),
-        senderPhone: sanitized?.phoneNumber || '',
+        senderName: sanitized?.fullName || (message.senderId ? 'Thành viên SafeSolo' : 'Hệ thống'),
+        senderPhone: '',
         senderAvatar: sanitized?.avatar || null,
       };
     });
+  }
+
+  /**
+   * Nhóm 31: Gỡ ngay Hiệp sĩ hủy ca / bị từ chối / timeout khỏi phòng chat sự cố.
+   */
+  async removeResponderFromIncidentRoom(incidentId, responderId) {
+    if (!incidentId || !responderId) return null;
+    const rid = String(responderId);
+    const room = await ChatRoom.findOne({ incidentId });
+    if (!room) return null;
+    room.responderIds = (room.responderIds || []).filter((id) => String(id) !== rid);
+    room.participantIds = (room.participantIds || []).filter((id) => String(id) !== rid);
+    await room.save();
+    return room;
   }
 
   async closeChatRoom(incidentId) {
@@ -308,6 +329,10 @@ class ChatService {
     if (!room) {
       throw new AppError('Chat room not found for this incident', 404);
     }
+    // Nhóm 31 P0: Thu hồi quyền đọc phòng chat sự cố của toàn bộ Hiệp sĩ khi ca đã đóng!
+    const formerResponders = new Set((room.responderIds || []).map((id) => String(id)));
+    room.responderIds = [];
+    room.participantIds = (room.participantIds || []).filter((id) => !formerResponders.has(String(id)));
     room.status = 'READ_ONLY';
     room.closedAt = new Date();
     await room.save();

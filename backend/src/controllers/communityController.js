@@ -1,7 +1,7 @@
 const User = require('../models/User');
 const ThankYouNote = require('../models/ThankYouNote');
 const trustService = require('../services/trustService');
-const { sanitizeUser, haversineKm } = require('../lib/utils');
+const { sanitizeCrossPartyUser, haversineKm } = require('../lib/utils');
 const { getIo } = require('../sockets/socketServer');
 
 function computeHeroRank(rescuesCount = 0) {
@@ -14,12 +14,12 @@ function computeHeroRank(rescuesCount = 0) {
 }
 
 function sanitizeHeroPublicProfile(user, extra = {}) {
-  const sanitized = sanitizeUser(user);
-  delete sanitized.email;
-  delete sanitized.phone;
+  const sanitized = sanitizeCrossPartyUser(user) || {};
   const rank = computeHeroRank(sanitized.rescuesCount);
   const cooldownMs = user?.heroCooldownUntil ? new Date(user.heroCooldownUntil).getTime() : 0;
+  const quarantinedMs = user?.heroQuarantinedUntil ? new Date(user.heroQuarantinedUntil).getTime() : 0;
   const isInCooldown = cooldownMs > Date.now();
+  const isQuarantined = quarantinedMs > Date.now();
   return {
     ...sanitized,
     trust_score: sanitized.trustScore,
@@ -28,10 +28,17 @@ function sanitizeHeroPublicProfile(user, extra = {}) {
     isOnlineForRescue: Boolean(user?.isOnlineForRescue),
     dutyRadiusKm: Number(user?.dutyRadiusKm || 3),
     heroBio: user?.heroBio || '',
+    heroCooldownUntil: user?.heroCooldownUntil || null,
+    heroCooldownReason: user?.heroCooldownReason || '',
+    heroQuarantinedUntil: user?.heroQuarantinedUntil || null,
+    heroQuarantineReason: user?.heroQuarantineReason || '',
+    shiftStartedAt: user?.shiftStartedAt || null,
+    maxShiftHours: Number(user?.maxShiftHours || 8),
     heroRankTitle: rank.title,
     nextRankTarget: rank.nextTarget,
     rankBadgeColor: rank.badgeColor,
     isInCooldown,
+    isQuarantined,
     ...extra,
   };
 }
@@ -134,9 +141,10 @@ class CommunityController {
       const overrideCooldown = Boolean(req.body?.overrideCooldown);
       const cooldownMs = user.heroCooldownUntil ? new Date(user.heroCooldownUntil).getTime() : 0;
       const suspendedMs = user.heroSuspendedUntil ? new Date(user.heroSuspendedUntil).getTime() : 0;
+      const quarantinedMs = user.heroQuarantinedUntil ? new Date(user.heroQuarantinedUntil).getTime() : 0;
       const certExpired = user.certificateExpiry && new Date(user.certificateExpiry).getTime() <= Date.now();
 
-      // Nguyên tắc Zero Unqualified Responder: Bắt buộc KYC + chứng chỉ còn hạn + không bị đình chỉ mới được bật trực!
+      // Nguyên tắc Zero Unqualified Responder + Fatigue Guard + Auto-Quarantine (Nhóm 31)
       if (nextOnline) {
         if (!user.isKycVerified || !user.isHero) {
           return res.status(403).json({
@@ -152,6 +160,13 @@ class CommunityController {
             error: `Quyền trực chiến Hiệp sĩ của bạn đang tạm đình chỉ${user.heroSuspensionReason ? `: ${user.heroSuspensionReason}` : ''}.`,
           });
         }
+        if (quarantinedMs > Date.now()) {
+          return res.status(403).json({
+            success: false,
+            code: 'HERO_QUARANTINED',
+            error: `Tài khoản Hiệp sĩ đang tạm khóa kiểm duyệt an toàn${user.heroQuarantineReason ? `: ${user.heroQuarantineReason}` : ''}. Vui lòng chờ TOC xác minh.`,
+          });
+        }
         if (certExpired) {
           return res.status(403).json({
             success: false,
@@ -159,23 +174,40 @@ class CommunityController {
             error: 'Chứng chỉ chuyên môn của bạn đã hết hạn. Vui lòng cập nhật chứng chỉ mới để tiếp tục trực chiến.',
           });
         }
-      }
-
-      if (nextOnline && cooldownMs > Date.now() && !overrideCooldown) {
-        return res.status(200).json({
-          success: true,
-          cooldownWarning: true,
-          message: 'Bạn đang trong thời gian nghỉ hồi phục tâm lý 24h sau ca cứu hộ nặng. Bạn có thể nghỉ thêm hoặc xác nhận quay lại trực chiến.',
-          data: sanitizeHeroPublicProfile(user),
-        });
+        // Nhóm 31 Fatigue Guard: KHÔNG cho client tự bypass khóa hồi phục tâm lý 24h (chỉ Admin TOC gỡ được!)
+        if (cooldownMs > Date.now()) {
+          const remainHours = Math.max(1, Math.ceil((cooldownMs - Date.now()) / (3600 * 1000)));
+          return res.status(403).json({
+            success: false,
+            cooldownWarning: true,
+            code: 'HERO_COOLDOWN_LOCKED',
+            cooldownRemainingHours: remainHours,
+            error: `Bạn đang trong thời gian bắt buộc nghỉ hồi phục tâm lý (còn khoảng ${remainHours} giờ). Chỉ Điều phối viên TOC mới có quyền mở khóa sớm sau khi xác nhận sức khỏe.`,
+            data: sanitizeHeroPublicProfile(user),
+          });
+        }
+        // Giới hạn tối đa 3 ca P1 trong 24 giờ chống kiệt sức
+        const VolunteerResponse = require('../models/VolunteerResponse');
+        const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const recentCompleted = await VolunteerResponse.countDocuments({
+          volunteerId: user._id,
+          status: 'COMPLETED',
+          updatedAt: { $gte: last24h },
+        }).catch(() => 0);
+        if (recentCompleted >= 3 && !overrideCooldown) {
+          return res.status(200).json({
+            success: true,
+            fatigueWarning: true,
+            missionsLast24h: recentCompleted,
+            message: `Bạn đã hoàn thành ${recentCompleted} ca cứu hộ trong 24 giờ qua. Khuyến nghị nghỉ ngơi để đảm bảo an toàn.`,
+            data: sanitizeHeroPublicProfile(user),
+          });
+        }
       }
 
       user.isOnlineForRescue = nextOnline;
       user.dutyRadiusKm = radiusKm;
-      if (nextOnline && overrideCooldown) {
-        user.heroCooldownUntil = null;
-        user.heroCooldownReason = '';
-      }
+      user.shiftStartedAt = nextOnline ? (user.shiftStartedAt || new Date()) : null;
       if (typeof req.body?.heroBio === 'string') {
         user.heroBio = req.body.heroBio.trim().slice(0, 220);
       }
@@ -221,7 +253,7 @@ class CommunityController {
       const volunteerId = req.params.id;
 
       const hero = await User.findById(volunteerId).lean();
-      if (!hero) {
+      if (!hero || (!hero.isHero && !hero.isKycVerified && Number(hero.rescuesCount || 0) <= 0)) {
         return res.status(404).json({
           success: false,
           error: 'Volunteer not found',
@@ -404,6 +436,89 @@ class CommunityController {
           recentKudos,
           generatedAt: new Date().toISOString(),
         },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // ==================== NHÓM 31: TRANG BỊ SẴN SÀNG HIỆP SĨ & CHẶN HIỆP SĨ ====================
+
+  async updateHeroReadiness(req, res, next) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
+      const user = await User.findById(userId);
+      if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+
+      const allowedVehicles = ['WALK', 'MOTORBIKE', 'CAR'];
+      const allowedGear = ['FIRST_AID_KIT', 'TOURNIQUET', 'PORTABLE_AED', 'FLASHLIGHT', 'PPE_GLOVES', 'OXYGEN', 'HELMET'];
+
+      if (req.body?.heroVehicleType && allowedVehicles.includes(String(req.body.heroVehicleType).toUpperCase())) {
+        user.heroVehicleType = String(req.body.heroVehicleType).toUpperCase();
+      }
+      if (Array.isArray(req.body?.heroEquipment)) {
+        user.heroEquipment = Array.from(
+          new Set(
+            req.body.heroEquipment
+              .map((g) => String(g).toUpperCase().trim())
+              .filter((g) => allowedGear.includes(g)),
+          ),
+        );
+      }
+      if (req.body?.maxShiftHours != null) {
+        user.maxShiftHours = Math.max(1, Math.min(16, Number(req.body.maxShiftHours) || 8));
+      }
+      await user.save();
+      res.json({
+        success: true,
+        data: sanitizeHeroPublicProfile(user),
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async blockHero(req, res, next) {
+    try {
+      const userId = req.user?.id;
+      const targetHeroId = String(req.params.id || '').trim();
+      if (!userId || !targetHeroId) {
+        return res.status(400).json({ success: false, error: 'Invalid hero id' });
+      }
+      if (String(userId) === targetHeroId) {
+        return res.status(400).json({ success: false, error: 'Cannot block yourself' });
+      }
+      await User.updateOne({ _id: userId }, { $addToSet: { blockedHeroIds: targetHeroId } });
+      res.json({
+        success: true,
+        blockedHeroId: targetHeroId,
+        message: 'Đã chặn Hiệp sĩ này khỏi mọi lượt điều phối SOS, tin nhắn và cuộc gọi của bạn.',
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async unblockHero(req, res, next) {
+    try {
+      const userId = req.user?.id;
+      const targetHeroId = String(req.params.id || '').trim();
+      await User.updateOne({ _id: userId }, { $pull: { blockedHeroIds: targetHeroId } });
+      res.json({ success: true, unblockedHeroId: targetHeroId });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async listBlockedHeroes(req, res, next) {
+    try {
+      const user = await User.findById(req.user?.id).select('blockedHeroIds').lean();
+      const ids = Array.isArray(user?.blockedHeroIds) ? user.blockedHeroIds : [];
+      const docs = ids.length ? await User.find({ _id: { $in: ids } }).lean() : [];
+      res.json({
+        success: true,
+        data: docs.map((d) => sanitizeHeroPublicProfile(d)),
       });
     } catch (error) {
       next(error);

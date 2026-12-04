@@ -3,11 +3,12 @@ const emergencyService = require('../services/emergencyService');
 class EmergencyController {
   async silentSos(req, res, next) {
     try {
+      const bodySnapshot = req.body && typeof req.body === 'object' ? { ...req.body } : {};
       res.status(200).json({ success: true, message: 'Alarm disabled' });
 
       setImmediate(async () => {
         try {
-          await emergencyService.createSilentSosIncident(req.user.id);
+          await emergencyService.createSilentSosIncident(req.user.id, bodySnapshot);
         } catch (error) {
           // eslint-disable-next-line no-console
           console.error('Silent SOS background failure:', error.message);
@@ -29,6 +30,14 @@ class EmergencyController {
 
   async smsInboundRelay(req, res, next) {
     try {
+      // Nhóm 31 P0: Xác thực webhook secret chống giả mạo SMS tạo SOS bẫy Hiệp sĩ
+      const configuredSecret = String(process.env.SMS_RELAY_WEBHOOK_SECRET || '').trim();
+      if (configuredSecret) {
+        const providedSecret = String(req.headers['x-sms-webhook-secret'] || req.headers['x-webhook-secret'] || '').trim();
+        if (providedSecret !== configuredSecret) {
+          return res.status(401).json({ success: false, message: 'Invalid SMS webhook signature' });
+        }
+      }
       const { senderPhone, smsBody } = req.body;
       const result = await emergencyService.processSmsInboundRelay(senderPhone, smsBody);
       res.status(200).json({ success: true, data: result });

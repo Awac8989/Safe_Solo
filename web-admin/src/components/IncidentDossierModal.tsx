@@ -57,6 +57,17 @@ export function IncidentDossierModal({ incidentId, onClose }: IncidentDossierMod
     window.print();
   };
 
+  const handleExportJson = () => {
+    if (!dossier) return;
+    const blob = new Blob([JSON.stringify(dossier, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${dossier.dossierId || `DOS-${incidentId}`}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm overflow-y-auto">
       <div className="relative w-full max-w-4xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden my-6">
@@ -72,7 +83,14 @@ export function IncidentDossierModal({ incidentId, onClose }: IncidentDossierMod
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 no-print">
+            <button
+              onClick={handleExportJson}
+              disabled={!dossier}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 transition disabled:opacity-40"
+            >
+              <FileText className="h-3.5 w-3.5" /> Xuất JSON Pháp y
+            </button>
             <button
               onClick={handlePrint}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold hover:bg-accent transition"
@@ -364,11 +382,11 @@ export function IncidentDossierModal({ incidentId, onClose }: IncidentDossierMod
                       Chưa ghi nhận gói bằng chứng Blackbox/Evidence rời gắn trực tiếp vào ca này (sử dụng con dấu tổng thể SBAR SHA-256).
                     </div>
                   ) : (
-                    <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
                       {dossier.evidenceChain.items.map((ev) => (
                         <div
                           key={ev.id}
-                          className="rounded-lg border border-border/70 bg-background/60 p-2 text-[11px] font-mono space-y-0.5"
+                          className="rounded-lg border border-border/70 bg-background/60 p-2.5 text-[11px] font-mono space-y-1.5"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-bold text-foreground">
@@ -376,19 +394,58 @@ export function IncidentDossierModal({ incidentId, onClose }: IncidentDossierMod
                             </span>
                             <span className={ev.hashValid ? "text-emerald-400" : "text-rose-400"}>
                               {ev.hashValid ? "SHA-256 VALID" : "TAMPER DETECTED"}
+                              {ev.serverHmac ? " · HMAC SEALED" : ""}
                             </span>
                           </div>
                           <div className="text-[10px] text-muted-foreground truncate">
                             prevHash: {ev.prevHash.slice(0, 18)}... &rarr; hash: {ev.evidenceHash.slice(0, 22)}...
                           </div>
+                          {ev.photoUrl && (
+                            <div className="pt-1">
+                              <img
+                                src={ev.photoUrl}
+                                alt={`Bằng chứng Hộp đen #${ev.sequenceNumber}`}
+                                className="max-h-44 rounded-lg border border-border object-contain bg-black/40"
+                              />
+                            </div>
+                          )}
+                          {ev.audioUrl && (
+                            <div className="pt-1">
+                              <audio controls src={ev.audioUrl} className="w-full h-8" />
+                            </div>
+                          )}
                           <div className="text-[10px] text-sky-400">
                             {ev.hasPhoto ? "Ảnh hiện trường ✓ " : ""}
-                            {ev.hasAudio ? "Ghi âm hiện trường ✓" : ""}
+                            {ev.hasAudio ? "Ghi âm hiện trường ✓ " : ""}
+                            {ev.lat != null && ev.lng != null ? `GPS: ${ev.lat.toFixed(5)}, ${ev.lng.toFixed(5)}` : ""}
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Nhóm 31: Chứng nhận Nghĩa hiệp Good Samaritan HMAC-SHA256 */}
+              {dossier.goodSamaritanCertificates && dossier.goodSamaritanCertificates.length > 0 && (
+                <div className="p-3.5 rounded-xl border border-sky-500/30 bg-sky-500/5 space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4" />
+                    CHỨNG NHẬN NGHĨA HIỆP GOOD SAMARITAN (ĐIỀU 87 LUẬT KCB 2023)
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {dossier.goodSamaritanCertificates.map((cert, idx) => (
+                      <div key={idx} className="rounded-lg border border-sky-500/25 bg-background/70 p-2.5 text-xs space-y-0.5">
+                        <div className="font-mono font-bold text-emerald-400">{cert.certificateCode}</div>
+                        <div className="font-semibold text-foreground">{cert.heroName || cert.heroId} · {cert.responderRole || "HERO"}</div>
+                        {cert.signatureHash && (
+                          <div className="font-mono text-[10px] text-muted-foreground truncate">
+                            HMAC: {cert.signatureHash.slice(0, 28)}...
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

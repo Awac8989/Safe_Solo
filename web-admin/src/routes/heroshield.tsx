@@ -35,6 +35,7 @@ import {
   fetchHeroPolicies,
   fetchHeroRestockVouchers,
   fetchHeroShieldCandidates,
+  fetchHeroShieldLiveSessions,
   issueRestockVoucherFromSbar,
   redeemHeroRestockVoucher,
   settleHeroClaim,
@@ -43,6 +44,7 @@ import {
   type HeroShieldClaimItem,
   type RestockVoucherItem,
 } from "@/lib/api";
+import { useTocRescueSocket } from "@/hooks/useTocRescueSocket";
 
 export const Route = createFileRoute("/heroshield")({
   head: () => ({ meta: [{ title: "HeroShield: Bảo Hiểm Ngoại Viện & Bồi Hoàn Vật Tư - SafeSolo Admin" }] }),
@@ -51,8 +53,10 @@ export const Route = createFileRoute("/heroshield")({
 
 function HeroShieldManagementPage() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"POLICIES" | "RESTOCK_VOUCHERS" | "CLAIMS">("POLICIES");
+  const [activeTab, setActiveTab] = useState<"POLICIES" | "RESTOCK_VOUCHERS" | "CLAIMS" | "LIVE_SESSIONS">("POLICIES");
   const [targetHeroId, setTargetHeroId] = useState<string>("ALL");
+
+  useTocRescueSocket();
   const [voucherModalOpen, setVoucherModalOpen] = useState(false);
   const [incidentIdInput, setIncidentIdInput] = useState("INC_TRAUMA_9921");
   const [sbarNoteInput, setSbarNoteInput] = useState(
@@ -95,6 +99,16 @@ function HeroShieldManagementPage() {
     queryFn: () => fetchHeroClaims(targetHeroId),
     refetchInterval: 15000,
   });
+
+  // 5. Nhóm 31: Giám sát Phiên HeroShield Live (Check-in 5 phút & Hero Panic P0)
+  const { data: liveSessionsData, refetch: refetchLiveSessions } = useQuery({
+    queryKey: ["heroshield-live-sessions"],
+    queryFn: fetchHeroShieldLiveSessions,
+    refetchInterval: 10000,
+  });
+  const liveSessions = liveSessionsData?.data?.sessions || [];
+  const livePanicCount = liveSessionsData?.data?.panicCount || 0;
+  const liveOverdueCount = liveSessionsData?.data?.overdueCount || 0;
 
   // Phát hành Voucher SBAR
   const issueVoucherMutation = useMutation({
@@ -341,6 +355,23 @@ function HeroShieldManagementPage() {
                 </span>
               )}
             </button>
+            <button
+              id="tab-live-sessions"
+              onClick={() => setActiveTab("LIVE_SESSIONS")}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all ${
+                activeTab === "LIVE_SESSIONS"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "bg-muted/50 text-muted-foreground hover:bg-muted"
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4" />
+              HeroShield Live ({liveSessions.length})
+              {(livePanicCount + liveOverdueCount) > 0 && (
+                <span className="rounded-full bg-rose-600 text-white px-1.5 py-0.2 text-[10px] font-extrabold animate-pulse">
+                  {livePanicCount + liveOverdueCount} ⚠️
+                </span>
+              )}
+            </button>
           </div>
 
           {/* Chọn Hiệp Sĩ thật từ Database */}
@@ -367,6 +398,7 @@ function HeroShieldManagementPage() {
                 void refetchPolicies();
                 void refetchVouchers();
                 void refetchClaims();
+                void refetchLiveSessions();
               }}
               className="flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted transition"
             >
@@ -658,6 +690,88 @@ function HeroShieldManagementPage() {
             )}
           </div>
         )}
+        {/* Nhóm 31: TAB 4 - GIÁM SÁT PHIÊN HEROSHIELD LIVE (CHECK-IN 5 PHÚT & HERO PANIC) */}
+        {activeTab === "LIVE_SESSIONS" && (
+          <div className="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+            <div className="border-b border-border p-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                  Giám Sát An Toàn Hiệp Sĩ Thời Gian Thực (HeroShield Live 5-Min Check-In)
+                </h3>
+                <p className="text-[11px] text-muted-foreground">
+                  Theo dõi từng Hiệp sĩ đang tác chiến hiện trường, tự động báo Đỏ TOC nếu quá hạn check-in 5 phút hoặc bấm nút Hero Panic P0.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                <span className="rounded-full bg-rose-500/15 border border-rose-500/30 px-2.5 py-0.5 text-rose-300">
+                  🆘 {livePanicCount} Hero Panic
+                </span>
+                <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-amber-300">
+                  ⏰ {liveOverdueCount} Quá hạn Check-in
+                </span>
+              </div>
+            </div>
+            {liveSessions.length === 0 ? (
+              <div className="p-8 text-center text-xs text-muted-foreground">
+                Hiện không có Hiệp sĩ nào đang trong phiên tác chiến trực tiếp.
+              </div>
+            ) : (
+              <div className="divide-y divide-border/60">
+                {liveSessions.map((sess) => (
+                  <div
+                    key={sess.id}
+                    className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs ${
+                      sess.heroPanicActive
+                        ? "bg-rose-950/35"
+                        : sess.safetyAlertOverdue
+                        ? "bg-amber-950/25"
+                        : ""
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-foreground text-sm">{sess.heroName}</span>
+                        <span className="font-mono text-[11px] text-muted-foreground">{sess.heroPhone}</span>
+                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                          {sess.responderRole} · {sess.status}
+                        </span>
+                        {sess.heroPanicActive && (
+                          <span className="rounded bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white animate-pulse">
+                            🆘 HERO PANIC P0
+                          </span>
+                        )}
+                        {!sess.heroPanicActive && sess.safetyAlertOverdue && (
+                          <span className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-black text-black">
+                            ⚠️ QUÁ HẠN CHECK-IN 5P
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Ca: <strong className="font-mono text-foreground">{sess.incidentId}</strong> ({sess.incidentType}) · {sess.approxAddress}
+                      </div>
+                      {sess.heroPanicReason && (
+                        <div className="text-[11px] text-rose-300 font-semibold">
+                          Lý do Hero Panic: {sess.heroPanicReason}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right font-mono text-[11px] text-muted-foreground shrink-0">
+                      <div className="text-emerald-400 font-bold">✓ {sess.safetyCheckinCount} lần check-in an toàn</div>
+                      <div>
+                        Hạn kế tiếp:{" "}
+                        {sess.safetyCheckinDueAt
+                          ? new Date(sess.safetyCheckinDueAt).toLocaleTimeString("vi-VN")
+                          : "--"}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
       </main>
 
       {/* MODAL 1: CẤP VOUCHER VẬT TƯ Y TẾ SBAR */}

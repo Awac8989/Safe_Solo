@@ -95,7 +95,7 @@ class SafetyTimerService {
         durationMinutes,
         expiresAt: expiresAt.toISOString(),
       },
-    }).catch(() => {});
+    }).catch(() => { });
 
     return this._format(session);
   }
@@ -140,8 +140,9 @@ class SafetyTimerService {
       incidentType: isDuress ? 'SILENT_DURESS_SOS' : 'SAFETY_TIMER_OVERDUE',
       severity: isDuress ? 1 : 2,
       severityLevel: isDuress ? 'P0_SILENT' : 'P1_CRITICAL',
-      isSilentDuress: Boolean(isDuress),
-      status: 'DISPATCHING_R1',
+      duressEscalated: Boolean(isDuress),
+      maxResponders: isDuress ? 0 : 2,
+      status: isDuress ? 'ACTIVE' : 'DISPATCHING_R1',
       source: isDuress ? 'SAFETY_TIMER_DURESS' : 'SAFETY_TIMER_OVERDUE',
       exactLat: latVal,
       exactLng: lngVal,
@@ -194,7 +195,7 @@ class SafetyTimerService {
         shareToken,
         isDuress,
       },
-    }).catch(() => {});
+    }).catch(() => { });
 
     const io = safeGetIo();
     if (io) {
@@ -222,7 +223,7 @@ class SafetyTimerService {
         location: hasLatLng ? { lat: latVal, lng: lngVal, address: incident.approxAddress } : null,
         skipRadarBroadcast: true,
         forceAllowWhileSos: true,
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return {
@@ -266,6 +267,22 @@ class SafetyTimerService {
         escalatedIncidentId: escalated.incidentId,
         escalatedShareToken: escalated.shareToken,
       };
+    }
+
+    // Nhóm 31 P0: Nếu người dùng đã đặt Real PIN và gửi pin (hoặc yêu cầu PIN) -> bắt buộc khớp Real PIN!
+    const configuredRealPin = String(user?.realPin || '').trim();
+    if (configuredRealPin.length > 0 && (enteredPin.length > 0 || payload.requirePin !== false)) {
+      if (enteredPin.length < 4) {
+        const err = new Error('Vui lòng nhập Mã PIN an toàn để kết thúc phiên hẹn giờ.');
+        err.statusCode = 400;
+        throw err;
+      }
+      const isRealValid = await verifyPin(enteredPin, configuredRealPin);
+      if (!isRealValid) {
+        const err = new Error('Mã PIN an toàn không chính xác.');
+        err.statusCode = 403;
+        throw err;
+      }
     }
 
     const now = new Date();
@@ -321,7 +338,7 @@ class SafetyTimerService {
           reason: `Quá hạn ${session.durationMinutes} phút không xác nhận an toàn`,
         });
         results.push({ sessionId: session._id, ...escalated });
-      } catch (_) {}
+      } catch (_) { }
     }
     return results;
   }

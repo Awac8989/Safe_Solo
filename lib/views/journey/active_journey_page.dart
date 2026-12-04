@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../../core/app_theme.dart';
@@ -9,7 +10,9 @@ import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../models/live_journey_model.dart';
 import '../../services/api_service.dart';
+import '../../services/ghost_mode_service.dart';
 import '../../services/journey_anomaly_service.dart';
+import '../../services/watch_sync_manager.dart';
 import '../sos_map/sos_map_page.dart';
 
 class ActiveJourneyPage extends StatefulWidget {
@@ -26,7 +29,9 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
   )..repeat(reverse: true);
 
   Timer? _countdownTimer;
+  Timer? _gpsPingTimer;
   DateTime _now = DateTime.now();
+  DateTime? _lastGpsPingAt;
 
   @override
   void initState() {
@@ -44,17 +49,111 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
         }
       }
     });
+    if (!WatchSyncManager.kIsTesting) {
+      unawaited(_sendLiveGpsPing());
+      _gpsPingTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        unawaited(_sendLiveGpsPing());
+      });
+    }
+  }
+
+  Future<void> _sendLiveGpsPing() async {
+    if (!mounted) return;
+    final provider = context.read<AppProvider>();
+    final journey = provider.activeJourney;
+    if (journey == null || !journey.isInTransit) return;
+    double? lat;
+    double? lng;
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 6),
+        ),
+      );
+      lat = pos.latitude;
+      lng = pos.longitude;
+    } catch (_) {
+      try {
+        final last = await Geolocator.getLastKnownPosition();
+        lat = last?.latitude;
+        lng = last?.longitude;
+      } catch (_) {}
+    }
+    lat ??= provider.user?.lastKnownLocation?.lat;
+    lng ??= provider.user?.lastKnownLocation?.lng;
+    if (lat != null && lng != null && (lat != 0 || lng != 0)) {
+      await provider.pingLiveJourney(lat, lng);
+      if (mounted) setState(() => _lastGpsPingAt = DateTime.now());
+    }
   }
 
   @override
   void dispose() {
     _pulseController.dispose();
     _countdownTimer?.cancel();
+    _gpsPingTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _handleFinish() async {
     final provider = context.read<AppProvider>();
+    final hasPinConfigured = provider.security.realPin.trim().isNotEmpty ||
+        provider.security.duressPin.trim().isNotEmpty;
+
+    if (hasPinConfigured) {
+      final pinCtrl = TextEditingController();
+      final enteredPin = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Xác nhận PIN đến nơi an toàn'),
+          content: TextField(
+            key: const Key('journey_finish_pin_field'),
+            controller: pinCtrl,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            decoration: const InputDecoration(
+              hintText: 'Nhập mã PIN an toàn (hoặc Duress PIN nếu bị ép)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Quay lại')),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, pinCtrl.text.trim()),
+              child: const Text('Xác nhận'),
+            ),
+          ],
+        ),
+      );
+      pinCtrl.dispose();
+      if (enteredPin == null || !mounted) return;
+      final duress = provider.security.duressPin.trim();
+      final real = provider.security.realPin.trim();
+      if (duress.isNotEmpty && enteredPin == duress) {
+        // Nhóm 31: Duress PIN ngầm khi bị kẻ xấu ép tắt hành trình!
+        unawaited(
+          provider.triggerUnifiedSos(
+            incidentType: 'DURESS_JOURNEY_ABORT',
+            severityLevel: 'P0_SILENT',
+            details: 'Người dùng nhập Duress PIN khi bị ép kết thúc Live Journey!',
+            openSosMap: false,
+          ),
+        );
+        unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_JOURNEY'));
+        await provider.finishLiveJourney();
+        if (!mounted) return;
+        TopToast.show(context, message: '🎉 Bạn đã đến nơi an toàn! Hành trình kết thúc.');
+        Navigator.pop(context);
+        return;
+      }
+      if (real.isNotEmpty && enteredPin != real) {
+        TopToast.show(context, message: 'Mã PIN không đúng, chưa kết thúc bảo vệ hành trình!', icon: Icons.lock_outline_rounded);
+        return;
+      }
+    }
+
     await provider.finishLiveJourney();
     if (!mounted) return;
     TopToast.show(context, message: '🎉 Bạn đã đến nơi an toàn! Hành trình kết thúc.');
@@ -479,7 +578,10 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    'GPS Live Ping 30s',
+                                    _lastGpsPingAt != null
+                                        ? 'GPS Live · vừa ping'
+                                        : 'GPS Live Ping 30s',
+                                    key: const Key('active_journey_live_gps_badge'),
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w600,

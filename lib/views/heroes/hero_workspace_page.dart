@@ -21,6 +21,8 @@ import '../../services/api_service.dart';
 import '../../services/chat_service.dart';
 import '../../services/field_webrtc_service.dart';
 import '../../services/watch_sync_manager.dart';
+import '../emergency/safepoints_map_page.dart';
+import 'widgets/good_samaritan_certificate_sheet.dart';
 import 'widgets/hero_mission_hud.dart';
 
 /// Trạng thái nhiệm vụ cứu nạn của Hiệp sĩ
@@ -102,6 +104,16 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
   bool _isLoadingHeroShield = false;
   List<Map<String, dynamic>> _heroPolicies = [];
   List<Map<String, dynamic>> _heroVouchers = [];
+
+  // Nhóm 31: Sẵn sàng thực địa (Phương tiện & Trang bị thật), SafePoints thật & Lịch sử Ca thật
+  String _heroVehicleType = 'MOTORBIKE';
+  final Set<String> _heroEquipment = {'IFAK_TOURNIQUET', 'POCKET_MASK', 'GLOVES_NITRILE'};
+  bool _savingReadiness = false;
+  List<Map<String, dynamic>> _nearbySafePoints = [];
+  bool _loadingSafePoints = false;
+  List<Map<String, dynamic>> _myMissions = [];
+  Map<String, dynamic> _myHeroKpi = {};
+  String? _dutyBlockBanner;
 
   // Active mission state
   HeroIncidentItem? _activeMission;
@@ -209,6 +221,8 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     if (!WatchSyncManager.kIsTesting) {
       _fetchNearbyIncidents();
       _loadHeroShieldData();
+      _loadHeroMissionsData();
+      _loadRealSafePoints();
       ChatService.instance.addRadarListener(_onHeroRadarSocketEvent);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -230,7 +244,9 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     if (!mounted) return;
     if (eventName == 'HERO_DISPATCH_REQUEST' || eventName == 'INCIDENT_RING_EXPANDED') {
       unawaited(_fetchNearbyIncidents());
-    } else if (eventName == 'RADAR_INCIDENT_RESOLVED' || eventName == 'HERO_MISSION_CANCELLED_TIMEOUT') {
+    } else if (eventName == 'RADAR_INCIDENT_RESOLVED' ||
+        eventName == 'HERO_MISSION_CANCELLED_TIMEOUT' ||
+        eventName == 'HERO_REPLACED_BY_VICTIM') {
       final incId = '${data['incidentId'] ?? ''}';
       if (_activeMission != null && (incId.isEmpty || _activeMission!.id == incId)) {
         _missionTimer?.cancel();
@@ -348,6 +364,88 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       }
     } catch (_) {
       if (mounted) setState(() => _isLoadingHeroShield = false);
+    }
+  }
+
+  Future<void> _loadHeroMissionsData() async {
+    if (!mounted) return;
+    final userId = context.read<AppProvider>().user?.id;
+    if (userId == null || userId.isEmpty) return;
+    try {
+      final res = await ApiService.instance.getMyHeroMissions(userId);
+      if (!mounted) return;
+      final missions = (res['missions'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final kpi = res['kpi'] is Map ? Map<String, dynamic>.from(res['kpi'] as Map) : <String, dynamic>{};
+      setState(() {
+        _myMissions = missions;
+        _myHeroKpi = kpi;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _loadRealSafePoints() async {
+    if (!mounted) return;
+    setState(() => _loadingSafePoints = true);
+    try {
+      double lat = 10.7769;
+      double lng = 106.7009;
+      final userLoc = context.read<AppProvider>().user?.lastKnownLocation;
+      if (userLoc != null) {
+        lat = userLoc.lat;
+        lng = userLoc.lng;
+      } else {
+        try {
+          final pos = await Geolocator.getLastKnownPosition();
+          if (pos != null) {
+            lat = pos.latitude;
+            lng = pos.longitude;
+          }
+        } catch (_) {}
+      }
+      final list = await ApiService.instance.getNearbySafePoints(
+        latitude: lat,
+        longitude: lng,
+        radiusMeters: 5000,
+      );
+      if (mounted) {
+        setState(() {
+          _nearbySafePoints = list;
+          _loadingSafePoints = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingSafePoints = false);
+    }
+  }
+
+  Future<void> _saveHeroReadiness() async {
+    final userId = context.read<AppProvider>().user?.id;
+    if (userId == null || userId.isEmpty) return;
+    setState(() => _savingReadiness = true);
+    try {
+      if (!WatchSyncManager.kIsTesting) {
+        await ApiService.instance.updateHeroReadiness(
+          userId: userId,
+          heroVehicleType: _heroVehicleType,
+          heroEquipment: _heroEquipment.toList(),
+        );
+      }
+      if (mounted) {
+        TopToast.show(
+          context,
+          message: '✓ Đã cập nhật phương tiện & trang bị lên Radar điều phối!',
+          icon: Icons.verified_rounded,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Chưa thể đồng bộ trang bị: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _savingReadiness = false);
     }
   }
 
@@ -945,16 +1043,39 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                   inactiveThumbColor: Colors.white38,
                   inactiveTrackColor: Colors.white12,
                   onChanged: (val) async {
-                    setState(() => _isOnDuty = val);
+                    final prev = _isOnDuty;
+                    setState(() {
+                      _isOnDuty = val;
+                      if (!val) _dutyBlockBanner = null;
+                    });
                     final km = int.tryParse(_dutyRadius.replaceAll(RegExp(r'[^0-9]'), '')) ?? 3;
                     final res = await context.read<AppProvider>().setHeroDutyStatus(
                       isOnline: val,
                       dutyRadiusKm: km,
                     );
                     if (!context.mounted) return;
+                    final blocked = res['success'] == false ||
+                        res['cooldownWarning'] == true ||
+                        res['code'] == 'HERO_COOLDOWN_LOCKED' ||
+                        res['code'] == 'HERO_QUARANTINED';
+                    if (blocked && val) {
+                      setState(() {
+                        _isOnDuty = prev ? false : prev;
+                        _dutyBlockBanner = res['message']?.toString() ??
+                            'Tài khoản đang trong thời gian nghỉ hồi sức hoặc tạm ngưng bảo vệ an toàn.';
+                      });
+                      TopToast.show(
+                        context,
+                        message: _dutyBlockBanner!,
+                        icon: Icons.health_and_safety_rounded,
+                      );
+                      return;
+                    }
+                    final fatigueMsg = res['fatigueWarning']?.toString();
                     TopToast.show(
                       context,
-                      message: res['message']?.toString() ??
+                      message: fatigueMsg ??
+                          res['message']?.toString() ??
                           (val ? 'Đã đồng bộ trạng thái TRỰC CHIẾN lên TOC 115' : 'Đã chuyển sang chế độ TẠM NGHỈ'),
                     );
                   },
@@ -1052,6 +1173,34 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     );
   }
 
+  Widget _buildDutyBlockNoticeBanner() {
+    if (_dutyBlockBanner == null || _dutyBlockBanner!.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      key: const Key('hero_duty_block_banner'),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF451A03),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFF59E0B)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.health_and_safety_rounded, color: Color(0xFFFBBF24), size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _dutyBlockBanner!,
+              style: const TextStyle(color: Color(0xFFFDE68A), fontSize: 11.5, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ==========================================
   // TAB 0: 🚨 RADAR CÁC CA SOS QUANH HIỆP SĨ
   // ==========================================
@@ -1059,6 +1208,7 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _buildDutyBlockNoticeBanner(),
         // Banner thông báo kết nối TOC
         Container(
           padding: const EdgeInsets.all(12),
@@ -1480,6 +1630,13 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
             if (m.landlordPhone != null) 'landlordPhone': m.landlordPhone,
           };
 
+    final teamResponders = (incMap['teamResponders'] is List)
+        ? (incMap['teamResponders'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : const <Map<String, dynamic>>[];
+
     return HeroMissionHud(
       incidentId: m.id,
       victimName: m.victimName,
@@ -1507,6 +1664,10 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       handshakeCodeHint: handshake['code']?.toString(),
       initialHandshakeVerified: handshake['verified'] == true,
       initialBreakGlassUnlocked: handshake['breakGlassUnlocked'] == true,
+      teamResponders: teamResponders,
+      aedNavigationUrl: packetMap['aedNavigationUrl']?.toString(),
+      onOpenClaimSheet: () => _showFileClaimBottomSheet(context),
+      onOpenWarRoomChat: () => Navigator.pushNamed(context, '/messenger'),
       onOpenNavigation: _openNavigation,
       onMissionEnded: () {
         _missionTimer?.cancel();
@@ -1517,6 +1678,7 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           _activeTab = 0;
         });
         unawaited(_fetchNearbyIncidents());
+        unawaited(_loadHeroMissionsData());
       },
     );
   }
@@ -4314,16 +4476,120 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
   }
 
   Widget _buildAedLogisticsTab() {
-    final aedList = [
-      {'id': 'AED-CP-01', 'name': 'Máy AED #01 - Chung cư Central Plaza', 'dist': '140m', 'addr': '280 Nguyễn Tri Phương, Q.5', 'model': 'Philips HeartStart FRx', 'pin': '98%', 'status': 'Sẵn sàng'},
-      {'id': 'AED-HL-02', 'name': 'Máy AED #02 - Highland Coffee Tản Đà', 'dist': '310m', 'addr': '145 Nguyễn Trãi, Q.5', 'model': 'Zoll AED Plus', 'pin': '92%', 'status': 'Sẵn sàng'},
-      {'id': 'SAFE-HAVEN-03', 'name': 'Trạm Y Tế Phường 8 (Safe Haven)', 'dist': '450m', 'addr': '56 An Dương Vương, Q.5', 'model': 'Nihon Kohden Cardiolife', 'pin': '100%', 'status': 'Trực 24/7'},
-      {'id': 'AED-CR-04', 'name': 'Máy AED #04 - Bệnh Viện Chợ Rẫy (Cổng 2)', 'dist': '850m', 'addr': '201B Nguyễn Chí Thanh, Q.5', 'model': 'Medtronic Lifepak', 'pin': '100%', 'status': 'Sẵn sàng'},
+    const vehicleOptions = [
+      ('WALK', '🚶 Đi bộ'),
+      ('MOTORBIKE', '🛵 Xe máy'),
+      ('CAR', '🚗 Ô tô'),
+    ];
+    const equipmentCatalog = [
+      ('AED', '⚡ Máy sốc tim AED'),
+      ('IFAK_TOURNIQUET', '🩹 Garô cầm máu CAT'),
+      ('CELOX_HEMOSTATIC', '🩸 Gạc cầm máu Celox'),
+      ('POCKET_MASK', '😷 Mặt nạ thổi ngạt Pocket Mask'),
+      ('GLOVES_NITRILE', '🧤 Găng tay Y tế Nitrile'),
+      ('THERMAL_BLANKET', '🧣 Chăn giữ nhiệt cấp cứu'),
+      ('FLASHLIGHT', '🔦 Đèn pin chiến thuật'),
     ];
 
     return ListView(
+      key: const Key('hero_logistics_readiness_tab'),
       padding: const EdgeInsets.all(16),
       children: [
+        // Nhóm 31: BỘ CHỌN PHƯƠNG TIỆN & TRANG BỊ THỰC ĐỊA (ĐỒNG BỘ SERVER RADAR)
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.medical_services_outlined, color: Color(0xFF38BDF8), size: 18),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'SẴN SÀNG THỰC ĐỊA (PHƯƠNG TIỆN & BỘ IFAK)',
+                      style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Radar điều phối sẽ ưu tiên phân công ca phù hợp với trang bị bạn đang mang theo thực tế.',
+                style: TextStyle(color: Colors.white60, fontSize: 11),
+              ),
+              const SizedBox(height: 10),
+              const Text('Phương tiện đang di chuyển:', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final v in vehicleOptions)
+                    ChoiceChip(
+                      key: Key('hero_vehicle_${v.$1}'),
+                      label: Text(v.$2, style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      selected: _heroVehicleType == v.$1,
+                      selectedColor: const Color(0xFF0284C7),
+                      backgroundColor: const Color(0xFF1E293B),
+                      onSelected: (_) => setState(() => _heroVehicleType = v.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const Text('Trang bị đang mang theo (IFAK & AED):', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final eq in equipmentCatalog)
+                    FilterChip(
+                      key: Key('hero_equip_${eq.$1}'),
+                      label: Text(eq.$2, style: const TextStyle(color: Colors.white, fontSize: 11)),
+                      selected: _heroEquipment.contains(eq.$1),
+                      selectedColor: const Color(0xFF059669),
+                      backgroundColor: const Color(0xFF1E293B),
+                      onSelected: (checked) => setState(() {
+                        if (checked) {
+                          _heroEquipment.add(eq.$1);
+                        } else {
+                          _heroEquipment.remove(eq.$1);
+                        }
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  key: const Key('hero_save_readiness_btn'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: _savingReadiness ? null : _saveHeroReadiness,
+                  icon: const Icon(Icons.sync_rounded, size: 17),
+                  label: Text(
+                    _savingReadiness ? 'Đang đồng bộ...' : 'LƯU & ĐỒNG BỘ RADAR ĐIỀU PHỐI',
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // MẠNG LƯỚI MÁY SỐC TIM TỰ ĐỘNG AED & SAFEPOINT THẬT TỪ SERVER
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
@@ -4331,179 +4597,162 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
           ),
-          child: const Row(
+          child: Row(
             children: [
-              Icon(Icons.medical_services_rounded, color: Color(0xFF34D399), size: 28),
-              SizedBox(width: 12),
-              Expanded(
+              const Icon(Icons.medical_services_rounded, color: Color(0xFF34D399), size: 26),
+              const SizedBox(width: 10),
+              const Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('MẠNG LƯỚI MÁY SỐC TIM TỰ ĐỘNG AED & SAFEPOINT', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                    Text('MẠNG LƯỚI AED & SAFEPOINT THẬT', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                     SizedBox(height: 2),
-                    Text('Vị trí trạm máy sốc tim công cộng gần nhất để kịp can thiệp trong "4 phút vàng" ngưng tim.', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                    Text('Tra cứu vị trí máy AED thật quanh tọa độ GPS hiện tại.', style: TextStyle(color: Colors.white70, fontSize: 11)),
                   ],
                 ),
+              ),
+              TextButton(
+                key: const Key('hero_open_safepoints_map_btn'),
+                style: TextButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.14),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                ),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(builder: (_) => const SafePointsMapPage()),
+                  );
+                },
+                child: const Text('Bản đồ →', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
 
-        ...aedList.map((aed) {
-          return Container(
-            margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.all(12),
+        if (_loadingSafePoints)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Center(child: CircularProgressIndicator(color: Color(0xFF10B981))),
+          )
+        else if (_nearbySafePoints.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: const Color(0xFF0F172A),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: const Color(0xFF1E293B)),
             ),
-            child: Column(
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(Icons.monitor_heart_rounded, color: Color(0xFF10B981), size: 22),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Expanded(
-                                child: Text(aed['name']!, style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
-                              ),
-                              Text(aed['dist']!, style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 11, fontWeight: FontWeight.bold)),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(aed['addr']!, style: const TextStyle(color: Colors.white60, fontSize: 10.5)),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              Text('Pin: ${aed['pin']}', style: const TextStyle(color: Color(0xFF10B981), fontSize: 10, fontWeight: FontWeight.w600)),
-                              const SizedBox(width: 8),
-                              Text('· ${aed['model']}', style: const TextStyle(color: Colors.white38, fontSize: 10)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                const Icon(Icons.map_outlined, color: Color(0xFF38BDF8)),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Chưa có trạm AED nào được tải trong bán kính 5km. Chạm "Bản đồ" để mở SafePointsMapPage theo vị trí thật.',
+                    style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                  ),
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: () => _openNavigation(10.7602, 106.6685),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF38BDF8),
-                        side: const BorderSide(color: Color(0xFF38BDF8)),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.directions_rounded, size: 14),
-                      label: const Text('Dẫn Đường', style: TextStyle(fontSize: 10.5)),
-                    ),
-                    const SizedBox(width: 8),
-                    ElevatedButton.icon(
-                      onPressed: () => _showEmergencyAedUnlockDialog(context, aed['id']!, aed['name']!),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFEF4444),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.key_rounded, size: 14),
-                      label: const Text('MÃ MỞ TỦ (TOTP)', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
-                    ),
-                  ],
+                IconButton(
+                  onPressed: _loadRealSafePoints,
+                  icon: const Icon(Icons.refresh_rounded, color: Color(0xFF38BDF8)),
                 ),
               ],
             ),
-          );
-        }),
+          )
+        else
+          ..._nearbySafePoints.take(8).map((sp) {
+            final spId = '${sp['id'] ?? sp['_id'] ?? 'SP'}';
+            final spName = '${sp['name'] ?? 'Trạm AED / SafePoint'}';
+            final spAddr = '${sp['address'] ?? 'Đang cập nhật địa chỉ'}';
+            final spLat = (sp['lat'] as num?)?.toDouble();
+            final spLng = (sp['lng'] as num?)?.toDouble();
+            final distM = (sp['distanceMeters'] as num?)?.round();
+            final aedStatus = '${sp['aedStatus'] ?? 'READY'}';
+            final isReady = aedStatus == 'READY' || aedStatus == 'OPERATIONAL';
 
-        // SECTION: CHI VIỆN MÁU HIẾM SAFEBLOOD RELAY
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF881337), Color(0xFF4C0519)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFF43F5E).withValues(alpha: 0.5)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: isReady ? const Color(0xFF1E293B) : const Color(0xFFF59E0B)),
+              ),
+              child: Column(
                 children: [
-                  const Row(
+                  Row(
                     children: [
-                      Icon(Icons.bloodtype_rounded, color: Color(0xFFFDA4AF), size: 20),
-                      SizedBox(width: 8),
-                      Text('CHI VIỆN MÁU KHẨN CẤP SAFEBLOOD', style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold)),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: (isReady ? const Color(0xFF10B981) : const Color(0xFFF59E0B)).withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(Icons.monitor_heart_rounded, color: isReady ? const Color(0xFF10B981) : const Color(0xFFF59E0B), size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(spName, style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
+                                ),
+                                if (distM != null)
+                                  Text('${distM}m', style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 11, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(spAddr, style: const TextStyle(color: Colors.white60, fontSize: 10.5)),
+                            const SizedBox(height: 4),
+                            Text(
+                              isReady ? '● AED Sẵn sàng ($aedStatus)' : '⚠️ Cần bảo trì ($aedStatus)',
+                              style: TextStyle(color: isReady ? const Color(0xFF10B981) : const Color(0xFFFBBF24), fontSize: 10, fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF43F5E),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: const Text('CỰC KHẨN', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (spLat != null && spLng != null)
+                        OutlinedButton.icon(
+                          onPressed: () => _openNavigation(spLat, spLng),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF38BDF8),
+                            side: const BorderSide(color: Color(0xFF38BDF8)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: const Icon(Icons.directions_rounded, size: 14),
+                          label: const Text('Dẫn Đường', style: TextStyle(fontSize: 10.5)),
+                        ),
+                      const SizedBox(width: 8),
+                      ElevatedButton.icon(
+                        onPressed: () => _showEmergencyAedUnlockDialog(context, spId, spName),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFEF4444),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: const Icon(Icons.key_rounded, size: 14),
+                        label: const Text('MÃ MỞ TỦ (TOTP)', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              const Text(
-                'Bệnh viện Chợ Rẫy đang cần gấp 2 đơn vị máu nhóm O- (O Âm tính) cho ca cấp cứu vỡ tạng giao thông.',
-                style: TextStyle(color: Colors.white70, fontSize: 11),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Khoảng cách: 850m • Khoa Cấp Cứu', style: TextStyle(color: Colors.white54, fontSize: 10)),
-                  ElevatedButton.icon(
-                    onPressed: () => _showBloodRelayAcceptDialog(context, 'REQ-BLOOD-O-MINUS-01', 'O-', 'BV Chợ Rẫy'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: const Color(0xFF881337),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    icon: const Icon(Icons.favorite_rounded, size: 14, color: Color(0xFFE11D48)),
-                    label: const Text('Ứng Cứu Hiến Máu', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 16),
-        const Text('KIỂM TRA BỘ VẬT TƯ CÁ NHÂN (IFAK CHECKLIST)', style: TextStyle(color: Colors.white54, fontSize: 10.5, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        _buildGearCheckItem('Băng ép garo cầm máu CAT Tourniquet', true),
-        _buildGearCheckItem('Gạc cầm máu Celox khẩn cấp', true),
-        _buildGearCheckItem('Bình xịt cay tự vệ (Hợp chuẩn an ninh SafeSolo)', true),
-        _buildGearCheckItem('Mặt nạ hồi sức thổi ngạt Pocket Mask', true),
+            );
+          }),
       ],
     );
   }
@@ -4581,9 +4830,11 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     final certNumber = user?.credentialNumber.isNotEmpty == true ? user!.credentialNumber : defaultCert;
     final workingUnit = user?.workingUnit.isNotEmpty == true ? user!.workingUnit : defaultUnit;
     final expYears = user?.yearsOfExperience ?? 3;
-    final walletBal = user?.walletBalance != null && user!.walletBalance > 0
-        ? user.walletBalance
-        : 1850000;
+    final walletBal = user?.walletBalance ?? 0;
+    final completedCount = (_myHeroKpi['completedMissions'] as num?)?.toInt() ?? _myMissions.length;
+    final ratingAvg = (_myHeroKpi['ratingAvg'] as num?)?.toDouble();
+    final ratingCount = (_myHeroKpi['ratingCount'] as num?)?.toInt() ?? 0;
+    final avgEtaMin = (_myHeroKpi['avgEtaMinutes'] as num?)?.toDouble();
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -4815,11 +5066,74 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                 ],
               ),
               const SizedBox(height: 12),
-              const Text('Nhật ký giải ngân gần nhất:', style: TextStyle(color: Colors.white38, fontSize: 10)),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Lịch sử ca cứu hộ & Chứng nhận Nghĩa hiệp:', style: TextStyle(color: Colors.white54, fontSize: 10.5, fontWeight: FontWeight.w700)),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFF38BDF8),
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                    ),
+                    onPressed: () => _showFileClaimBottomSheet(context),
+                    child: const Text('Nộp BH / PEP 72h', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800)),
+                  ),
+                ],
+              ),
               const SizedBox(height: 6),
-              _buildWalletRow('+200.000 VNĐ', 'Trợ cấp xăng xe ca AFib Nguyễn Thị Hoa (Hôm nay)', '14:40'),
-              _buildWalletRow('+150.000 VNĐ', 'Hỗ trợ ca tai nạn Lý Thường Kiệt (Hôm qua)', '21:15'),
-              _buildWalletRow('+500.000 VNĐ', 'Thưởng Hiệp Sĩ phản ứng nhanh xuất sắc tuần', '15/09'),
+              if (_myMissions.isEmpty)
+                const Text(
+                  'Chưa có ca cứu hộ hoàn tất nào trong hệ thống. Hoàn thành ca đầu tiên để nhận trợ cấp quỹ & Chứng nhận Good Samaritan.',
+                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                )
+              else
+                for (final mission in _myMissions.take(5))
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${mission['incidentType'] ?? 'SOS'} · ${mission['status'] ?? 'COMPLETED'}',
+                                style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w800),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${mission['approxArea'] ?? 'Khu vực ứng cứu (đã ẩn PII)'}',
+                                style: const TextStyle(color: Colors.white60, fontSize: 10),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (mission['certificate'] is Map)
+                          TextButton.icon(
+                            key: Key('hero_open_cert_${mission['incidentId'] ?? ''}'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFF34D399),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              minimumSize: Size.zero,
+                            ),
+                            onPressed: () => GoodSamaritanCertificateSheet.show(
+                              context,
+                              Map<String, dynamic>.from(mission['certificate'] as Map),
+                            ),
+                            icon: const Icon(Icons.verified_user_rounded, size: 14),
+                            label: const Text('Chứng nhận', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800)),
+                          ),
+                      ],
+                    ),
+                  ),
             ],
           ),
         ),
@@ -4951,14 +5265,28 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
         ),
         const SizedBox(height: 16),
 
-        // THÀNH TÍCH CỨU NẠN
+        // THÀNH TÍCH CỨU NẠN (DỮ LIỆU THẬT TỪ SERVER)
         Row(
           children: [
-            Expanded(child: _buildAchievementStat('38', 'Ca cứu nạn', Icons.military_tech_rounded, const Color(0xFFF59E0B))),
+            Expanded(child: _buildAchievementStat('$completedCount', 'Ca cứu nạn', Icons.military_tech_rounded, const Color(0xFFF59E0B))),
             const SizedBox(width: 10),
-            Expanded(child: _buildAchievementStat('4.98 ⭐', '156 Đánh giá', Icons.thumb_up_rounded, const Color(0xFF38BDF8))),
+            Expanded(
+              child: _buildAchievementStat(
+                ratingAvg != null ? '${ratingAvg.toStringAsFixed(1)} ⭐' : 'Mới',
+                '$ratingCount Đánh giá',
+                Icons.thumb_up_rounded,
+                const Color(0xFF38BDF8),
+              ),
+            ),
             const SizedBox(width: 10),
-            Expanded(child: _buildAchievementStat('2.8p', 'ETA trung bình', Icons.speed_rounded, const Color(0xFF10B981))),
+            Expanded(
+              child: _buildAchievementStat(
+                avgEtaMin != null ? '${avgEtaMin.toStringAsFixed(1)}p' : '—',
+                'ETA trung bình',
+                Icons.speed_rounded,
+                const Color(0xFF10B981),
+              ),
+            ),
           ],
         ),
       ],
@@ -5617,21 +5945,25 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     final isSelected = _activeTab == index;
     final color = isSelected ? const Color(0xFF10B981) : Colors.white38;
 
-    return InkWell(
-      onTap: () => setState(() => _activeTab = index),
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: color, size: 22),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(color: color, fontSize: 10, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal),
-            ),
-          ],
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _activeTab = index),
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: color, size: 22),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: color, fontSize: 10, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal),
+              ),
+            ],
+          ),
         ),
       ),
     );

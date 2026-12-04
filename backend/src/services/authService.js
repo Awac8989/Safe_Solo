@@ -1148,6 +1148,24 @@ class AuthService {
     if (Object.prototype.hasOwnProperty.call(payload, 'pillTime')) {
       user.pillTime = payload.pillTime;
     }
+    // Nhóm 31 P0: Cấm đặt Real PIN trùng với Duress PIN (tránh nhập nhầm làm lộ chế độ cưỡng bức!)
+    const hasNewReal = Object.prototype.hasOwnProperty.call(payload, 'realPin') && String(payload.realPin || '').trim().length > 0;
+    const hasNewDuress = Object.prototype.hasOwnProperty.call(payload, 'duressPin') && String(payload.duressPin || '').trim().length > 0;
+    if (hasNewReal && hasNewDuress && String(payload.realPin).trim() === String(payload.duressPin).trim()) {
+      throw new AppError('Mã PIN thật và Mã PIN cưỡng bức (Duress PIN) tuyệt đối không được giống nhau.', 400);
+    }
+    if (hasNewReal && !hasNewDuress && user.duressPin) {
+      const { verifyPin } = require('../lib/securityCrypto');
+      if (await verifyPin(String(payload.realPin).trim(), user.duressPin)) {
+        throw new AppError('Mã PIN thật không được trùng với Mã PIN cưỡng bức hiện tại.', 400);
+      }
+    }
+    if (hasNewDuress && !hasNewReal && user.realPin) {
+      const { verifyPin } = require('../lib/securityCrypto');
+      if (await verifyPin(String(payload.duressPin).trim(), user.realPin)) {
+        throw new AppError('Mã PIN cưỡng bức không được trùng với Mã PIN thật hiện tại.', 400);
+      }
+    }
     if (Object.prototype.hasOwnProperty.call(payload, 'realPin')) {
       user.realPin = await hashPin(payload.realPin || '');
     }

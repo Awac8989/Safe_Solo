@@ -490,6 +490,89 @@ class RadarController {
       next(error);
     }
   }
+
+  // ==================== NHÓM 31: HEROSHIELD LIVE, VICTIM AGENCY & GOOD SAMARITAN ====================
+
+  async heroSafetyCheckin(req, res, next) {
+    try {
+      const result = await radarService.heroSafetyCheckin(req.params.incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async triggerHeroPanic(req, res, next) {
+    try {
+      const result = await radarService.triggerHeroPanic(req.params.incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async rejectAssignedHero(req, res, next) {
+    try {
+      const result = await radarService.rejectAssignedHero(req.params.incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async reportUnsafeHero(req, res, next) {
+    try {
+      const result = await radarService.reportUnsafeHero(req.params.incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async reportFakeSosByHero(req, res, next) {
+    try {
+      const result = await radarService.reportFakeSosByHero(req.params.incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async rateRescueHero(req, res, next) {
+    try {
+      const result = await radarService.rateRescueHero(req.params.incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async revokeShareToken(req, res, next) {
+    try {
+      const result = await radarService.revokeShareToken(req.params.incidentId, req.user.id);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getGoodSamaritanCertificate(req, res, next) {
+    try {
+      const result = await radarService.getGoodSamaritanCertificate(req.params.incidentId, req.user.id);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getMyHeroMissions(req, res, next) {
+    try {
+      const result = await radarService.getMyHeroMissions(req.user.id);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 module.exports = new RadarController();

@@ -11,7 +11,12 @@ const { createAlertEvent } = require('./alertEventService');
 const systemLogService = require('./systemLogService');
 const { getIo } = require('../sockets/socketServer');
 const { AppError, ensure } = require('../lib/errors');
-const { fuzzCoordinates, haversineKm, sanitizeUser } = require('../lib/utils');
+const {
+  fuzzCoordinates,
+  haversineKm,
+  sanitizeUser,
+  sanitizeCrossPartyUser,
+} = require('../lib/utils');
 const { toIso } = require('../lib/mongoCore');
 const { verifyPin } = require('../lib/securityCrypto');
 const { decryptEmergencyMemoPayload } = require('../lib/sensitivePayloadCodec');
@@ -95,16 +100,43 @@ function computeSbarHmac(incidentId, handedOverAtIso, sbarSummary, ambulancePlat
   return crypto.createHmac('sha256', SBAR_HMAC_SECRET).update(payload).digest('hex');
 }
 
-function serializeHeroPublicCard(userDoc, responseDoc = null) {
+function computeGoodSamaritanSignature(incidentId, volunteerId, issuedAtIso, auditRootHash) {
+  const payload = JSON.stringify({
+    incidentId: String(incidentId || ''),
+    volunteerId: String(volunteerId || ''),
+    issuedAt: String(issuedAtIso || ''),
+    auditRootHash: String(auditRootHash || ''),
+    legalBasis: 'DIEU_87_LUAT_KCB_2023_DIEU_23_BLHS_2015',
+  });
+  return crypto.createHmac('sha256', SBAR_HMAC_SECRET).update(payload).digest('hex');
+}
+
+async function emitToVictimGuardians(io, victimId, eventName, payload) {
+  if (!io || !victimId) return;
+  try {
+    const { resolveGuardiansForUser } = require('./guardianResolverService');
+    const gList = await resolveGuardiansForUser(victimId).catch(() => []);
+    for (const g of gList) {
+      if (g.userId) {
+        io.to(`user:${g.userId}`).emit(eventName, payload);
+      }
+    }
+  } catch (_e) {
+    // non-blocking guardian relay
+  }
+}
+
+function serializeHeroPublicCard(userDoc, responseDoc = null, options = {}) {
   if (!userDoc) return null;
-  const safe = sanitizeUser(userDoc);
+  const safe = sanitizeCrossPartyUser(userDoc);
   const distMeters = responseDoc?.distanceMeters ?? null;
   const etaSeconds = responseDoc?.etaSeconds ?? null;
   return {
     id: safe.id || userDoc._id,
     fullName: safe.fullName || 'Hiệp sĩ SafeSolo',
     avatar: safe.avatar || null,
-    phoneNumber: safe.phoneNumber || null,
+    phoneNumber: options.includeMaskedPhone ? maskPhoneNumber(userDoc.phoneNumber || userDoc.phone) : null,
+    isKycVerified: Boolean(userDoc.isKycVerified),
     heroTier: userDoc.heroTier || safe.heroTier || 'TIER_1_BLS',
     professionCategory: userDoc.professionCategory || null,
     credentialNumber: userDoc.credentialNumber || '',
@@ -112,13 +144,20 @@ function serializeHeroPublicCard(userDoc, responseDoc = null) {
     workingUnit: userDoc.workingUnit || '',
     yearsOfExperience: Number(userDoc.yearsOfExperience || 0),
     trustScore: Math.min(100, Math.max(0, Number(userDoc.trustScore || 70))),
+    heroSafetyScore: Math.min(100, Math.max(0, Number(userDoc.heroSafetyScore ?? 100))),
+    heroRatingAvg: Number(userDoc.heroRatingAvg || 0),
+    heroRatingCount: Number(userDoc.heroRatingCount || 0),
     rescuesCount: Number(userDoc.rescuesCount || 0),
+    heroVehicleType: userDoc.heroVehicleType || 'MOTORBIKE',
+    heroEquipment: Array.isArray(userDoc.heroEquipment) ? userDoc.heroEquipment : [],
     responderRole: responseDoc?.responderRole || 'PRIMARY_RESPONDER',
     responseStatus: responseDoc?.status || 'EN_ROUTE',
     distanceMeters: distMeters,
     etaSeconds,
     etaMinutes: etaSeconds != null ? Math.max(1, Math.ceil(etaSeconds / 60)) : null,
     lastLocationUpdate: responseDoc?.lastLocationUpdate || null,
+    safetyCheckinDueAt: responseDoc?.safetyCheckinDueAt || null,
+    heroPanicActive: Boolean(responseDoc?.heroPanicActive),
   };
 }
 
@@ -405,13 +444,41 @@ class RadarService {
       ? 'ACTIVE'
       : (options.status || 'DISPATCHING_R1');
 
+    // Nhóm 31: Chống bẫy SOS / Spam SOS & Thực thi Watchlist (Anti-Abuse)
+    const now = new Date();
+    const fifteenMinAgo = new Date(now.getTime() - 15 * 60 * 1000);
+    const recentCancelledCount = await RescueIncident.countDocuments({
+      victimId,
+      status: 'CANCELLED_FALSE_ALARM',
+      createdAt: { $gte: fifteenMinAgo },
+    });
+    ensure(
+      recentCancelledCount < 5,
+      'Phát hiện nhiều tín hiệu hủy liên tiếp bất thường. Vui lòng gọi trực tiếp 115/113 hoặc liên hệ Trung tâm điều hành TOC.',
+      429,
+    );
+
+    const isWatchlistedPrankster =
+      (victim.prankWatchlistUntil && new Date(victim.prankWatchlistUntil) > now) ||
+      Number(victim.falseAlarmStrikes || 0) >= 2;
+    const isRapidSosBurst = recentCancelledCount >= 3;
+    const riskFlag = isWatchlistedPrankster
+      ? 'WATCHLIST_USER'
+      : (isRapidSosBurst ? 'RAPID_SOS_BURST' : null);
+
     // Nguyên tắc 1 & 4: P1_CRITICAL (Ngừng tim/Chấn thương nặng) -> Tổ 2 Hiệp sĩ (Role Split: Primary + AED/115)
-    // Ban đêm (22:00 - 05:00 VN) -> bật Buddy Awareness (tối đa 2 Hiệp sĩ để bảo vệ an toàn hiệp sĩ)
+    // Ban đêm (22:00 - 05:00 VN) hoặc tài khoản trong Watchlist -> BẮT BUỘC Buddy Dispatch (2 Hiệp sĩ đi cùng để tự bảo vệ)
     // P0_SILENT (Cưỡng bức) -> 0 Hiệp sĩ dân sự thường, chuyển thẳng TOC 115/113 + Người thân tin cậy!
     const isNightDangerTime = isNightWindowVN();
     const isBuddyRequired =
       !isSilentCovert &&
-      Boolean(options.isHighRiskArea || isNightDangerTime || options.isBuddyDispatchRequired);
+      Boolean(
+        options.isHighRiskArea ||
+          isNightDangerTime ||
+          options.isBuddyDispatchRequired ||
+          isWatchlistedPrankster ||
+          isRapidSosBurst,
+      );
     const maxResponders = isSilentCovert
       ? 0
       : (severityLevel === 'P1_CRITICAL' || isBuddyRequired ? 2 : 1);
@@ -420,7 +487,9 @@ class RadarService {
       ? {
           lat: fuzzedLat,
           lng: fuzzedLng,
-          note: 'Tập kết tại trục đường sáng gần khu vực nạn nhân và xác nhận An toàn hiện trường 3S trước khi tiến vào.',
+          note: isWatchlistedPrankster
+            ? '⚠️ CẢNH BÁO RỦI RO: Tài khoản từng bị gắn cờ báo giả. Bắt buộc chờ Hiệp sĩ 2 tập kết cùng tiếp cận & đánh giá 3S cẩn trọng.'
+            : 'Tập kết tại trục đường sáng gần khu vực nạn nhân và xác nhận An toàn hiện trường 3S trước khi tiến vào.',
         }
       : null;
 
@@ -431,6 +500,8 @@ class RadarService {
       status: initialStatus,
       incidentType,
       ...(options.shareToken ? { shareToken: String(options.shareToken) } : {}),
+      shareTokenExpiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+      riskFlag,
       severity: Number(options.severity || (isSilentCovert ? 1 : 2)),
       severityLevel,
       source: options.source || 'SOS',
@@ -571,7 +642,12 @@ class RadarService {
         exactLng,
         victimId,
         initialRadius,
-        { requiredSkillTier, requiredSkills },
+        {
+          requiredSkillTier,
+          requiredSkills,
+          incidentType,
+          excludeVolunteerIds: Array.isArray(victim.blockedHeroIds) ? victim.blockedHeroIds : [],
+        },
       );
 
       // P1_CRITICAL (4 phút vàng): nếu Vòng 1 có < 2 hiệp sĩ, kéo thêm ứng viên từ Vòng 2
@@ -671,6 +747,16 @@ class RadarService {
       excludeSet.add(id);
     }
 
+    // Nhóm 31: Luôn đọc & lọc danh sách Hiệp sĩ bị chính nạn nhân chặn (blockedHeroIds)
+    if (excludeUserId && !options.skipVictimBlockCheck) {
+      const victimDoc = await User.findById(excludeUserId).select('blockedHeroIds').lean().catch(() => null);
+      if (Array.isArray(victimDoc?.blockedHeroIds)) {
+        for (const bid of victimDoc.blockedHeroIds) {
+          if (bid) excludeSet.add(String(bid));
+        }
+      }
+    }
+
     // Bounding box an toàn gần cực (pole-safe cos(lat))
     const cosLat = Math.max(0.01, Math.cos(lat * (Math.PI / 180)));
     const latDelta = radiusKm / 111.0;
@@ -698,6 +784,13 @@ class RadarService {
             { heroSuspendedUntil: null },
             { heroSuspendedUntil: { $exists: false } },
             { heroSuspendedUntil: { $lte: now } },
+          ],
+        },
+        {
+          $or: [
+            { heroQuarantinedUntil: null },
+            { heroQuarantinedUntil: { $exists: false } },
+            { heroQuarantinedUntil: { $lte: now } },
           ],
         },
         {
@@ -791,25 +884,44 @@ class RadarService {
         const battery = item.batteryLevel != null ? Number(item.batteryLevel) : 80;
         const batteryScore = battery >= 30 ? 100 : battery >= 20 ? 70 : 25;
 
-        // 5. Kinh nghiệm cứu hộ thực tế (5%)
+        // 5. Trang bị thực tế & Phương tiện phù hợp tình huống (10%) + Kinh nghiệm (5%)
+        const heroGear = new Set(Array.isArray(item.heroEquipment) ? item.heroEquipment : []);
+        const vehicle = item.heroVehicleType || 'MOTORBIKE';
+        const incTypeUpper = String(options.incidentType || '').toUpperCase();
+        let equipmentScore = heroGear.has('FIRST_AID_KIT') ? 70 : 40;
+        if (incTypeUpper.includes('CARDIAC') && heroGear.has('PORTABLE_AED')) equipmentScore = 100;
+        if (
+          (incTypeUpper.includes('TRAUMA') || incTypeUpper.includes('BLEED') || incTypeUpper.includes('ACCIDENT')) &&
+          heroGear.has('TOURNIQUET')
+        ) {
+          equipmentScore = 100;
+        }
+        if (distanceKm > 0.8 && (vehicle === 'MOTORBIKE' || vehicle === 'CAR')) {
+          equipmentScore = Math.min(100, equipmentScore + 20);
+        }
+
         const rescuesScore = Math.min(100, Number(item.rescuesCount || 0) * 10);
 
         const dispatchScore = Math.round(
-          distScore * 0.40 +
-            skillMatchScore * 0.30 +
-            trustScore * 0.15 +
-            batteryScore * 0.10 +
+          distScore * 0.35 +
+            skillMatchScore * 0.28 +
+            trustScore * 0.14 +
+            batteryScore * 0.08 +
+            equipmentScore * 0.10 +
             rescuesScore * 0.05,
         );
 
         return {
-          ...sanitizeUser(item),
+          ...sanitizeCrossPartyUser(item),
           distanceKm,
           dutyRadiusKm: heroDutyRadiusKm,
           dispatchScore,
           skillMatchScore,
+          equipmentScore,
           heroTier: currentTier,
           heroSkills: actualSkills,
+          heroVehicleType: vehicle,
+          heroEquipment: Array.from(heroGear),
           isBusy: false,
         };
       })
@@ -1023,6 +1135,13 @@ class RadarService {
       );
 
       if (incident) {
+        // Nhóm 31: Tự động khớp yêu cầu chi viện mở (fulfilledBy) khi Hiệp sĩ 2/Backup tham gia
+        if (Array.isArray(incident.backupRequests) && incident.backupRequests.length > 0) {
+          const openReq = incident.backupRequests.find((r) => !r.fulfilledBy);
+          if (openReq) {
+            openReq.fulfilledBy = volunteerId;
+          }
+        }
         RescueIncident.appendHashedAudit(incident, {
           action: 'HERO_2_SUPPORT_JOINED',
           actorId: volunteerId,
@@ -1096,6 +1215,8 @@ class RadarService {
     const initialEtaSeconds =
       initialDistMeters != null ? Math.max(60, Math.round(initialDistMeters / 5.5)) : null;
 
+    const nowAccepted = new Date();
+    const firstCheckinDue = new Date(nowAccepted.getTime() + 5 * 60 * 1000);
     let response;
     try {
       response = await VolunteerResponse.findOneAndUpdate(
@@ -1106,10 +1227,14 @@ class RadarService {
             responderRole,
             heroTierAtDispatch: volunteer.heroTier || 'TIER_1_BLS',
             goodSamaritanAgreementSigned: true,
-            signedAt: new Date(),
-            acceptedAt: new Date(),
+            signedAt: nowAccepted,
+            acceptedAt: nowAccepted,
             distanceMeters: initialDistMeters,
             etaSeconds: initialEtaSeconds,
+            safetyCheckinDueAt: firstCheckinDue,
+            lastSafetyCheckinAt: nowAccepted,
+            safetyAlertOverdue: false,
+            heroPanicActive: false,
           },
         },
         { upsert: true, new: true },
@@ -1197,6 +1322,14 @@ class RadarService {
     );
 
     const navigationUrl = `https://www.google.com/maps/dir/?api=1&destination=${incident.exactLat},${incident.exactLng}&travelmode=two_wheeler`;
+    const aedWaypointLat = optimalAED?.lat ?? optimalAED?.location?.coordinates?.[1] ?? null;
+    const aedWaypointLng = optimalAED?.lng ?? optimalAED?.location?.coordinates?.[0] ?? null;
+    const aedNavigationUrl =
+      responderRole === 'SUPPORT_AED_GUIDE' &&
+      Number.isFinite(Number(aedWaypointLat)) &&
+      Number.isFinite(Number(aedWaypointLng))
+        ? `https://www.google.com/maps/dir/?api=1&waypoints=${aedWaypointLat},${aedWaypointLng}&destination=${incident.exactLat},${incident.exactLng}&travelmode=two_wheeler`
+        : null;
 
     // Tầng 2 Privacy Gate: KHÔNG mở doorCode trong tacticalMissionPacket cho đến khi Break-Glass <= 50m!
     const isBreakGlassUnlocked = Boolean(incident.handshake?.breakGlassUnlocked);
@@ -1204,7 +1337,10 @@ class RadarService {
       responderRole,
       optimalAEDWaypoint: optimalAED,
       firstAidProtocol,
-      navigationUrl,
+      navigationUrl: aedNavigationUrl || navigationUrl,
+      directVictimNavigationUrl: navigationUrl,
+      aedNavigationUrl,
+      heroShieldCheckinDueAt: firstCheckinDue.toISOString(),
       victimMedicalCard: incident.medicalSnapshot,
       goldenWindowMinutes: firstAidProtocol.goldenWindowSeconds
         ? Math.round(firstAidProtocol.goldenWindowSeconds / 60)
@@ -1235,7 +1371,7 @@ class RadarService {
       const acceptedPayload = {
         incidentId,
         responderRole,
-        volunteer: sanitizeUser(volunteer),
+        volunteer: sanitizeCrossPartyUser(volunteer),
         heroCard,
         response: mapResponse(response),
         handshakeCode: incident.handshake?.code || null,
@@ -1422,7 +1558,10 @@ class RadarService {
     });
     await incident.save();
 
-    // Tái điều phối ngay lập tức cho các Hiệp sĩ khác
+    // Nhóm 31: Gỡ ngay Hiệp sĩ hủy ca khỏi phòng chat sự cố để bảo vệ riêng tư nạn nhân
+    if (typeof chatService.removeResponderFromIncidentRoom === 'function') {
+      await chatService.removeResponderFromIncidentRoom(incidentId, volunteerId).catch(() => null);
+    }
     const existingResponses = await VolunteerResponse.find({ incidentId }).lean();
     const excludeIds = existingResponses
       .filter((r) => ['REJECTED', 'ABORTED_SAFE', 'ABANDONED_TIMEOUT', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE'].includes(r.status))
@@ -1512,7 +1651,15 @@ class RadarService {
     if (isHero) {
       await VolunteerResponse.updateOne(
         { incidentId, volunteerId: actorId },
-        { $set: { status: 'ON_SCENE', arrivedAt: new Date() } },
+        {
+          $set: {
+            status: 'ON_SCENE',
+            arrivedAt: new Date(),
+            lastSafetyCheckinAt: new Date(),
+            safetyCheckinDueAt: new Date(Date.now() + 5 * 60 * 1000),
+            safetyAlertOverdue: false,
+          },
+        },
       );
     }
 
@@ -1528,6 +1675,7 @@ class RadarService {
       io.to(`incident:${incidentId}`).emit('HANDSHAKE_VERIFIED', payload);
       io.to(`user:${incident.victimId}`).emit('HANDSHAKE_VERIFIED', payload);
       io.to('admin_toc').emit('HANDSHAKE_VERIFIED', payload);
+      await emitToVictimGuardians(io, incident.victimId, 'HANDSHAKE_VERIFIED', payload);
     }
 
     return {
@@ -1552,13 +1700,19 @@ class RadarService {
       'Chỉ Hiệp sĩ đang phụ trách ca hoặc Điều phối viên TOC mới được mở khóa Break-Glass',
       403,
     );
+    // Nhóm 31 P0: Tuyệt đối cấm mở Break-Glass sau khi sự cố đã đóng
+    ensure(
+      RescueIncident.ACTIVE_STATUSES.includes(incident.status),
+      'Sự cố đã kết thúc — tính năng mở khóa Break-Glass đã tự động khóa vĩnh viễn để bảo vệ quyền riêng tư.',
+      410,
+    );
     ensure(
       Boolean(options.legalConfirmed !== false),
       'Bắt buộc xác nhận cam kết trách nhiệm pháp lý Điều 87 Luật KCB & Điều 23 BLHS',
       400,
     );
 
-    // Kiểm tra khoảng cách GPS <= 80m (ưu tiên 50m, nới 80m cho sai số GPS trong nhà/chung cư)
+    // Kiểm tra khoảng cách GPS <= 80m (BẮT BUỘC phải có tọa độ GPS thật, không bỏ qua khi thiếu!)
     let distanceMeters = null;
     if (!isAdmin) {
       const resp = await VolunteerResponse.findOne({ incidentId, volunteerId }).lean();
@@ -1568,14 +1722,17 @@ class RadarService {
       const lng = Number.isFinite(Number(options.lng))
         ? Number(options.lng)
         : resp?.lastLocationUpdate?.lng;
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        distanceMeters = Math.round(haversineKm(lat, lng, incident.exactLat, incident.exactLng) * 1000);
-        ensure(
-          distanceMeters <= 80,
-          `Bạn còn cách hiện trường ${distanceMeters}m. Break-Glass chỉ mở khi tiếp cận <= 80m để bảo vệ riêng tư nạn nhân.`,
-          403,
-        );
-      }
+      ensure(
+        Number.isFinite(lat) && Number.isFinite(lng),
+        'Bắt buộc gửi tọa độ GPS thực tế hiện tại để xác minh khoảng cách <= 80m trước khi mở Break-Glass.',
+        400,
+      );
+      distanceMeters = Math.round(haversineKm(lat, lng, incident.exactLat, incident.exactLng) * 1000);
+      ensure(
+        distanceMeters <= 80,
+        `Bạn còn cách hiện trường ${distanceMeters}m. Break-Glass chỉ mở khi tiếp cận <= 80m để bảo vệ riêng tư nạn nhân.`,
+        403,
+      );
     }
 
     const reason = String(options.reason || 'VICTIM_UNCONSCIOUS_OR_LOCKED_DOOR').trim();
@@ -1861,7 +2018,14 @@ class RadarService {
       {
         $set: {
           status: justArrived ? 'ARRIVED' : 'EN_ROUTE',
-          ...(justArrived ? { arrivedAt: now } : {}),
+          ...(justArrived
+            ? {
+                arrivedAt: now,
+                lastSafetyCheckinAt: now,
+                safetyCheckinDueAt: new Date(now.getTime() + 5 * 60 * 1000),
+                safetyAlertOverdue: false,
+              }
+            : {}),
           lastLocationUpdate: { lat, lng, updatedAt: now, speedKmh: safeSpeedKmh },
           distanceMeters,
           etaSeconds,
@@ -1898,11 +2062,13 @@ class RadarService {
       io.to('admin_toc').emit('HERO_LOCATION_UPDATE', locPayload);
       if (incident.victimId) {
         io.to(`user:${incident.victimId}`).emit('HERO_LOCATION_UPDATE', locPayload);
+        await emitToVictimGuardians(io, incident.victimId, 'HERO_LOCATION_UPDATE', locPayload);
         if (justArrived) {
           const arrivedPayload = { incidentId, volunteerId, distanceMeters };
           io.to(`incident:${incidentId}`).emit('HERO_ARRIVED', arrivedPayload);
           io.to(`user:${incident.victimId}`).emit('HERO_ARRIVED', arrivedPayload);
           io.to('admin_toc').emit('HERO_ARRIVED', arrivedPayload);
+          await emitToVictimGuardians(io, incident.victimId, 'HERO_ARRIVED', arrivedPayload);
         }
       }
     }
@@ -2037,9 +2203,14 @@ class RadarService {
       ...(incident.backupVolunteerIds || []),
     ].filter(Boolean);
 
+    // Nhóm 31: Cấp Chứng nhận Nghĩa hiệp Good Samaritan (HMAC-SHA256) cho TOÀN BỘ Hiệp sĩ tham gia (Primary + Backup)
+    await this._issueGoodSamaritanCertificatesForIncident(incident, activeHeroIds);
+    await incident.save();
+
+    // Xóa tọa độ sống khỏi VolunteerResponse sau khi hoàn tất (bảo vệ riêng tư Hiệp sĩ hậu sự cố)
     await VolunteerResponse.updateMany(
       { incidentId, volunteerId: { $in: activeHeroIds } },
-      { $set: { status: 'COMPLETED' } },
+      { $set: { status: 'COMPLETED', lastLocationUpdate: { lat: null, lng: null, updatedAt: null, speedKmh: 0 } } },
     );
     await VolunteerResponse.updateMany(
       { incidentId, status: 'ALERTED' },
@@ -2064,12 +2235,16 @@ class RadarService {
       { $set: { isResolved: true, resolvedAt: handedOverAt } },
     ).catch(() => null);
 
-    // Kết nối HeroShield: tạo voucher bù vật tư / ghi nhận hoàn thành ca cho Hiệp sĩ
+    // Nhóm 31: Sửa lời gọi hỏng issueRestockVoucher -> issueRestockVoucherFromSbar (có thật trên heroShieldService)
     try {
       const heroShieldService = require('./heroShieldService');
-      if (typeof heroShieldService.issueRestockVoucher === 'function') {
+      if (typeof heroShieldService.issueRestockVoucherFromSbar === 'function') {
         await heroShieldService
-          .issueRestockVoucher(volunteerId, incidentId, 'Tự động cấp voucher bù vật tư sơ cứu sau bàn giao 115')
+          .issueRestockVoucherFromSbar({
+            heroId: volunteerId,
+            incidentId,
+            consumedSuppliesNote: 'Tự động cấp voucher bù vật tư sơ cứu sau bàn giao 115',
+          })
           .catch(() => null);
       }
     } catch (_shieldErr) {
@@ -2090,9 +2265,22 @@ class RadarService {
       io.to('admin_toc').emit('INCIDENT_HANDED_OVER', payload);
       io.to(`incident:${incidentId}`).emit('RADAR_INCIDENT_RESOLVED', { incidentId, status: 'HANDED_OVER_115' });
       io.to('admin_toc').emit('RADAR_INCIDENT_RESOLVED', { incidentId, status: 'HANDED_OVER_115' });
+      await emitToVictimGuardians(io, incident.victimId, 'INCIDENT_HANDED_OVER', payload);
     }
 
-    return this.getIncidentDetails(incidentId, volunteerId);
+    // Không gọi getIncidentDetails(incidentId, volunteerId) sau khi sự cố đã đóng (privacy lockdown đã thu hồi PII nạn nhân!)
+    const cert = (incident.goodSamaritanCertificates || []).find(
+      (c) => String(c.volunteerId) === String(volunteerId),
+    );
+    return {
+      success: true,
+      incidentId: incident._id,
+      status: incident.status,
+      handoffRecord: incident.handoffRecord,
+      goodSamaritanCertificate: cert || null,
+      privacyLocked: true,
+      message: 'Đã bàn giao 115 thành công, tự động cấp Chứng nhận Good Samaritan và khóa quyền truy cập dữ liệu riêng tư nạn nhân.',
+    };
   }
 
   async markVolunteerArrived(incidentId, volunteerId) {
@@ -2125,6 +2313,9 @@ class RadarService {
 
     response.status = 'ARRIVED';
     response.arrivedAt = new Date();
+    response.lastSafetyCheckinAt = new Date();
+    response.safetyCheckinDueAt = new Date(Date.now() + 5 * 60 * 1000);
+    response.safetyAlertOverdue = false;
     await response.save();
 
     incident.status = 'ON_SCENE';
@@ -2144,6 +2335,7 @@ class RadarService {
       if (incident.victimId) {
         io.to(`user:${incident.victimId}`).emit('HERO_ARRIVED', arrivedPayload);
         io.to(incident.victimId).emit('HERO_ARRIVED', arrivedPayload);
+        await emitToVictimGuardians(io, incident.victimId, 'HERO_ARRIVED', arrivedPayload);
       }
     }
 
@@ -2200,10 +2392,19 @@ class RadarService {
 
     const isVictim = incident.victimId === requesterId;
     const isGuardian = guardianIds.has(requesterId);
-    const isActiveAssignedHero = isAssignedHero(incident, requesterId);
+    const isIncidentActive = RescueIncident.ACTIVE_STATUSES.includes(incident.status);
+    const wasAssignedHero = isAssignedHero(incident, requesterId);
+    const isActiveAssignedHero = wasAssignedHero && isIncidentActive;
 
-    // BẢO MẬT P0: Chỉ Victim, Guardian, Admin TOC, hoặc Hiệp sĩ ĐANG ĐƯỢC GIAO CA mới được xem chi tiết Tầng 2!
-    // (Chặn Hiệp sĩ chỉ ALERTED / REJECTED / TIMEOUT / ABANDONED_TIMEOUT truy cập tọa độ thật & mã cửa!)
+    // BẢO MẬT P0 (Nhóm 31 Post-Mission Privacy Lockdown):
+    // Hiệp sĩ chỉ được xem chi tiết Tầng 2 khi sự cố ĐANG HOẠT ĐỘNG! Khi ca đã đóng, tự động thu hồi quyền xem GPS/DoorCode/PII.
+    if (wasAssignedHero && !isIncidentActive && !isVictim && !isGuardian && !isAdmin) {
+      throw new AppError(
+        'Sự cố đã kết thúc — quyền truy cập thông tin cá nhân nạn nhân đã tự động thu hồi để bảo vệ quyền riêng tư. Vui lòng xem chứng nhận tại /good-samaritan-certificate.',
+        410,
+      );
+    }
+
     ensure(
       isVictim || isGuardian || isActiveAssignedHero || isAdmin,
       'Unauthorized to access this incident',
@@ -2248,17 +2449,22 @@ class RadarService {
         ? mapped.microLocation
         : redactMicroLocationIfLocked(mapped.microLocation, isBreakGlassUnlocked);
 
+    // Nhóm 31: Tuyệt đối KHÔNG trả sanitizeUser đầy đủ (chứa live lastLat/Lng, emergencyContacts, wallet) xuyên bên
+    const safeVictimProfile =
+      isVictim || isAdmin ? sanitizeUser(victim) : sanitizeCrossPartyUser(victim);
+
     return {
       ...mapped,
       microLocation: safeMicroLocation,
+      shareToken: isVictim || isGuardian || isAdmin ? mapped.shareToken : null,
       privacyTier:
         isVictim || isAdmin || isBreakGlassUnlocked ? 'TIER_3_FULL' : 'TIER_2_ASSIGNED',
-      victim: sanitizeUser(victim),
+      victim: safeVictimProfile,
       teamResponders,
       responses: responses.map((response) => ({
         ...mapResponse(response),
         volunteer: responderMap.get(response.volunteerId)
-          ? sanitizeUser(responderMap.get(response.volunteerId))
+          ? sanitizeCrossPartyUser(responderMap.get(response.volunteerId))
           : null,
         heroCard: serializeHeroPublicCard(responderMap.get(response.volunteerId), response),
       })),
@@ -2380,8 +2586,9 @@ class RadarService {
       }
     }
 
-    // Nếu nạn nhân đã cài Real PIN và gọi resolve có gửi pin (hoặc enforcePin) -> bắt buộc đúng Real PIN
-    if (hasRealPin && providedPin) {
+    // Nhóm 31 P0: Khi nạn nhân đã cài Real PIN, BẮT BUỘC nhập đúng PIN (cấm bypass khi gửi rỗng!)
+    if (hasRealPin && !options.bypassPinForAdmin) {
+      ensure(providedPin.length > 0, 'Bắt buộc nhập Mã PIN an toàn để hủy SOS', 400);
       const isRealMatch = await verifyPin(providedPin, victim.realPin);
       ensure(isRealMatch, 'Mã PIN an toàn không chính xác', 403);
     }
@@ -2395,12 +2602,20 @@ class RadarService {
       details: isFalseAlarm ? 'Nạn nhân xác nhận báo động giả & hủy SOS' : 'Nạn nhân xác nhận đã an toàn',
       metadata: { isFalseAlarm, notes: options.notes || '' },
     });
-    await incident.save();
 
     const allResponses = await VolunteerResponse.find({ incidentId }).lean();
     const volunteerIds = allResponses.map((r) => r.volunteerId).filter(Boolean);
+    const arrivedHeroIds = allResponses
+      .filter((r) => ['ARRIVED', 'ON_SCENE', 'COMPLETED'].includes(r.status))
+      .map((r) => r.volunteerId)
+      .filter(Boolean);
 
-    // Giải phóng TOÀN BỘ VolunteerResponse (bao gồm cả ALERTED/ACCEPTED/EN_ROUTE/ARRIVED/ON_SCENE)
+    if (!isFalseAlarm && arrivedHeroIds.length > 0) {
+      await this._issueGoodSamaritanCertificatesForIncident(incident, arrivedHeroIds);
+    }
+    await incident.save();
+
+    // Giải phóng TOÀN BỘ VolunteerResponse & xóa tọa độ sống hậu sự cố
     for (const response of allResponses) {
       const wasActivelyHelping = ['ARRIVED', 'ON_SCENE', 'COMPLETED'].includes(response.status);
       if (!isFalseAlarm && wasActivelyHelping) {
@@ -2412,7 +2627,12 @@ class RadarService {
         // eslint-disable-next-line no-await-in-loop
         await VolunteerResponse.updateOne(
           { _id: response._id },
-          { $set: { status: isFalseAlarm ? 'CANCELLED' : (wasActivelyHelping ? 'COMPLETED' : 'CANCELLED') } },
+          {
+            $set: {
+              status: isFalseAlarm ? 'CANCELLED' : (wasActivelyHelping ? 'COMPLETED' : 'CANCELLED'),
+              lastLocationUpdate: { lat: null, lng: null, updatedAt: null, speedKmh: 0 },
+            },
+          },
         );
       }
     }
@@ -2849,14 +3069,12 @@ class RadarService {
   }
 
   // Xác thực Bệnh án Lâm sàng Bàn giao SBAR số hóa từ Mã QR / chữ ký HMAC-SHA256 thật
+  // Nhóm 31 P0: Chỉ nhận qrVerificationHash thật (KHÔNG nhận raw _id để tránh lộ bệnh án sự cố đang mở!)
   async verifySbarHandoff(verificationHash) {
     ensure(verificationHash, 'Verification hash is required', 400);
 
     const incident = await RescueIncident.findOne({
-      $or: [
-        { 'handoffRecord.qrVerificationHash': verificationHash },
-        { _id: verificationHash },
-      ],
+      'handoffRecord.qrVerificationHash': verificationHash,
     });
     ensure(incident, 'Không tìm thấy hồ sơ bàn giao y tế tương ứng với mã băm này', 404);
 
@@ -2864,6 +3082,10 @@ class RadarService {
     const volunteer = incident.assignedVolunteerId
       ? await User.findById(incident.assignedVolunteerId).lean().catch(() => null)
       : null;
+    const backupIds = Array.isArray(incident.backupVolunteerIds) ? incident.backupVolunteerIds : [];
+    const backupUsers = backupIds.length
+      ? await User.find({ _id: { $in: backupIds } }).lean().catch(() => [])
+      : [];
 
     const resp = await VolunteerResponse.findOne({
       incidentId: incident._id,
@@ -2905,6 +3127,12 @@ class RadarService {
         trustScore: Math.min(100, Number(volunteer?.trustScore || 70)),
         credentialNumber: volunteer?.credentialNumber || '',
       },
+      backupResponders: backupUsers.map((b) => ({
+        heroId: b._id,
+        heroName: b.fullName || 'Hiệp sĩ hỗ trợ',
+        heroTier: b.heroTier || 'TIER_1_BLS',
+        credentialNumber: b.credentialNumber || '',
+      })),
       ambulanceHandoff: {
         plate: incident.handoffRecord?.ambulancePlate || '115',
         paramedicDoctor: incident.handoffRecord?.paramedicName || 'BS Kíp Cấp cứu 115',
@@ -3156,6 +3384,728 @@ class RadarService {
       executedBy: heroId,
       executedAt: orders[orderIndex].executedAt,
       status: 'EXECUTED_CONFIRMED',
+    };
+  }
+
+  // ==================== NHÓM 31: HEROSHIELD LIVE, VICTIM AGENCY & GOOD SAMARITAN ====================
+
+  async _issueGoodSamaritanCertificatesForIncident(incident, heroIds = []) {
+    if (!incident || !Array.isArray(heroIds) || heroIds.length === 0) return [];
+    const existing = Array.isArray(incident.goodSamaritanCertificates)
+      ? incident.goodSamaritanCertificates
+      : [];
+    const existingHeroSet = new Set(existing.map((c) => String(c.volunteerId)));
+    const auditTrail = Array.isArray(incident.auditTrail) ? incident.auditTrail : [];
+    const auditRootHash =
+      auditTrail.length > 0 ? auditTrail[auditTrail.length - 1].entryHash || null : null;
+
+    const responses = await VolunteerResponse.find({
+      incidentId: incident._id,
+      volunteerId: { $in: heroIds },
+    })
+      .lean()
+      .catch(() => []);
+    const roleMap = new Map(responses.map((r) => [String(r.volunteerId), r.responderRole]));
+
+    const issued = [];
+    for (const hid of heroIds) {
+      const key = String(hid);
+      if (existingHeroSet.has(key)) continue;
+      const issuedAt = new Date();
+      const certCode = `GS-${issuedAt.toISOString().slice(0, 10).replace(/-/g, '')}-${crypto
+        .randomBytes(3)
+        .toString('hex')
+        .toUpperCase()}`;
+      const signatureHash = computeGoodSamaritanSignature(
+        incident._id,
+        key,
+        issuedAt.toISOString(),
+        auditRootHash,
+      );
+      const entry = {
+        volunteerId: key,
+        responderRole: roleMap.get(key) || 'PRIMARY_RESPONDER',
+        certificateCode: certCode,
+        auditRootHash,
+        signatureHash,
+        legalBasis: 'Điều 87 Luật Khám bệnh, chữa bệnh 2023 & Điều 23 Bộ luật Hình sự 2015',
+        issuedAt,
+      };
+      existing.push(entry);
+      issued.push(entry);
+    }
+    incident.goodSamaritanCertificates = existing;
+    return issued;
+  }
+
+  /**
+   * Nhóm 31: HeroShield Live Check-in an toàn định kỳ (5 phút) khi đang ở hiện trường.
+   */
+  async heroSafetyCheckin(incidentId, volunteerId, { status = 'SAFE_OK', note = '', lat = null, lng = null } = {}) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+    ensure(isAssignedHero(incident, volunteerId), 'Chỉ Hiệp sĩ đang phụ trách ca mới được check-in an toàn', 403);
+    ensure(RescueIncident.ACTIVE_STATUSES.includes(incident.status), 'Sự cố đã kết thúc', 410);
+
+    const now = new Date();
+    const nextDueAt = new Date(now.getTime() + 5 * 60 * 1000);
+    const normalizedStatus = ['SAFE_OK', 'NEED_BACKUP', 'HERO_PANIC'].includes(String(status).toUpperCase())
+      ? String(status).toUpperCase()
+      : 'SAFE_OK';
+
+    await VolunteerResponse.updateOne(
+      { incidentId, volunteerId },
+      {
+        $set: {
+          lastSafetyCheckinAt: now,
+          safetyCheckinDueAt: nextDueAt,
+          safetyAlertOverdue: false,
+          ...(normalizedStatus === 'SAFE_OK' ? { heroPanicActive: false } : {}),
+        },
+        $inc: { safetyCheckinCount: 1 },
+      },
+    );
+
+    incident.heroShieldCheckins = [
+      ...(incident.heroShieldCheckins || []),
+      {
+        volunteerId,
+        status: normalizedStatus,
+        note: String(note || '').slice(0, 240),
+        lat: Number.isFinite(Number(lat)) ? Number(lat) : null,
+        lng: Number.isFinite(Number(lng)) ? Number(lng) : null,
+        checkedInAt: now,
+      },
+    ];
+    RescueIncident.appendHashedAudit(incident, {
+      action: 'HEROSHIELD_SAFETY_CHECKIN',
+      actorId: volunteerId,
+      details: `Hiệp sĩ xác nhận an toàn HeroShield (${normalizedStatus})${note ? `: ${note}` : ''}`,
+      metadata: { status: normalizedStatus, nextDueAt: nextDueAt.toISOString() },
+    });
+    await incident.save();
+
+    const io = getSafeIo();
+    if (io) {
+      io.to('admin_toc').emit('HEROSHIELD_CHECKIN_OK', {
+        incidentId,
+        volunteerId,
+        status: normalizedStatus,
+        checkedInAt: now.toISOString(),
+        nextCheckinDueAt: nextDueAt.toISOString(),
+      });
+    }
+
+    return {
+      success: true,
+      incidentId,
+      status: normalizedStatus,
+      checkedInAt: now.toISOString(),
+      nextCheckinDueAt: nextDueAt.toISOString(),
+    };
+  }
+
+  /**
+   * Nhóm 31: Nút SOS Khẩn cấp cho chính Hiệp sĩ đang gặp nguy hiểm / bị tấn công tại hiện trường (Priority 0).
+   */
+  async triggerHeroPanic(incidentId, volunteerId, { reason = 'AMBUSH_OR_THREAT', note = '', lat = null, lng = null } = {}) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+    ensure(isAssignedHero(incident, volunteerId), 'Chỉ Hiệp sĩ đang tham gia ca mới được kích hoạt Hero Panic', 403);
+    ensure(RescueIncident.ACTIVE_STATUSES.includes(incident.status), 'Sự cố đã kết thúc', 410);
+
+    const hero = await User.findById(volunteerId).lean();
+    const now = new Date();
+    const safeReason = String(reason || 'AMBUSH_OR_THREAT').slice(0, 160);
+    const safeNote = String(note || '').slice(0, 300);
+
+    await VolunteerResponse.updateOne(
+      { incidentId, volunteerId },
+      {
+        $set: {
+          heroPanicActive: true,
+          heroPanicAt: now,
+          heroPanicReason: safeReason,
+          safetyAlertOverdue: true,
+        },
+      },
+    );
+
+    incident.status = 'SCENE_HAZARD_HOLD';
+    incident.maxResponders = Math.min(4, Math.max(Number(incident.maxResponders || 2), 3));
+    incident.sceneSafety = {
+      isAssessed: true,
+      assessedAt: now,
+      hazardFlags: Array.from(new Set([...(incident.sceneSafety?.hazardFlags || []), 'VIOLENCE_WEAPON', 'HERO_IN_DANGER'])),
+      isSafeToEnter: false,
+      escalatedToService: '113_POLICE',
+      safetyNotes: `🆘 HERO PANIC (${hero?.fullName || volunteerId}): ${safeReason}${safeNote ? ` — ${safeNote}` : ''}`,
+    };
+    incident.heroShieldCheckins = [
+      ...(incident.heroShieldCheckins || []),
+      {
+        volunteerId,
+        status: 'HERO_PANIC',
+        note: `${safeReason}${safeNote ? `: ${safeNote}` : ''}`,
+        lat: Number.isFinite(Number(lat)) ? Number(lat) : incident.exactLat,
+        lng: Number.isFinite(Number(lng)) ? Number(lng) : incident.exactLng,
+        checkedInAt: now,
+      },
+    ];
+    RescueIncident.appendHashedAudit(incident, {
+      action: 'HERO_PANIC_TRIGGERED',
+      actorId: volunteerId,
+      details: `🆘 KHẨN CẤP P0: Hiệp sĩ ${hero?.fullName || volunteerId} kích hoạt HeroShield Panic (${safeReason})`,
+      metadata: { reason: safeReason, note: safeNote, lat, lng },
+    });
+    await incident.save();
+
+    await systemLogService.createLog({
+      incidentId,
+      actionType: 'HERO_PANIC_ALERT',
+      description: `PRIORITY 0 HERO IN DANGER: ${hero?.fullName || volunteerId} triggered Hero Panic (${safeReason})`,
+      metadata: { volunteerId, reason: safeReason, note: safeNote },
+    });
+
+    // Tự động mời thêm Hiệp sĩ hỗ trợ gần nhất cảnh báo an ninh
+    let backupAlerted = 0;
+    try {
+      const existingResps = await VolunteerResponse.find({ incidentId }).lean();
+      const excludeIds = existingResps.map((r) => r.volunteerId);
+      const nearby = await this.findNearbyVolunteers(
+        Number.isFinite(Number(lat)) ? Number(lat) : incident.exactLat,
+        Number.isFinite(Number(lng)) ? Number(lng) : incident.exactLng,
+        incident.victimId,
+        5.0,
+        { excludeVolunteerIds: [...excludeIds, volunteerId], skipVictimBlockCheck: true },
+      );
+      if (nearby.length > 0) {
+        await this.dispatchCandidates(incident, nearby.slice(0, 2), {
+          responderRoleOffered: 'BACKUP_RESPONDER',
+          isBackupRequest: true,
+          backupNote: `🆘 Đồng đội Hiệp sĩ đang cần hỗ trợ khẩn cấp & phối hợp gọi 113!`,
+        });
+        backupAlerted = Math.min(2, nearby.length);
+      }
+    } catch (_e) {
+      // non-blocking
+    }
+
+    const io = getSafeIo();
+    if (io) {
+      const panicPayload = {
+        incidentId,
+        volunteerId,
+        heroName: hero?.fullName || 'Hiệp sĩ SafeSolo',
+        heroPhone: hero?.phoneNumber || null,
+        reason: safeReason,
+        note: safeNote,
+        lat: Number.isFinite(Number(lat)) ? Number(lat) : incident.exactLat,
+        lng: Number.isFinite(Number(lng)) ? Number(lng) : incident.exactLng,
+        backupAlerted,
+        triggeredAt: now.toISOString(),
+        priority: 'P0_HERO_IN_DANGER',
+        message: `🆘 PRIORITY 0: Hiệp sĩ ${hero?.fullName || volunteerId} đang gặp nguy hiểm tại hiện trường! Gọi 113 & chi viện ngay.`,
+      };
+      io.to('admin_toc').emit('HERO_PANIC_ALERT', panicPayload);
+      io.to(`incident:${incidentId}`).emit('SCENE_HAZARD_ALERT', {
+        incidentId,
+        sceneSafety: incident.sceneSafety,
+        priority: 'P0_HERO_IN_DANGER',
+      });
+    }
+
+    return {
+      success: true,
+      incidentId,
+      status: incident.status,
+      priority: 'P0_HERO_IN_DANGER',
+      backupAlerted,
+      emergencyNumber: '113',
+      message: 'Đã phát cảnh báo Đỏ P0 tới Trung tâm TOC & đồng đội lân cận! Giữ khoảng cách an toàn và gọi 113 ngay.',
+    };
+  }
+
+  /**
+   * Nhóm 31: Quyền chủ động của Nạn nhân — Đổi Hiệp sĩ khác giữa chừng KHÔNG cần hủy SOS!
+   */
+  async rejectAssignedHero(incidentId, victimId, { volunteerId = null, reason = 'FEEL_UNSAFE' } = {}) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+    ensure(String(incident.victimId) === String(victimId), 'Chỉ nạn nhân mới được yêu cầu đổi Hiệp sĩ', 403);
+    ensure(RescueIncident.ACTIVE_STATUSES.includes(incident.status), 'Sự cố đã kết thúc', 410);
+
+    const targetHeroId = String(volunteerId || incident.assignedVolunteerId || '');
+    ensure(targetHeroId && isAssignedHero(incident, targetHeroId), 'Không tìm thấy Hiệp sĩ đang phụ trách để đổi', 400);
+
+    const safeReason = String(reason || 'FEEL_UNSAFE').slice(0, 180);
+    incident.rejectedHeroIds = Array.from(new Set([...(incident.rejectedHeroIds || []), targetHeroId]));
+
+    await VolunteerResponse.updateOne(
+      { incidentId, volunteerId: targetHeroId },
+      {
+        $set: {
+          status: 'CANCELLED',
+          rejectedByVictim: true,
+          victimRejectionReason: safeReason,
+          lastLocationUpdate: { lat: null, lng: null, updatedAt: null, speedKmh: 0 },
+        },
+      },
+    );
+
+    if (typeof chatService.removeResponderFromIncidentRoom === 'function') {
+      await chatService.removeResponderFromIncidentRoom(incidentId, targetHeroId).catch(() => null);
+    }
+
+    const wasPrimary = String(incident.assignedVolunteerId) === targetHeroId;
+    if (wasPrimary) {
+      const remainingBackups = (incident.backupVolunteerIds || []).filter((id) => String(id) !== targetHeroId);
+      if (remainingBackups.length > 0) {
+        incident.assignedVolunteerId = remainingBackups[0];
+        incident.backupVolunteerIds = remainingBackups.slice(1);
+        await VolunteerResponse.updateOne(
+          { incidentId, volunteerId: remainingBackups[0] },
+          { $set: { responderRole: 'PRIMARY_RESPONDER' } },
+        );
+      } else {
+        incident.assignedVolunteerId = null;
+        incident.status = 'DISPATCHING_R2';
+        incident.dispatchRadiusKm = 5.0;
+        incident.ring2StartedAt = new Date();
+      }
+    } else {
+      incident.backupVolunteerIds = (incident.backupVolunteerIds || []).filter((id) => String(id) !== targetHeroId);
+    }
+
+    RescueIncident.appendHashedAudit(incident, {
+      action: 'VICTIM_REJECTED_HERO',
+      actorId: victimId,
+      details: `Nạn nhân yêu cầu đổi Hiệp sĩ (${targetHeroId}) với lý do: ${safeReason}`,
+      metadata: { targetHeroId, reason: safeReason },
+    });
+    await incident.save();
+
+    // Tái điều phối tức thì Hiệp sĩ thay thế
+    const existingResponses = await VolunteerResponse.find({ incidentId }).lean();
+    const excludeIds = Array.from(
+      new Set([
+        ...existingResponses.map((r) => r.volunteerId),
+        ...(incident.rejectedHeroIds || []),
+        targetHeroId,
+      ]),
+    );
+    const candidates = await this.findNearbyVolunteers(
+      incident.exactLat,
+      incident.exactLng,
+      incident.victimId,
+      5.0,
+      {
+        requiredSkillTier: incident.requiredSkillTier,
+        requiredSkills: incident.requiredSkills,
+        incidentType: incident.incidentType,
+        excludeVolunteerIds: excludeIds,
+      },
+    );
+    const picked = candidates.slice(0, 3);
+    if (picked.length > 0) {
+      await this.dispatchCandidates(incident, picked, {
+        responderRoleOffered: incident.assignedVolunteerId ? 'SUPPORT_AED_GUIDE' : 'PRIMARY_RESPONDER',
+        isReassigned: true,
+      });
+    }
+
+    const io = getSafeIo();
+    if (io) {
+      io.to(`user:${targetHeroId}`).emit('RADAR_INCIDENT_RESOLVED', {
+        incidentId,
+        status: 'REASSIGNED_BY_VICTIM',
+        message: 'Ca cứu hộ đã được điều phối cho Hiệp sĩ khác. Cảm ơn sự sẵn sàng của bạn.',
+      });
+      const payload = {
+        incidentId,
+        rejectedVolunteerId: targetHeroId,
+        reason: safeReason,
+        replacementCount: picked.length,
+        status: incident.status,
+      };
+      io.to('admin_toc').emit('VICTIM_REJECTED_HERO', payload);
+      io.to(`incident:${incidentId}`).emit('HERO_REASSIGNED', payload);
+      io.to(`user:${victimId}`).emit('HERO_REASSIGNED', payload);
+    }
+
+    return {
+      success: true,
+      incidentId,
+      rejectedVolunteerId: targetHeroId,
+      replacementCandidatesAlerted: picked.length,
+      status: incident.status,
+      message: 'Đã hủy ghép Hiệp sĩ cũ và đang điều phối Hiệp sĩ mới gần bạn nhất!',
+    };
+  }
+
+  /**
+   * Nhóm 31: Nạn nhân báo cáo Hiệp sĩ mất an toàn / vi phạm -> ghi heroAbuseReports, blockHeroIds & Auto-Quarantine!
+   */
+  async reportUnsafeHero(
+    incidentId,
+    victimId,
+    { volunteerId = null, reason = 'UNSAFE_BEHAVIOR', severity = 'HIGH', notes = '', blockHero = true } = {},
+  ) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+    ensure(String(incident.victimId) === String(victimId), 'Chỉ nạn nhân của sự cố mới có quyền gửi báo cáo này', 403);
+
+    const targetHeroId = String(
+      volunteerId ||
+        incident.assignedVolunteerId ||
+        (incident.rejectedHeroIds || [])[incident.rejectedHeroIds.length - 1] ||
+        '',
+    );
+    ensure(targetHeroId, 'Vui lòng chọn Hiệp sĩ cần báo cáo', 400);
+
+    const hero = await User.findById(targetHeroId);
+    ensure(hero, 'Không tìm thấy hồ sơ Hiệp sĩ', 404);
+
+    const normalizedSeverity = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(String(severity).toUpperCase())
+      ? String(severity).toUpperCase()
+      : 'HIGH';
+    const safeReason = String(reason || 'UNSAFE_BEHAVIOR').slice(0, 180);
+    const safeNotes = String(notes || '').slice(0, 500);
+    const now = new Date();
+
+    const reportEntry = {
+      incidentId,
+      reportedBy: victimId,
+      reason: safeReason,
+      notes: safeNotes,
+      severity: normalizedSeverity,
+      status: 'OPEN',
+      createdAt: now,
+    };
+    hero.heroAbuseReports = [...(hero.heroAbuseReports || []), reportEntry];
+
+    // Kiểm tra ngưỡng Auto-Quarantine: CRITICAL hoặc >= 2 báo cáo trong 7 ngày gần nhất
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const recentReports = hero.heroAbuseReports.filter(
+      (r) => r.status !== 'DISMISSED' && new Date(r.createdAt) >= sevenDaysAgo,
+    );
+    const shouldAutoQuarantine = normalizedSeverity === 'CRITICAL' || recentReports.length >= 2;
+    if (shouldAutoQuarantine) {
+      hero.isOnlineForRescue = false;
+      hero.heroQuarantinedUntil = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+      hero.heroQuarantineReason = `Tự động tạm đình chỉ kiểm duyệt (${normalizedSeverity}): ${safeReason}`;
+      hero.heroSafetyScore = Math.max(0, Number(hero.heroSafetyScore ?? 100) - (normalizedSeverity === 'CRITICAL' ? 35 : 20));
+    }
+    await hero.save();
+
+    if (blockHero !== false) {
+      await User.updateOne({ _id: victimId }, { $addToSet: { blockedHeroIds: targetHeroId } });
+    }
+
+    // Nếu sự cố vẫn đang active và Hiệp sĩ này vẫn đang được gán -> đổi ngay Hiệp sĩ khác!
+    if (RescueIncident.ACTIVE_STATUSES.includes(incident.status) && isAssignedHero(incident, targetHeroId)) {
+      await this.rejectAssignedHero(incidentId, victimId, {
+        volunteerId: targetHeroId,
+        reason: `SAFETY_REPORT_${normalizedSeverity}`,
+      }).catch(() => null);
+    }
+
+    RescueIncident.appendHashedAudit(incident, {
+      action: 'VICTIM_REPORTED_UNSAFE_HERO',
+      actorId: victimId,
+      details: `Nạn nhân báo cáo Hiệp sĩ ${targetHeroId} mức ${normalizedSeverity}: ${safeReason}${shouldAutoQuarantine ? ' [AUTO-QUARANTINE]' : ''}`,
+      metadata: { targetHeroId, severity: normalizedSeverity, autoQuarantined: shouldAutoQuarantine },
+    });
+    await incident.save();
+
+    const io = getSafeIo();
+    if (io) {
+      io.to('admin_toc').emit('SAFETY_REPORT_CREATED', {
+        reportType: 'VICTIM_REPORTS_HERO',
+        incidentId,
+        heroId: targetHeroId,
+        heroName: hero.fullName,
+        reportedBy: victimId,
+        severity: normalizedSeverity,
+        reason: safeReason,
+        autoQuarantined: shouldAutoQuarantine,
+        createdAt: now.toISOString(),
+      });
+    }
+
+    return {
+      success: true,
+      incidentId,
+      heroId: targetHeroId,
+      severity: normalizedSeverity,
+      blocked: blockHero !== false,
+      autoQuarantined: shouldAutoQuarantine,
+      message: shouldAutoQuarantine
+        ? 'Đã tiếp nhận báo cáo, chặn vĩnh viễn và tự động tạm đình chỉ Hiệp sĩ để Trung tâm TOC xác minh!'
+        : 'Đã ghi nhận báo cáo an toàn tới Trung tâm TOC và chặn ghép lại Hiệp sĩ này.',
+    };
+  }
+
+  /**
+   * Nhóm 31: Hiệp sĩ báo cáo Bẫy SOS / Giả mạo lên hàng đợi kiểm duyệt TOC.
+   */
+  async reportFakeSosByHero(incidentId, volunteerId, { reason = 'SUSPECTED_TRAP_OR_PRANK', notes = '' } = {}) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+    const resp = await VolunteerResponse.findOne({ incidentId, volunteerId }).lean();
+    ensure(
+      isAssignedHero(incident, volunteerId) || Boolean(resp),
+      'Chỉ Hiệp sĩ đã từng được điều phối vào sự cố này mới có quyền báo cáo',
+      403,
+    );
+
+    const now = new Date();
+    const safeReason = String(reason || 'SUSPECTED_TRAP_OR_PRANK').slice(0, 180);
+    const safeNotes = String(notes || '').slice(0, 500);
+
+    incident.fakeSosReports = [
+      ...(incident.fakeSosReports || []),
+      {
+        reportedBy: volunteerId,
+        reason: safeReason,
+        notes: safeNotes,
+        status: 'OPEN',
+        createdAt: now,
+      },
+    ];
+    RescueIncident.appendHashedAudit(incident, {
+      action: 'HERO_REPORTED_FAKE_OR_TRAP_SOS',
+      actorId: volunteerId,
+      details: `Hiệp sĩ báo cáo dấu hiệu Bẫy SOS / Giả mạo: ${safeReason}`,
+      metadata: { reason: safeReason, notes: safeNotes },
+    });
+    await incident.save();
+
+    const io = getSafeIo();
+    if (io) {
+      io.to('admin_toc').emit('SAFETY_REPORT_CREATED', {
+        reportType: 'HERO_REPORTS_FAKE_SOS',
+        incidentId,
+        victimId: incident.victimId,
+        reportedBy: volunteerId,
+        severity: 'HIGH',
+        reason: safeReason,
+        notes: safeNotes,
+        createdAt: now.toISOString(),
+      });
+    }
+
+    return {
+      success: true,
+      incidentId,
+      message: 'Đã gửi báo cáo nghi ngờ bẫy SOS / báo giả về Trung tâm kiểm duyệt TOC.',
+    };
+  }
+
+  /**
+   * Nhóm 31: Nạn nhân đánh giá & gửi lời cảm ơn thật sau cứu hộ.
+   */
+  async rateRescueHero(incidentId, victimId, { score = 5, comment = '' } = {}) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+    ensure(String(incident.victimId) === String(victimId), 'Chỉ nạn nhân mới có quyền đánh giá ca cứu hộ này', 403);
+
+    const boundedScore = Math.min(5, Math.max(1, Math.round(Number(score) || 5)));
+    const safeComment = String(comment || '').trim().slice(0, 300);
+
+    incident.victimRating = {
+      score: boundedScore,
+      comment: safeComment,
+      ratedAt: new Date(),
+    };
+    RescueIncident.appendHashedAudit(incident, {
+      action: 'VICTIM_RATED_HERO',
+      actorId: victimId,
+      details: `Nạn nhân đánh giá ${boundedScore}/5 sao cho đội Hiệp sĩ`,
+      metadata: { score: boundedScore },
+    });
+    await incident.save();
+
+    const heroIds = [incident.assignedVolunteerId, ...(incident.backupVolunteerIds || [])].filter(Boolean);
+    for (const hid of heroIds) {
+      // eslint-disable-next-line no-await-in-loop
+      const h = await User.findById(hid);
+      if (h) {
+        const oldCount = Number(h.heroRatingCount || 0);
+        const oldAvg = Number(h.heroRatingAvg || 0);
+        const nextCount = oldCount + 1;
+        h.heroRatingAvg = Number(((oldAvg * oldCount + boundedScore) / nextCount).toFixed(2));
+        h.heroRatingCount = nextCount;
+        // eslint-disable-next-line no-await-in-loop
+        await h.save();
+      }
+    }
+
+    return {
+      success: true,
+      incidentId,
+      victimRating: incident.victimRating,
+    };
+  }
+
+  /**
+   * Nhóm 31: Nạn nhân thu hồi tức thì đường link theo dõi công khai (shareToken).
+   */
+  async revokeShareToken(incidentId, victimId) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+    ensure(String(incident.victimId) === String(victimId), 'Chỉ chủ sự cố mới được thu hồi link chia sẻ', 403);
+
+    incident.shareTokenRevokedAt = new Date();
+    RescueIncident.appendHashedAudit(incident, {
+      action: 'SHARE_TOKEN_REVOKED',
+      actorId: victimId,
+      details: 'Nạn nhân đã thu hồi link theo dõi công khai',
+      metadata: {},
+    });
+    await incident.save();
+    return {
+      success: true,
+      incidentId,
+      revokedAt: incident.shareTokenRevokedAt,
+    };
+  }
+
+  /**
+   * Nhóm 31: Tra cứu Chứng nhận Nghĩa hiệp Good Samaritan có chữ ký HMAC-SHA256 (không lộ PII nạn nhân).
+   */
+  async getGoodSamaritanCertificate(incidentId, requesterId) {
+    const incident = await RescueIncident.findById(incidentId);
+    ensure(incident, 'Incident not found', 404);
+
+    const requester = await User.findById(requesterId).lean();
+    const isAdmin = requester?.role === 'admin';
+    const isHero = isAssignedHero(incident, requesterId);
+    const isVictim = String(incident.victimId) === String(requesterId);
+    ensure(isAdmin || isHero || isVictim, 'Bạn không có quyền xem chứng nhận của ca này', 403);
+
+    const targetHeroId = isHero ? String(requesterId) : String(incident.assignedVolunteerId || '');
+    ensure(targetHeroId, 'Sự cố chưa có Hiệp sĩ hoàn thành để cấp chứng nhận', 404);
+
+    let cert = (incident.goodSamaritanCertificates || []).find(
+      (c) => String(c.volunteerId) === targetHeroId,
+    );
+    if (!cert && ['RESOLVED_SAFE', 'HANDED_OVER_115'].includes(incident.status)) {
+      const issued = await this._issueGoodSamaritanCertificatesForIncident(incident, [targetHeroId]);
+      await incident.save();
+      cert = issued[0];
+    }
+    ensure(cert, 'Chứng nhận Good Samaritan chỉ được cấp sau khi hoàn thành bàn giao 115 hoặc xác nhận an toàn.', 400);
+
+    const hero = await User.findById(targetHeroId).lean();
+    const resp = await VolunteerResponse.findOne({ incidentId, volunteerId: targetHeroId }).lean();
+    const expectedSig = computeGoodSamaritanSignature(
+      incident._id,
+      targetHeroId,
+      new Date(cert.issuedAt).toISOString(),
+      cert.auditRootHash,
+    );
+
+    return {
+      certificateCode: cert.certificateCode,
+      incidentId: incident._id,
+      incidentType: incident.incidentType,
+      severityLevel: incident.severityLevel,
+      status: incident.status,
+      approxArea: maskApproxArea(incident.approxAddress),
+      hero: {
+        id: targetHeroId,
+        fullName: hero?.fullName || 'Hiệp sĩ SafeSolo',
+        heroTier: hero?.heroTier || 'TIER_1_BLS',
+        credentialNumber: hero?.credentialNumber || '',
+        responderRole: cert.responderRole || resp?.responderRole || 'PRIMARY_RESPONDER',
+      },
+      milestones: {
+        acceptedAt: resp?.acceptedAt || null,
+        arrivedAt: resp?.arrivedAt || null,
+        handedOverAt: incident.handoffRecord?.handedOverAt || incident.resolvedAt || null,
+        firstAidCount: Array.isArray(resp?.firstAidActionsPerformed) ? resp.firstAidActionsPerformed.length : 0,
+      },
+      legalBasis: cert.legalBasis,
+      auditRootHash: cert.auditRootHash,
+      signatureHash: cert.signatureHash,
+      signatureValid: expectedSig === cert.signatureHash,
+      issuedAt: cert.issuedAt,
+    };
+  }
+
+  /**
+   * Nhóm 31: Lịch sử nhiệm vụ & KPI thật của Hiệp sĩ (đã ẩn danh PII nạn nhân — thay thế dữ liệu giả Tab 3).
+   */
+  async getMyHeroMissions(volunteerId) {
+    const hero = await User.findById(volunteerId).lean();
+    ensure(hero, 'User not found', 404);
+
+    const responses = await VolunteerResponse.find({ volunteerId })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+    const incidentIds = responses.map((r) => r.incidentId);
+    const incidents = incidentIds.length
+      ? await RescueIncident.find({ _id: { $in: incidentIds } })
+          .select('incidentType severityLevel status approxAddress resolvedAt handoffRecord.handedOverAt goodSamaritanCertificates victimRating createdAt')
+          .lean()
+      : [];
+    const incMap = new Map(incidents.map((i) => [String(i._id), i]));
+
+    const totalOffered = responses.length;
+    const acceptedCount = responses.filter((r) =>
+      ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'ON_SCENE', 'COMPLETED'].includes(r.status),
+    ).length;
+    const completedCount = responses.filter((r) => r.status === 'COMPLETED').length;
+    const etas = responses
+      .filter((r) => r.acceptedAt && r.arrivedAt)
+      .map((r) => Math.max(0.5, (new Date(r.arrivedAt) - new Date(r.acceptedAt)) / 60000))
+      .sort((a, b) => a - b);
+    const medianEtaMinutes = etas.length > 0 ? Number(etas[Math.floor(etas.length / 2)].toFixed(1)) : null;
+
+    const missions = responses.map((r) => {
+      const inc = incMap.get(String(r.incidentId));
+      const cert = (inc?.goodSamaritanCertificates || []).find(
+        (c) => String(c.volunteerId) === String(volunteerId),
+      );
+      return {
+        incidentId: r.incidentId,
+        status: r.status,
+        incidentStatus: inc?.status || r.status,
+        incidentType: inc?.incidentType || 'SOS',
+        severityLevel: inc?.severityLevel || 'P1_CRITICAL',
+        responderRole: r.responderRole,
+        approxArea: maskApproxArea(inc?.approxAddress),
+        acceptedAt: r.acceptedAt,
+        arrivedAt: r.arrivedAt,
+        completedAt: inc?.handoffRecord?.handedOverAt || inc?.resolvedAt || null,
+        certificateCode: cert?.certificateCode || null,
+        victimRatingScore: inc?.victimRating?.score || null,
+        createdAt: r.createdAt,
+      };
+    });
+
+    return {
+      stats: {
+        rescuesCount: Number(hero.rescuesCount || completedCount),
+        completedCount,
+        acceptanceRatePct: totalOffered > 0 ? Math.round((acceptedCount / totalOffered) * 100) : 100,
+        medianEtaMinutes,
+        trustScore: Math.min(100, Math.max(0, Number(hero.trustScore || 70))),
+        heroSafetyScore: Math.min(100, Math.max(0, Number(hero.heroSafetyScore ?? 100))),
+        heroRatingAvg: Number(hero.heroRatingAvg || 0),
+        heroRatingCount: Number(hero.heroRatingCount || 0),
+        walletBalance: Number(hero.walletBalance || 0),
+        cmeCredits: Number(hero.cmeCredits || 0),
+        heroVehicleType: hero.heroVehicleType || 'MOTORBIKE',
+        heroEquipment: Array.isArray(hero.heroEquipment) ? hero.heroEquipment : [],
+        heroCooldownUntil: hero.heroCooldownUntil || null,
+        heroCooldownReason: hero.heroCooldownReason || '',
+        heroQuarantinedUntil: hero.heroQuarantinedUntil || null,
+        heroQuarantineReason: hero.heroQuarantineReason || '',
+      },
+      missions,
     };
   }
 }

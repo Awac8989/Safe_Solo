@@ -30,6 +30,8 @@ class _LiveJourneySetupSheetState extends State<LiveJourneySetupSheet> {
   int _selectedDuration = 30; // 30 phút mặc định
   bool _isStarting = false;
   bool _saveAsFavorite = false;
+  double? _selectedDestLat;
+  double? _selectedDestLng;
   List<Map<String, dynamic>> _favoriteRoutes = [
     {'label': 'Nhà trọ (20p)', 'destinationLabel': 'Phòng trọ / Nhà riêng', 'durationMinutes': 20, 'defaultProvider': 'GrabCar'},
     {'label': 'Ký túc xá (15p)', 'destinationLabel': 'Ký túc xá Đại học', 'durationMinutes': 15, 'defaultProvider': 'BeBike'},
@@ -88,6 +90,8 @@ class _LiveJourneySetupSheetState extends State<LiveJourneySetupSheet> {
       final journey = await provider.startLiveJourney(
         destination: dest,
         durationMinutes: _selectedDuration,
+        destinationLat: _selectedDestLat,
+        destinationLng: _selectedDestLng,
         travelMode: hasRideInfo ? 'CAR_TAXI' : 'WALKING',
         rideInfo: hasRideInfo
             ? {
@@ -218,6 +222,8 @@ class _LiveJourneySetupSheetState extends State<LiveJourneySetupSheet> {
                           _destController.text = destVal;
                           _selectedDuration = _durations.contains(durVal) ? durVal : 30;
                           if (provVal.isNotEmpty) _providerController.text = provVal;
+                          _selectedDestLat = (route['destinationLat'] as num?)?.toDouble();
+                          _selectedDestLng = (route['destinationLng'] as num?)?.toDouble();
                         });
                       },
                     ),

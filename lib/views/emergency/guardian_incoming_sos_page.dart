@@ -174,6 +174,7 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
 
     final bgTop = isCancelled ? const Color(0xFF065F46) : const Color(0xFF991B1B);
     final bgBottom = isCancelled ? const Color(0xFF022C22) : const Color(0xFF450A0A);
+    final liveRescue = provider.getGuardianLiveRescueState(incidentId);
 
     return Scaffold(
       body: Container(
@@ -194,36 +195,42 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
               children: [
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            isCancelled ? Icons.verified_user_rounded : Icons.warning_amber_rounded,
-                            color: Colors.white,
-                            size: 16,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            isCancelled
-                                ? 'ĐÃ HỦY BÁO ĐỘNG · AN TOÀN'
-                                : (covert ? 'CẢNH BÁO BÍ MẬT DURESS' : 'KHẨN CẤP NGƯỜI BẢO HỘ'),
-                            style: const TextStyle(
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isCancelled ? Icons.verified_user_rounded : Icons.warning_amber_rounded,
                               color: Colors.white,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 11.5,
-                              letterSpacing: 0.4,
+                              size: 16,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                isCancelled
+                                    ? 'ĐÃ HỦY BÁO ĐỘNG · AN TOÀN'
+                                    : (covert ? 'CẢNH BÁO BÍ MẬT DURESS' : 'KHẨN CẤP NGƯỜI BẢO HỘ'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 11.5,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 6),
                     if (!isCancelled)
                       IconButton(
                         onPressed: _toggleMute,
@@ -334,6 +341,11 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
                     ],
                   ),
                 ),
+                // Nhóm 31: Tiến trình Hiệp sĩ & Cứu hộ trực tiếp theo thời gian thực
+                if (!isCancelled) ...[
+                  const SizedBox(height: 12),
+                  _buildLiveHeroProgressCard(liveRescue),
+                ],
                 if (_ackStatusText != null) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -469,6 +481,83 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildLiveHeroProgressCard(Map<String, dynamic>? liveRescue) {
+    final status = '${liveRescue?['status'] ?? 'SCANNING'}';
+    final heroName = liveRescue?['heroName']?.toString();
+    final etaMin = liveRescue?['etaMinutes'];
+    final distM = (liveRescue?['distanceMeters'] as num?)?.round();
+    final isHazard = liveRescue?['sceneHazard'] == true || status == 'SCENE_HAZARD_HOLD';
+    final isHandedOver = liveRescue?['handedOver115'] == true || status == 'HANDED_OVER_115';
+    final isHandshake = liveRescue?['handshakeVerified'] == true || status == 'HANDSHAKE_VERIFIED';
+
+    Color accent = const Color(0xFF38BDF8);
+    IconData icon = Icons.radar_rounded;
+    String headline = 'Đang quét & điều phối Hiệp sĩ gần nhất...';
+    String detail = 'Hệ thống tự động cập nhật khi Hiệp sĩ nhận ca, di chuyển và bàn giao 115.';
+
+    if (isHandedOver) {
+      accent = const Color(0xFF34D399);
+      icon = Icons.local_hospital_rounded;
+      headline = '✓ ĐÃ BÀN GIAO CHO KÍP CẤP CỨU 115';
+      detail = 'Hiệp sĩ ${heroName ?? ''} đã hoàn tất ký số hồ sơ SBAR với đội ngũ y tế.';
+    } else if (isHazard) {
+      accent = const Color(0xFFFBBF24);
+      icon = Icons.warning_amber_rounded;
+      headline = '⚠️ CẢNH BÁO HIỆN TRƯỜNG NGUY HIỂM 3S';
+      detail = 'Hiệp sĩ đã báo nguy cơ hiện trường và đang phối hợp lực lượng 113/114/115.';
+    } else if (isHandshake) {
+      accent = const Color(0xFF34D399);
+      icon = Icons.verified_user_rounded;
+      headline = '✓ HIỆP SĨ ĐÃ TIẾP XÚC & XÁC THỰC MÃ 4 SỐ';
+      detail = '${heroName ?? 'Hiệp sĩ SafeSolo'} đang trực tiếp sơ cứu tại hiện trường.';
+    } else if (liveRescue?['heroArrived'] == true || status == 'ON_SCENE') {
+      accent = const Color(0xFF60A5FA);
+      icon = Icons.flag_rounded;
+      headline = 'HIỆP SĨ ĐÃ TỚI HIỆN TRƯỜNG';
+      detail = '${heroName ?? 'Hiệp sĩ SafeSolo'} đã đến vị trí nạn nhân.';
+    } else if (heroName != null && heroName.isNotEmpty) {
+      accent = const Color(0xFF34D399);
+      icon = Icons.directions_run_rounded;
+      headline = '🦸 HIỆP SĨ $heroName ĐANG TỚI!';
+      final distPart = distM != null ? 'Cách ${distM}m' : 'Đang di chuyển';
+      final etaPart = etaMin != null ? ' · ETA ~$etaMin phút' : '';
+      detail = '$distPart$etaPart · Đồng bộ GPS trực tiếp với Trung tâm TOC.';
+    }
+
+    return Container(
+      key: const Key('guardian_live_rescue_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.34),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.7), width: 1.2),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: accent, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  headline,
+                  style: TextStyle(color: accent, fontSize: 12.5, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  detail,
+                  style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.35),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -35,6 +35,10 @@ const EmergencyEvidenceSchema = new mongoose.Schema(
     sequenceNumber: { type: Number, default: 1 },
     prevHash: { type: String, default: '0'.repeat(64) },
     evidenceHash: { type: String, default: null, index: true },
+    // Nhóm 31: Niêm phong HMAC phía Server & giữ bằng chứng pháp lý (Legal Hold)
+    serverHmac: { type: String, default: null },
+    sealedAt: { type: Date, default: null },
+    legalHold: { type: Boolean, default: false },
     metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
   },
   {
