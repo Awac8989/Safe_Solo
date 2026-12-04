@@ -5346,4 +5346,358 @@ export const runCommsTestScenarioApi = async (payload: {
   });
 };
 
+// ─── Nhóm 41: Architecture Observability, Security/PDPD & Strategic AI ───────
+
+export type CircuitBreakerSnapshot = {
+  name: string;
+  labelVi: string;
+  state: "CLOSED" | "OPEN" | "HALF_OPEN";
+  failureThreshold: number;
+  cooldownMs: number;
+  remainingCooldownSec: number;
+  consecutiveFailures: number;
+  totalCalls: number;
+  totalSuccess: number;
+  totalFailures: number;
+  totalShortCircuited: number;
+  lastFailureAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+};
+
+export type ApmSnapshot = {
+  uptimeSeconds: number;
+  totalRequests: number;
+  reqLastMinute: number;
+  error4xxCount: number;
+  error5xxCount: number;
+  errorRatePct: number;
+  latencyMs: {
+    p50: number;
+    p95: number;
+    p99: number;
+    avg: number;
+    sampleCount: number;
+  };
+  eventLoop: {
+    currentLagMs: number;
+    maxLagMs: number;
+    healthy: boolean;
+  };
+  memoryMb: {
+    rss: number;
+    heapUsed: number;
+    heapTotal: number;
+  };
+  topSlowRoutes: Array<{
+    endpoint: string;
+    count: number;
+    errorCount: number;
+    avgMs: number;
+    maxMs: number;
+  }>;
+  generatedAt: string;
+};
+
+export type EncryptionCollectionCoverage = {
+  collection: string;
+  labelVi: string;
+  totalRecords: number;
+  totalSensitive: number;
+  currentKeyEncrypted: number;
+  legacyKeyEncrypted: number;
+  plaintextUnencrypted: number;
+  emptyNoSensitiveData: number;
+  needsRotation: number;
+  coveragePct: number;
+  currentKeyPct: number;
+};
+
+export type AuditChainReport = {
+  valid: boolean;
+  mode: string;
+  totalLogs: number;
+  chainedCount: number;
+  legacyUnchainedCount: number;
+  checkedCount: number;
+  latestChainSeq: number;
+  latestHash: string | null;
+  brokenLogId: string | null;
+  brokenReason: string | null;
+  checkedAt: string;
+};
+
+export type SecurityOverviewData = {
+  encryptionCoverage: {
+    algorithm: string;
+    activeKid: string;
+    keyringSize: number;
+    keyringIds: string[];
+    totalSensitiveRecords?: number;
+    needsRotationTotal?: number;
+    overallCoveragePct: number;
+    overallCurrentKeyPct: number;
+    collections: EncryptionCollectionCoverage[];
+    measuredAt: string;
+  };
+  auditChain: AuditChainReport;
+  threatMetrics: {
+    nosqlInjectionBlocked: number;
+    prototypePollutionBlocked: number;
+    bruteForceLockouts: number;
+    failedLoginAttempts: number;
+    activeLockedKeys: number;
+    policy: {
+      maxFailedAttempts: number;
+      windowMinutes: number;
+      lockoutMinutes: number;
+    };
+    startedAt: string;
+    recentSecurityEvents: Array<Record<string, unknown>>;
+  };
+  recentSecurityLogs: Array<{
+    id: string;
+    actionType: string;
+    description: string;
+    chainSeq: number | null;
+    entryHashShort: string | null;
+    createdAt: string;
+    metadata: Record<string, unknown>;
+  }>;
+  pdpdSubjects: Array<{
+    id: string;
+    fullName: string;
+    email: string;
+    phoneNumber: string;
+    safeId: string;
+    isActive: boolean;
+  }>;
+  generatedAt: string;
+};
+
+export type DefenseSelfAuditResult = {
+  score: number;
+  maxScore: number;
+  grade: string;
+  passedCount: number;
+  totalChecks: number;
+  checks: Array<{
+    id: string;
+    title: string;
+    category: string;
+    weight: number;
+    passed: boolean;
+    evidence: string;
+  }>;
+  ranAt: string;
+};
+
+export type StrategicAiOverviewData = {
+  aiSuiteSummary: {
+    totalAiModelsAndEngines: number;
+    edgeInferenceModels: number;
+    backendInferenceModels: number;
+    strategicAnalyticsEngines: number;
+  };
+  ai7Hotspots: {
+    engineId: string;
+    algorithm: string;
+    totalIncidentsAnalyzed: number;
+    activeOrRecentWindowCount: number;
+    autoMciDetected: boolean;
+    autoMciCandidates: Array<{
+      clusterId: string;
+      incidentCount: number;
+      centerLat: number;
+      centerLng: number;
+      radiusMeters: number;
+      dominantType: string;
+      peakHourVn: string;
+      sampleAddress: string;
+      riskLevel: string;
+      incidentIds: string[];
+      recommendedActionVi: string;
+    }>;
+    historicalHotspots: Array<{
+      clusterId: string;
+      incidentCount: number;
+      centerLat: number;
+      centerLng: number;
+      radiusMeters: number;
+      dominantType: string;
+      peakHourVn: string;
+      sampleAddress: string;
+      riskLevel: string;
+      incidentIds: string[];
+      recommendedActionVi: string;
+    }>;
+    noisePointsCount: number;
+    computedAt: string;
+  };
+  ai8Coverage: {
+    engineId: string;
+    algorithm: string;
+    totals: {
+      geolocatedUsers: number;
+      activeKycHeroesWithGps: number;
+      readySafePointAssets: number;
+      blindSpotUsersCount: number;
+      heroCoveragePct: number;
+      aedCoveragePct: number;
+      avgEstimatedEtaMin: number;
+    };
+    topRecommendations: Array<{
+      rank: number;
+      zoneId: string;
+      priorityType: string;
+      centerLat: number;
+      centerLng: number;
+      affectedUsersCount: number;
+      heroBlindSpotCount: number;
+      aedBlindSpotCount: number;
+      avgNearestHeroKm: number;
+      avgNearestAedKm: number;
+      projectedEtaReductionMin: number;
+      impactScore: number;
+      recommendationVi: string;
+    }>;
+    computedAt: string;
+  };
+  ai9Drift: {
+    engineId: string;
+    algorithm: string;
+    summary: {
+      totalModelsMonitored: number;
+      stableCount: number;
+      warningCount: number;
+      retrainRequiredCount: number;
+      totalTelemetryAnalyzed: number;
+    };
+    models: Array<{
+      modelId: string;
+      nameVi: string;
+      domain: string;
+      totalSamples: number;
+      hitlLabeledCount: number;
+      hitlFalsePositivePct: number;
+      avgLatencyMs: number;
+      avgCompletenessPct: number;
+      psi: number;
+      psiStatus: string;
+      overallStatus: "STABLE" | "DRIFT_WARNING" | "RETRAIN_REQUIRED";
+      baselineSource: string;
+      recommendationVi: string;
+    }>;
+    computedAt: string;
+  };
+  generatedAt: string;
+};
+
+export const fetchObservabilityApm = async () => {
+  return request<{
+    success: true;
+    data: { apm: ApmSnapshot; breakers: CircuitBreakerSnapshot[] };
+  }>("/admin/observability/apm");
+};
+
+export const fetchPrometheusMetricsText = async (): Promise<string> => {
+  const token = getStoredAdminToken();
+  const response = await fetch(`${API_BASE_URL}/admin/observability/metrics`, {
+    headers: {
+      "x-api-key": "default-public-api-key-123",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`Không thể tải Prometheus metrics (${response.status})`);
+  }
+  return response.text();
+};
+
+export const controlCircuitBreakerApi = async (
+  name: string,
+  action: "trip" | "reset",
+  reason?: string,
+) => {
+  return request<{
+    success: true;
+    data: { breaker: CircuitBreakerSnapshot; breakers: CircuitBreakerSnapshot[] };
+  }>(`/admin/observability/breakers/${encodeURIComponent(name)}/action`, {
+    method: "POST",
+    body: JSON.stringify({ action, reason }),
+  });
+};
+
+export const fetchSecurityOverview = async () => {
+  return request<{ success: true; data: SecurityOverviewData }>("/admin/security/overview");
+};
+
+export const verifySystemAuditChainApi = async (limit = 300) => {
+  return request<{ success: true; data: AuditChainReport }>("/admin/security/audit-chain/verify", {
+    method: "POST",
+    body: JSON.stringify({ limit }),
+  });
+};
+
+export const rotateAesKeysApi = async (forceRefreshIv = false) => {
+  return request<{
+    success: true;
+    data: {
+      targetKid: string;
+      totalRotated: number;
+      rotated: { User: number; MedicalProfile: number; EmergencyMemo: number };
+      failed: Array<{ collection: string; id: string; error: string }>;
+      durationMs: number;
+      rotatedAt: string;
+    };
+  }>("/admin/security/keys/rotate", {
+    method: "POST",
+    body: JSON.stringify({ forceRefreshIv }),
+  });
+};
+
+export const exportUserPdpdPackageApi = async (userId: string) => {
+  return request<{
+    success: true;
+    data: {
+      dataPackage: Record<string, unknown>;
+      integrity: {
+        algorithm: string;
+        sha256Digest: string;
+        hmacSignature: string;
+        signedAt: string;
+      };
+    };
+  }>(`/admin/security/pdpd/export/${encodeURIComponent(userId)}`);
+};
+
+export const anonymizeUserPdpdApi = async (userId: string, reason: string) => {
+  return request<{
+    success: true;
+    data: {
+      userId: string;
+      anonymizedTag: string;
+      medicalProfilesDeleted: number;
+      shredCertificateHash: string;
+      legalBasis: string;
+      completedAt: string;
+    };
+  }>(`/admin/security/pdpd/anonymize/${encodeURIComponent(userId)}`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+};
+
+export const runDefenseSelfAuditApi = async () => {
+  return request<{ success: true; data: DefenseSelfAuditResult }>("/admin/security/self-audit", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+};
+
+export const fetchStrategicAiOverview = async () => {
+  return request<{ success: true; data: StrategicAiOverviewData }>("/admin/ai-strategic/overview");
+};
+
+
 

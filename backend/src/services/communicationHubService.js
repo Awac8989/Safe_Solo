@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const CommunicationLog = require('../models/CommunicationLog');
 const TocTelegramBinding = require('../models/TocTelegramBinding');
+const circuitBreakerService = require('./circuitBreakerService');
 
 const COMMS_HMAC_SECRET =
   process.env.COMMS_HMAC_SECRET ||
@@ -160,15 +161,40 @@ async function dispatchWithReliability({
   let lastResult = null;
   let lastError = null;
 
+  const breakerName = channel === 'GMAIL' ? 'GMAIL_SMTP' : channel === 'TELEGRAM' ? 'TELEGRAM_API' : null;
+
   while (attempt <= maxRetries) {
     try {
-      lastResult = await executor(attempt);
+      lastResult = breakerName
+        ? await circuitBreakerService.executeWithBreaker(
+            breakerName,
+            async () => {
+              const r = await executor(attempt);
+              if (r && (r.success === false || r.ok === false) && r.error) {
+                throw new Error(r.error);
+              }
+              return r;
+            },
+            ({ shortCircuited, error }) => ({
+              ok: false,
+              success: false,
+              shortCircuited: Boolean(shortCircuited),
+              error: shortCircuited
+                ? `Circuit Breaker [${breakerName}] đang OPEN — bảo vệ hàng đợi TOC`
+                : error?.message || 'Dispatch failed',
+            }),
+          )
+        : await executor(attempt);
       const succeeded = Boolean(
         lastResult &&
           lastResult.success !== false &&
           lastResult.ok !== false &&
           !lastResult.error,
       );
+      if (lastResult?.shortCircuited) {
+        lastError = lastResult.error;
+        break;
+      }
       if (succeeded) {
         const isSandbox =
           lastResult.mode === 'sandbox-simulated' ||

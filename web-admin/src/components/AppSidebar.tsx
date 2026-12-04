@@ -28,6 +28,7 @@ import {
   BrainCircuit,
   FileSignature,
   Gauge,
+  Shield,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { fetchWorkloadBadges, isCloudOrigin } from "@/lib/api";
@@ -67,6 +68,7 @@ const peopleAndFleetItems = [
 const reportAndAuditItems = [
   { title: "Quyết định & Hồ sơ Pháp lý", url: "/documents", icon: FileSignature },
   { title: "Kênh Gmail & Telegram Bot", url: "/omnichannel", icon: Network },
+  { title: "Kiến trúc, Bảo mật & AI", url: "/security-ops", icon: Shield },
   { title: "Phân tích & Cấp cứu 115", url: "/analytics", icon: BarChart3 },
   { title: "Hạ tầng, Nhân sự & Policy", url: "/system", icon: Server },
   { title: "Nhật ký hệ thống", url: "/audit", icon: ScrollText },

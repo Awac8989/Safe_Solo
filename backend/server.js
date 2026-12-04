@@ -20,6 +20,8 @@ const { startDispatchWorker } = require('./src/workers/dispatchWorker');
 const { startCertificationWatchdog } = require('./src/workers/certificationWatchdog');
 const { apiRouter } = require('./src/routes');
 const apiKeyAuth = require('./src/middleware/apiKeyAuth');
+const { observabilityMiddleware } = require('./src/middleware/observabilityMiddleware');
+const { sanitizeNoSqlInput } = require('./src/middleware/securityHardeningMiddleware');
 
 const emergencyRoutes = require('./src/routes/emergencyRoutes');
 const adminPortalRoutes = require('./src/routes/adminPortalRoutes');
@@ -51,10 +53,13 @@ app.use(helmet({
 app.use(cors({
   origin: resolveCorsOrigin(),
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-user-id']
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-user-id', 'X-Request-Id'],
+  exposedHeaders: ['X-Request-Id', 'X-Security-Sanitized'],
 }));
+app.use(observabilityMiddleware);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.use(sanitizeNoSqlInput);
 app.use(limiter);
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use('/uploads', storageService.createUploadProxyMiddleware());

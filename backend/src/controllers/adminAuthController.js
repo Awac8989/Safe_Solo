@@ -6,6 +6,10 @@ const User = require('../models/User');
 const AdminStaff = require('../models/AdminStaff');
 const SystemLog = require('../models/SystemLog');
 const { JWT_SECRET } = require('../middleware/adminAuth');
+const {
+  checkLoginBruteForce,
+  recordLoginOutcome,
+} = require('../middleware/securityHardeningMiddleware');
 
 function hashScrypt(password, salt) {
   return crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -82,26 +86,45 @@ function buildAdminPayload(staff, shiftStartTime) {
   };
 }
 
-async function recordAdminAuthAudit(actionType, metadata) {
+async function recordAdminAuthAudit(actionType, metadata, description = '') {
   if (mongoose.connection.readyState !== 1) return;
   try {
-    await SystemLog.create({ actionType, metadata });
+    await SystemLog.create({
+      actionType,
+      description: description || `Sự kiện xác thực TOC: ${actionType}`,
+      metadata,
+    });
   } catch (_) {}
 }
 
 /**
  * POST /api/admin/auth/login
  * Xác thực tài khoản TOC và cấp JWT token có chữ ký & role thực tế.
+ * Nhóm 41B: Tích hợp Adaptive Brute-Force Lockout (khóa 15 phút sau 5 lần sai liên tiếp).
  */
 async function loginAdmin(req, res) {
   const { email, password } = req.body || {};
   const cleanEmail = String(email || '').trim().toLowerCase();
   const rawPassword = String(password || '');
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
 
   if (!cleanEmail || !rawPassword) {
     return res.status(400).json({
       success: false,
       error: 'Vui lòng nhập đầy đủ Email ca trực và Mật khẩu.',
+    });
+  }
+
+  // Kiểm tra khóa Brute-Force trước khi tốn CPU tính scrypt/bcrypt
+  const bfCheck = checkLoginBruteForce(clientIp, cleanEmail);
+  if (!bfCheck.allowed) {
+    res.setHeader('Retry-After', String(bfCheck.retryAfterSeconds));
+    return res.status(429).json({
+      success: false,
+      code: 'ACCOUNT_TEMPORARILY_LOCKED',
+      error: `Tài khoản/IP đang tạm khóa bảo vệ chống dò mật khẩu (${Math.ceil(bfCheck.retryAfterSeconds / 60)} phút còn lại).`,
+      lockedUntil: bfCheck.lockedUntil,
+      retryAfterSeconds: bfCheck.retryAfterSeconds,
     });
   }
 
@@ -157,16 +180,39 @@ async function loginAdmin(req, res) {
   }
 
   if (!matchedUser) {
-    await recordAdminAuthAudit('ADMIN_TOC_LOGIN_FAILED', {
-      email: cleanEmail,
-      ip: req.ip,
-      reason: 'INVALID_CREDENTIALS',
-    });
+    const outcome = recordLoginOutcome(clientIp, cleanEmail, false);
+    await recordAdminAuthAudit(
+      outcome.locked ? 'ADMIN_TOC_BRUTE_FORCE_LOCKED' : 'ADMIN_TOC_LOGIN_FAILED',
+      {
+        email: cleanEmail,
+        ip: clientIp,
+        reason: outcome.locked ? 'BRUTE_FORCE_LOCKOUT' : 'INVALID_CREDENTIALS',
+        failedAttempts: outcome.failedAttempts,
+        lockedUntil: outcome.lockedUntil,
+      },
+      outcome.locked
+        ? `Khóa tạm thời 15 phút tài khoản ${cleanEmail} sau ${outcome.failedAttempts} lần nhập sai`
+        : `Đăng nhập TOC thất bại cho ${cleanEmail} (còn ${outcome.attemptsRemaining} lượt)`,
+    );
+    if (outcome.locked) {
+      res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
+      return res.status(429).json({
+        success: false,
+        code: 'ACCOUNT_TEMPORARILY_LOCKED',
+        error: 'Nhập sai mật khẩu quá 5 lần. Tài khoản tạm khóa 15 phút để chống Brute-Force!',
+        lockedUntil: outcome.lockedUntil,
+        retryAfterSeconds: outcome.retryAfterSeconds,
+      });
+    }
     return res.status(401).json({
       success: false,
-      error: 'Email hoặc mật khẩu ca trực không chính xác!',
+      error: `Email hoặc mật khẩu ca trực không chính xác! (Còn ${outcome.attemptsRemaining} lần thử)`,
+      attemptsRemaining: outcome.attemptsRemaining,
     });
   }
+
+  // Đăng nhập hợp lệ => xóa bộ đếm sai
+  recordLoginOutcome(clientIp, cleanEmail, true);
 
   const token = jwt.sign(
     {

@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as VitalsRouteImport } from './routes/vitals'
 import { Route as UsersRouteImport } from './routes/users'
 import { Route as SystemRouteImport } from './routes/system'
+import { Route as SecurityOpsRouteImport } from './routes/security-ops'
 import { Route as SafepointsRouteImport } from './routes/safepoints'
 import { Route as RevenueRouteImport } from './routes/revenue'
 import { Route as OmnichannelRouteImport } from './routes/omnichannel'
@@ -48,6 +49,11 @@ const UsersRoute = UsersRouteImport.update({
 const SystemRoute = SystemRouteImport.update({
   id: '/system',
   path: '/system',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityOpsRoute = SecurityOpsRouteImport.update({
+  id: '/security-ops',
+  path: '/security-ops',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SafepointsRoute = SafepointsRouteImport.update({
@@ -180,6 +186,7 @@ export interface FileRoutesByFullPath {
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
+  '/security-ops': typeof SecurityOpsRoute
   '/system': typeof SystemRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
@@ -207,6 +214,7 @@ export interface FileRoutesByTo {
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
+  '/security-ops': typeof SecurityOpsRoute
   '/system': typeof SystemRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
@@ -235,6 +243,7 @@ export interface FileRoutesById {
   '/omnichannel': typeof OmnichannelRoute
   '/revenue': typeof RevenueRoute
   '/safepoints': typeof SafepointsRoute
+  '/security-ops': typeof SecurityOpsRoute
   '/system': typeof SystemRoute
   '/users': typeof UsersRoute
   '/vitals': typeof VitalsRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
+    | '/security-ops'
     | '/system'
     | '/users'
     | '/vitals'
@@ -291,6 +301,7 @@ export interface FileRouteTypes {
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
+    | '/security-ops'
     | '/system'
     | '/users'
     | '/vitals'
@@ -318,6 +329,7 @@ export interface FileRouteTypes {
     | '/omnichannel'
     | '/revenue'
     | '/safepoints'
+    | '/security-ops'
     | '/system'
     | '/users'
     | '/vitals'
@@ -346,6 +358,7 @@ export interface RootRouteChildren {
   OmnichannelRoute: typeof OmnichannelRoute
   RevenueRoute: typeof RevenueRoute
   SafepointsRoute: typeof SafepointsRoute
+  SecurityOpsRoute: typeof SecurityOpsRoute
   SystemRoute: typeof SystemRoute
   UsersRoute: typeof UsersRoute
   VitalsRoute: typeof VitalsRoute
@@ -376,6 +389,13 @@ declare module '@tanstack/react-router' {
       path: '/system'
       fullPath: '/system'
       preLoaderRoute: typeof SystemRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security-ops': {
+      id: '/security-ops'
+      path: '/security-ops'
+      fullPath: '/security-ops'
+      preLoaderRoute: typeof SecurityOpsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/safepoints': {
@@ -554,6 +574,7 @@ const rootRouteChildren: RootRouteChildren = {
   OmnichannelRoute: OmnichannelRoute,
   RevenueRoute: RevenueRoute,
   SafepointsRoute: SafepointsRoute,
+  SecurityOpsRoute: SecurityOpsRoute,
   SystemRoute: SystemRoute,
   UsersRoute: UsersRoute,
   VitalsRoute: VitalsRoute,

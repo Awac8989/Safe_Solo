@@ -795,26 +795,32 @@ async function askIncidentAiCopilot(incidentId, question = '', adminUser = {}, q
         'Trả lời ngắn gọn bằng tiếng Việt (tối đa 6 gạch đầu dòng, ưu tiên an toàn tính mạng).',
       ].join('\n');
 
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-          signal: AbortSignal.timeout(8000),
+      const circuitBreakerService = require('./circuitBreakerService');
+      const llmText = await circuitBreakerService.executeWithBreaker(
+        'GEMINI_LLM',
+        async () => {
+          const resp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+              signal: AbortSignal.timeout(8000),
+            },
+          );
+          if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}`);
+          const json = await resp.json();
+          return json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
         },
+        () => null,
       );
-      if (resp.ok) {
-        const json = await resp.json();
-        const llmText = json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (llmText) {
-          return {
-            ...deterministic,
-            answerVi: llmText,
-            sourceEngine: 'GEMINI_GROUNDED_TOC_V40',
-            answeredAt: new Date().toISOString(),
-          };
-        }
+      if (llmText) {
+        return {
+          ...deterministic,
+          answerVi: llmText,
+          sourceEngine: 'GEMINI_GROUNDED_TOC_V40',
+          answeredAt: new Date().toISOString(),
+        };
       }
     } catch (_) {
       // Fallback gracefully to zero-hallucination deterministic clinical answer

@@ -11,6 +11,11 @@ const mlDataOpsService = require('../services/mlDataOpsService');
 const communicationHubService = require('../services/communicationHubService');
 const emailService = require('../services/emailService');
 const telegramBotService = require('../services/telegramBotService');
+const { getApmSnapshot, formatPrometheusMetrics } = require('../middleware/observabilityMiddleware');
+const circuitBreakerService = require('../services/circuitBreakerService');
+const securityGovernanceService = require('../services/securityGovernanceService');
+const strategicAiAnalyticsService = require('../services/strategicAiAnalyticsService');
+const SystemLog = require('../models/SystemLog');
 
 const router = express.Router();
 
@@ -446,6 +451,165 @@ router.post('/comms/test-scenario', allowDispatchRoles, async (req, res, next) =
         executedAt: new Date().toISOString(),
       },
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ============================================================================
+// NHÓM 41: ARCHITECTURE OBSERVABILITY, OWASP/AES/PDPD SECURITY & STRATEGIC AI
+// ============================================================================
+
+// 41A.1 Live APM Telemetry (p50/p95/p99, Error Rate, Event Loop, Slow Routes) + 3 Circuit Breakers
+router.get('/observability/apm', allowDispatchRoles, async (_req, res, next) => {
+  try {
+    return res.json({
+      success: true,
+      data: {
+        apm: getApmSnapshot(),
+        breakers: circuitBreakerService.getAllBreakerSnapshots(),
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41A.2 Prometheus Exposition Format Metrics (SuperAdmin)
+router.get('/observability/metrics', allowSuperAdminOnly, async (_req, res, next) => {
+  try {
+    const text = formatPrometheusMetrics(circuitBreakerService.getAllBreakerSnapshots());
+    res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+    return res.send(text);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41A.3 Live Circuit Breaker Trip / Reset Controls (Chaos Engineering Demo for Defense)
+router.post('/observability/breakers/:name/action', allowSuperAdminOnly, async (req, res, next) => {
+  try {
+    const name = String(req.params.name || '').trim().toUpperCase();
+    const action = String(req.body?.action || '').trim().toLowerCase();
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!['trip', 'reset'].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Hành động không hợp lệ. Chỉ hỗ trợ "trip" hoặc "reset".',
+      });
+    }
+
+    const updated =
+      action === 'trip'
+        ? circuitBreakerService.tripBreakerManually(
+            name,
+            reason || `Giả lập ngắt mạch chịu lỗi bởi ${req.adminUser?.name || 'SuperAdmin'}`,
+          )
+        : circuitBreakerService.resetBreaker(name);
+
+    await SystemLog.create({
+      actionType: action === 'trip' ? 'CIRCUIT_BREAKER_TRIPPED' : 'CIRCUIT_BREAKER_RESET',
+      description: `${action === 'trip' ? 'Ngắt mạch thủ công' : 'Khôi phục mạch'} ${name} (${updated.state})`,
+      requestId: req.requestId || null,
+      metadata: {
+        breaker: name,
+        action,
+        state: updated.state,
+        actorId: req.adminUser?.id || 'toc-admin',
+        actorName: req.adminUser?.name || 'SuperAdmin TOC',
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      data: {
+        breaker: updated,
+        breakers: circuitBreakerService.getAllBreakerSnapshots(),
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41B.1 Security Governance Overview (AES-256-GCM Coverage, Hash Chain, OWASP Threat Counters, PDPD Subjects)
+router.get('/security/overview', allowSuperAdminOnly, async (_req, res, next) => {
+  try {
+    const data = await securityGovernanceService.getSecurityOverview();
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41B.2 Verify Tamper-Evident SHA-256 SystemLog Hash Chain
+router.post('/security/audit-chain/verify', allowSuperAdminOnly, async (req, res, next) => {
+  try {
+    const limit = Number(req.body?.limit || 300);
+    const data = await securityGovernanceService.verifySystemAuditChain(limit);
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41B.3 Zero-Downtime AES-256-GCM Key Rotation
+router.post('/security/keys/rotate', allowSuperAdminOnly, async (req, res, next) => {
+  try {
+    const forceRefreshIv = Boolean(req.body?.forceRefreshIv);
+    const data = await securityGovernanceService.runZeroDowntimeKeyRotation(req.adminUser, {
+      forceRefreshIv,
+    });
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41B.4 Vietnam PDPD (Nghị định 13/2023/NĐ-CP Art. 9) Personal Data Portability Export
+router.get('/security/pdpd/export/:userId', allowSuperAdminOnly, async (req, res, next) => {
+  try {
+    const data = await securityGovernanceService.exportUserPersonalDataPackage(
+      req.params.userId,
+      req.adminUser,
+    );
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41B.5 Vietnam PDPD (Nghị định 13/2023/NĐ-CP Art. 16) Right to Erasure / Crypto-Shredding
+router.post('/security/pdpd/anonymize/:userId', allowSuperAdminOnly, async (req, res, next) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    const data = await securityGovernanceService.anonymizeUserPiiCryptoShred(
+      req.params.userId,
+      reason,
+      req.adminUser,
+    );
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41B.6 Live 8-Shield Defense Self-Audit (0–100 Score)
+router.post('/security/self-audit', allowSuperAdminOnly, async (_req, res, next) => {
+  try {
+    const data = await securityGovernanceService.runLiveDefenseSelfAudit();
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 41C.1 Strategic AI Overview (AI-7 DBSCAN Auto-MCI & Hotspots, AI-8 Coverage Blind-Spots, AI-9 PSI Drift)
+router.get('/ai-strategic/overview', allowDispatchRoles, async (_req, res, next) => {
+  try {
+    const data = await strategicAiAnalyticsService.getStrategicAiOverview();
+    return res.json({ success: true, data });
   } catch (err) {
     return next(err);
   }

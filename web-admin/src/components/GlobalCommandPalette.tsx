@@ -28,6 +28,7 @@ const COMMAND_ROUTES = [
   { title: "Phán đoán & Dữ liệu AI (6 Mô hình)", path: "/decisions", keywords: "ai ml phan doan du lieu hitl", icon: BrainCircuit },
   { title: "Quyết định & Hồ sơ Pháp lý Ký số", path: "/documents", keywords: "van ban giay to ky so a4 qr bb-115", icon: FileSignature },
   { title: "Kênh Gmail & Telegram Bot Nghiệp vụ", path: "/omnichannel", keywords: "gmail telegram bot ack sbar kenh truyen thong", icon: Radio },
+  { title: "Kiến trúc, Bảo mật PDPD & AI Chiến lược", path: "/security-ops", keywords: "bao mat apm circuit breaker aes pdpd dbscan psi self audit kien truc", icon: ShieldCheck },
   { title: "Hành trình & Hẹn giờ An toàn", path: "/monitor", keywords: "hanh trinh monitor ml3", icon: Radio },
   { title: "Kho sự cố & Hồ sơ vụ việc", path: "/incidents", keywords: "su co lich su", icon: ShieldAlert },
   { title: "Người dùng, Y tế ICE & Bảo hộ", path: "/users", keywords: "nguoi dung y te nhom mau", icon: User },

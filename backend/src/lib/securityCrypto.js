@@ -189,4 +189,5 @@ module.exports = {
   verifyPin,
   isHashedPin,
   getCurrentKey,
+  getKeyring,
 };

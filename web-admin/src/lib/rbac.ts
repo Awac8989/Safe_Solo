@@ -21,6 +21,7 @@ const ROLE_ROUTES: Record<AdminRole, string[]> = {
     "/analytics",
     "/users",
     "/omnichannel",
+    "/security-ops",
     "/revenue",
     "/audit",
   ],
@@ -39,6 +40,7 @@ const ROLE_ROUTES: Record<AdminRole, string[]> = {
     "/heroes",
     "/users",
     "/omnichannel",
+    "/security-ops",
     "/audit",
   ],
   moderator: [
