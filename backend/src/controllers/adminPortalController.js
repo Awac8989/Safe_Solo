@@ -704,6 +704,62 @@ async function listHeroShieldLiveSessions(_req, res, next) {
   }
 }
 
+// Nhóm 35: Thẩm định Lâm sàng TOC 20%, Kiểm toán Thưởng Chống Cày Điểm (Escrow) & Cấp Bằng khen QR HMAC
+async function submitTocClinicalAudit(req, res, next) {
+  try {
+    const heroEvaluationRewardService = require('../services/heroEvaluationRewardService');
+    const data = await heroEvaluationRewardService.submitTocClinicalAudit({
+      incidentId: req.params.incidentId,
+      heroId: req.params.heroId,
+      adminId: req.adminUser?.id || req.adminUser?.username || 'TOC_ADMIN',
+      grade: req.body?.grade,
+      score: req.body?.score,
+      notes: req.body?.notes,
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function listEscrowRewardQueue(_req, res, next) {
+  try {
+    const heroEvaluationRewardService = require('../services/heroEvaluationRewardService');
+    const data = await heroEvaluationRewardService.listEscrowAuditQueue();
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function resolveEscrowReward(req, res, next) {
+  try {
+    const heroEvaluationRewardService = require('../services/heroEvaluationRewardService');
+    const data = await heroEvaluationRewardService.resolveEscrowAudit(
+      req.params.ledgerId,
+      req.body?.action,
+      req.adminUser?.id || req.adminUser?.username || 'TOC_ADMIN',
+      req.body?.note || '',
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function issueHeroCivicCertificate(req, res, next) {
+  try {
+    const heroEvaluationRewardService = require('../services/heroEvaluationRewardService');
+    const data = await heroEvaluationRewardService.issueCivicMeritCertificate(
+      req.params.heroId,
+      req.adminUser?.fullName || req.adminUser?.username || 'SAFESOLO_TOC',
+    );
+    res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getOverview,
   listUsers,
@@ -774,4 +830,8 @@ module.exports = {
   listSafetyReports,
   resolveSafetyReport,
   listHeroShieldLiveSessions,
+  submitTocClinicalAudit,
+  listEscrowRewardQueue,
+  resolveEscrowReward,
+  issueHeroCivicCertificate,
 };

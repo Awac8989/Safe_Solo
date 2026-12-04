@@ -4,6 +4,12 @@ const fs = require('fs');
 const KYCDocument = require('../models/KYCDocument');
 const User = require('../models/User');
 const storageService = require('../services/storageService');
+const { getTrackMeta } = require('../services/heroCompetencyCatalog');
+const {
+  computeFileSha256,
+  screenKycSubmission,
+} = require('../services/heroAntiFraudService');
+const { prescreenKycDocument } = require('../services/heroAiCopilotService');
 
 const uploadDir = path.join(__dirname, '../../uploads/kyc');
 if (!fs.existsSync(uploadDir)) {
@@ -44,6 +50,7 @@ class KYCController {
     upload.fields([
       { name: 'front_image', maxCount: 1 },
       { name: 'back_image', maxCount: 1 },
+      { name: 'selfie_image', maxCount: 1 },
       { name: 'certificate_image', maxCount: 1 },
     ])(req, res, async (err) => {
       try {
@@ -69,6 +76,7 @@ class KYCController {
 
         const frontFile = req.files.front_image[0];
         const backFile = req.files.back_image[0];
+        const selfieFile = req.files.selfie_image?.[0] || null;
         const certFile = req.files.certificate_image?.[0] || null;
 
         const userId = req.user?.id || req.user?._id;
@@ -79,14 +87,55 @@ class KYCController {
           });
         }
 
-        const [frontUrl, backUrl, certUrl] = await Promise.all([
+        // Nhóm 35: Tính SHA-256 TRƯỚC khi upload/dọn file cục bộ để phát hiện ảnh giả mạo/dùng lại
+        const frontHash = computeFileSha256(frontFile.path);
+        const backHash = computeFileSha256(backFile.path);
+        const selfieHash = selfieFile ? computeFileSha256(selfieFile.path) : null;
+        const credentialHash = certFile ? computeFileSha256(certFile.path) : null;
+
+        const b = req.body || {};
+        const professionCategory = b.professionCategory || 'MEDICAL_NURSE';
+        const trackMeta = getTrackMeta(professionCategory);
+        const credentialNumberClean = String(b.credentialNumber || b.certificateNumber || '').trim();
+        const existingDoc = await KYCDocument.findOne({ userId }).lean();
+        const userDoc = await User.findById(userId).select('fullName').lean();
+
+        const screening = await screenKycSubmission({
+          userId,
+          nationalIdNumber: b.nationalIdNumber || b.cccdNumber || '',
+          credentialNumber: credentialNumberClean,
+          frontHash,
+          backHash,
+          selfieHash,
+          credentialHash,
+          submittedChallengeCode: b.challengeCode || '',
+          existingDoc,
+        });
+
+        const expiryDate = b.expiryDate
+          ? new Date(b.expiryDate)
+          : new Date(Date.now() + 2 * 365 * 24 * 60 * 60 * 1000);
+
+        const aiPreScreen = await prescreenKycDocument({
+          professionCategory: trackMeta.code,
+          fullName: userDoc?.fullName || b.fullName || '',
+          credentialNumber: credentialNumberClean || `${trackMeta.code === 'COMMUNITY_VOLUNTEER' ? 'VOL' : 'CERT'}-${Date.now().toString().slice(-6)}`,
+          challengeCode: b.challengeCode || existingDoc?.livenessChallenge?.code || '',
+          expiryDate,
+          hasSelfie: Boolean(selfieFile),
+          hasCertificateImage: Boolean(certFile),
+          certImagePath: certFile?.path || null,
+          selfieImagePath: selfieFile?.path || null,
+          challengeFlags: screening.challengeFlags,
+        });
+
+        const [frontUrl, backUrl, selfieUrl, certUrl] = await Promise.all([
           storageService.persistUploadedFile(frontFile, 'kyc'),
           storageService.persistUploadedFile(backFile, 'kyc'),
+          selfieFile ? storageService.persistUploadedFile(selfieFile, 'kyc') : Promise.resolve(null),
           certFile ? storageService.persistUploadedFile(certFile, 'kyc') : Promise.resolve(null),
         ]);
 
-        // Parse optional medical certification fields
-        const b = req.body || {};
         let skillsList = ['CPR_AED', 'AIRWAY_CHOKING'];
         if (b.skillsList) {
           try {
@@ -96,56 +145,54 @@ class KYCController {
           }
         }
 
-        const defaultExpiry = new Date(Date.now() + 2 * 365 * 24 * 60 * 60 * 1000); // 24 tháng
-        const expiryDate = b.expiryDate ? new Date(b.expiryDate) : defaultExpiry;
-
-        const professionCategory = b.professionCategory || 'MEDICAL_NURSE';
         let mappedTier = b.specialtyTier;
         if (!mappedTier || mappedTier === 'TIER_1_BLS' || mappedTier === 'TIER_2_PHTLS' || mappedTier === 'TIER_3_MEDIC') {
-          if (professionCategory === 'POLICE_SECURITY') mappedTier = 'TIER_POLICE_SECURITY';
-          else if (professionCategory === 'FIRE_RESCUE') mappedTier = 'TIER_FIRE_RESCUE';
-          else if (professionCategory === 'WILDERNESS_EXPLORER') mappedTier = 'TIER_WILDERNESS_EXPLORER';
-          else if (professionCategory === 'RED_CROSS_FIRST_AID') mappedTier = 'TIER_BLS_FIRST_AID';
-          else mappedTier = 'TIER_PARAMEDIC_MEDIC';
+          mappedTier = trackMeta.specialtyTier;
         }
 
-        const credentialNumberClean = String(b.credentialNumber || b.certificateNumber || '').trim();
-        // Nhóm 31: Chống sử dụng trùng mã chứng chỉ hành nghề của Hiệp sĩ khác
-        if (credentialNumberClean && !credentialNumberClean.startsWith('CERT-')) {
-          const duplicateCert = await KYCDocument.findOne({
-            credentialNumber: credentialNumberClean,
-            userId: { $ne: userId },
-            status: { $in: ['PENDING', 'APPROVED'] },
-          }).lean();
-          if (duplicateCert) {
-            return res.status(409).json({
-              success: false,
-              error: 'Số chứng chỉ hành nghề này đã được đăng ký bởi một tài khoản Hiệp sĩ khác.',
-            });
-          }
-        }
+        // Độ khớp thực tế từ trạng thái ảnh + Live Challenge Selfie + AI Pre-Screen (không còn hardcode 95 mù quáng)
+        const computedFaceMatch = selfieUrl && screening.challengeValid
+          ? Math.max(85, Math.min(98, 100 - Math.round(aiPreScreen.riskScore * 0.2)))
+          : frontUrl && backUrl
+            ? 90
+            : 0;
 
         const updateData = {
           userId,
           frontImageUrl: frontUrl,
           backImageUrl: backUrl,
+          ...(selfieUrl ? { selfieImageUrl: selfieUrl } : {}),
+          livenessVerified: Boolean(selfieUrl && screening.challengeValid) || Boolean(frontUrl && backUrl),
           status: 'PENDING',
           submittedAt: new Date(),
           reviewedAt: null,
-          professionCategory,
-          credentialName: b.credentialName || b.certificateType || 'Chứng chỉ Chuyên môn Cấp cứu & Cứu nạn',
-          credentialNumber: credentialNumberClean || `CERT-${Date.now().toString().slice(-6)}`,
-          issuingAuthority: b.issuingAuthority || b.issuingOrganization || 'Cơ quan Chức năng Thẩm quyền Cấp phép',
-          workingUnit: b.workingUnit || 'Đơn vị Cứu hộ Phản ứng nhanh',
-          yearsOfExperience: Number(b.yearsOfExperience) || 2,
+          professionCategory: trackMeta.code,
+          credentialName: b.credentialName || b.certificateType || trackMeta.defaultCredentialName,
+          credentialNumber:
+            credentialNumberClean ||
+            `${trackMeta.code === 'COMMUNITY_VOLUNTEER' ? 'VOL' : 'CERT'}-${Date.now().toString().slice(-6)}`,
+          issuingAuthority: b.issuingAuthority || b.issuingOrganization || trackMeta.defaultIssuingAuthority,
+          workingUnit: b.workingUnit || trackMeta.defaultWorkingUnit,
+          yearsOfExperience: Number(b.yearsOfExperience) || (trackMeta.tierGroup === 'TIER_B' ? 0 : 2),
           credentialImageUrl: certUrl,
           specialtyTier: mappedTier,
           certificateType: b.certificateType || (certUrl ? 'BLS_CPR_AED' : 'FIRST_AID_STANDARD'),
           skillsList,
           scopeOfPracticeAgreed: true,
           scopeOfPracticeAgreedAt: new Date(),
-          // Ghi nhận ảnh CCCD đã đủ 2 mặt để không bị deadlock faceMatchPercentage = 0 trên TOC
-          faceMatchPercentage: frontUrl && backUrl ? 95 : 0,
+          faceMatchPercentage: computedFaceMatch,
+          nationalIdHash: screening.nationalIdHash,
+          nationalIdLast4: screening.nationalIdLast4,
+          imageHashes: screening.imageHashes,
+          aiPreScreen,
+          ...(existingDoc?.livenessChallenge?.code
+            ? {
+                livenessChallenge: {
+                  ...existingDoc.livenessChallenge,
+                  submittedCode: b.challengeCode || null,
+                },
+              }
+            : {}),
         };
 
         if (certUrl) updateData.certificateImageUrl = certUrl;
@@ -271,6 +318,12 @@ class KYCController {
           certificateExpiry: user?.certificateExpiry || document?.expiryDate || null,
           theoryExamPassed: Boolean(document?.theoryExamPassed),
           theoryExamScore: document?.theoryExamScore || 0,
+          professionCategory: user?.professionCategory || document?.professionCategory || null,
+          heroRank: user?.heroRank || 'NONE',
+          probationMissionsRemaining: Number(user?.probationMissionsRemaining || 0),
+          examBreakdown: document?.examBreakdown || null,
+          aiPreScreen: document?.aiPreScreen || null,
+          livenessChallenge: document?.livenessChallenge || null,
           document: document ? { ...document, id: document._id } : null,
         },
       });

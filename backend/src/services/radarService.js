@@ -24,6 +24,20 @@ const {
   decryptUserSensitivePayload,
   buildEncryptedUserSensitiveUpdate,
 } = require('../lib/userSensitiveCodec');
+const {
+  evaluateHeroDispatchEligibility,
+} = require('./heroCompetencyCatalog');
+const {
+  evaluateSosAmbushRisk,
+  generateHandshakeQrToken,
+  verifyHandshakeQrToken,
+  detectGpsSpoofing,
+  redactIncidentPiiIfExpired,
+  hashSensitiveIdentifier,
+} = require('./heroAntiFraudService');
+const {
+  recompute360AndSettleRewards,
+} = require('./heroEvaluationRewardService');
 
 const HERO_GPS_FRESHNESS_MS = Number(process.env.HERO_GPS_FRESHNESS_MS || 15 * 60 * 1000);
 const SBAR_HMAC_SECRET =
@@ -235,15 +249,20 @@ function mapIncident(doc) {
     handshake: row.handshake
       ? {
           code: row.handshake.code || null,
+          qrToken: row.handshake.qrToken || null,
+          qrIssuedForVolunteerId: row.handshake.qrIssuedForVolunteerId || null,
+          qrExpiresAt: toIso(row.handshake.qrExpiresAt),
           verified: Boolean(row.handshake.verified),
           verifiedAt: toIso(row.handshake.verifiedAt),
           verifiedBy: row.handshake.verifiedBy || null,
+          verifiedMethod: row.handshake.verifiedMethod || null,
           breakGlassUnlocked: Boolean(row.handshake.breakGlassUnlocked),
           breakGlassAt: toIso(row.handshake.breakGlassAt),
           breakGlassBy: row.handshake.breakGlassBy || null,
           breakGlassReason: row.handshake.breakGlassReason || null,
         }
       : null,
+    ambushRisk: row.ambushRisk || null,
     backupRequests: row.backupRequests || [],
     victimTelemetry: row.victimTelemetry || null,
     isBuddyDispatchRequired: Boolean(row.isBuddyDispatchRequired),
@@ -485,10 +504,19 @@ class RadarService {
       ? 'WATCHLIST_USER'
       : (isRapidSosBurst ? 'RAPID_SOS_BURST' : null);
 
-    // Nguyên tắc 1 & 4: P1_CRITICAL (Ngừng tim/Chấn thương nặng) -> Tổ 2 Hiệp sĩ (Role Split: Primary + AED/115)
-    // Ban đêm (22:00 - 05:00 VN) hoặc tài khoản trong Watchlist -> BẮT BUỘC Buddy Dispatch (2 Hiệp sĩ đi cùng để tự bảo vệ)
-    // P0_SILENT (Cưỡng bức) -> 0 Hiệp sĩ dân sự thường, chuyển thẳng TOC 115/113 + Người thân tin cậy!
-    const isNightDangerTime = isNightWindowVN();
+    // Nhóm 35: Động cơ Chấm điểm Rủi ro Nghi bẫy / Phục kích (Pre-Dispatch Ambush Risk Engine 0-100)
+    const ambushRisk = await evaluateSosAmbushRisk(victim, {
+      incidentType,
+      exactLat,
+      exactLng,
+      isMockedLocation: Boolean(options.isMockedLocation),
+      watchHeartRateBpm: options.watchHeartRateBpm ?? null,
+      forceNightWindow: options.forceNightWindow,
+      now,
+    });
+
+    // Nguyên tắc 1 & 4: P1_CRITICAL -> Tổ 2 Hiệp sĩ; Ban đêm / Watchlist / Ambush Risk >= 60 -> BẮT BUỘC Buddy Dispatch
+    const isNightDangerTime = options.forceNightWindow != null ? Boolean(options.forceNightWindow) : isNightWindowVN();
     const isBuddyRequired =
       !isSilentCovert &&
       Boolean(
@@ -496,7 +524,8 @@ class RadarService {
           isNightDangerTime ||
           options.isBuddyDispatchRequired ||
           isWatchlistedPrankster ||
-          isRapidSosBurst,
+          isRapidSosBurst ||
+          ambushRisk.enforceBuddyPair,
       );
     const maxResponders = isSilentCovert
       ? 0
@@ -506,9 +535,11 @@ class RadarService {
       ? {
           lat: fuzzedLat,
           lng: fuzzedLng,
-          note: isWatchlistedPrankster
-            ? '⚠️ CẢNH BÁO RỦI RO: Tài khoản từng bị gắn cờ báo giả. Bắt buộc chờ Hiệp sĩ 2 tập kết cùng tiếp cận & đánh giá 3S cẩn trọng.'
-            : 'Tập kết tại trục đường sáng gần khu vực nạn nhân và xác nhận An toàn hiện trường 3S trước khi tiến vào.',
+          note: ambushRisk.score >= 60
+            ? `⚠️ CẢNH BÁO NGHI BẪY (Risk ${ambushRisk.score}/100): Bắt buộc hội quân Buddy-Pair tại trục đường sáng cách ≥15m, bật Hộp đen & gọi xác minh từ xa trước khi tiếp cận.`
+            : isWatchlistedPrankster
+              ? '⚠️ CẢNH BÁO RỦI RO: Tài khoản từng bị gắn cờ báo giả. Bắt buộc chờ Hiệp sĩ 2 tập kết cùng tiếp cận & đánh giá 3S cẩn trọng.'
+              : 'Tập kết tại trục đường sáng gần khu vực nạn nhân và xác nhận An toàn hiện trường 3S trước khi tiến vào.',
         }
       : null;
 
@@ -548,6 +579,20 @@ class RadarService {
       isBuddyDispatchRequired: isBuddyRequired,
       buddyStatus: isBuddyRequired ? 'WAITING_BUDDY' : 'NOT_REQUIRED',
       rendezvousPoint,
+      ambushRisk: {
+        score: ambushRisk.score,
+        level: ambushRisk.level,
+        signals: ambushRisk.signals,
+        buddyEnforced: ambushRisk.enforceBuddyPair,
+        blockTierBSolo: ambushRisk.blockTierBSolo,
+        recommendedCheckinMinutes: ambushRisk.recommendedCheckinMinutes,
+        evaluatedAt: ambushRisk.evaluatedAt,
+      },
+      victimRequestMeta: {
+        ipHash: options.ipAddress ? hashSensitiveIdentifier(options.ipAddress) : null,
+        deviceFingerprint: options.deviceFingerprint || null,
+        isMockedLocation: Boolean(options.isMockedLocation),
+      },
       microLocation: {
         buildingName: options.microLocation?.buildingName || victim.microLocation?.buildingName || '',
         roomNumber: options.microLocation?.roomNumber || victim.microLocation?.roomNumber || '',
@@ -665,9 +710,26 @@ class RadarService {
           requiredSkillTier,
           requiredSkills,
           incidentType,
+          severityLevel,
+          ambushRiskScore: ambushRisk.score,
+          isNightWindow: isNightDangerTime,
           excludeVolunteerIds: Array.isArray(victim.blockedHeroIds) ? victim.blockedHeroIds : [],
         },
       );
+
+      if (ambushRisk.level === 'AMBUSH_SUSPECT') {
+        const ioAmbush = getSafeIo();
+        if (ioAmbush) {
+          ioAmbush.to('admin_toc').emit('AMBUSH_SUSPECT_ALERT', {
+            incidentId: incident._id,
+            victimId,
+            incidentType,
+            ambushRiskScore: ambushRisk.score,
+            signals: ambushRisk.signals,
+            message: `🚨 CẢNH BÁO NGHI BẪY (Risk ${ambushRisk.score}/100): Cần TOC gọi kiểm chứng nạn nhân ngay & giám sát Buddy-Pair!`,
+          });
+        }
+      }
 
       // P1_CRITICAL (4 phút vàng): nếu Vòng 1 có < 2 hiệp sĩ, kéo thêm ứng viên từ Vòng 2
       if (severityLevel === 'P1_CRITICAL' && nearbyVolunteers.length < 2) {
@@ -876,6 +938,26 @@ class RadarService {
           return null;
         }
 
+        // Nhóm 35: Khóa cứng Phạm vi Hành nghề (Scope of Practice) & Tập sự (Probation)
+        let professionBonus = 0;
+        let offeredRoleByScope = 'PRIMARY_RESPONDER';
+        if (!options.skipScopeFilter) {
+          const scopeEval = evaluateHeroDispatchEligibility(item, {
+            incidentType: options.incidentType,
+            severityLevel: options.severityLevel,
+            ambushRiskScore: options.ambushRiskScore || 0,
+            isNightWindow: Boolean(options.isNightWindow),
+            hasPrimaryAssigned: Boolean(options.hasPrimaryAssigned),
+            isBackupSlot: Boolean(options.isBackupSlot),
+            allowTierBFallback: Boolean(options.allowTierBFallback),
+          });
+          if (!scopeEval.eligible) {
+            return null;
+          }
+          professionBonus = scopeEval.professionBonus || 0;
+          offeredRoleByScope = scopeEval.offeredRole || 'PRIMARY_RESPONDER';
+        }
+
         // 1. Khoảng cách thực (40%)
         const distScore = Math.max(0, 100 - (distanceKm / Math.max(0.5, effectiveMaxRadius)) * 75);
 
@@ -921,13 +1003,17 @@ class RadarService {
 
         const rescuesScore = Math.min(100, Number(item.rescuesCount || 0) * 10);
 
-        const dispatchScore = Math.round(
-          distScore * 0.35 +
-            skillMatchScore * 0.28 +
-            trustScore * 0.14 +
-            batteryScore * 0.08 +
-            equipmentScore * 0.10 +
-            rescuesScore * 0.05,
+        const dispatchScore = Math.min(
+          100,
+          Math.round(
+            distScore * 0.35 +
+              skillMatchScore * 0.28 +
+              trustScore * 0.14 +
+              batteryScore * 0.08 +
+              equipmentScore * 0.10 +
+              rescuesScore * 0.05 +
+              professionBonus * 0.4,
+          ),
         );
 
         return {
@@ -937,6 +1023,11 @@ class RadarService {
           dispatchScore,
           skillMatchScore,
           equipmentScore,
+          professionBonus,
+          offeredRoleByScope,
+          professionCategory: item.professionCategory || null,
+          heroRank: item.heroRank || 'BRONZE',
+          probationMissionsRemaining: Number(item.probationMissionsRemaining || 0),
           heroTier: currentTier,
           heroSkills: actualSkills,
           heroVehicleType: vehicle,
@@ -1235,7 +1326,25 @@ class RadarService {
       initialDistMeters != null ? Math.max(60, Math.round(initialDistMeters / 5.5)) : null;
 
     const nowAccepted = new Date();
-    const firstCheckinDue = new Date(nowAccepted.getTime() + 5 * 60 * 1000);
+    const checkinMinutes = Number(incident.ambushRisk?.recommendedCheckinMinutes || 5);
+    const firstCheckinDue = new Date(nowAccepted.getTime() + checkinMinutes * 60 * 1000);
+    const isProbationHero = Number(volunteer.probationMissionsRemaining || 0) > 0;
+    const isShadowProbation = Boolean(isSecondHeroJoin && isProbationHero);
+    const effectiveResponderRole = isShadowProbation ? 'CO_RESPONDER_SHADOW' : responderRole;
+
+    // Nhóm 35: Phát hành Ephemeral Handshake QR Token HMAC (TTL 20 phút) gắn chặt Hiệp sĩ nhận ca
+    if (incident.handshake?.code && (!incident.handshake?.qrToken || !isSecondHeroJoin)) {
+      const { qrToken, qrExpiresAt } = generateHandshakeQrToken({
+        incidentId: incident._id,
+        volunteerId,
+        handshakeCode: incident.handshake.code,
+      });
+      incident.handshake.qrToken = qrToken;
+      incident.handshake.qrIssuedForVolunteerId = String(volunteerId);
+      incident.handshake.qrExpiresAt = qrExpiresAt;
+      await incident.save();
+    }
+
     let response;
     try {
       response = await VolunteerResponse.findOneAndUpdate(
@@ -1243,17 +1352,20 @@ class RadarService {
         {
           $set: {
             status: 'ACCEPTED',
-            responderRole,
+            responderRole: effectiveResponderRole,
             heroTierAtDispatch: volunteer.heroTier || 'TIER_1_BLS',
             goodSamaritanAgreementSigned: true,
             signedAt: nowAccepted,
             acceptedAt: nowAccepted,
             distanceMeters: initialDistMeters,
+            initialDispatchDistanceMeters: initialDistMeters,
             etaSeconds: initialEtaSeconds,
             safetyCheckinDueAt: firstCheckinDue,
             lastSafetyCheckinAt: nowAccepted,
             safetyAlertOverdue: false,
             heroPanicActive: false,
+            isShadowProbation,
+            mentorVolunteerId: isShadowProbation ? String(incident.assignedVolunteerId || '') : null,
           },
         },
         { upsert: true, new: true },
@@ -1670,7 +1782,7 @@ class RadarService {
    * 3. XÁC THỰC TIẾP XÚC 2 CHIỀU (Mutual Safety Handshake — Mã 4 số)
    * Có thể do Hiệp sĩ nhập mã 4 số đọc từ nạn nhân, HOẶC do chính nạn nhân bấm xác nhận đúng Hiệp sĩ.
    */
-  async verifyRescueHandshake(incidentId, actorId, code = '') {
+  async verifyRescueHandshake(incidentId, actorId, code = '', options = {}) {
     const incident = await RescueIncident.findById(incidentId);
     ensure(incident, 'Incident not found', 404);
 
@@ -1678,7 +1790,41 @@ class RadarService {
     const isHero = isAssignedHero(incident, actorId);
     ensure(isVictim || isHero, 'Không có quyền xác thực tiếp xúc cho sự cố này', 403);
 
-    if (isHero) {
+    const providedQrToken = String(options.qrToken || '').trim();
+    let verifiedMethod = 'PIN';
+
+    if (providedQrToken) {
+      verifiedMethod = 'QR_HMAC';
+      const targetVolId = incident.handshake?.qrIssuedForVolunteerId || incident.assignedVolunteerId;
+      const qrCheck = verifyHandshakeQrToken({
+        qrToken: providedQrToken,
+        incidentId: incident._id,
+        volunteerId: targetVolId,
+        handshakeCode: incident.handshake?.code || '',
+      });
+      if (!qrCheck.valid) {
+        RescueIncident.appendHashedAudit(incident, {
+          action: 'IMPERSONATION_SUSPECT',
+          actorId,
+          details: `Cảnh báo QR Handshake không hợp lệ (${qrCheck.reason}) — nghi vấn giả mạo Hiệp sĩ!`,
+          metadata: { reason: qrCheck.reason },
+        });
+        await incident.save();
+        const ioWarn = getSafeIo();
+        if (ioWarn) {
+          ioWarn.to('admin_toc').emit('IMPERSONATION_SUSPECT', {
+            incidentId: incident._id,
+            actorId,
+            reason: qrCheck.reason,
+            message: '🚨 CẢNH BÁO NGHI VẤN GIẢ MẠO HIỆP SĨ: Quét mã QR Handshake không hợp lệ hoặc hết hạn!',
+          });
+        }
+        throw new AppError(
+          `⚠️ CẢNH BÁO NGHI VẤN GIẢ MẠO: Mã QR xác thực Hiệp sĩ không hợp lệ hoặc đã hết hạn (${qrCheck.reason}). Không mở cửa & gọi 113!`,
+          403,
+        );
+      }
+    } else if (isHero) {
       const expected = String(incident.handshake?.code || '').trim();
       const provided = String(code || '').trim();
       ensure(expected && provided === expected, 'Mã xác thực 4 số không khớp với thiết bị nạn nhân', 400);
@@ -1689,6 +1835,7 @@ class RadarService {
       verified: true,
       verifiedAt: new Date(),
       verifiedBy: actorId,
+      verifiedMethod,
     };
     if (['ACCEPTED', 'EN_ROUTE', 'SCENE_HAZARD_HOLD'].includes(incident.status)) {
       incident.status = 'ON_SCENE';
@@ -2001,7 +2148,7 @@ class RadarService {
     };
   }
 
-  async updateHeroTelemetry(incidentId, volunteerId, lat, lng, speedKmh = 0) {
+  async updateHeroTelemetry(incidentId, volunteerId, lat, lng, speedKmh = 0, options = {}) {
     ensure(
       Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180,
       'Invalid telemetry coordinates',
@@ -2019,6 +2166,80 @@ class RadarService {
       'Incident is already resolved or closed',
       409,
     );
+
+    // Nhóm 35: Kiểm tra Fake GPS / Mock Location / Teleport (> 180 km/h)
+    const existingResp = await VolunteerResponse.findOne({ incidentId, volunteerId });
+    const spoofCheck = detectGpsSpoofing(existingResp?.lastLocationUpdate, lat, lng, {
+      isMocked: Boolean(options.isMocked),
+      nowMs: options.nowMs || Date.now(),
+    });
+    if (spoofCheck.isSpoofed) {
+      const nextSpoofCount = Number(existingResp?.gpsSpoofFlagsCount || 0) + 1;
+      if (existingResp) {
+        existingResp.gpsSpoofFlagsCount = nextSpoofCount;
+        existingResp.lastKnownMockFlag = Boolean(options.isMocked);
+        await existingResp.save();
+      }
+      RescueIncident.appendHashedAudit(incident, {
+        action: 'GPS_SPOOF_DETECTED',
+        actorId: volunteerId,
+        details: `${spoofCheck.details} (lần #${nextSpoofCount})`,
+        metadata: {
+          reason: spoofCheck.reason,
+          computedSpeedKmh: spoofCheck.computedSpeedKmh,
+          flagCount: nextSpoofCount,
+        },
+      });
+      await incident.save();
+
+      const heroUpdate = {
+        $inc: { heroStrikes: 1 },
+        $push: {
+          fraudRiskFlags: {
+            type: 'GPS_SPOOFING',
+            incidentId: String(incidentId),
+            details: spoofCheck.details,
+            detectedAt: new Date(),
+          },
+        },
+      };
+      let autoQuarantined = false;
+      if (nextSpoofCount >= 2) {
+        autoQuarantined = true;
+        heroUpdate.$set = {
+          heroQuarantinedUntil: new Date(Date.now() + 72 * 60 * 60 * 1000),
+          heroQuarantineReason: `Tự động cách ly 72h do phát hiện giả lập/nhảy GPS (${spoofCheck.reason})`,
+          isOnlineForRescue: false,
+        };
+        if (existingResp) {
+          existingResp.status = 'ABORTED_SAFE';
+          existingResp.abortReason = 'AUTO_REVOKED_GPS_SPOOFING';
+          await existingResp.save();
+        }
+        await chatService.removeResponderFromIncidentRoom(incidentId, volunteerId).catch(() => null);
+      }
+      await User.findByIdAndUpdate(volunteerId, heroUpdate);
+
+      const ioSpoof = getSafeIo();
+      if (ioSpoof) {
+        ioSpoof.to('admin_toc').emit('HERO_GPS_SPOOF_ALERT', {
+          incidentId,
+          volunteerId,
+          reason: spoofCheck.reason,
+          flagCount: nextSpoofCount,
+          autoQuarantined,
+          details: spoofCheck.details,
+        });
+      }
+
+      return {
+        status: incident.status,
+        spoofDetected: true,
+        spoofReason: spoofCheck.reason,
+        spoofFlagCount: nextSpoofCount,
+        autoQuarantined,
+      };
+    }
 
     const distanceKm = haversineKm(lat, lng, incident.exactLat, incident.exactLng);
     const distanceMeters = Math.round(distanceKm * 1000);
@@ -2464,7 +2685,7 @@ class RadarService {
     };
   }
 
-  async getIncidentDetails(incidentId, requesterId) {
+  async getIncidentDetails(incidentId, requesterId, options = {}) {
     const incident = await RescueIncident.findById(incidentId);
     ensure(incident, 'Incident not found', 404);
 
@@ -2481,9 +2702,10 @@ class RadarService {
     const wasAssignedHero = isAssignedHero(incident, requesterId);
     const isActiveAssignedHero = wasAssignedHero && isIncidentActive;
 
-    // BẢO MẬT P0 (Nhóm 31 Post-Mission Privacy Lockdown):
-    // Hiệp sĩ chỉ được xem chi tiết Tầng 2 khi sự cố ĐANG HOẠT ĐỘNG! Khi ca đã đóng, tự động thu hồi quyền xem GPS/DoorCode/PII.
-    if (wasAssignedHero && !isIncidentActive && !isVictim && !isGuardian && !isAdmin) {
+    // BẢO MẬT P0 (Nhóm 31 Post-Mission Privacy Lockdown + Nhóm 35 Zero-Retention Redaction):
+    // Nếu requester yêu cầu tóm tắt hậu ca (allowPostCloseSummary) -> áp dụng Zero-Retention tự động xóa mờ PII sau 15 phút;
+    // mặc định vẫn thu hồi ngay 410 để bảo vệ tuyệt đối quyền riêng tư nạn nhân.
+    if (wasAssignedHero && !isIncidentActive && !isVictim && !isGuardian && !isAdmin && !options.allowPostCloseSummary) {
       throw new AppError(
         'Sự cố đã kết thúc — quyền truy cập thông tin cá nhân nạn nhân đã tự động thu hồi để bảo vệ quyền riêng tư. Vui lòng xem chứng nhận tại /good-samaritan-certificate.',
         410,
@@ -2491,7 +2713,7 @@ class RadarService {
     }
 
     ensure(
-      isVictim || isGuardian || isActiveAssignedHero || isAdmin,
+      isVictim || isGuardian || isActiveAssignedHero || isAdmin || (wasAssignedHero && options.allowPostCloseSummary),
       'Unauthorized to access this incident',
       403,
     );
@@ -2538,7 +2760,7 @@ class RadarService {
     const safeVictimProfile =
       isVictim || isAdmin ? sanitizeUser(victim) : sanitizeCrossPartyUser(victim);
 
-    return {
+    const detailPayload = {
       ...mapped,
       microLocation: safeMicroLocation,
       shareToken: isVictim || isGuardian || isAdmin ? mapped.shareToken : null,
@@ -2567,6 +2789,12 @@ class RadarService {
         : null,
       emergencyMemos: memos.map(mapMemo),
     };
+
+    return redactIncidentPiiIfExpired(detailPayload, requesterId, {
+      isAdmin: isAdmin || isGuardian,
+      nowMs: options.nowMs,
+      redactionDelayMs: options.redactionDelayMs,
+    });
   }
 
   async resolveIncident(incidentId, requesterId, options = {}) {
@@ -2748,6 +2976,13 @@ class RadarService {
       notes: options.notes || '',
       volunteerIds,
     }).catch(() => null);
+
+    // Nhóm 35: Tự động tính điểm Telemetry SLA 360° & giải ngân thưởng qua Tường lửa chống cày điểm (Escrow)
+    if (!isFalseAlarm && Array.isArray(volunteerIds) && volunteerIds.length > 0) {
+      for (const hid of volunteerIds) {
+        await recompute360AndSettleRewards(incidentId, hid).catch(() => null);
+      }
+    }
 
     return this.getIncidentDetailsForBroadcast(incidentId);
   }

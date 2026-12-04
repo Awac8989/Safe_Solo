@@ -65,10 +65,13 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
     final distKm = (widget.dispatch['distanceKm'] as num?)?.toDouble();
     final role = widget.dispatch['responderRoleOffered']?.toString() ?? 'PRIMARY';
     final address = widget.dispatch['approxAddress']?.toString() ?? 'Khu vực lân cận';
+    final ambushScore = (widget.dispatch['ambushRiskScore'] as num?)?.toInt() ?? 0;
+    final isAmbushWarning = ambushScore >= 60 || widget.dispatch['isBuddyDispatchRequired'] == true;
+    final aiCue = widget.dispatch['aiCue']?.toString();
 
     return Container(
       key: const Key('watch_hero_dispatch_overlay'),
-      color: const Color(0xFF172554),
+      color: isAmbushWarning ? const Color(0xFF450A0A) : const Color(0xFF172554),
       padding: EdgeInsets.symmetric(horizontal: widget.hPad + 4, vertical: isCompact ? 18 : 22),
       child: Center(
         child: SingleChildScrollView(
@@ -79,11 +82,17 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.local_police_rounded, color: Color(0xFFFDE047), size: 15),
+                  Icon(
+                    isAmbushWarning ? Icons.gpp_maybe_rounded : Icons.local_police_rounded,
+                    color: const Color(0xFFFDE047),
+                    size: 15,
+                  ),
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
-                      'ĐIỀU PHỐI HIỆP SĨ · ${_secondsLeft}s',
+                      isAmbushWarning
+                          ? 'NGHI BẪY · ĐI ĐÔI · ${_secondsLeft}s'
+                          : 'ĐIỀU PHỐI HIỆP SĨ · ${_secondsLeft}s',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -95,6 +104,20 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
                   ),
                 ],
               ),
+              if (aiCue != null && aiCue.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  aiCue,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFFCA5A5),
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
               const SizedBox(height: 3),
               Text(
                 incType,

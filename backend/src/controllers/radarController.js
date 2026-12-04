@@ -6,7 +6,18 @@ class RadarController {
   // @access  Private
   async broadcastSOS(req, res, next) {
     try {
-      const { incidentType, lat, lng, severity, severityLevel, approxAddress, medicalNotes } = req.body;
+      const {
+        incidentType,
+        lat,
+        lng,
+        severity,
+        severityLevel,
+        approxAddress,
+        medicalNotes,
+        isMockedLocation,
+        deviceFingerprint,
+        watchHeartRateBpm,
+      } = req.body;
 
       // Validate required fields
       if (!incidentType || typeof lat !== 'number' || typeof lng !== 'number') {
@@ -24,11 +35,16 @@ class RadarController {
         });
       }
 
+      const ipAddress = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
       const result = await radarService.broadcastSOS(req.user.id, incidentType, lat, lng, {
         severity,
         severityLevel,
         approxAddress,
         medicalNotes,
+        isMockedLocation: Boolean(isMockedLocation),
+        deviceFingerprint: deviceFingerprint ? String(deviceFingerprint) : null,
+        watchHeartRateBpm: watchHeartRateBpm != null ? Number(watchHeartRateBpm) : null,
+        ipAddress: String(ipAddress),
       });
 
       res.status(201).json({
@@ -194,7 +210,10 @@ class RadarController {
     try {
       const { incidentId } = req.params;
       const code = String(req.body?.code || '').trim();
-      const result = await radarService.verifyRescueHandshake(incidentId, req.user.id, code);
+      const qrToken = req.body?.qrToken ? String(req.body.qrToken).trim() : '';
+      const result = await radarService.verifyRescueHandshake(incidentId, req.user.id, code, {
+        qrToken,
+      });
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -243,13 +262,14 @@ class RadarController {
   async updateTelemetry(req, res, next) {
     try {
       const { incidentId } = req.params;
-      const { lat, lng, speedKmh } = req.body;
+      const { lat, lng, speedKmh, isMocked } = req.body;
       const result = await radarService.updateHeroTelemetry(
         incidentId,
         req.user.id,
         Number(lat),
         Number(lng),
         Number(speedKmh || 0),
+        { isMocked: Boolean(isMocked) },
       );
       res.status(200).json({ success: true, data: result });
     } catch (error) {

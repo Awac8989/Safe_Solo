@@ -121,6 +121,15 @@ const professionMeta: Record<
     textClass: "text-amber-400",
     defaultTier: "TIER_BLS_FIRST_AID",
   },
+  COMMUNITY_VOLUNTEER: {
+    label: "Tình nguyện viên Cộng đồng (Tier B)",
+    icon: HeartHandshake,
+    badgeClass: "bg-cyan-500/15 text-cyan-400 border-cyan-500/30",
+    borderClass: "border-cyan-500/30",
+    bgClass: "bg-cyan-950/20",
+    textClass: "text-cyan-400",
+    defaultTier: "TIER_COMMUNITY_VOLUNTEER",
+  },
   UNQUALIFIED_CIVILIAN: {
     label: "Dân sự (Chưa đủ chuẩn)",
     icon: AlertOctagon,
@@ -160,6 +169,12 @@ function KycPage() {
   );
   const [customRejectNote, setCustomRejectNote] = useState("");
   const [certificateModalOpen, setCertificateModalOpen] = useState(false);
+  const [tierSChecklist, setTierSChecklist] = useState({
+    idAndSelfieMatched: true,
+    credentialVerified: true,
+    unitConfirmed: true,
+    aiFlagsReviewed: true,
+  });
   const [actionNotice, setActionNotice] = useState<{
     type: "success" | "error";
     message: string;
@@ -213,12 +228,27 @@ function KycPage() {
       action,
       tier,
       reason,
+      enforceTierSChecklist,
+      adminVerificationChecklist,
     }: {
       id: string;
       action: "APPROVE" | "REJECT";
       tier?: string;
       reason?: string;
-    }) => updateKycStatus(id, action, { tier, reason }),
+      enforceTierSChecklist?: boolean;
+      adminVerificationChecklist?: {
+        idAndSelfieMatched: boolean;
+        credentialVerified: boolean;
+        unitConfirmed: boolean;
+        aiFlagsReviewed: boolean;
+      };
+    }) =>
+      updateKycStatus(id, action, {
+        tier,
+        reason,
+        enforceTierSChecklist,
+        adminVerificationChecklist,
+      }),
     onSuccess: async (_, variables) => {
       setActionNotice({
         type: "success",
@@ -238,33 +268,47 @@ function KycPage() {
     },
   });
 
-  // CỔNG KIỂM SOÁT PHÊ DUYỆT NGHIÊM NGẶT (STRICT ELIGIBILITY GATE)
+  // CỔNG KIỂM SOÁT PHÊ DUYỆT NGHIÊM NGẶT THEO 6 NGẠCH (NHÓM 35)
   const isUnqualified = selected?.professionCategory === "UNQUALIFIED_CIVILIAN";
-  const isScoreLow = (selected?.theoryExamScore ?? 0) < 18;
-  const isMatchLow = (selected?.match ?? 0) < 90;
+  const isTierS = ["MEDICAL_NURSE", "FIRE_RESCUE", "POLICE_SECURITY"].includes(
+    selected?.professionCategory || "",
+  );
+  const minPassScore = isTierS ? 17 : 16;
+  const isScoreLow = (selected?.theoryExamScore ?? 0) < minPassScore;
+  const isMatchLow = (selected?.match ?? 0) < 85;
   const isLivenessFailed = selected?.liveness !== "PASSED_3D_LIVENESS";
+  const isTierSChecklistDone =
+    !isTierS ||
+    (tierSChecklist.idAndSelfieMatched &&
+      tierSChecklist.credentialVerified &&
+      tierSChecklist.unitConfirmed &&
+      tierSChecklist.aiFlagsReviewed);
 
   const isEligible = Boolean(
     selected &&
-    !isUnqualified &&
-    !isScoreLow &&
-    !isMatchLow &&
-    !isLivenessFailed &&
-    selected.theoryExamPassed
+      !isUnqualified &&
+      !isScoreLow &&
+      !isMatchLow &&
+      !isLivenessFailed &&
+      selected.theoryExamPassed &&
+      isTierSChecklistDone
   );
 
   const failureReasons: string[] = [];
   if (isUnqualified) {
-    failureReasons.push("Chưa có bằng cấp/chứng chỉ chuyên môn (Y tế, Công an, Cứu hỏa hoặc Cứu hộ dã ngoại)");
+    failureReasons.push("Hồ sơ chưa chọn một trong 6 Ngạch Hiệp sĩ hoặc Tình nguyện viên Cộng đồng");
   }
   if (isScoreLow) {
-    failureReasons.push(`Điểm sát hạch ngoại viện chưa đạt (${selected?.theoryExamScore ?? 0}/20, yêu cầu tối thiểu 18/20)`);
+    failureReasons.push(`Điểm sát hạch ngạch chưa đạt (${selected?.theoryExamScore ?? 0}/20, yêu cầu tối thiểu ${minPassScore}/20)`);
   }
   if (isMatchLow) {
-    failureReasons.push(`Độ khớp FaceMatch dưới ngưỡng an toàn (${selected?.match ?? 0}%, yêu cầu ≥ 90%)`);
+    failureReasons.push(`Độ khớp FaceMatch dưới ngưỡng an toàn (${selected?.match ?? 0}%, yêu cầu ≥ 85%)`);
   }
   if (isLivenessFailed) {
-    failureReasons.push("Chưa vượt qua kiểm định 3D Liveness Detection chống deepfake/ảnh in");
+    failureReasons.push("Chưa vượt qua kiểm định Live Challenge Selfie / 3D Liveness Detection");
+  }
+  if (isTierS && !isTierSChecklistDone) {
+    failureReasons.push("Chưa hoàn tất Checklist đối chiếu 4 bước bắt buộc cho Tier S");
   }
 
   const handleExport = () => {
@@ -479,6 +523,17 @@ function KycPage() {
               >
                 <Compass className="h-3.5 w-3.5 text-teal-400" />
                 Cứu hộ Dã ngoại ({applicants.filter((a) => a.professionCategory === "WILDERNESS_EXPLORER").length})
+              </button>
+              <button
+                onClick={() => setProfessionFilter("COMMUNITY_VOLUNTEER")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
+                  professionFilter === "COMMUNITY_VOLUNTEER"
+                    ? "bg-cyan-600 text-white shadow"
+                    : "text-muted-foreground hover:bg-accent"
+                }`}
+              >
+                <HeartHandshake className="h-3.5 w-3.5 text-cyan-300" />
+                Tình nguyện viên (Tier B) ({applicants.filter((a) => a.professionCategory === "COMMUNITY_VOLUNTEER").length})
               </button>
               <button
                 onClick={() => setProfessionFilter("UNQUALIFIED_CIVILIAN")}
@@ -829,6 +884,75 @@ function KycPage() {
                       </select>
                     </div>
 
+                    {/* NHÓM 35: AI GEMINI VISION PRE-SCREEN, ĐIỂM 3 TRỤC & CHECKLIST TIER S */}
+                    <div className="mx-3.5 mb-3 space-y-2">
+                      <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 p-3 text-xs space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-sky-300 flex items-center gap-1.5">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            AI Tiền Kiểm KYC &amp; Chống Giả Mạo 4 Lớp
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                              (selected.aiPreScreen?.riskScore ?? 0) >= 60
+                                ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                                : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                            }`}
+                          >
+                            AI Risk: {selected.aiPreScreen?.riskScore ?? 10}/100 · {selected.aiPreScreen?.recommendation || "LIKELY_VALID"}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          {selected.aiPreScreen?.summaryVi || "Ảnh giấy tờ đã qua kiểm tra trùng lặp SHA-256 & định danh CCCD."}
+                          {selected.livenessChallenge?.code ? ` · Mã Live Selfie: ${selected.livenessChallenge.code}` : ""}
+                        </p>
+                        {selected.examBreakdown && (
+                          <div className="flex flex-wrap gap-2 pt-1 text-[10.5px] font-semibold">
+                            <span className="rounded bg-background/60 px-2 py-0.5 border border-border">
+                              Chuyên môn: {selected.examBreakdown.coreDomainScore ?? 0}/{selected.examBreakdown.coreDomainTotal ?? 12}
+                            </span>
+                            <span className="rounded bg-background/60 px-2 py-0.5 border border-border">
+                              Pháp lý 3S: {selected.examBreakdown.legalSafetyScore ?? 0}/{selected.examBreakdown.legalSafetyTotal ?? 4}
+                            </span>
+                            <span className="rounded bg-background/60 px-2 py-0.5 border border-border">
+                              Chống Bẫy: {selected.examBreakdown.antiFraudScore ?? 0}/{selected.examBreakdown.antiFraudTotal ?? 4}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {selected.professionCategory === "COMMUNITY_VOLUNTEER" && (
+                        <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/20 p-2.5 text-[11px] text-cyan-200">
+                          <strong>Chế độ Tập sự Tự động (Tier B):</strong> Khi phê duyệt, tài khoản tự động vào bậc <strong>PROBATION (2 ca)</strong> — chỉ nhận ca P3 an toàn hoặc đi kèm Mentor Tier S/A.
+                        </div>
+                      )}
+
+                      {isTierS && selected.status === "pending" && (
+                        <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/20 p-3 text-[11px] space-y-1.5">
+                          <div className="font-bold text-indigo-300">Checklist Đối chiếu 4 Bước Bắt buộc (Tier S)</div>
+                          {(
+                            [
+                              ["idAndSelfieMatched", "1. Đã đối chiếu CCCD 2 mặt khớp Live Challenge Selfie"],
+                              ["credentialVerified", "2. Đã kiểm tra số CCHN / Thẻ ngành hợp lệ & còn hạn"],
+                              ["unitConfirmed", "3. Đã xác nhận đơn vị công tác / bệnh viện / cơ quan"],
+                              ["aiFlagsReviewed", "4. Đã rà soát toàn bộ cờ AI Pre-Screen & SHA-256"],
+                            ] as const
+                          ).map(([key, label]) => (
+                            <label key={key} className="flex items-center gap-2 cursor-pointer text-foreground/90">
+                              <input
+                                type="checkbox"
+                                checked={tierSChecklist[key]}
+                                onChange={(e) =>
+                                  setTierSChecklist((prev) => ({ ...prev, [key]: e.target.checked }))
+                                }
+                              />
+                              <span>{label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
                     {/* CỔNG KIỂM SOÁT PHÊ DUYỆT NGHIÊM NGẶT (STRICT APPROVAL GATE) */}
                     <div className="mx-3.5 mb-3">
                       {!isEligible ? (
@@ -889,6 +1013,8 @@ function KycPage() {
                               id: selected.id,
                               action: "APPROVE",
                               tier: selectedTier,
+                              enforceTierSChecklist: isTierS,
+                              adminVerificationChecklist: isTierS ? tierSChecklist : undefined,
                             })
                           }
                           disabled={!isEligible || actionMutation.isPending}

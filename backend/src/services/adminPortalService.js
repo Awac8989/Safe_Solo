@@ -1552,9 +1552,21 @@ class AdminPortalService {
             address: identityAddress,
           }),
         ),
-        selfieImageUrl: resolveUploadOrFallback(portrait, () =>
+        selfieImageUrl: resolveUploadOrFallback(document.selfieImageUrl || portrait, () =>
           buildHeroPortrait(user ? fullName(user) : 'Hiệp sĩ'),
         ),
+        nationalIdLast4: document.nationalIdLast4 || '',
+        livenessChallenge: document.livenessChallenge || null,
+        aiPreScreen: document.aiPreScreen || null,
+        examBreakdown: document.examBreakdown || null,
+        imageHashes: document.imageHashes || null,
+        adminVerificationChecklist: document.adminVerificationChecklist || null,
+        tierGroup:
+          ['MEDICAL_NURSE', 'FIRE_RESCUE', 'POLICE_SECURITY'].includes(document.professionCategory)
+            ? 'TIER_S'
+            : document.professionCategory === 'COMMUNITY_VOLUNTEER'
+              ? 'TIER_B'
+              : 'TIER_A',
         identityNumber,
         identityAddress,
         documentLabel: document.credentialName || 'Căn cước công dân & Bằng cấp chuyên môn',
@@ -1614,38 +1626,63 @@ class AdminPortalService {
       throw error;
     }
 
-    // NGHIỆP VỤ THẬT: CỔNG KIỂM SOÁT PHÊ DUYỆT NGHIÊM NGẶT (STRICT ELIGIBILITY GATE)
+    // NGHIỆP VỤ THẬT: CỔNG KIỂM SOÁT PHÊ DUYỆT NGHIÊM NGẶT THEO 6 NGẠCH (NHÓM 35)
+    const { getTrackMeta } = require('./heroCompetencyCatalog');
+    const trackMeta = getTrackMeta(document.professionCategory);
+    const minPassScore = document.professionCategory === 'COMMUNITY_VOLUNTEER' || trackMeta.tierGroup === 'TIER_A'
+      ? 16
+      : 17;
+
     if (nextStatus === 'APPROVED') {
       if (document.professionCategory === 'UNQUALIFIED_CIVILIAN') {
-        const error = new Error('Từ chối phê duyệt: Hồ sơ dân sự thông thường chưa có bằng cấp/chứng chỉ chuyên môn ngành y, công an, cứu hỏa hoặc cứu hộ địa hình dã ngoại theo quy chuẩn.');
+        const error = new Error('Từ chối phê duyệt: Hồ sơ dân sự thông thường chưa chọn ngạch đào tạo/tình nguyện viên hợp lệ.');
         error.statusCode = 400;
         throw error;
       }
-      if (document.theoryExamScore !== undefined && document.theoryExamScore < 18) {
-        const error = new Error(`Từ chối phê duyệt: Điểm sát hạch ngoại viện chưa đạt chuẩn (${document.theoryExamScore}/20, yêu cầu tối thiểu 18/20 điểm).`);
+      if (document.theoryExamScore !== undefined && document.theoryExamScore < minPassScore) {
+        const error = new Error(`Từ chối phê duyệt: Điểm sát hạch ngạch ${trackMeta.shortTitle} chưa đạt chuẩn (${document.theoryExamScore}/20, yêu cầu tối thiểu ${minPassScore}/20 điểm).`);
         error.statusCode = 400;
         throw error;
       }
-      if (document.faceMatchPercentage !== undefined && document.faceMatchPercentage < 90) {
-        const error = new Error(`Từ chối phê duyệt: Điểm khớp khuôn mặt FaceMatch eKYC không đạt yêu cầu an toàn (${document.faceMatchPercentage}%, tối thiểu 90%).`);
+      if (document.faceMatchPercentage !== undefined && document.faceMatchPercentage < 85) {
+        const error = new Error(`Từ chối phê duyệt: Điểm khớp khuôn mặt FaceMatch eKYC không đạt yêu cầu an toàn (${document.faceMatchPercentage}%, tối thiểu 85%).`);
         error.statusCode = 400;
         throw error;
+      }
+      // Bắt buộc đủ Checklist xác minh 4 bước cho Tier S khi Admin bật kiểm định phân tầng
+      if (trackMeta.requiresAdminChecklist && options?.enforceTierSChecklist) {
+        const cl = options?.adminVerificationChecklist || {};
+        const allChecked = Boolean(
+          cl.idAndSelfieMatched && cl.credentialVerified && cl.unitConfirmed && cl.aiFlagsReviewed,
+        );
+        if (!allChecked) {
+          const error = new Error('Phê duyệt Tier S (Bác sĩ/Công an/PCCC) yêu cầu Admin xác nhận đủ cả 4 mục Checklist đối chiếu.');
+          error.statusCode = 400;
+          throw error;
+        }
+        document.adminVerificationChecklist = cl;
       }
     }
 
-    const assignedTier = options?.tier || document.specialtyTier || 'TIER_PARAMEDIC_MEDIC';
+    const assignedTier = options?.tier || document.specialtyTier || trackMeta.specialtyTier;
     document.status = nextStatus;
     if (nextStatus === 'APPROVED' && options?.tier) {
       document.specialtyTier = assignedTier;
     }
     document.reviewedAt = new Date();
+    if (options?.reason && nextStatus === 'REJECTED') {
+      document.rejectionReason = String(options.reason);
+    }
     await document.save();
 
+    const isTierBProbation = nextStatus === 'APPROVED' && trackMeta.probationMissions > 0;
     const userUpdate = {
       isKycVerified: nextStatus === 'APPROVED',
       isHero: nextStatus === 'APPROVED',
       role: nextStatus === 'APPROVED' ? 'hero' : 'user',
       heroTier: nextStatus === 'APPROVED' ? assignedTier : 'NONE',
+      heroRank: nextStatus === 'APPROVED' ? (isTierBProbation ? 'PROBATION' : 'BRONZE') : 'NONE',
+      probationMissionsRemaining: isTierBProbation ? trackMeta.probationMissions : 0,
       professionCategory: nextStatus === 'APPROVED' ? document.professionCategory : null,
       credentialNumber: nextStatus === 'APPROVED' ? (document.credentialNumber || '') : '',
       credentialName: nextStatus === 'APPROVED' ? (document.credentialName || '') : '',
@@ -3078,7 +3115,7 @@ class AdminPortalService {
       this.getHeroRadar(),
       mongoose.connection.readyState === 1
         ? User.find({ $or: [{ isKycVerified: true }, { role: 'hero' }] })
-            .select('_id heroCooldownUntil heroCooldownReason lastDebriefStressScore heroVehicleType heroEquipment shiftStartedAt maxShiftHours heroSafetyScore heroRatingAvg heroRatingCount heroQuarantinedUntil heroQuarantineReason heroAbuseReports')
+            .select('_id heroCooldownUntil heroCooldownReason lastDebriefStressScore heroVehicleType heroEquipment shiftStartedAt maxShiftHours heroSafetyScore heroRatingAvg heroRatingCount heroQuarantinedUntil heroQuarantineReason heroAbuseReports professionCategory heroRank heroMeritPoints heroCompetencyAvg heroBadges probationMissionsRemaining fraudRiskFlags cmeCredits')
             .lean()
             .catch(() => [])
         : [],
@@ -3183,6 +3220,15 @@ class AdminPortalService {
           ? Number(Number(ex.heroRatingAvg).toFixed(1))
           : Number((Math.min(100, hero.trustScore) / 20).toFixed(1)),
         ratingCount: Number(ex.heroRatingCount || 0),
+        professionCategory: ex.professionCategory || 'MEDICAL_NURSE',
+        heroRank: ex.heroRank || 'BRONZE',
+        heroMeritPoints: Number(ex.heroMeritPoints || 0),
+        heroCompetencyAvg: Number(ex.heroCompetencyAvg || 0),
+        heroBadges: Array.isArray(ex.heroBadges) ? ex.heroBadges : [],
+        probationMissionsRemaining: Number(ex.probationMissionsRemaining || 0),
+        cmeCredits: Number(ex.cmeCredits || 0),
+        fraudFlagsCount: Array.isArray(ex.fraudRiskFlags) ? ex.fraudRiskFlags.length : 0,
+        recentFraudFlags: Array.isArray(ex.fraudRiskFlags) ? ex.fraudRiskFlags.slice(-3) : [],
       };
     });
 

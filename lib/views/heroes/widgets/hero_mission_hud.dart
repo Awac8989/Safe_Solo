@@ -17,6 +17,8 @@ import '../../../services/native_alarm_bridge.dart';
 import '../../../services/watch_sync_manager.dart';
 import '../../emergency/cpr_coach_screen.dart';
 import 'good_samaritan_certificate_sheet.dart';
+import 'hero_360_evaluation_sheet.dart';
+import 'hero_ai_copilot_panel.dart';
 import 'hero_shield_live_bar.dart';
 
 /// Nhóm 29: HUD Tác chiến 5 Pha thao tác 1 tay dành cho Hiệp sĩ cứu hộ.
@@ -44,6 +46,8 @@ class HeroMissionHud extends StatefulWidget {
   final Map<String, dynamic>? microLocation;
   final Map<String, dynamic>? optimalAedWaypoint;
   final String? handshakeCodeHint;
+  final String? handshakeQrToken;
+  final Map<String, dynamic>? ambushRisk;
   final bool initialHandshakeVerified;
   final bool initialBreakGlassUnlocked;
   final List<Map<String, dynamic>> teamResponders;
@@ -73,6 +77,8 @@ class HeroMissionHud extends StatefulWidget {
     this.microLocation,
     this.optimalAedWaypoint,
     this.handshakeCodeHint,
+    this.handshakeQrToken,
+    this.ambushRisk,
     this.initialHandshakeVerified = false,
     this.initialBreakGlassUnlocked = false,
     this.teamResponders = const [],
@@ -697,6 +703,13 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // Nhóm 35: AI Tactical & Clinical Co-Pilot En-Route Briefing + Cảnh báo Nghi bẫy
+        HeroAiMissionBriefingCard(
+          incidentId: widget.incidentId,
+          tourniquetMinutes: _tourniquetAt != null
+              ? DateTime.now().difference(_tourniquetAt!).inMinutes
+              : null,
+        ),
         if (widget.responderRole == 'SUPPORT_AED_GUIDE' && aed != null) ...[
           Container(
             padding: const EdgeInsets.all(14),
@@ -852,9 +865,20 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
 
   Widget _buildPhase2SceneSafetyAndHandshake() {
     final micro = _unlockedMicroLocation ?? widget.microLocation ?? const <String, dynamic>{};
+    final qrToken = widget.handshakeQrToken ??
+        (widget.handshakeCodeHint != null ? 'SSHS1.LIVE.${widget.incidentId}.${widget.handshakeCodeHint}' : null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (qrToken != null && widget.handshakeCodeHint != null)
+          HeroEphemeralHandshakeQrCard(
+            heroName: context.read<AppProvider>().user?.name ?? 'Hiệp sĩ SafeSolo',
+            heroTrackLabel: widget.responderRole == 'CO_RESPONDER_SHADOW'
+                ? 'Hiệp sĩ Tập sự (Đi kèm Mentor)'
+                : 'Hiệp sĩ Cứu hộ đã Kiểm định KYC',
+            handshakeCode: widget.handshakeCodeHint!,
+            qrToken: qrToken,
+          ),
         // Proximity Beacon (<30m)
         SizedBox(
           height: 50,

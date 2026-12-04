@@ -5,6 +5,7 @@ import '../../../core/providers/app_provider.dart';
 import '../../../core/widgets/top_toast.dart';
 import '../../../services/api_service.dart';
 import '../../../services/watch_sync_manager.dart';
+import '../../heroes/widgets/hero_360_evaluation_sheet.dart';
 
 /// Nhóm 31: Bộ 3 Bottom Sheet bảo vệ Quyền Chủ động của Nạn nhân đối với Hiệp sĩ:
 /// 1. Đổi Hiệp sĩ khác giữa chừng (KHÔNG cần hủy SOS)
@@ -463,7 +464,28 @@ class _PostRescueReviewSheetState extends State<PostRescueReviewSheet> {
               border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const Key('victim_open_360_eval_btn'),
+              onPressed: () {
+                Navigator.pop(context);
+                Hero360EvaluationSheet.show(
+                  context,
+                  incidentId: widget.incidentId,
+                  heroId: widget.heroId,
+                  heroName: widget.heroName,
+                );
+              },
+              icon: const Icon(Icons.verified_outlined, size: 17),
+              label: const Text(
+                'Đánh giá Chuyên môn 360° (4 tiêu chí)',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           Row(
             children: [
               TextButton.icon(

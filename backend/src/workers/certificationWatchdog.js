@@ -40,6 +40,23 @@ class CertificationWatchdog {
       });
 
       if (warningDocs.length > 0) {
+        const { createAlertEvent } = require('../services/alertEventService');
+        for (const wDoc of warningDocs) {
+          const daysLeft = Math.max(
+            1,
+            Math.ceil((new Date(wDoc.expiryDate).getTime() - now.getTime()) / (24 * 60 * 60 * 1000)),
+          );
+          await createAlertEvent({
+            userId: wDoc.userId,
+            level: 'WARNING',
+            status: 'CERT_EXPIRING_SOON',
+            source: 'CERT_WATCHDOG',
+            title: `Chứng chỉ Hiệp sĩ sắp hết hạn trong ${daysLeft} ngày`,
+            message:
+              'Vui lòng hoàn thành ≥ 15 điểm CME trong Phòng Giả lập AI hoặc tải lên chứng chỉ gia hạn để không bị gián đoạn quyền trực chiến.',
+            metadata: { documentId: wDoc._id, daysLeft },
+          }).catch(() => null);
+        }
         console.log(
           `[CertWatchdog] ℹ️ Có ${warningDocs.length} Hiệp sĩ có chứng chỉ sắp hết hạn trong 30 ngày cần tái đào tạo (Recertification).`
         );

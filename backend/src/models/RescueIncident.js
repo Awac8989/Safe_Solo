@@ -78,9 +78,13 @@ const RescueIncidentSchema = new mongoose.Schema(
     // Xác thực tiếp xúc 2 chiều (Mutual Safety Handshake) & Mở khóa Break-Glass có kiểm soát
     handshake: {
       code: { type: String, default: null },
+      qrToken: { type: String, default: null },
+      qrIssuedForVolunteerId: { type: String, default: null },
+      qrExpiresAt: { type: Date, default: null },
       verified: { type: Boolean, default: false },
       verifiedAt: { type: Date, default: null },
       verifiedBy: { type: String, default: null },
+      verifiedMethod: { type: String, default: null }, // 'PIN' | 'QR_HMAC'
       breakGlassUnlocked: { type: Boolean, default: false },
       breakGlassAt: { type: Date, default: null },
       breakGlassBy: { type: String, default: null },
@@ -110,7 +114,7 @@ const RescueIncidentSchema = new mongoose.Schema(
       updatedAt: { type: Date, default: null },
     },
 
-    // Kịch bản 15: Chống bẫy dàn cảnh cướp giật (Anti-Ambush & Buddy Dispatch)
+    // Kịch bản 15 & Nhóm 35: Chống bẫy dàn cảnh cướp giật (Anti-Ambush Risk Engine & Buddy Dispatch)
     isBuddyDispatchRequired: { type: Boolean, default: false },
     buddyStatus: {
       type: String,
@@ -121,6 +125,24 @@ const RescueIncidentSchema = new mongoose.Schema(
       lat: { type: Number, default: null },
       lng: { type: Number, default: null },
       note: { type: String, default: null },
+    },
+    ambushRisk: {
+      score: { type: Number, default: 0, min: 0, max: 100 },
+      level: {
+        type: String,
+        enum: ['LOW', 'MEDIUM', 'HIGH_RISK', 'AMBUSH_SUSPECT'],
+        default: 'LOW',
+      },
+      signals: { type: [String], default: [] },
+      buddyEnforced: { type: Boolean, default: false },
+      blockTierBSolo: { type: Boolean, default: false },
+      recommendedCheckinMinutes: { type: Number, default: 5 },
+      evaluatedAt: { type: Date, default: null },
+    },
+    victimRequestMeta: {
+      ipHash: { type: String, default: null },
+      deviceFingerprint: { type: String, default: null },
+      isMockedLocation: { type: Boolean, default: false },
     },
 
     // Dữ liệu y tế của nạn nhân đóng băng tại thời điểm xảy ra sự cố (Medical Snapshot)

@@ -1740,6 +1740,8 @@ async function enqueueWatchCommand({
     'DISASTER_ALERT_RESOLVED',
     'CPR_COACH_DIRECTIVE',
     'COVERT_SOS_ACK',
+    // Nhóm 35: AI Copilot nhắc chiến thuật & cảnh báo Nghi Bẫy xuống cổ tay
+    'HERO_AI_CUE',
   ]);
   if (!allowedActions.has(action)) {
     throw new Error(`Unsupported watch command action: ${action}`);

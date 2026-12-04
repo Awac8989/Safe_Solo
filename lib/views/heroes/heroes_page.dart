@@ -18,6 +18,9 @@ import '../../core/widgets/app_shell.dart';
 import '../../services/api_service.dart';
 import '../../services/watch_sync_manager.dart';
 import 'hero_workspace_page.dart';
+import 'widgets/hero_ai_copilot_panel.dart';
+import 'widgets/hero_kyc_stepper_sheet.dart';
+import 'widgets/hero_reputation_and_certificate_sheet.dart';
 
 enum _HeroesFilter { ranking, nearby }
 
@@ -42,6 +45,7 @@ class _HeroesPageState extends State<HeroesPage> {
     {'id': 'POLICE_SECURITY', 'label': '🛡️ An ninh'},
     {'id': 'FIRE_RESCUE', 'label': '🚒 PCCC/CNCH'},
     {'id': 'WILDERNESS_EXPLORER', 'label': '🧭 Dã ngoại'},
+    {'id': 'COMMUNITY_VOLUNTEER', 'label': '🤝 Tình nguyện viên'},
   ];
 
   @override
@@ -290,6 +294,42 @@ class _HeroesPageState extends State<HeroesPage> {
     );
   }
 
+  Widget _buildHeroProQuickPill({
+    Key? key,
+    required IconData icon,
+    required String label,
+    required Color accent,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: key,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(13),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(color: accent.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: accent, size: 19),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w800),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _loadCommunityImpact() async {
     try {
       final data = await ApiService.instance.getCommunityImpactSummary();
@@ -297,6 +337,7 @@ class _HeroesPageState extends State<HeroesPage> {
     } catch (_) {}
   }
 
+  // ignore: unused_element
   Future<void> _showKycBottomSheet(BuildContext context) async {
     final picker = ImagePicker();
     XFile? frontImage;
@@ -1722,7 +1763,10 @@ class _HeroesPageState extends State<HeroesPage> {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    onPressed: () => _showKycBottomSheet(context),
+                    onPressed: () => HeroKycStepperSheet.show(
+                      context,
+                      onSubmitted: _loadKycStatus,
+                    ),
                     child: const Text('Nộp KYC', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                 ] else ...[
@@ -1816,6 +1860,44 @@ class _HeroesPageState extends State<HeroesPage> {
                 ),
               ),
             ),
+          // Nhóm 35: Thanh công cụ Nghiệp vụ Hiệp sĩ (KYC 6 Ngạch · Giả lập AI +CME · Hồ sơ 360° & Bằng khen QR)
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _buildHeroProQuickPill(
+                  key: const Key('heroes_open_kyc_6track_btn'),
+                  icon: Icons.verified_user_rounded,
+                  label: 'KYC 6 Ngạch',
+                  accent: const Color(0xFF0EA5E9),
+                  onTap: () => HeroKycStepperSheet.show(context, onSubmitted: _loadKycStatus),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildHeroProQuickPill(
+                  key: const Key('heroes_open_ai_simulator_btn'),
+                  icon: Icons.psychology_rounded,
+                  label: 'Giả lập AI',
+                  accent: const Color(0xFF8B5CF6),
+                  onTap: () => HeroAiScenarioSimulatorSheet.show(
+                    context,
+                    initialProfession: _kycStatusData?['professionCategory']?.toString() ?? 'COMMUNITY_VOLUNTEER',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildHeroProQuickPill(
+                  key: const Key('heroes_open_reputation_360_btn'),
+                  icon: Icons.workspace_premium_rounded,
+                  label: '360° & Thưởng',
+                  accent: const Color(0xFFF59E0B),
+                  onTap: () => HeroReputationAndCertificateSheet.show(context),
+                ),
+              ),
+            ],
+          ),
           // Nhóm 31: ÔN LUYỆN NGHIỆP VỤ SƠ CỨU & CPR 110 BPM
           const SizedBox(height: 12),
           Container(

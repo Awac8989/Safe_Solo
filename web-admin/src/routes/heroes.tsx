@@ -32,6 +32,9 @@ import {
   fetchHeroFleet,
   fetchSafetyReports,
   resolveSafetyReportApi,
+  fetchEscrowRewardQueue,
+  resolveEscrowRewardApi,
+  issueHeroCivicCertificateApi,
   disburseHeroBounty,
   sendHeroDirectMessage,
   type HeroFleetItem,
@@ -70,6 +73,42 @@ function HeroFleetPage() {
     queryKey: ["safety-reports"],
     queryFn: fetchSafetyReports,
     refetchInterval: 15000,
+  });
+
+  const escrowQueueQuery = useQuery({
+    queryKey: ["escrow-reward-queue"],
+    queryFn: fetchEscrowRewardQueue,
+    refetchInterval: 15000,
+  });
+
+  const resolveEscrowMutation = useMutation({
+    mutationFn: ({
+      ledgerId,
+      action,
+      note,
+    }: {
+      ledgerId: string;
+      action: "APPROVE_SETTLE" | "REJECT_FRAUD";
+      note?: string;
+    }) => resolveEscrowRewardApi(ledgerId, { action, note }),
+    onSuccess: (res) => {
+      setNotice(`Đã kiểm toán khoản thưởng Escrow (${res.data?.status || "DONE"})!`);
+      setTimeout(() => setNotice(null), 5000);
+      void queryClient.invalidateQueries({ queryKey: ["escrow-reward-queue"] });
+      void queryClient.invalidateQueries({ queryKey: ["hero-fleet"] });
+    },
+    onError: (err: Error) => setNotice(`Lỗi kiểm toán thưởng: ${err.message}`),
+  });
+
+  const issueCertMutation = useMutation({
+    mutationFn: (heroId: string) => issueHeroCivicCertificateApi(heroId),
+    onSuccess: (res) => {
+      setNotice(
+        `Đã cấp Bằng khen Công dân Nghĩa hiệp ${res.data?.certCode} cho ${res.data?.heroName} (Chữ ký HMAC-SHA256 hợp lệ)!`,
+      );
+      setTimeout(() => setNotice(null), 6000);
+    },
+    onError: (err: Error) => setNotice(`Không thể cấp Bằng khen: ${err.message}`),
   });
 
   const resolveReportMutation = useMutation({
@@ -124,6 +163,8 @@ function HeroFleetPage() {
   const deadZones = data?.coverageDeadZones ?? [];
   const safetyReports = safetyReportsQuery.data?.data?.items ?? [];
   const openSafetyReportsCount = safetyReportsQuery.data?.data?.openCount ?? 0;
+  const escrowItems = escrowQueueQuery.data?.data ?? [];
+  const pendingEscrowCount = escrowItems.filter((i) => i.status === "ESCROW_PENDING_AUDIT").length;
 
   const filteredFleet = fleet.filter((hero) => {
     const matchesSearch =
@@ -365,10 +406,22 @@ function HeroFleetPage() {
 
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-muted-foreground flex items-center gap-1">
-                      <Medal className="h-3 w-3 text-sky-400" /> Thành tích cứu hộ:
+                      <Medal className="h-3 w-3 text-sky-400" /> Thành tích &amp; Cấp bậc 360°:
                     </span>
-                    <strong className="text-foreground">{hero.rescuesCount} ca thành công</strong>
+                    <strong className="text-foreground">
+                      {hero.rescuesCount} ca · {hero.heroRank || "BRONZE"} ({hero.heroCompetencyAvg ?? 0}/100)
+                    </strong>
                   </div>
+                  {(hero.probationMissionsRemaining ?? 0) > 0 && (
+                    <div className="rounded bg-cyan-500/15 border border-cyan-500/30 px-2 py-1 text-[10.5px] font-semibold text-cyan-300">
+                      🎓 Đang Tập sự (còn {hero.probationMissionsRemaining} ca kèm Mentor / P3)
+                    </div>
+                  )}
+                  {(hero.fraudFlagsCount ?? 0) > 0 && (
+                    <div className="rounded bg-rose-500/15 border border-rose-500/35 px-2 py-1 text-[10.5px] font-semibold text-rose-300">
+                      🚩 {hero.fraudFlagsCount} cờ Zero-Trust (Fake GPS / Escrow / Loitering)
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-muted-foreground flex items-center gap-1">
@@ -410,6 +463,15 @@ function HeroFleetPage() {
                     >
                       <ShieldCheck className="h-3 w-3 text-blue-400" /> HeroShield
                     </a>
+                    <button
+                      type="button"
+                      disabled={issueCertMutation.isPending}
+                      onClick={() => issueCertMutation.mutate(hero.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
+                      title="Cấp Bằng khen Công dân Nghĩa hiệp có QR HMAC"
+                    >
+                      <Sparkles className="h-3 w-3" /> Bằng khen
+                    </button>
                     <button
                       onClick={() => setBountyModalHero(hero)}
                       className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/90 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-500 transition shadow"
@@ -505,11 +567,10 @@ function HeroFleetPage() {
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                          rp.severity === "CRITICAL"
-                            ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
-                            : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                        }`}
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${rp.severity === "CRITICAL"
+                          ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                          : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                          }`}
                       >
                         {rp.severity}
                       </span>
@@ -559,6 +620,89 @@ function HeroFleetPage() {
                         className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-500 cursor-pointer"
                       >
                         Thu hồi KYC
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 4.6 NHÓM 35 — KIỂM TOÁN QUỸ THƯỞNG CHỐNG CÀY ĐIỂM (ANTI-COLLUSION ESCROW QUEUE) */}
+        <div
+          data-testid="toc-escrow-audit-panel"
+          className="rounded-xl border border-amber-500/35 bg-card shadow-sm overflow-hidden mt-6"
+        >
+          <div className="border-b border-border p-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                <Coins className="h-4 w-4 text-amber-400" />
+                Kiểm Toán Quỹ Thưởng &amp; Chống Cày Điểm (Anti-Collusion Escrow 24h)
+              </h3>
+              <p className="text-[11px] text-muted-foreground">
+                Các ca có dấu hiệu lặp cặp Nạn nhân–Hiệp sĩ, đóng siêu tốc &lt;60s, trùng thiết bị/IP hoặc thiếu Handshake bị tạm giữ 24h chờ TOC thẩm định.
+              </p>
+            </div>
+            <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
+              {pendingEscrowCount} chờ kiểm toán / {escrowItems.length} bản ghi
+            </span>
+          </div>
+
+          {escrowItems.length === 0 ? (
+            <div className="p-6 text-center text-xs text-muted-foreground">
+              Không có khoản thưởng nào bị gắn cờ nghi cày điểm / thông đồng.
+            </div>
+          ) : (
+            <div className="divide-y divide-border/60">
+              {escrowItems.slice(0, 15).map((item) => (
+                <div key={item.id} className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                        RISK {item.collusionRiskScore}/100
+                      </span>
+                      <span className="font-bold text-foreground">
+                        {item.heroName} ({item.heroRank}) · +{item.meritDelta}M / {item.stipendVND.toLocaleString("vi-VN")}đ
+                      </span>
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {item.status}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Cờ phát hiện: <strong className="text-rose-300">{item.collusionFlags.join(", ") || "N/A"}</strong> — {item.reason}
+                    </div>
+                  </div>
+
+                  {item.status === "ESCROW_PENDING_AUDIT" && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={resolveEscrowMutation.isPending}
+                        onClick={() =>
+                          resolveEscrowMutation.mutate({
+                            ledgerId: item.id,
+                            action: "APPROVE_SETTLE",
+                            note: "TOC xác minh ca cứu hộ hợp lệ & giải ngân thưởng",
+                          })
+                        }
+                        className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                      >
+                        Duyệt giải ngân
+                      </button>
+                      <button
+                        type="button"
+                        disabled={resolveEscrowMutation.isPending}
+                        onClick={() =>
+                          resolveEscrowMutation.mutate({
+                            ledgerId: item.id,
+                            action: "REJECT_FRAUD",
+                            note: "TOC xác nhận thông đồng cày điểm — hủy thưởng & ghi Strike",
+                          })
+                        }
+                        className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-500 cursor-pointer"
+                      >
+                        Hủy &amp; Phạt Strike
                       </button>
                     </div>
                   )}

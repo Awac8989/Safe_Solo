@@ -25,10 +25,16 @@ const VolunteerResponseSchema = new mongoose.Schema(
       index: true,
     },
 
-    // Vai trò trong Tổ ứng cứu (Multi-Hero P1 Role Split)
+    // Vai trò trong Tổ ứng cứu (Multi-Hero P1 Role Split & Nhóm 35 Probation Shadow)
     responderRole: {
       type: String,
-      enum: ['PRIMARY_RESPONDER', 'SUPPORT_AED_GUIDE', 'BACKUP_RESPONDER'],
+      enum: [
+        'PRIMARY_RESPONDER',
+        'SUPPORT_AED_GUIDE',
+        'SUPPORT_AED_RUNNER',
+        'BACKUP_RESPONDER',
+        'CO_RESPONDER_SHADOW',
+      ],
       default: 'PRIMARY_RESPONDER',
     },
 
@@ -92,6 +98,28 @@ const VolunteerResponseSchema = new mongoose.Schema(
     aedPickedUpAt: { type: Date, default: null },
     rejectedByVictim: { type: Boolean, default: false },
     victimRejectionReason: { type: String, default: null },
+    // Nhóm 35: Chống Fake GPS, Tập sự kèm cặp, Telemetry SLA & Đánh giá 360°
+    gpsSpoofFlagsCount: { type: Number, default: 0 },
+    lastKnownMockFlag: { type: Boolean, default: false },
+    initialDispatchDistanceMeters: { type: Number, default: null },
+    isShadowProbation: { type: Boolean, default: false },
+    mentorVolunteerId: { type: String, default: null },
+    telemetrySlaScore: { type: Number, default: null },
+    aiBriefingGeneratedAt: { type: Date, default: null },
+    peerEndorsement: {
+      endorsedBy: { type: String, default: null },
+      score: { type: Number, default: null },
+      probationApproved: { type: Boolean, default: false },
+      notes: { type: String, default: '' },
+      submittedAt: { type: Date, default: null },
+    },
+    tocAudit: {
+      auditedBy: { type: String, default: null },
+      score: { type: Number, default: null },
+      grade: { type: String, default: null },
+      notes: { type: String, default: '' },
+      auditedAt: { type: Date, default: null },
+    },
   },
   {
     timestamps: true,

@@ -579,7 +579,10 @@ class ApiService {
   Future<Map<String, dynamic>> uploadKycDocuments({
     required String frontPath,
     required String backPath,
+    String? selfiePath,
     String? certificatePath,
+    String? nationalIdNumber,
+    String? challengeCode,
     String? certificateNumber,
     String? issuingOrganization,
     String? certificateType,
@@ -604,6 +607,12 @@ class ApiService {
       request.headers['x-user-id'] = userId;
       request.fields['userId'] = userId;
     }
+    if (nationalIdNumber != null && nationalIdNumber.isNotEmpty) {
+      request.fields['nationalIdNumber'] = nationalIdNumber;
+    }
+    if (challengeCode != null && challengeCode.isNotEmpty) {
+      request.fields['challengeCode'] = challengeCode;
+    }
     if (professionCategory != null) request.fields['professionCategory'] = professionCategory;
     if (credentialName != null) request.fields['credentialName'] = credentialName;
     if (issuingAuthority != null) request.fields['issuingAuthority'] = issuingAuthority;
@@ -627,6 +636,9 @@ class ApiService {
 
     request.files.add(await http.MultipartFile.fromPath('front_image', frontPath));
     request.files.add(await http.MultipartFile.fromPath('back_image', backPath));
+    if (selfiePath != null && selfiePath.isNotEmpty) {
+      request.files.add(await http.MultipartFile.fromPath('selfie_image', selfiePath));
+    }
     if (certificatePath != null && certificatePath.isNotEmpty) {
       request.files.add(await http.MultipartFile.fromPath('certificate_image', certificatePath));
     }
@@ -1811,10 +1823,11 @@ class ApiService {
     return json['data'] as Map<String, dynamic>? ?? {};
   }
 
-  /// Nhóm 29: Xác thực tiếp xúc 2 chiều (Mã 4 số Handshake từ Hiệp sĩ hoặc xác nhận 1 chạm từ Nạn nhân)
+  /// Nhóm 29 & 35: Xác thực tiếp xúc 2 chiều (Mã 4 số PIN hoặc QR HMAC ngắn hạn)
   Future<Map<String, dynamic>> verifyRescueHandshake(
     String incidentId, {
     String code = '',
+    String? qrToken,
     String? token,
     String? userId,
   }) async {
@@ -1828,7 +1841,10 @@ class ApiService {
           if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
           if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
         },
-        body: jsonEncode({'code': code}),
+        body: jsonEncode({
+          'code': code,
+          if (qrToken != null && qrToken.isNotEmpty) 'qrToken': qrToken,
+        }),
       ),
     );
     _throwIfFailed(response);
@@ -2014,12 +2030,13 @@ class ApiService {
     return json['data'] as Map<String, dynamic>? ?? json;
   }
 
-  /// Hiệp sĩ cập nhật tọa độ di chuyển theo thời gian thực (Watchdog Telemetry)
+  /// Hiệp sĩ cập nhật tọa độ di chuyển theo thời gian thực (Watchdog Telemetry + Anti-GPS Spoof)
   Future<Map<String, dynamic>> updateHeroTelemetry(
     String incidentId, {
     required double lat,
     required double lng,
     double speedKmh = 0,
+    bool isMocked = false,
     String? token,
     String? userId,
   }) async {
@@ -2037,12 +2054,212 @@ class ApiService {
           'lat': lat,
           'lng': lng,
           'speedKmh': speedKmh,
+          'isMocked': isMocked,
         }),
       ),
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  // =========================================================================
+  // NHÓM 35: HERO PRO — KYC 6 NGẠCH, ĐỀ THI THÍCH ỨNG, AI COPILOT & 360° REWARDS
+  // =========================================================================
+
+  Map<String, String> _heroProHeaders({String? userId, String? token}) => {
+        'Content-Type': 'application/json',
+        'x-api-key': 'android-app-key-abc',
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+        if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+      };
+
+  Future<Map<String, dynamic>> getHeroProTracks() async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/tracks');
+    final resp = await _safeRequest(_client.get(uri, headers: _heroProHeaders()));
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> createHeroKycChallenge({required String userId, String? token}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/kyc/challenge');
+    final resp = await _safeRequest(
+      _client.post(uri, headers: _heroProHeaders(userId: userId, token: token), body: jsonEncode({})),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> startAdaptiveHeroExam({
+    required String userId,
+    required String professionCategory,
+    String? token,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/exam/start');
+    final resp = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _heroProHeaders(userId: userId, token: token),
+        body: jsonEncode({'professionCategory': professionCategory}),
+      ),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> submitAdaptiveHeroExam({
+    required String userId,
+    required String sessionId,
+    required List<Map<String, String>> answers,
+    String? token,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/exam/submit');
+    final resp = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _heroProHeaders(userId: userId, token: token),
+        body: jsonEncode({'sessionId': sessionId, 'answers': answers}),
+      ),
+    );
+    _throwIfFailed(resp);
+    return jsonDecode(resp.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> getHeroAiMissionBriefing({
+    required String userId,
+    required String incidentId,
+    String? token,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/ai/briefing');
+    final resp = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _heroProHeaders(userId: userId, token: token),
+        body: jsonEncode({'incidentId': incidentId}),
+      ),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> sendHeroAiTacticalChat({
+    required String userId,
+    String? incidentId,
+    required String message,
+    int? cprQualityScore,
+    int? tourniquetMinutes,
+    String? token,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/ai/tactical-chat');
+    final resp = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _heroProHeaders(userId: userId, token: token),
+        body: jsonEncode({
+          if (incidentId != null && incidentId.isNotEmpty) 'incidentId': incidentId,
+          'message': message,
+          if (cprQualityScore != null) 'cprQualityScore': cprQualityScore,
+          if (tourniquetMinutes != null) 'tourniquetMinutes': tourniquetMinutes,
+        }),
+      ),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> startHeroAiSimulator({
+    required String userId,
+    required String professionCategory,
+    String difficulty = 'STANDARD',
+    String? token,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/ai/simulator/start');
+    final resp = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _heroProHeaders(userId: userId, token: token),
+        body: jsonEncode({
+          'professionCategory': professionCategory,
+          'difficulty': difficulty,
+        }),
+      ),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> submitHeroAiSimulatorAnswer({
+    required String userId,
+    required String sessionId,
+    required int stageIndex,
+    required int choiceIndex,
+    String? token,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/ai/simulator/answer');
+    final resp = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _heroProHeaders(userId: userId, token: token),
+        body: jsonEncode({
+          'sessionId': sessionId,
+          'stageIndex': stageIndex,
+          'choiceIndex': choiceIndex,
+        }),
+      ),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> submitVictim360Evaluation({
+    required String userId,
+    required String incidentId,
+    String? heroId,
+    required int responseSpeed,
+    required int professionalism,
+    required int safetyAndRespect,
+    required int communication,
+    List<String> tags = const [],
+    String comment = '',
+    String? token,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/evaluations/victim');
+    final resp = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _heroProHeaders(userId: userId, token: token),
+        body: jsonEncode({
+          'incidentId': incidentId,
+          if (heroId != null && heroId.isNotEmpty) 'heroId': heroId,
+          'responseSpeed': responseSpeed,
+          'professionalism': professionalism,
+          'safetyAndRespect': safetyAndRespect,
+          'communication': communication,
+          'tags': tags,
+          'comment': comment,
+        }),
+      ),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> getMyHeroProProfile({required String userId, String? token}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/profile/me');
+    final resp = await _safeRequest(
+      _client.get(uri, headers: _heroProHeaders(userId: userId, token: token)),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> issueMyCivicMeritCertificate({required String userId, String? token}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/certificates/issue');
+    final resp = await _safeRequest(
+      _client.post(uri, headers: _heroProHeaders(userId: userId, token: token), body: jsonEncode({})),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
   }
 
   /// Ghi nhận thao tác sơ cứu lâm sàng tại hiện trường (C-Spine, Garô CAT, CPR AED)

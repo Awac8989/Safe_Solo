@@ -117,4 +117,10 @@ router.get('/safety-reports', allowAllTocRoles, controller.listSafetyReports);
 router.post('/safety-reports/:id/resolve', allowKycRoles, controller.resolveSafetyReport);
 router.get('/heroshield/live-sessions', allowAllTocRoles, controller.listHeroShieldLiveSessions);
 
+// Nhóm 35: Thẩm định Lâm sàng 360° TOC, Kiểm toán Thưởng Escrow & Cấp Bằng khen QR HMAC
+router.post('/evaluations/:incidentId/:heroId/toc-audit', allowKycRoles, controller.submitTocClinicalAudit);
+router.get('/rewards/escrow-queue', allowAllTocRoles, controller.listEscrowRewardQueue);
+router.post('/rewards/escrow/:ledgerId/resolve', allowKycRoles, controller.resolveEscrowReward);
+router.post('/heroes/:heroId/issue-certificate', allowKycRoles, controller.issueHeroCivicCertificate);
+
 module.exports = router;

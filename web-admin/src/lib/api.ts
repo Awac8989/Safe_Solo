@@ -424,6 +424,37 @@ export type KycApplicant = {
   expiryDate?: string | null;
   theoryExamScore?: number;
   theoryExamPassed?: boolean;
+  tierGroup?: "TIER_S" | "TIER_A" | "TIER_B" | string;
+  nationalIdLast4?: string;
+  livenessChallenge?: {
+    code?: string | null;
+    poseInstruction?: string;
+    submittedCode?: string | null;
+  } | null;
+  aiPreScreen?: {
+    riskScore?: number;
+    ocrExtractedName?: string;
+    ocrExtractedCertNo?: string;
+    nameMatch?: boolean;
+    challengeCodeDetected?: boolean;
+    tamperingSignals?: string[];
+    recommendation?: "LIKELY_VALID" | "MANUAL_DOUBLE_CHECK" | "HIGH_FRAUD_RISK" | "NOT_ANALYZED" | string;
+    summaryVi?: string;
+    usedLlm?: boolean;
+  } | null;
+  examBreakdown?: {
+    professionCategory?: string | null;
+    coreDomainScore?: number;
+    coreDomainTotal?: number;
+    legalSafetyScore?: number;
+    legalSafetyTotal?: number;
+    antiFraudScore?: number;
+    antiFraudTotal?: number;
+    totalScore?: number;
+    totalQuestions?: number;
+    passThreshold?: number;
+    criticalSafetyPassed?: boolean;
+  } | null;
 };
 
 export type ChannelHealth = {
@@ -578,12 +609,30 @@ export const fetchKycQueue = async () => {
 export const updateKycStatus = async (
   documentId: string,
   action: "APPROVE" | "REJECT",
-  options?: string | { tier?: string; reason?: string },
+  options?:
+    | string
+    | {
+        tier?: string;
+        reason?: string;
+        enforceTierSChecklist?: boolean;
+        adminVerificationChecklist?: {
+          idAndSelfieMatched: boolean;
+          credentialVerified: boolean;
+          unitConfirmed: boolean;
+          aiFlagsReviewed: boolean;
+        };
+      },
 ) => {
   const payload =
     typeof options === "string"
       ? { action, tier: options }
-      : { action, tier: options?.tier, reason: options?.reason };
+      : {
+          action,
+          tier: options?.tier,
+          reason: options?.reason,
+          enforceTierSChecklist: options?.enforceTierSChecklist,
+          adminVerificationChecklist: options?.adminVerificationChecklist,
+        };
   return request<{ success: true; data: unknown }>(`/admin/kyc/${documentId}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -1136,6 +1185,15 @@ export type HeroFleetItem = {
   equippedGear: string[];
   availableBountyVND: number;
   ratingStars: number;
+  professionCategory?: string;
+  heroRank?: string;
+  heroMeritPoints?: number;
+  heroCompetencyAvg?: number;
+  heroBadges?: Array<{ code: string; title: string; awardedAt?: string }>;
+  probationMissionsRemaining?: number;
+  cmeCredits?: number;
+  fraudFlagsCount?: number;
+  recentFraudFlags?: Array<{ type: string; details: string; detectedAt?: string }>;
 };
 
 export type HeroFleetResponse = {
@@ -4391,4 +4449,71 @@ export const fetchHeroShieldLiveSessions = async () => {
       sessions: HeroShieldLiveSession[];
     };
   }>("/admin/heroshield/live-sessions");
+};
+
+export type EscrowRewardItem = {
+  id: string;
+  heroId: string;
+  heroName: string;
+  heroPhone: string;
+  professionCategory: string;
+  heroRank: string;
+  incidentId?: string | null;
+  meritDelta: number;
+  stipendVND: number;
+  score360AtSettlement?: number | null;
+  status: "ESCROW_PENDING_AUDIT" | "REJECTED_FRAUD" | "SETTLED" | string;
+  collusionRiskScore: number;
+  collusionFlags: string[];
+  reason: string;
+  escrowReleaseAt?: string | null;
+  createdAt: string;
+  auditedBy?: string | null;
+  auditNote?: string;
+};
+
+export const fetchEscrowRewardQueue = async () => {
+  return request<{ success: true; data: EscrowRewardItem[] }>("/admin/rewards/escrow-queue");
+};
+
+export const resolveEscrowRewardApi = async (
+  ledgerId: string,
+  payload: { action: "APPROVE_SETTLE" | "REJECT_FRAUD"; note?: string },
+) => {
+  return request<{ success: true; data: EscrowRewardItem }>(
+    `/admin/rewards/escrow/${encodeURIComponent(ledgerId)}/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+};
+
+export const issueHeroCivicCertificateApi = async (heroId: string) => {
+  return request<{
+    success: true;
+    data: {
+      certCode: string;
+      heroName: string;
+      hmacSignature: string;
+      verifyUrlPath: string;
+    };
+  }>(`/admin/heroes/${encodeURIComponent(heroId)}/issue-certificate`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+};
+
+export const submitTocClinicalAuditApi = async (
+  incidentId: string,
+  heroId: string,
+  payload: { grade: "A" | "B" | "C" | "VIOLATION"; score?: number; notes?: string },
+) => {
+  return request<{ success: true; data: unknown }>(
+    `/admin/evaluations/${encodeURIComponent(incidentId)}/${encodeURIComponent(heroId)}/toc-audit`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 };

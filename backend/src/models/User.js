@@ -79,6 +79,7 @@ const UserSchema = new mongoose.Schema(
         'TIER_FIRE_RESCUE',
         'TIER_WILDERNESS_EXPLORER',
         'TIER_BLS_FIRST_AID',
+        'TIER_COMMUNITY_VOLUNTEER',
       ],
       default: 'NONE',
       index: true,
@@ -91,6 +92,7 @@ const UserSchema = new mongoose.Schema(
         'FIRE_RESCUE',
         'WILDERNESS_EXPLORER',
         'RED_CROSS_FIRST_AID',
+        'COMMUNITY_VOLUNTEER',
         'UNQUALIFIED_CIVILIAN',
         null,
       ],
@@ -117,6 +119,42 @@ const UserSchema = new mongoose.Schema(
     heroSafetyScore: { type: Number, default: 100, min: 0, max: 100 },
     heroRatingAvg: { type: Number, default: 0, min: 0, max: 5 },
     heroRatingCount: { type: Number, default: 0, min: 0 },
+    // Nhóm 35: Cấp bậc 6 tầng, Điểm chuyên môn 360°, Huy hiệu thực chứng, Tập sự & Cờ an ninh Zero-Trust
+    heroRank: {
+      type: String,
+      enum: ['NONE', 'PROBATION', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'COMMANDER'],
+      default: 'NONE',
+      index: true,
+    },
+    heroMeritPoints: { type: Number, default: 0, min: 0 },
+    heroCompetencyAvg: { type: Number, default: 0, min: 0, max: 100 },
+    heroBadges: {
+      type: [
+        {
+          code: { type: String, required: true },
+          title: { type: String, required: true },
+          awardedAt: { type: Date, default: Date.now },
+          evidenceIncidentId: { type: String, default: null },
+        },
+      ],
+      default: [],
+    },
+    probationMissionsRemaining: { type: Number, default: 0, min: 0 },
+    mentoredProbationCount: { type: Number, default: 0, min: 0 },
+    aiSimulationsCompleted: { type: Number, default: 0, min: 0 },
+    cmeWeeklyPoints: { type: Number, default: 0, min: 0 },
+    cmeWeekResetAt: { type: Date, default: null },
+    fraudRiskFlags: {
+      type: [
+        {
+          type: { type: String, required: true },
+          incidentId: { type: String, default: null },
+          details: { type: String, default: '' },
+          detectedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     heroQuarantinedUntil: { type: Date, default: null, index: true },
     heroQuarantineReason: { type: String, default: '' },
     blockedHeroIds: { type: [String], default: [] },
