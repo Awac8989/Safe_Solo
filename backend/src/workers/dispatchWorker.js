@@ -117,6 +117,19 @@ async function processDispatchLifecycle() {
           io.to('admin_toc').emit('INCIDENT_RING_EXPANDED', expandPayload);
         }
 
+        // Nhóm 40: Tự động đẩy cảnh báo Leo thang Vòng 2 / SLA lên Telegram Chỉ huy TOC (non-blocking)
+        try {
+          const telegramBotService = require('../services/telegramBotService');
+          telegramBotService
+            .sendSlaBreachTocAlert({
+              incidentId: String(incident._id),
+              category: 'RING2_ESCALATION',
+              title: `Ca ${incident.incidentType || 'SOS'} chưa có Hiệp sĩ Vòng 1 — đã tự động mở rộng Vòng 2 (5km, ${newCandidates.length} ứng viên mới).`,
+              elapsedLabel: `${Math.round((now.getTime() - incident.createdAt.getTime()) / 1000)}s`,
+            })
+            .catch(() => {});
+        } catch (_) {}
+
         console.log(
           `[DispatchWorker] Incident ${incident._id} expanded to Ring 2 (5.0km), alerted ${newCandidates.length} new heroes`,
         );

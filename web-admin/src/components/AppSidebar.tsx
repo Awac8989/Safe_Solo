@@ -66,6 +66,7 @@ const peopleAndFleetItems = [
 
 const reportAndAuditItems = [
   { title: "Quyết định & Hồ sơ Pháp lý", url: "/documents", icon: FileSignature },
+  { title: "Kênh Gmail & Telegram Bot", url: "/omnichannel", icon: Network },
   { title: "Phân tích & Cấp cứu 115", url: "/analytics", icon: BarChart3 },
   { title: "Hạ tầng, Nhân sự & Policy", url: "/system", icon: Server },
   { title: "Nhật ký hệ thống", url: "/audit", icon: ScrollText },
@@ -74,7 +75,6 @@ const reportAndAuditItems = [
 const extendedDemoItems = [
   { title: "Trạm cứu hộ SafePoint", url: "/safepoints", icon: Compass },
   { title: "Thảm họa Đa nạn nhân", url: "/mci", icon: Layers },
-  { title: "Kênh cảnh báo & Test", url: "/omnichannel", icon: Network },
   { title: "Ngân hàng máu SafeBlood", url: "/bloodrelay", icon: Droplets },
   { title: "Cổng doanh nghiệp B2B", url: "/b2b", icon: Briefcase },
   { title: "Doanh thu & Đối tác", url: "/revenue", icon: DollarSign },

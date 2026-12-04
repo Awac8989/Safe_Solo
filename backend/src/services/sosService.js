@@ -48,28 +48,40 @@ async function sendTelegramEmergencyAlert({
   location,
   emergencyLogId,
   incidentId,
+  shareToken = '',
   trackingUrl,
   medicalSummary,
+  medicalSnapshot = null,
   guardians = [],
+  covert = false,
+  incidentType = 'SOS_EMERGENCY',
+  severityLevel = 'P1_CRITICAL',
 }) {
   try {
+    // Nhóm 40 Duress Firewall: Khi bí mật (DURESS_PIN), TUYỆT ĐỐI KHÔNG gửi Telegram vào máy nạn nhân!
     const guardianChatIds = [
       ...new Set(
         [
           ...(guardians || []).map((g) => g.telegramChatId),
-          user?.telegramChatId,
+          ...(!covert ? [user?.telegramChatId] : []),
         ].filter(Boolean),
       ),
     ];
     const res = await telegramBotService.broadcastSosAlert({
       emergencyLogId,
       incidentId: incidentId || emergencyLogId,
+      shareToken,
       victimName: user.fullName || 'Người dùng SafeSolo',
+      victimTelegramChatId: user?.telegramChatId || '',
       phone: user.phoneNumber || '',
       location,
       medicalNotes: medicalSummary || user.medicalNotes || 'Chưa cập nhật hồ sơ y tế',
+      medicalSnapshot,
       trackingUrl,
       guardianChatIds,
+      covert,
+      incidentType,
+      severityLevel,
     });
     const delivered = Boolean(res && res.ok !== false && !res.skipped);
     return {
@@ -91,16 +103,24 @@ async function sendEmailEmergencyAlert({
   guardians = [],
   medicalSnapshot = null,
   trackingUrl = '',
+  incidentId = '',
+  shareToken = '',
   triggerSource = 'SOS_BUTTON',
+  covert = false,
   heartRate = null,
+  spo2 = null,
   battery = null,
 }) {
   try {
     const res = await emailService.sendSosEmergencyAlertEmail(user, location, guardians, {
       medicalProfile: medicalSnapshot,
       trackingUrl,
+      incidentId,
+      shareToken,
       triggerSource,
+      covert,
       heartRate,
+      spo2,
       battery,
     });
     const delivered = Boolean(res && res.success !== false && !res.mocked);
@@ -393,9 +413,14 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
         location: resolvedLocation,
         emergencyLogId: emergencyLog._id,
         incidentId: activeIncidentId,
+        shareToken: activeShareToken,
         trackingUrl,
         medicalSummary: medicalSnapshot.summary,
+        medicalSnapshot,
         guardians,
+        covert,
+        incidentType,
+        severityLevel: options.severityLevel || 'P1_CRITICAL',
       }),
       sendEmailEmergencyAlert({
         user,
@@ -403,8 +428,12 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
         guardians,
         medicalSnapshot,
         trackingUrl,
+        incidentId: activeIncidentId,
+        shareToken: activeShareToken,
         triggerSource: incidentType,
+        covert,
         heartRate: options.heartRate || null,
+        spo2: options.spo2 ?? options.spO2 ?? null,
         battery: options.battery ?? null,
       }),
       sendZaloZnsEmergencyAlert(),

@@ -67,9 +67,10 @@ router.patch('/geofences/:id/toggle', allowDispatchRoles, controller.toggleGeofe
 router.delete('/geofences/:id', allowDispatchRoles, controller.deleteGeofence);
 router.post('/geofences/:id/broadcast', allowDispatchRoles, controller.broadcastGeofenceAlert);
 
-// P3: AI SOP & Incident Briefing
+// P3: AI SOP, Incident Briefing & Interactive AI Incident Commander (Nhóm 40)
 router.get('/incidents/:id/ai-briefing', allowAllTocRoles, controller.getAiIncidentBriefing);
 router.post('/incidents/:id/sop-action', allowDispatchRoles, controller.executeSopAction);
+router.post('/incidents/:id/ai-copilot/ask', allowDispatchRoles, controller.askAiIncidentCopilot);
 
 // Admin Disaster Alerts (Flooding, Landslides, Extreme Danger Broadcasts)
 router.get('/disaster-alerts', allowAllTocRoles, controller.listDisasterAlerts);

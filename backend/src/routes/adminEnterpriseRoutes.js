@@ -8,6 +8,9 @@ const tocPolicyService = require('../services/tocPolicyService');
 const tocSlaWatchdogService = require('../services/tocSlaWatchdogService');
 const officialDocumentService = require('../services/officialDocumentService');
 const mlDataOpsService = require('../services/mlDataOpsService');
+const communicationHubService = require('../services/communicationHubService');
+const emailService = require('../services/emailService');
+const telegramBotService = require('../services/telegramBotService');
 
 const router = express.Router();
 
@@ -212,6 +215,236 @@ router.post('/ml-ops/records/bulk-label', allowAllTocRoles, async (req, res, nex
     return res.json({
       success: true,
       data: { updatedCount: updated.length, failedCount: failed.length, updated, failed },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ===== Nhóm 40: Trung tâm Điều phối Truyền thông Gmail & Telegram Bot Nghiệp vụ =====
+
+// 9. Nhật ký Truyền tin & Tỷ lệ ACK (CommunicationLog)
+router.get('/comms/logs', allowAllTocRoles, async (req, res, next) => {
+  try {
+    const data = await communicationHubService.listCommunicationLogs({
+      channel: req.query.channel || 'ALL',
+      status: req.query.status || 'ALL',
+      recipientRole: req.query.recipientRole || 'ALL',
+      incidentId: req.query.incidentId || '',
+      limit: Number(req.query.limit || 60),
+    });
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 10. Thử gửi lại 1 chạm bản ghi Gmail/Telegram bị lỗi
+router.post('/comms/logs/:id/retry', allowDispatchRoles, async (req, res, next) => {
+  try {
+    const data = await communicationHubService.retryCommunicationLog(req.params.id);
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 11. Sinh Deep-Link 1-chạm liên kết Telegram Chỉ huy TOC cho Cán bộ đang đăng nhập
+router.post('/comms/telegram/bind-link', allowAllTocRoles, async (req, res, next) => {
+  try {
+    const u = req.adminUser || {};
+    const bindInfo = communicationHubService.createTelegramBindToken({
+      targetType: 'TOC_ADMIN',
+      targetId: u.id || u.email || 'admin_01',
+      name: u.name || 'Cán bộ TOC',
+      email: u.email || 'admin@safesolo.vn',
+      role: u.role || 'dispatcher',
+      roleTitle: u.roleTitle || 'Điều phối viên TOC',
+      badgeNumber: u.badgeNumber || 'TOC-LIVE',
+    });
+    return res.json({ success: true, data: bindInfo });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 12. Danh sách & Thu hồi quyền Telegram Chỉ huy TOC
+router.get('/comms/telegram/bindings', allowAllTocRoles, async (_req, res, next) => {
+  try {
+    const bindings = await communicationHubService.listActiveTocBindings();
+    return res.json({
+      success: true,
+      data: bindings.map((b) => ({
+        id: String(b._id || b.telegramChatId),
+        adminId: b.adminId,
+        name: b.name,
+        email: b.email,
+        role: b.role,
+        badgeNumber: b.badgeNumber,
+        telegramChatId: b.telegramChatId,
+        telegramUsername: b.telegramUsername || '',
+        notifyP1Sos: b.notifyP1Sos !== false,
+        notifySlaBreaches: b.notifySlaBreaches !== false,
+        notifyHeroPanic: b.notifyHeroPanic !== false,
+        linkedAt: b.linkedAt,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/comms/telegram/bindings/:id', allowSuperAdminOnly, async (req, res, next) => {
+  try {
+    const revoked = await communicationHubService.revokeTocBinding(req.params.id);
+    return res.json({ success: true, data: { revoked } });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 13. Gửi Báo cáo Ban Điều hành & SLA Ca trực qua Gmail ngay
+router.post('/comms/gmail/send-sla-digest', allowDispatchRoles, async (req, res, next) => {
+  try {
+    const summary = await tocSlaWatchdogService.getExecutiveSummary();
+    const targetEmail = String(req.body?.to || process.env.GMAIL_USER || '').trim();
+    const result = await emailService.sendTocShiftDigestEmail({
+      to: targetEmail,
+      executiveSummary: summary,
+      requestedBy: `${req.adminUser?.name || 'TOC'} (${req.adminUser?.badgeNumber || 'TOC'})`,
+    });
+    return res.json({ success: true, data: { result, readinessScore: summary.readinessScore } });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// 14. Kiểm thử 5 Kịch bản Nghiệp vụ Chuẩn 115 qua Gmail & Telegram
+router.post('/comms/test-scenario', allowDispatchRoles, async (req, res, next) => {
+  try {
+    const scenario = String(req.body?.scenario || 'SOS_MEDICAL_115').toUpperCase();
+    const targetEmail = String(req.body?.targetEmail || process.env.GMAIL_USER || 'test@safesolo.test').trim();
+    const targetTelegramChatId = String(req.body?.targetTelegramChatId || '').trim();
+    const incidentId = `TEST-${Date.now().toString().slice(-6)}`;
+
+    let gmailResult = null;
+    let telegramResult = null;
+
+    if (scenario === 'DURESS_COVERT') {
+      gmailResult = await emailService.sendSosEmergencyAlertEmail({
+        to: targetEmail,
+        victimName: 'Nguyễn Minh An (Kiểm thử Duress)',
+        victimEmail: 'victim-blocked@safesolo.test',
+        lat: 10.7769,
+        lng: 106.7009,
+        approxAddress: 'Quận 1, TP. Hồ Chí Minh',
+        triggerSource: 'DURESS_PIN',
+        covert: true,
+        incidentId,
+        medicalProfile: { bloodType: 'O+', bloodTypeVerified: true, allergies: 'Penicillin' },
+      });
+      telegramResult = await telegramBotService.broadcastSosAlert({
+        incidentId,
+        victimName: 'Nguyễn Minh An (Kiểm thử Duress)',
+        location: { lat: 10.7769, lng: 106.7009 },
+        covert: true,
+        incidentType: 'DURESS_SILENT_SOS',
+        severityLevel: 'P0_SILENT',
+        guardianChatIds: targetTelegramChatId ? [targetTelegramChatId] : [],
+      });
+    } else if (scenario === 'HOSPITAL_SBAR_115') {
+      gmailResult = await emailService.sendHospital115SbarPreAlertEmail({
+        to: targetEmail,
+        incidentId,
+        hospitalName: 'Bệnh viện Chợ Rẫy (Khoa Cấp cứu 115)',
+        victimName: 'Trần Văn Bình (Kiểm thử SBAR)',
+        victimAge: 68,
+        address: 'Quận 5, TP. Hồ Chí Minh',
+        lat: 10.7578,
+        lng: 106.6596,
+        vitals: { heartRate: 132, spo2: 89 },
+        medical: {
+          bloodType: 'A+',
+          bloodTypeVerified: true,
+          allergies: 'Penicillin',
+          conditions: 'Rung nhĩ, Tăng huyết áp',
+          medications: 'Warfarin 5mg/ngày',
+          implantedDevices: 'Máy tạo nhịp tim',
+        },
+        drugContraindications: [
+          'BỆNH NHÂN ĐANG DÙNG THUỐC CHỐNG ĐÔNG (Warfarin): Kiểm tra INR trước tiêu sợi huyết!',
+          'DỊ ỨNG PENICILLIN: Tránh nhóm Beta-lactam.',
+        ],
+        docNumber: `BB-115-TEST-${incidentId.slice(-4)}`,
+        dispatcherName: req.adminUser?.name || 'TOC Admin',
+      });
+    } else if (scenario === 'OFFICIAL_DOC') {
+      gmailResult = await emailService.sendOfficialDocumentIssuedEmail({
+        to: targetEmail,
+        document: {
+          docNumber: `QD-KYC-TEST-${incidentId.slice(-4)}`,
+          docType: 'QUYET_DINH_PHE_DUYET_KYC',
+          title: 'Quyết định Phê duyệt Hiệp sĩ Y tế Ngoại viện (Kiểm thử)',
+          recipientName: 'Hiệp sĩ Kiểm thử SafeSolo',
+          legalBasis: 'Nghị định 30/2020/NĐ-CP & Điều 87 Luật KCB 2023',
+          contentHash: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
+          signedBy: { name: req.adminUser?.name || 'Tổng Chỉ Huy TOC', badgeNumber: req.adminUser?.badgeNumber || 'TOC-01' },
+        },
+      });
+    } else if (scenario === 'SLA_DIGEST') {
+      const summary = await tocSlaWatchdogService.getExecutiveSummary();
+      gmailResult = await emailService.sendTocShiftDigestEmail({
+        to: targetEmail,
+        executiveSummary: summary,
+        requestedBy: req.adminUser?.name || 'TOC Admin',
+      });
+      telegramResult = await telegramBotService.sendSlaBreachTocAlert({
+        incidentId,
+        category: 'TEST_SLA_WATCHDOG',
+        title: 'Kiểm thử Cảnh báo SLA Watchdog gửi Telegram Chỉ huy TOC',
+        elapsedLabel: '65s / 60s',
+      });
+    } else {
+      gmailResult = await emailService.sendSosEmergencyAlertEmail({
+        to: targetEmail,
+        victimName: 'Lê Thị Hoa (Kiểm thử SOS 115)',
+        lat: 10.7769,
+        lng: 106.7009,
+        approxAddress: 'Quận 1, TP. Hồ Chí Minh',
+        triggerSource: 'WATCH_FALL_4PHASE',
+        heartRate: 128,
+        spo2: 91,
+        battery: 64,
+        incidentId,
+        nearestHospital: 'Bệnh viện Chợ Rẫy TP.HCM',
+        medicalProfile: {
+          bloodType: 'O-',
+          bloodTypeVerified: true,
+          severeAllergies: 'Penicillin, Hải sản',
+          hasEpiPen: true,
+          conditions: 'Hen suyễn',
+          medications: 'Ventolin xịt',
+        },
+      });
+      telegramResult = await telegramBotService.broadcastSosAlert({
+        incidentId,
+        victimName: 'Lê Thị Hoa (Kiểm thử SOS 115)',
+        location: { lat: 10.7769, lng: 106.7009 },
+        medicalNotes: 'Nhóm máu O- (Đã xét nghiệm) · Dị ứng Penicillin · Có EpiPen',
+        incidentType: 'WATCH_FALL_4PHASE',
+        guardianChatIds: targetTelegramChatId ? [targetTelegramChatId] : [],
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        scenario,
+        incidentId,
+        gmailResult,
+        telegramResult,
+        executedAt: new Date().toISOString(),
+      },
     });
   } catch (err) {
     return next(err);

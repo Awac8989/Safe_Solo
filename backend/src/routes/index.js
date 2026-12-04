@@ -80,6 +80,7 @@ const soloCareAiRoutes = require('./soloCareAiRoutes');
 const friendRoutes = require('./friendRoutes');
 const heroProRoutes = require('./heroProRoutes');
 const mlRoutes = require('./mlRoutes');
+const publicCommsRoutes = require('./publicCommsRoutes');
 const officialDocumentService = require('../services/officialDocumentService');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 
@@ -127,6 +128,9 @@ apiRouter.get('/public/documents/verify/:docNumber', async (req, res, next) => {
     return next(err);
   }
 });
+
+// Nhóm 40: Cổng xác nhận 1-chạm ký HMAC từ Email SOS (không yêu cầu đăng nhập)
+apiRouter.use('/public/comms', publicCommsRoutes);
 
 // Legacy/Admin Routes (SQLite)
 apiRouter.post('/users/register', registerUser);

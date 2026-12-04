@@ -1,4 +1,14 @@
 const nodemailer = require('nodemailer');
+const communicationHubService = require('./communicationHubService');
+const { getPublicWebBaseUrl } = require('./guardianResolverService');
+
+function resolvePublicApiBaseUrl() {
+  const webBase = getPublicWebBaseUrl();
+  if (webBase.includes(':5173')) {
+    return webBase.replace(':5173', ':4000') + '/api';
+  }
+  return `${webBase}/api`;
+}
 
 class EmailService {
   constructor() {
@@ -26,20 +36,57 @@ class EmailService {
   }
 
   /**
-   * Gửi email HTML với fallback sang Outbox nếu chưa cấu hình Gmail App Password
+   * Gửi email HTML với CommunicationHub (Duress Firewall + Dedup + Retry 3x + CommunicationLog MongoDB)
    */
-  async sendMail({ to, subject, html, text }) {
+  async sendMail({ to, subject, html, text, meta = {} }) {
     this.reloadConfig();
+
+    const recipientList = (Array.isArray(to) ? to : [to])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    const recipientStr = recipientList.join(',');
+
+    // Cổng tường lửa Duress: chặn gửi về chính hộp thư nạn nhân khi bị khống chế
+    if (meta.covert && meta.victimEmail) {
+      const blockedCheck = recipientList.filter(
+        (addr) =>
+          !communicationHubService.enforceDuressPolicy({
+            covert: true,
+            channel: 'GMAIL',
+            recipientTarget: addr,
+            victimEmail: meta.victimEmail,
+          }).allowed,
+      );
+      if (blockedCheck.length > 0 && blockedCheck.length === recipientList.length) {
+        await communicationHubService.recordCommunicationLog({
+          channel: 'GMAIL',
+          direction: 'OUTBOUND',
+          templateType: meta.templateType || 'SOS_DURESS_COVERT',
+          recipientRole: meta.recipientRole || 'GUARDIAN',
+          recipientTarget: recipientStr,
+          incidentId: meta.incidentId || null,
+          subjectOrPreview: subject,
+          status: 'BLOCKED_BY_DURESS',
+          errorMessage: 'Tường lửa Duress chặn gửi email vào hộp thư nạn nhân đang bị khống chế.',
+        });
+        return {
+          success: false,
+          blockedByDuress: true,
+          mode: 'blocked-by-duress',
+          recipient: to,
+        };
+      }
+    }
 
     const mailOptions = {
       from: this.from,
       to,
       subject,
-      text: text || html.replace(/<[^>]+>/g, ''),
+      text: text || String(html || '').replace(/<[^>]+>/g, ''),
       html,
     };
 
-    // Ghi nhận vào outbox nội bộ
+    // Ghi nhận vào outbox nội bộ (tương thích ngược)
     const outboxItem = {
       to,
       subject,
@@ -50,48 +97,72 @@ class EmailService {
     this.outbox.unshift(outboxItem);
     if (this.outbox.length > 50) this.outbox.pop();
 
-    const recipientStr = Array.isArray(to) ? to.join(',') : String(to || '');
-    if (recipientStr.endsWith('@example.com') || recipientStr.endsWith('@safesolo.test')) {
-      return {
-        success: true,
-        mode: 'test-sink',
-        recipient: to,
-        message: 'Test sink email captured without external SMTP dispatch.',
-        outboxItem,
-      };
-    }
-
-    if (this.isConfigured && this.transporter) {
-      try {
-        console.log(`[EmailService] Đang gửi thư thật qua Gmail SMTP đến: ${to}...`);
-        const info = await this.transporter.sendMail(mailOptions);
-        console.log(`[EmailService] Gửi email thành công qua Gmail: ${info.messageId}`);
+    const rawSend = async () => {
+      if (recipientStr.endsWith('@example.com') || recipientStr.endsWith('@safesolo.test')) {
         return {
           success: true,
-          mode: 'gmail-live',
-          messageId: info.messageId,
+          mode: 'test-sink',
           recipient: to,
-        };
-      } catch (error) {
-        console.error(`[EmailService] Lỗi khi gửi qua Gmail SMTP: ${error.message}`);
-        return {
-          success: false,
-          mode: 'gmail-error-fallback',
-          error: error.message,
-          recipient: to,
+          message: 'Test sink email captured without external SMTP dispatch.',
           outboxItem,
         };
       }
+
+      if (this.isConfigured && this.transporter) {
+        try {
+          console.log(`[EmailService] Đang gửi thư thật qua Gmail SMTP đến: ${recipientStr}...`);
+          const info = await this.transporter.sendMail(mailOptions);
+          console.log(`[EmailService] Gửi email thành công qua Gmail: ${info.messageId}`);
+          return {
+            success: true,
+            mode: 'gmail-live',
+            messageId: info.messageId,
+            recipient: to,
+          };
+        } catch (error) {
+          console.error(`[EmailService] Lỗi khi gửi qua Gmail SMTP: ${error.message}`);
+          return {
+            success: false,
+            mode: 'gmail-error-fallback',
+            error: error.message,
+            recipient: to,
+            outboxItem,
+          };
+        }
+      }
+
+      console.log(`[EmailService] [Sandbox Mode] Đã tạo thư gửi đến ${recipientStr}: "${subject}" (Chưa cấu hình GMAIL_USER / GMAIL_APP_PASSWORD)`);
+      return {
+        success: true,
+        mode: 'sandbox-simulated',
+        recipient: to,
+        message: 'Email đã được ghi nhận trong hệ thống SafeSolo Outbox.',
+        outboxItem,
+      };
+    };
+
+    if (meta.skipHubLogging) {
+      return rawSend();
     }
 
-    console.log(`[EmailService] [Sandbox Mode] Đã tạo thư gửi đến ${to}: "${subject}" (Chưa cấu hình GMAIL_USER / GMAIL_APP_PASSWORD)`);
-    return {
-      success: true,
-      mode: 'sandbox-simulated',
-      recipient: to,
-      message: 'Email đã được ghi nhận trong hệ thống SafeSolo Outbox.',
-      outboxItem,
-    };
+    return communicationHubService.dispatchWithReliability({
+      channel: 'GMAIL',
+      templateType: meta.templateType || 'SECURITY_ALERT',
+      recipientRole: meta.recipientRole || 'USER',
+      recipientTarget: recipientStr,
+      incidentId: meta.incidentId || null,
+      docNumber: meta.docNumber || null,
+      subjectOrPreview: subject,
+      dedupKey: meta.dedupKey || null,
+      dedupWindowMs: meta.dedupWindowMs || 30000,
+      maxRetries: meta.maxRetries ?? 2,
+      payloadSnapshot: { to, subject, html, text, meta: { ...meta, skipHubLogging: true } },
+      metadata: {
+        covert: Boolean(meta.covert),
+        hasAckButtons: Boolean(meta.hasAckButtons),
+      },
+      executor: rawSend,
+    });
   }
 
   /**
@@ -320,35 +391,48 @@ class EmailService {
 
   /**
    * Template email: Cảnh báo Cấp Cứu SOS Khẩn Cấp gửi Người Bảo Hộ & Gia Đình
+   * Nhóm 40: Hỗ trợ Duress-Safe tuyệt đối (không gửi nạn nhân, cấm khuyên gọi điện), Hồ sơ Y tế Nhóm 36 đầy đủ & 2 Nút 1-Click HMAC ACK.
    */
   async sendSosEmergencyAlertEmail(firstArg = {}, locationArg = {}, contactsArg = [], optionsArg = {}) {
     let to;
     let victimName;
     let victimPhone;
+    let victimEmailLower = '';
     let lat = null;
     let lng = null;
     let approxAddress;
     let heartRate;
+    let spo2 = null;
     let battery;
     let triggerSource;
     let medicalProfile;
     let trackingUrl = '';
+    let incidentId = '';
+    let shareToken = '';
+    let covert = false;
+    let nearestHospital = '';
     let isSelfBackupOnly = false;
 
-    if (firstArg && (firstArg.fullName || firstArg._id || Array.isArray(contactsArg) || locationArg?.lat !== undefined)) {
-      // Gọi dạng: sendSosEmergencyAlertEmail(user, location, contacts, options)
+    const isObjectForm = Boolean(firstArg && (firstArg.to !== undefined || firstArg.victimName !== undefined) && !firstArg._id);
+    if (!isObjectForm && firstArg && (firstArg.fullName || firstArg._id || contactsArg.length > 0 || locationArg?.lat !== undefined)) {
       const user = firstArg;
       victimName = user.fullName || 'Người dùng SafeSolo';
       victimPhone = user.phoneNumber || '';
+      victimEmailLower = String(user.email || '').trim().toLowerCase();
       if (Number.isFinite(Number(locationArg?.lat)) && Number.isFinite(Number(locationArg?.lng))) {
         lat = Number(locationArg.lat);
         lng = Number(locationArg.lng);
       }
-      approxAddress = locationArg?.address || user.approxAddress || (lat != null ? 'Theo tọa độ GPS trực tiếp' : 'Chưa định vị được GPS (cần gọi xác minh)');
+      approxAddress = locationArg?.address || user.approxAddress || (lat != null ? 'Theo tọa độ GPS trực tiếp' : 'Chưa định vị được GPS (cần xác minh)');
       triggerSource = optionsArg?.triggerSource || 'SOS_BUTTON';
+      covert = Boolean(optionsArg?.covert || String(triggerSource).toUpperCase().includes('DURESS'));
       trackingUrl = optionsArg?.trackingUrl || '';
+      incidentId = String(optionsArg?.incidentId || '');
+      shareToken = String(optionsArg?.shareToken || '');
       heartRate = optionsArg?.heartRate;
+      spo2 = optionsArg?.spo2 ?? optionsArg?.spO2 ?? null;
       battery = optionsArg?.battery;
+      nearestHospital = optionsArg?.nearestHospital || '';
       medicalProfile = optionsArg?.medicalProfile || {
         bloodType: user.bloodType || 'Chưa cập nhật',
         allergies: user.allergies || user.medicalNotes || 'Chưa ghi nhận',
@@ -359,7 +443,6 @@ class EmailService {
       const contactList = Array.isArray(contactsArg) && contactsArg.length > 0
         ? contactsArg
         : (user.emergencyContacts || []);
-      const victimEmailLower = String(user.email || '').trim().toLowerCase();
       const contactEmails = [...new Set(
         contactList
           .map((c) => String(c?.email || '').trim().toLowerCase())
@@ -368,39 +451,55 @@ class EmailService {
 
       if (contactEmails.length > 0) {
         to = contactEmails;
+      } else if (covert) {
+        // Duress-Safe: Tuyệt đối KHÔNG gửi về email nạn nhân, định tuyến về hộp thư trực TOC!
+        to = process.env.GMAIL_USER || 'toc-dispatch@safesolo.vn';
+        isSelfBackupOnly = false;
       } else if (victimEmailLower) {
         to = victimEmailLower;
         isSelfBackupOnly = true;
       } else {
-        to = process.env.GMAIL_USER;
+        to = process.env.GMAIL_USER || 'toc-dispatch@safesolo.vn';
         isSelfBackupOnly = true;
       }
     } else {
-      // Gọi dạng: sendSosEmergencyAlertEmail({ to, victimName, ... })
       const opts = firstArg;
-      to = opts.to || process.env.GMAIL_USER;
       victimName = opts.victimName || 'Người dùng SafeSolo';
       victimPhone = opts.victimPhone || '';
+      victimEmailLower = String(opts.victimEmail || '').trim().toLowerCase();
+      triggerSource = opts.triggerSource || 'SOS_BUTTON';
+      covert = Boolean(opts.covert || String(triggerSource).toUpperCase().includes('DURESS'));
+      const rawTo = Array.isArray(opts.to) ? opts.to : [opts.to || process.env.GMAIL_USER];
+      const safeTo = covert && victimEmailLower
+        ? rawTo.filter((e) => String(e || '').trim().toLowerCase() !== victimEmailLower)
+        : rawTo;
+      to = safeTo.length > 0 ? safeTo : (process.env.GMAIL_USER || 'toc-dispatch@safesolo.vn');
       if (Number.isFinite(Number(opts.lat)) && Number.isFinite(Number(opts.lng))) {
         lat = Number(opts.lat);
         lng = Number(opts.lng);
       }
       approxAddress = opts.approxAddress || (lat != null ? 'Theo tọa độ GPS trực tiếp' : 'Chưa định vị được GPS');
       heartRate = opts.heartRate;
+      spo2 = opts.spo2 ?? opts.spO2 ?? null;
       battery = opts.battery;
-      triggerSource = opts.triggerSource || 'SOS_BUTTON';
       trackingUrl = opts.trackingUrl || '';
+      incidentId = String(opts.incidentId || '');
+      shareToken = String(opts.shareToken || '');
+      nearestHospital = opts.nearestHospital || '';
       medicalProfile = opts.medicalProfile;
-      isSelfBackupOnly = Boolean(opts.isSelfBackupOnly);
+      isSelfBackupOnly = Boolean(opts.isSelfBackupOnly) && !covert;
     }
 
     const hasRealGps = lat != null && lng != null;
     const mapUrl = hasRealGps ? `https://www.google.com/maps?q=${lat},${lng}` : '';
     const backupTag = isSelfBackupOnly ? ' [Bản sao lưu - Chưa có email người bảo hộ]' : '';
-    const subject = `🚨 [KHẨN CẤP] CẢNH BÁO SOS: ${victimName.toUpperCase()} ĐANG CẦN TRỢ GIÚP GẤP!${backupTag}`;
+    const subject = covert
+      ? `🔇 [CẢNH BÁO BÍ MẬT - DURESS] ${victimName.toUpperCase()} CẦN CAN THIỆP 113 NGAY — KHÔNG GỌI ĐIỆN CHO NẠN NHÂN!`
+      : `🚨 [KHẨN CẤP SOS] ${victimName.toUpperCase()} ĐANG CẦN TRỢ GIÚP GẤP!${backupTag}`;
+
     const triggerLabels = {
-      DURESS_PIN: 'Mã bí mật Duress PIN (Bị đe dọa/Cưỡng bức)',
-      DURESS_SILENT_SOS: 'Mã bí mật Duress PIN (Bị đe dọa/Cưỡng bức)',
+      DURESS_PIN: 'Mã bí mật Duress PIN (Bị đe dọa / Khống chế)',
+      DURESS_SILENT_SOS: 'Mã bí mật Duress PIN (Bị đe dọa / Khống chế)',
       DEADMAN_EXPIRED: 'Hết hạn Dead-Man Timer không phản hồi',
       DEAD_MAN_TIMEOUT: 'Hết hạn Dead-Man Timer không phản hồi',
       WATCH_FALL_4PHASE: 'Phát hiện té ngã 4 pha trên Samsung Galaxy Watch 5',
@@ -412,106 +511,151 @@ class EmailService {
       WATCH_HARDWARE_SOS: 'Kích hoạt nút SOS trực tiếp trên Galaxy Watch 5',
       SAFETY_TIMER_OVERDUE: 'Hết thời gian hẹn giờ an toàn không điểm danh',
     };
-    const triggerText = triggerLabels[triggerSource] || 'Kích hoạt nút SOS Khẩn Cấp';
+    const triggerText = triggerLabels[triggerSource] || 'Kích hoạt tín hiệu SOS Khẩn cấp';
 
     const bloodType = medicalProfile?.bloodType || 'Chưa cập nhật';
-    const allergies = medicalProfile?.allergies || 'Chưa ghi nhận';
+    const bloodVerifiedBadge = medicalProfile?.bloodTypeVerified ? ' ✓ (Đã xét nghiệm)' : '';
+    const allergies = medicalProfile?.severeAllergies || medicalProfile?.allergies || 'Chưa ghi nhận';
     const conditions = medicalProfile?.conditions || 'Chưa ghi nhận';
     const medications = medicalProfile?.medications || 'Chưa ghi nhận';
+    const implanted = medicalProfile?.implantedDevices || '';
+    const hasEpiPen = Boolean(medicalProfile?.hasEpiPen);
 
-    const html = `
-<!DOCTYPE html>
+    // Tạo 2 nút 1-Click HMAC ACK ngay trong Gmail
+    const apiBase = resolvePublicApiBaseUrl();
+    const ackEnRouteToken = incidentId
+      ? communicationHubService.createEmailAckToken({
+          incidentId,
+          shareToken,
+          guardianName: 'Người bảo hộ (Gmail)',
+          ackStatus: 'ACK_EN_ROUTE',
+        })
+      : '';
+    const ackNeed115Token = incidentId
+      ? communicationHubService.createEmailAckToken({
+          incidentId,
+          shareToken,
+          guardianName: 'Người bảo hộ (Gmail)',
+          ackStatus: 'ACK_NEED_115',
+        })
+      : '';
+    const ackEnRouteUrl = ackEnRouteToken ? `${apiBase}/public/comms/email-ack?token=${encodeURIComponent(ackEnRouteToken)}` : '';
+    const ackNeed115Url = ackNeed115Token ? `${apiBase}/public/comms/email-ack?token=${encodeURIComponent(ackNeed115Token)}` : '';
+
+    const headerBg = covert
+      ? 'linear-gradient(135deg,#7c2d12 0%,#991b1b 100%)'
+      : 'linear-gradient(135deg,#dc2626 0%,#991b1b 100%)';
+
+    const duressBannerHtml = covert
+      ? `<div style="background:#fef2f2;border:2px solid #dc2626;border-radius:12px;padding:16px;margin-bottom:18px;color:#991b1b;">
+          <div style="font-size:13px;font-weight:900;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">
+            🔇 GIAO THỨC CẢNH BÁO BÍ MẬT — NẠN NHÂN ĐANG BỊ KHỐNG CHẾ
+          </div>
+          <div style="font-size:13px;line-height:1.6;">
+            • <strong>TUYỆT ĐỐI KHÔNG GỌI ĐIỆN HOẶC NHẮN TIN</strong> cho nạn nhân để tránh làm đối tượng kích động.<br>
+            • Hệ thống đã tự động khóa còi hú và kích hoạt ghi âm bí mật Safe Vault.<br>
+            • Hãy <strong>báo ngay Công an 113</strong> hoặc bấm nút xác nhận bên dưới để Trung tâm TOC phối hợp xử lý ngầm.
+          </div>
+        </div>`
+      : '';
+
+    const ackButtonsHtml = ackEnRouteUrl
+      ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:16px;margin:18px 0;">
+          <div style="font-size:11.5px;font-weight:800;color:#334155;text-transform:uppercase;letter-spacing:0.6px;margin-bottom:10px;">
+            ⚡ XÁC NHẬN 1-CHẠM VỀ TRUNG TÂM ĐIỀU PHỐI TOC (KHÔNG CẦN ĐĂNG NHẬP)
+          </div>
+          <a href="${ackEnRouteUrl}" style="display:block;background:#059669;color:#ffffff;text-align:center;padding:13px 16px;border-radius:10px;font-weight:800;text-decoration:none;font-size:13.5px;margin-bottom:10px;">
+            ✅ TÔI ĐÃ NẮM THÔNG TIN — ĐANG XỬ LÝ / ĐANG TỚI
+          </a>
+          <a href="${ackNeed115Url}" style="display:block;background:#b91c1c;color:#ffffff;text-align:center;padding:12px 16px;border-radius:10px;font-weight:800;text-decoration:none;font-size:13px;">
+            🚑 KHÔNG LIÊN LẠC ĐƯỢC — NHỜ 115 / TOC HỖ TRỢ KHẨN CẤP
+          </a>
+        </div>`
+      : '';
+
+    const html = `<!DOCTYPE html>
 <html lang="vi">
-<head>
-  <meta charset="UTF-8">
-  <title>Cảnh Báo SOS Khẩn Cấp SafeSolo</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #0b0f19; margin: 0; padding: 20px; color: #f1f5f9; }
-    .container { max-width: 600px; margin: 0 auto; background: #0f172a; border-radius: 16px; border: 2px solid #ef4444; overflow: hidden; box-shadow: 0 10px 30px rgba(239, 68, 68, 0.3); }
-    .header { background: linear-gradient(135deg, #b91c1c 0%, #7f1d1d 100%); padding: 28px 24px; text-align: center; color: #ffffff; }
-    .header h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.5px; }
-    .header p { margin: 6px 0 0 0; font-size: 13px; opacity: 0.95; }
-    .content { padding: 24px; }
-    .alert-box { background: rgba(239, 68, 68, 0.15); border: 1px solid #ef4444; border-radius: 12px; padding: 16px; margin-bottom: 20px; }
-    .alert-title { color: #fca5a5; font-size: 12px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px; }
-    .alert-victim { color: #ffffff; font-size: 18px; font-weight: 800; }
-    .meta-grid { display: table; width: 100%; margin-bottom: 20px; }
-    .meta-row { display: table-row; }
-    .meta-cell { display: table-cell; padding: 6px 0; font-size: 13px; color: #94a3b8; }
-    .meta-val { display: table-cell; padding: 6px 0; font-size: 13px; color: #f8fafc; font-weight: 600; text-align: right; }
-    .med-box { background: #1e293b; border-radius: 12px; padding: 16px; margin-bottom: 20px; border-left: 4px solid #38bdf8; }
-    .med-title { color: #38bdf8; font-size: 12px; font-weight: bold; text-transform: uppercase; margin-bottom: 8px; }
-    .btn-action { display: block; background: #dc2626; color: #ffffff; text-align: center; padding: 14px 20px; border-radius: 10px; font-weight: 700; text-decoration: none; margin-bottom: 12px; font-size: 14px; }
-    .btn-track { display: block; background: #0284c7; color: #ffffff; text-align: center; padding: 12px 20px; border-radius: 10px; font-weight: 700; text-decoration: none; margin-bottom: 12px; font-size: 13.5px; }
-    .footer { background: #0b1120; padding: 16px; text-align: center; font-size: 11px; color: #64748b; border-top: 1px solid #1e293b; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="header">
-      <h1>🚨 CẢNH BÁO KHẨN CẤP SAFESOLO SOS</h1>
-      <p>Hệ thống giám sát phát hiện sự cố nguy hiểm đến tính mạng</p>
+<head><meta charset="UTF-8"><title>${subject}</title></head>
+<body style="margin:0;padding:20px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;border:2px solid #dc2626;overflow:hidden;box-shadow:0 8px 24px rgba(15,23,42,0.08);">
+    <div style="background:${headerBg};padding:26px 24px;text-align:center;color:#ffffff;">
+      <div style="font-size:11px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;opacity:0.9;">
+        SAFESOLO EMERGENCY TOC · ${covert ? 'P0 SILENT DURESS' : 'P1 CRITICAL SOS'}
+      </div>
+      <h1 style="margin:6px 0 0;font-size:21px;font-weight:900;">${covert ? '🔇 CẢNH BÁO BÍ MẬT KHẨN CẤP' : '🚨 CẢNH BÁO CẤP CỨU SOS KHẨN'}</h1>
+      <p style="margin:6px 0 0;font-size:13px;opacity:0.92;">Thời điểm phát lệnh: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} (GMT+7)</p>
     </div>
-    <div class="content">
-      <div class="alert-box">
-        <div class="alert-title">NẠN NHÂN CẦN CỨU HỘ:</div>
-        <div class="alert-victim">${victimName.toUpperCase()}</div>
-        <div style="color: #f87171; font-size: 12.5px; margin-top: 4px;">Nguyên nhân: <strong>${triggerText}</strong></div>
+    <div style="padding:24px;">
+      ${duressBannerHtml}
+      <div style="background:#fef2f2;border-left:4px solid #dc2626;border-radius:10px;padding:14px 16px;margin-bottom:18px;">
+        <div style="font-size:11px;font-weight:800;color:#b91c1c;text-transform:uppercase;">NẠN NHÂN CẦN HỖ TRỢ:</div>
+        <div style="font-size:19px;font-weight:900;color:#0f172a;margin-top:2px;">${victimName.toUpperCase()}</div>
+        <div style="font-size:13px;color:#991b1b;margin-top:4px;">Nguyên nhân: <strong>${triggerText}</strong></div>
       </div>
 
-      <div class="meta-grid">
-        <div class="meta-row">
-          <div class="meta-cell">📍 Vị trí ước tính:</div>
-          <div class="meta-val">${approxAddress}</div>
-        </div>
-        <div class="meta-row">
-          <div class="meta-cell">🌐 Tọa độ GPS:</div>
-          <div class="meta-val">${hasRealGps ? `${lat.toFixed(6)}, ${lng.toFixed(6)}` : 'Chưa lấy được tọa độ GPS'}</div>
-        </div>
-        <div class="meta-row">
-          <div class="meta-cell">⏱️ Thời gian phát lệnh:</div>
-          <div class="meta-val">${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</div>
-        </div>
-        ${heartRate ? `<div class="meta-row"><div class="meta-cell">❤️ Nhịp tim viễn thám:</div><div class="meta-val" style="color: #ef4444;">${heartRate} BPM</div></div>` : ''}
-        ${battery != null ? `<div class="meta-row"><div class="meta-cell">🔋 Mức pin điện thoại:</div><div class="meta-val">${battery}%</div></div>` : ''}
-        ${victimPhone ? `<div class="meta-row"><div class="meta-cell">📞 Số điện thoại nạn nhân:</div><div class="meta-val"><a href="tel:${victimPhone}" style="color: #38bdf8;">${victimPhone}</a></div></div>` : ''}
-      </div>
+      <table role="presentation" style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:18px;">
+        <tr><td style="padding:7px 0;color:#64748b;border-bottom:1px solid #f1f5f9;">📍 Vị trí ước tính:</td><td style="padding:7px 0;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${approxAddress}</td></tr>
+        <tr><td style="padding:7px 0;color:#64748b;border-bottom:1px solid #f1f5f9;">🌐 Tọa độ GPS:</td><td style="padding:7px 0;font-weight:700;text-align:right;font-family:monospace;border-bottom:1px solid #f1f5f9;">${hasRealGps ? `${lat.toFixed(6)}, ${lng.toFixed(6)}` : 'Chưa lấy được GPS'}</td></tr>
+        ${heartRate ? `<tr><td style="padding:7px 0;color:#64748b;border-bottom:1px solid #f1f5f9;">❤️ Nhịp tim Watch:</td><td style="padding:7px 0;font-weight:800;color:#dc2626;text-align:right;border-bottom:1px solid #f1f5f9;">${heartRate} BPM${spo2 ? ` · SpO2 ${spo2}%` : ''}</td></tr>` : ''}
+        ${battery != null ? `<tr><td style="padding:7px 0;color:#64748b;border-bottom:1px solid #f1f5f9;">🔋 Mức pin thiết bị:</td><td style="padding:7px 0;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">${battery}%</td></tr>` : ''}
+        ${!covert && victimPhone ? `<tr><td style="padding:7px 0;color:#64748b;border-bottom:1px solid #f1f5f9;">📞 Số điện thoại nạn nhân:</td><td style="padding:7px 0;font-weight:800;text-align:right;border-bottom:1px solid #f1f5f9;"><a href="tel:${victimPhone}" style="color:#0284c7;text-decoration:none;">${victimPhone}</a></td></tr>` : ''}
+        ${nearestHospital ? `<tr><td style="padding:7px 0;color:#64748b;">🏥 Bệnh viện 115 gần nhất:</td><td style="padding:7px 0;font-weight:700;text-align:right;">${nearestHospital}</td></tr>` : ''}
+      </table>
 
-      ${hasRealGps ? `<a href="${mapUrl}" class="btn-action">🗺️ MỞ BẢN ĐỒ GOOGLE MAPS XEM VỊ TRÍ NẠN NHÂN</a>` : ''}
-      ${trackingUrl ? `<a href="${trackingUrl}" class="btn-track">🛰️ THEO DÕI TRỰC TIẾP & XÁC NHẬN ĐANG TỚI (SAFESOLO TRACK)</a>` : ''}
+      ${hasRealGps ? `<a href="${mapUrl}" style="display:block;background:#dc2626;color:#ffffff;text-align:center;padding:13px 18px;border-radius:10px;font-weight:800;text-decoration:none;margin-bottom:10px;font-size:13.5px;">🗺️ MỞ GOOGLE MAPS CHỈ ĐƯỜNG TỚI HIỆN TRƯỜNG</a>` : ''}
+      ${trackingUrl ? `<a href="${trackingUrl}" style="display:block;background:#0284c7;color:#ffffff;text-align:center;padding:12px 18px;border-radius:10px;font-weight:800;text-decoration:none;margin-bottom:12px;font-size:13.5px;">🛰️ MỞ BẢN ĐỒ THEO DÕI TRỰC TIẾP (/track)</a>` : ''}
 
-      <div class="med-box">
-        <div class="med-title">📋 HỒ SƠ Y TẾ KHẨN CẤP (SAFETAG RECORD)</div>
-        <div style="font-size: 12.5px; color: #cbd5e1; line-height: 1.6;">
-          • <strong>Nhóm máu:</strong> <span style="color: #f59e0b; font-weight: bold;">${bloodType}</span><br>
-          • <strong>Dị ứng thuốc/thức ăn:</strong> <span style="color: #ef4444;">${allergies}</span><br>
-          • <strong>Bệnh nền/Tiền sử:</strong> ${conditions}<br>
+      ${ackButtonsHtml}
+
+      <div style="background:#f0f9ff;border:1px solid #bae6fd;border-left:4px solid #0284c7;border-radius:10px;padding:15px;margin-bottom:16px;">
+        <div style="font-size:11.5px;font-weight:800;color:#0369a1;text-transform:uppercase;margin-bottom:8px;">📋 HỒ SƠ Y TẾ KHẨN CẤP (CHUẨN BỆNH VIỆN)</div>
+        <div style="font-size:13px;color:#1e293b;line-height:1.65;">
+          • <strong>Nhóm máu:</strong> <span style="color:#b45309;font-weight:800;">${bloodType}${bloodVerifiedBadge}</span><br>
+          • <strong>Dị ứng nghiêm trọng:</strong> <span style="color:#dc2626;font-weight:700;">${allergies}</span>${hasEpiPen ? ' · <strong>(Có mang bút tiêm EpiPen)</strong>' : ''}<br>
+          • <strong>Bệnh nền / Tiền sử:</strong> ${conditions}<br>
           • <strong>Thuốc đang sử dụng:</strong> ${medications}
+          ${implanted ? `<br>• <strong>Thiết bị cấy ghép:</strong> ${implanted}` : ''}
         </div>
       </div>
 
-      <div style="font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.5;">
-        ⚠️ <strong>Hành động khẩn cấp:</strong> Hãy gọi điện ngay cho nạn nhân hoặc liên hệ Tổng đài 115 / Công an 113 khu vực gần nhất!
+      <div style="font-size:12px;color:#475569;text-align:center;line-height:1.55;">
+        ${
+          covert
+            ? '🔇 <strong>Nhắc lại:</strong> KHÔNG gọi điện hay nhắn tin vào điện thoại nạn nhân. Hãy phối hợp ngay với Công an 113 & Trung tâm TOC.'
+            : '⚠️ <strong>Hướng dẫn khẩn:</strong> Hãy xác nhận bằng nút màu xanh ở trên, gọi kiểm tra nạn nhân hoặc gọi ngay Tổng đài Cấp cứu <strong>115</strong> / Công an <strong>113</strong>.'
+        }
       </div>
     </div>
-    <div class="footer">
-      © 2026 SafeSolo Emergency Response TOC. Thông báo tự động bảo vệ tính mạng.
+    <div style="background:#f8fafc;padding:14px;text-align:center;font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;">
+      © 2026 SafeSolo Emergency Response TOC · Mã ca: ${incidentId || 'LIVE-SOS'} · Xác thực HMAC-SHA256
     </div>
   </div>
 </body>
-</html>
-    `;
+</html>`;
 
     const res = await this.sendMail({
       to,
       subject,
       html,
-      text: `[KHẨN CẤP] Nạn nhân ${victimName} vừa phát tín hiệu SOS (${triggerText})! Vị trí: ${approxAddress}${hasRealGps ? ` (${mapUrl})` : ''}${trackingUrl ? ` | Theo dõi: ${trackingUrl}` : ''}. Nhóm máu: ${bloodType}. Dị ứng: ${allergies}.`,
+      text: covert
+        ? `[BÍ MẬT DURESS] ${victimName} cần can thiệp 113 ngay! TUYỆT ĐỐI KHÔNG GỌI ĐIỆN CHO NẠN NHÂN. Vị trí: ${approxAddress}${hasRealGps ? ` (${mapUrl})` : ''}${ackEnRouteUrl ? ` | Xác nhận TOC: ${ackEnRouteUrl}` : ''}`
+        : `[KHẨN CẤP SOS] ${victimName} (${triggerText})! Vị trí: ${approxAddress}${hasRealGps ? ` (${mapUrl})` : ''}${trackingUrl ? ` | Theo dõi: ${trackingUrl}` : ''}. Nhóm máu: ${bloodType}. Dị ứng: ${allergies}.`,
+      meta: {
+        templateType: covert ? 'SOS_DURESS_COVERT' : 'SOS_GUARDIAN',
+        recipientRole: covert && !contactsArg?.length ? 'TOC_ADMIN' : 'GUARDIAN',
+        incidentId,
+        covert,
+        victimEmail: victimEmailLower,
+        hasAckButtons: Boolean(ackEnRouteUrl),
+        dedupKey: incidentId ? `gmail:sos:${incidentId}:${Array.isArray(to) ? to.join(',') : to}` : null,
+        dedupWindowMs: 25000,
+      },
     });
     return {
       ...res,
       recipients: Array.isArray(to) ? to : [to],
       isSelfBackupOnly,
+      covert,
     };
   }
 
@@ -554,104 +698,116 @@ class EmailService {
       subject: title,
       html,
       text: `${title}. ${detail}${notes ? ` Ghi chú: ${notes}` : ''}`,
+      meta: {
+        templateType: 'ALL_CLEAR',
+        recipientRole: 'GUARDIAN',
+      },
     });
   }
 
   /**
-   * Template email: Thư Bổ Nhiệm & Cấp Quyền Hiệp Sĩ 4 Khối Ngành
+   * Template email: Thư Bổ Nhiệm & Cấp Quyền Hiệp Sĩ 6 Ngạch Chuyên Môn (Nhóm 35 + Nhóm 40)
    */
-  async sendHeroKycApprovedEmail(user, document) {
+  async sendHeroKycApprovedEmail(user, document, issuedDoc = null) {
     const to = user.email || document.email;
     if (!to) return { success: false, error: 'User has no email' };
 
     const heroName = user.fullName || document.fullName || 'Hiệp Sĩ SafeSolo';
     const cat = document.professionCategory || 'MEDICAL_NURSE';
-    const tier = document.specialtyTier || 'TIER_PARAMEDIC_MEDIC';
+    const tier = document.specialtyTier || document.competencyTier || 'TIER_A_SPECIALIZED';
     const certNum = document.credentialNumber || 'CERT-APPROVED';
-    const unit = document.workingUnit || 'Trung tâm Phản ứng Nhanh TOC SafeSolo';
+    const unit = document.workingUnit || 'Mạng lưới Phản ứng Nhanh TOC SafeSolo';
 
-    let profTitle = 'ĐIỀU DƯỠNG / Y BÁC SĨ CẤP CỨU NGOẠI VIỆN (PARAMEDIC)';
-    let profColor = '#10b981';
-    let scopeDesc = 'CPR/AED chuẩn AHA, đặt đường thở Mask Ambu, băng ép garô CAT cầm máu động mạch, thuốc cấp cứu theo y lệnh 115.';
-    if (cat == 'POLICE_SECURITY') {
-      profTitle = 'CHIẾN SĨ CÔNG AN / AN NINH TRẬT TỰ CƠ SỞ';
-      profColor = '#38bdf8';
-      scopeDesc = 'Bảo vệ hiện trường khẩn cấp, trấn áp đối tượng nguy hiểm theo mã Duress, phân luồng giao thông cứu nạn, phối hợp 113.';
-    } else if (cat == 'FIRE_RESCUE') {
-      profTitle = 'CHIẾN SĨ CẢNH SÁT PCCC & CỨU NẠN CỨU HỘ';
-      profColor = '#ef4444';
-      scopeDesc = 'Phá dỡ chướng ngại vật khẩn cấp, cứu nạn không gian kín / đám cháy, sơ tán nạn nhân, phối hợp tổng đài 114.';
-    } else if (cat == 'WILDERNESS_EXPLORER') {
-      profTitle = 'CỨU HỘ ĐỊA HÌNH HIỂM TRỞ WFR (WILDERNESS RESPONDER)';
-      profColor = '#f59e0b';
-      scopeDesc = 'Định vị GPS ngoại tuyến, nẹp cố định xương gãy dã chiến, chống hạ thân nhiệt, kỹ thuật võng tải thương địa hình rừng núi.';
-    }
+    const trackMap = {
+      MEDICAL_EMERGENCY: {
+        title: 'BÁC SĨ / CẤP CỨU NGOẠI VIỆN (TIER S — Y TẾ CHUYÊN SÂU)',
+        color: '#059669',
+        scope: 'CPR/AED chuẩn AHA, quản lý đường thở, băng ép garô CAT, xử trí phản vệ / đột quỵ / chấn thương theo y lệnh 115.',
+      },
+      MEDICAL_NURSE: {
+        title: 'ĐIỀU DƯỠNG / Y SĨ CẤP CỨU NGOẠI VIỆN (TIER S)',
+        color: '#059669',
+        scope: 'CPR/AED chuẩn AHA, kiểm soát chảy máu, theo dõi sinh tồn & bàn giao SBAR 115.',
+      },
+      FIRE_RESCUE: {
+        title: 'CẢNH SÁT PCCC & CỨU NẠN CỨU HỘ (TIER A)',
+        color: '#dc2626',
+        scope: 'Cứu nạn không gian kín, sơ tán hỏa hoạn / ngập lụt, phối hợp Tổng đài 114 & 115.',
+      },
+      POLICE_SECURITY: {
+        title: 'LỰC LƯỢNG AN NINH / TRẬT TỰ CƠ SỞ (TIER A)',
+        color: '#0284c7',
+        scope: 'Bảo vệ hiện trường, hỗ trợ ca an ninh phức tạp theo cặp Buddy-Pair, phối hợp Công an 113.',
+      },
+      SEARCH_RESCUE_WFR: {
+        title: 'CỨU HỘ DÃ NGOẠI / ĐỊA HÌNH HIỂM TRỞ WFR (TIER A)',
+        color: '#d97706',
+        scope: 'Định vị ngoại tuyến, cố định chấn thương dã chiến, chống hạ thân nhiệt & tải thương.',
+      },
+      WILDERNESS_EXPLORER: {
+        title: 'CỨU HỘ ĐỊA HÌNH HIỂM TRỞ WFR (TIER A)',
+        color: '#d97706',
+        scope: 'Định vị ngoại tuyến, cố định chấn thương dã chiến, chống hạ thân nhiệt & tải thương.',
+      },
+      CERTIFIED_FIRST_AID: {
+        title: 'CỨU THƯƠNG VIÊN SƠ CẤP CỨU CHỮ THẬP ĐỎ (TIER B)',
+        color: '#2563eb',
+        scope: 'Sơ cấp cứu ban đầu an toàn, mở tủ OpenAED, dẫn đường xe 115 (áp dụng Tập sự 2 ca đầu, không đi đơn lẻ ca an ninh cao).',
+      },
+      COMMUNITY_HELPER: {
+        title: 'TÌNH NGUYỆN VIÊN CỘNG ĐỒNG XÁC THỰC (TIER B)',
+        color: '#2563eb',
+        scope: 'Hỗ trợ tiếp cận ban đầu, mở tủ AED, phối hợp dẫn đường 115 (bắt buộc Tập sự 2 ca đầu & không xử lý đơn lẻ ca Nghi bẫy).',
+      },
+    };
+    const track = trackMap[cat] || trackMap.MEDICAL_NURSE;
+    const verifyUrl = issuedDoc?.docNumber
+      ? `${getPublicWebBaseUrl()}/verify-doc/${encodeURIComponent(issuedDoc.docNumber)}`
+      : '';
 
-    const subject = `🎖️ [SAFESOLO] CHÚC MỪNG BỔ NHIỆM HIỆP SĨ CỨU HỘ: ${heroName.toUpperCase()}`;
-    const html = `
-<!DOCTYPE html>
+    const subject = `🎖️ [SAFESOLO TOC] QUYẾT ĐỊNH BỔ NHIỆM HIỆP SĨ CỨU HỘ: ${heroName.toUpperCase()}`;
+    const html = `<!DOCTYPE html>
 <html lang="vi">
-<head>
-  <meta charset="UTF-8">
-  <title>Bổ nhiệm Hiệp Sĩ SafeSolo</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #0b0f19; margin: 0; padding: 20px; color: #f1f5f9; }
-    .container { max-width: 600px; margin: 0 auto; background: #0f172a; border-radius: 16px; border: 2px solid ${profColor}; overflow: hidden; }
-    .header { background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); padding: 30px 24px; text-align: center; border-bottom: 2px solid ${profColor}; }
-    .badge { display: inline-block; background: rgba(16, 185, 129, 0.2); border: 1px solid ${profColor}; color: ${profColor}; padding: 6px 14px; border-radius: 20px; font-size: 11px; font-weight: 800; letter-spacing: 1px; margin-bottom: 12px; }
-    .content { padding: 28px 24px; }
-    .card-id { background: #1e293b; border-radius: 14px; padding: 20px; border: 1px solid #334155; margin-bottom: 20px; }
-    .legal-box { background: rgba(56, 189, 248, 0.1); border-left: 4px solid #38bdf8; padding: 14px; border-radius: 8px; margin-bottom: 20px; font-size: 12px; color: #cbd5e1; line-height: 1.5; }
-    .footer { background: #0b1120; padding: 16px; text-align: center; font-size: 11px; color: #64748b; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="header">
-      <div class="badge">CHỨNG THƯ HIỆP SĨ PHẢN ỨNG NHANH</div>
-      <h1 style="margin: 0; color: #ffffff; font-size: 22px;">QUYẾT ĐỊNH BỔ NHIỆM CHÍNH THỨC</h1>
-      <p style="margin: 6px 0 0; color: #94a3b8; font-size: 13px;">Hội đồng Thẩm định Chuyên môn SafeSolo TOC</p>
+<head><meta charset="UTF-8"><title>Bổ nhiệm Hiệp Sĩ SafeSolo</title></head>
+<body style="margin:0;padding:20px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;border:2px solid ${track.color};overflow:hidden;">
+    <div style="background:${track.color};padding:26px 24px;text-align:center;color:#ffffff;">
+      <div style="font-size:11px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;">HỘI ĐỒNG THẨM ĐỊNH 6 NGẠCH SAFESOLO TOC</div>
+      <h1 style="margin:6px 0 0;font-size:21px;font-weight:900;">QUYẾT ĐỊNH BỔ NHIỆM HIỆP SĨ CỨU HỘ</h1>
+      ${issuedDoc?.docNumber ? `<p style="margin:6px 0 0;font-family:monospace;font-size:13px;">Số hiệu văn bản: ${issuedDoc.docNumber}</p>` : ''}
     </div>
-    <div class="content">
-      <p style="font-size: 14.5px; color: #e2e8f0; line-height: 1.6;">
-        Kính gửi Đồng chí / Hiệp sĩ <strong>${heroName}</strong>,<br>
-        Hội đồng Thẩm định TOC đã hoàn tất đối soát hồ sơ và xác nhận bạn đáp ứng 100% tiêu chuẩn năng lực cứu hộ ngoại viện chuyên nghiệp.
-      </p>
-
-      <div class="card-id">
-        <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase;">KHỐI NGÀNH CHUYÊN MÔN:</div>
-        <div style="font-size: 15px; font-weight: 800; color: ${profColor}; margin-bottom: 10px;">${profTitle}</div>
-
-        <div style="font-size: 12.5px; color: #cbd5e1; line-height: 1.6;">
-          • <strong>Số hiệu CCHN / Giấy phép:</strong> <code style="color: #ffffff; background: #0f172a; padding: 2px 6px; border-radius: 4px;">${certNum}</code><br>
-          • <strong>Đơn vị công tác:</strong> ${unit}<br>
-          • <strong>Bậc phân hạng:</strong> ${tier}<br>
-          • <strong>Phạm vi tác chiến:</strong> ${scopeDesc}
-        </div>
+    <div style="padding:24px;font-size:14px;line-height:1.65;color:#1e293b;">
+      <p style="margin-top:0;">Kính gửi Đồng chí / Hiệp sĩ <strong>${heroName}</strong>,</p>
+      <p>Hội đồng Thẩm định TOC xác nhận hồ sơ KYC &amp; bài sát hạch của bạn đã đạt chuẩn năng lực cứu hộ ngoại viện SafeSolo.</p>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid ${track.color};border-radius:10px;padding:16px;margin:16px 0;font-size:13px;">
+        <div style="font-weight:800;color:${track.color};margin-bottom:8px;">${track.title}</div>
+        • <strong>Số hiệu CCHN / Chứng chỉ:</strong> <code>${certNum}</code><br>
+        • <strong>Đơn vị công tác:</strong> ${unit}<br>
+        • <strong>Phân hạng năng lực:</strong> ${tier}<br>
+        • <strong>Phạm vi tác chiến:</strong> ${track.scope}
       </div>
-
-      <div class="legal-box">
-        ⚖️ <strong>Lá Chắn Pháp Lý Bảo Trợ:</strong><br>
-        Căn cứ <strong>Điều 87 Luật Khám bệnh, chữa bệnh 2023</strong>; Điều 23 & Điều 132 Bộ luật Hình sự 2015. Bạn được pháp luật bảo vệ tính mạng, danh dự và miễn trừ trách nhiệm dân sự khi thực hiện sơ cứu nhân đạo. Quỹ HeroShield bảo trợ <strong>500.000.000đ</strong> chi phí hỗ trợ pháp lý và <strong>100.000.000đ</strong> bảo hiểm rủi ro tai nạn / phơi nhiễm y tế.
+      <div style="background:#eff6ff;border-left:4px solid #2563eb;border-radius:8px;padding:13px;font-size:12.5px;color:#1e3a8a;margin-bottom:16px;">
+        ⚖️ <strong>Lá Chắn Pháp Lý:</strong> Điều 87 Luật Khám bệnh, chữa bệnh 2023 &amp; Điều 23 BLHS 2015 · Quỹ HeroShield bảo trợ pháp lý &amp; bồi hoàn vật tư sơ cứu.
       </div>
-
-      <div style="text-align: center; margin-top: 24px;">
-        <p style="font-size: 13px; color: #94a3b8;">Mở ứng dụng SafeSolo để kích hoạt Bàn Tác Chiến Radar và tiếp nhận ca cứu nạn quanh bạn!</p>
-      </div>
+      ${verifyUrl ? `<a href="${verifyUrl}" style="display:block;text-align:center;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 18px;border-radius:10px;font-size:13px;">🔐 Tra cứu &amp; Xác thực Quyết định Ký số QR (${issuedDoc.docNumber})</a>` : ''}
     </div>
-    <div class="footer">
-      © 2026 SafeSolo Emergency Response TOC · Chứng chỉ điện tử bảo mật SHA-256
+    <div style="background:#f8fafc;padding:14px;text-align:center;font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;">
+      © 2026 SafeSolo Emergency Response TOC · Chứng chỉ điện tử bảo mật HMAC-SHA256
     </div>
   </div>
 </body>
-</html>
-    `;
+</html>`;
 
     return this.sendMail({
       to,
       subject,
       html,
-      text: `[SAFESOLO] Chúc mừng ${heroName}! Bạn đã chính thức được bổ nhiệm Hiệp Sĩ ${profTitle} (Số hiệu: ${certNum}). Mở app SafeSolo để nhận ca ngay!`,
+      text: `[SAFESOLO] Chúc mừng ${heroName} đã được bổ nhiệm Hiệp Sĩ ${track.title} (CCHN: ${certNum})${issuedDoc?.docNumber ? ` | Văn bản: ${issuedDoc.docNumber}` : ''}.`,
+      meta: {
+        templateType: 'KYC_RESULT',
+        recipientRole: 'HERO',
+        docNumber: issuedDoc?.docNumber || null,
+      },
     });
   }
 
@@ -852,6 +1008,283 @@ class EmailService {
       subject,
       html,
       text: `[SAFEBLOOD] ${hospital} khẩn cấp cần nhóm máu hiếm ${bloodType}. Mã ưu tiên Fast-Track của bạn: ${fastTrackQr}. Mở app SafeSolo để nhận chỉ đường ngay!`,
+      meta: { templateType: 'SOS_GUARDIAN', recipientRole: 'HERO' },
+    });
+  }
+
+  /**
+   * Nhóm 40 — Luồng Gmail Mới 1: Phiếu Tiền Báo Cấp Cứu Lâm Sàng SBAR Gửi Bệnh Viện / Kíp 115
+   */
+  async sendHospital115SbarPreAlertEmail({
+    to,
+    incidentId,
+    hospitalName = 'Khoa Cấp Cứu 115 Tuyến Đầu',
+    victimName = 'Nạn nhân khẩn cấp',
+    victimAge = null,
+    address = '',
+    lat = null,
+    lng = null,
+    sbar = {},
+    vitals = {},
+    medical = {},
+    drugContraindications = [],
+    docNumber = '',
+    dispatcherName = 'Trưởng ca Điều phối TOC',
+  }) {
+    const targetEmail = to || process.env.HOSPITAL_115_EMAIL || process.env.GMAIL_USER || 'hospital115@safesolo.vn';
+    const verifyUrl = docNumber ? `${getPublicWebBaseUrl()}/verify-doc/${encodeURIComponent(docNumber)}` : '';
+    const mapUrl = Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+      ? `https://www.google.com/maps?q=${lat},${lng}`
+      : '';
+    const subject = `🚑 [TIỀN BÁO SBAR 115] ${hospitalName} — ${victimName.toUpperCase()} (${docNumber || incidentId})`;
+
+    const contraindicationsHtml = drugContraindications.length > 0
+      ? `<div style="background:#fef2f2;border:2px solid #dc2626;border-radius:10px;padding:14px;margin:14px 0;color:#991b1b;">
+          <div style="font-size:12px;font-weight:900;text-transform:uppercase;margin-bottom:6px;">⛔ CẢNH BÁO CHỐNG CHỈ ĐỊNH THUỐC &amp; DỊ ỨNG (DRUGSHIELD)</div>
+          <ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.55;">
+            ${drugContraindications.map((c) => `<li><strong>${c}</strong></li>`).join('')}
+          </ul>
+        </div>`
+      : '';
+
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>${subject}</title></head>
+<body style="margin:0;padding:20px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:640px;margin:0 auto;background:#ffffff;border-radius:14px;border:2px solid #0284c7;overflow:hidden;">
+    <div style="background:#0f172a;color:#ffffff;padding:22px 24px;border-bottom:4px solid #dc2626;">
+      <div style="font-size:11px;font-weight:800;letter-spacing:1.2px;color:#38bdf8;text-transform:uppercase;">
+        SAFESOLO 115 TOC · PHIẾU TIỀN BÁO LÂM SÀNG (CLINICAL SBAR PRE-ALERT)
+      </div>
+      <h1 style="margin:6px 0 0;font-size:20px;font-weight:900;">TIẾP NHẬN BỆNH NHÂN CẤP CỨU NGOẠI VIỆN</h1>
+      <p style="margin:4px 0 0;font-size:12.5px;color:#cbd5e1;">Đơn vị tiếp nhận: <strong>${hospitalName}</strong> · Số phiếu: <code style="color:#fde047;">${docNumber || incidentId}</code></p>
+    </div>
+    <div style="padding:22px 24px;font-size:13.5px;line-height:1.6;">
+      <table role="presentation" style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;margin-bottom:14px;">
+        <tr>
+          <td style="padding:10px 12px;border-right:1px solid #e2e8f0;"><strong>Bệnh nhân:</strong> ${victimName}${victimAge ? ` (${victimAge} tuổi)` : ''}</td>
+          <td style="padding:10px 12px;"><strong>Nhóm máu:</strong> <span style="color:#dc2626;font-weight:900;">${medical.bloodType || 'Chưa rõ'}</span>${medical.bloodTypeVerified ? ' ✓' : ''}</td>
+        </tr>
+        <tr>
+          <td style="padding:10px 12px;border-top:1px solid #e2e8f0;border-right:1px solid #e2e8f0;"><strong>Sinh tồn:</strong> HR ${vitals.heartRate || '--'} bpm · SpO2 ${vitals.spo2 || '--'}%</td>
+          <td style="padding:10px 12px;border-top:1px solid #e2e8f0;"><strong>Vị trí:</strong> ${address || 'Theo GPS'}</td>
+        </tr>
+      </table>
+
+      ${contraindicationsHtml}
+
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:15px;margin-bottom:16px;">
+        <div style="margin-bottom:8px;"><strong style="color:#0284c7;">S (Situation — Tình huống):</strong> ${sbar.situation || 'Ca cấp cứu ngoại viện kích hoạt SOS.'}</div>
+        <div style="margin-bottom:8px;"><strong style="color:#0284c7;">B (Background — Bệnh sử):</strong> Dị ứng: ${medical.allergies || 'Chưa ghi nhận'} · Bệnh nền: ${medical.conditions || 'Chưa ghi nhận'} · Thuốc: ${medical.medications || 'Chưa ghi nhận'}${medical.implantedDevices ? ` · Thiết bị cấy ghép: ${medical.implantedDevices}` : ''}</div>
+        <div style="margin-bottom:8px;"><strong style="color:#0284c7;">A (Assessment — Đánh giá):</strong> ${sbar.assessment || 'Đang theo dõi sinh tồn thời gian thực qua đồng hồ/Hiệp sĩ hiện trường.'}</div>
+        <div><strong style="color:#dc2626;">R (Recommendation — Đề xuất):</strong> ${sbar.recommendation || 'Chuẩn bị kíp trực cấp cứu 115, phòng hồi sức và kiểm tra chéo dị ứng thuốc trước can thiệp.'}</div>
+      </div>
+
+      ${verifyUrl ? `<a href="${verifyUrl}" style="display:block;text-align:center;background:#059669;color:#ffffff;text-decoration:none;font-weight:800;padding:12px 18px;border-radius:10px;margin-bottom:10px;">🔐 XÁC THỰC PHIẾU BÀN GIAO KÝ SỐ ${docNumber} (QR / SHA-256)</a>` : ''}
+      ${mapUrl ? `<a href="${mapUrl}" style="display:block;text-align:center;background:#0284c7;color:#ffffff;text-decoration:none;font-weight:700;padding:11px 18px;border-radius:10px;">📍 MỞ TỌA ĐỘ HIỆN TRƯỜNG TRÊN GOOGLE MAPS</a>` : ''}
+    </div>
+    <div style="background:#f8fafc;padding:12px 24px;font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;">
+      Người lập phiếu: ${dispatcherName} · ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} · Trung tâm Điều phối SafeSolo 115 TOC
+    </div>
+  </div>
+</body>
+</html>`;
+
+    return this.sendMail({
+      to: targetEmail,
+      subject,
+      html,
+      text: `[SBAR 115] ${hospitalName} | BN: ${victimName} | Nhóm máu: ${medical.bloodType || 'N/A'} | S: ${sbar.situation || ''} | A: ${sbar.assessment || ''} | R: ${sbar.recommendation || ''}${verifyUrl ? ` | Xác thực BB-115: ${verifyUrl}` : ''}`,
+      meta: {
+        templateType: 'HOSPITAL_115_SBAR',
+        recipientRole: 'HOSPITAL_115',
+        incidentId,
+        docNumber: docNumber || null,
+        dedupKey: `gmail:sbar115:${incidentId}:${targetEmail}`,
+        dedupWindowMs: 45000,
+      },
+    });
+  }
+
+  /**
+   * Nhóm 40 — Luồng Gmail Mới 2: Bàn giao Văn bản Ký số Hành chính (Chuẩn Nghị định 30/2020/NĐ-CP)
+   */
+  async sendOfficialDocumentIssuedEmail({ to, document }) {
+    if (!to || !document) return { success: false, skipped: true, reason: 'Missing recipient or document' };
+    const verifyUrl = `${getPublicWebBaseUrl()}/verify-doc/${encodeURIComponent(document.docNumber)}`;
+    const hashShort = document.contentHash ? String(document.contentHash).slice(0, 16) : 'SIGNED';
+    const subject = `📜 [SAFESOLO TOC] BAN HÀNH VĂN BẢN KÝ SỐ: ${document.docNumber} — ${document.title}`;
+
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>${subject}</title></head>
+<body style="margin:0;padding:20px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #cbd5e1;overflow:hidden;">
+    <div style="background:#0f172a;color:#ffffff;padding:22px 24px;text-align:center;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:1px;color:#38bdf8;text-transform:uppercase;">
+        CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM · SAFESOLO TOC
+      </div>
+      <h1 style="margin:6px 0 0;font-size:19px;font-weight:800;">THÔNG BÁO BAN HÀNH VĂN BẢN ĐIỆN TỬ KÝ SỐ</h1>
+    </div>
+    <div style="padding:24px;font-size:13.5px;line-height:1.65;color:#1e293b;">
+      <p style="margin-top:0;">Kính gửi <strong>${document.recipientName || 'Quý công dân / Hiệp sĩ'}</strong>,</p>
+      <p>Trung tâm Điều phối Khẩn cấp SafeSolo TOC vừa ký số điện tử và lưu kho bất biến văn bản nghiệp vụ liên quan đến hồ sơ của bạn:</p>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #059669;border-radius:10px;padding:15px;margin:16px 0;font-size:13px;">
+        • <strong>Số hiệu văn bản:</strong> <code style="font-weight:800;color:#0284c7;">${document.docNumber}</code><br>
+        • <strong>Trích yếu:</strong> ${document.title}<br>
+        • <strong>Căn cứ pháp lý:</strong> ${document.legalBasis || 'Nghị định 30/2020/NĐ-CP & Luật KCB 2023'}<br>
+        • <strong>Người ký duyệt:</strong> ${document.signedBy?.name || 'Ban Chỉ Huy TOC'} (${document.signedBy?.badgeNumber || 'TOC'})<br>
+        • <strong>Dấu vân tay SHA-256:</strong> <code>${hashShort}...</code>
+      </div>
+      <a href="${verifyUrl}" style="display:block;text-align:center;background:#059669;color:#ffffff;text-decoration:none;font-weight:800;padding:13px 18px;border-radius:10px;font-size:13.5px;">
+        🔐 TRA CỨU &amp; XÁC THỰC CHỮ KÝ SỐ CÔNG KHAI (KHÔNG CẦN ĐĂNG NHẬP)
+      </a>
+    </div>
+    <div style="background:#f8fafc;padding:12px;text-align:center;font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;">
+      © 2026 SafeSolo TOC · Chuỗi băm niêm phong chống sửa đổi SHA-256
+    </div>
+  </div>
+</body>
+</html>`;
+
+    return this.sendMail({
+      to,
+      subject,
+      html,
+      text: `[SAFESOLO TOC] Đã ban hành văn bản ký số ${document.docNumber} (${document.title}). Xác thực công khai tại: ${verifyUrl}`,
+      meta: {
+        templateType: 'OFFICIAL_DOCUMENT',
+        recipientRole: document.docType === 'QUYET_DINH_PHE_DUYET_KYC' || document.docType === 'GIAY_CHUNG_NHAN_NGHIA_HIEP' ? 'HERO' : 'USER',
+        docNumber: document.docNumber,
+        dedupKey: `gmail:doc:${document.docNumber}:${to}`,
+        dedupWindowMs: 60000,
+      },
+    });
+  }
+
+  /**
+   * Nhóm 40 — Luồng Gmail Mới 3: Cảnh báo An toàn Chủ động (Zero-Jargon) cho Gia đình (Dead-Man / Suy giảm sức khỏe 7 ngày)
+   */
+  async sendProactiveWelfareAlertEmail({
+    to,
+    userName = 'Người thân của bạn',
+    userPhone = '',
+    reasonSummary = 'Chưa thấy điểm danh bình an đúng khung giờ quen thuộc.',
+    friendlyAdvice = 'Bạn hãy gọi điện hoặc nhắn tin hỏi thăm nhẹ nhàng xem người thân có đang nghỉ ngơi hay cần hỗ trợ gì không nhé.',
+    severity = 'WATCH',
+  }) {
+    const recipients = (Array.isArray(to) ? to : [to]).filter((e) => String(e || '').includes('@'));
+    if (!recipients.length) return { success: false, skipped: true };
+
+    const isUrgent = severity === 'ATTENTION' || severity === 'OVERDUE';
+    const accent = isUrgent ? '#d97706' : '#0284c7';
+    const subject = isUrgent
+      ? `💛 [SafeSolo Chăm Sóc] Nhờ bạn hỏi thăm sức khỏe của ${userName}`
+      : `💙 [SafeSolo Nhắc Nhẹ] Cập nhật nhịp sinh hoạt của ${userName}`;
+
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>${subject}</title></head>
+<body style="margin:0;padding:20px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;border:1px solid #e2e8f0;overflow:hidden;">
+    <div style="background:${accent};color:#ffffff;padding:22px 24px;text-align:center;">
+      <h1 style="margin:0;font-size:19px;font-weight:800;">💛 LỜI NHẮN QUAN TÂM TỪ SAFESOLO</h1>
+      <p style="margin:5px 0 0;font-size:13px;opacity:0.92;">Hỗ trợ chăm sóc sớm người sống một mình</p>
+    </div>
+    <div style="padding:24px;font-size:14px;line-height:1.65;color:#334155;">
+      <p style="margin-top:0;">Chào gia đình,</p>
+      <p>Hệ thống SafeSolo nhận thấy <strong>${userName}</strong> đang có dấu hiệu cần được hỏi thăm sớm:</p>
+      <div style="background:#fffbeb;border-left:4px solid ${accent};border-radius:10px;padding:14px;margin:14px 0;color:#78350f;font-size:13.5px;">
+        ${reasonSummary}
+      </div>
+      <p>${friendlyAdvice}</p>
+      ${userPhone ? `<a href="tel:${userPhone}" style="display:block;text-align:center;background:#059669;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 16px;border-radius:10px;margin-top:14px;">📞 Gọi hỏi thăm ${userName} (${userPhone})</a>` : ''}
+    </div>
+    <div style="background:#f8fafc;padding:12px;text-align:center;font-size:11px;color:#94a3b8;border-top:1px solid #f1f5f9;">
+      SafeSolo Care · Thông báo chăm sóc chủ động (không phải báo động SOS khẩn)
+    </div>
+  </div>
+</body>
+</html>`;
+
+    return this.sendMail({
+      to: recipients,
+      subject,
+      html,
+      text: `[SafeSolo] Nhờ gia đình hỏi thăm ${userName}: ${reasonSummary} ${friendlyAdvice}`,
+      meta: {
+        templateType: 'WELFARE_PROACTIVE',
+        recipientRole: 'GUARDIAN',
+      },
+    });
+  }
+
+  /**
+   * Nhóm 40 — Luồng Gmail Mới 4: Báo cáo Ban Điều hành & Vi phạm SLA Ca trực TOC
+   */
+  async sendTocShiftDigestEmail({ to, executiveSummary, requestedBy = 'Tổng Chỉ Huy TOC' }) {
+    const targetEmail = to || process.env.GMAIL_USER || 'admin@safesolo.vn';
+    if (!executiveSummary) return { success: false, error: 'Missing executive summary' };
+    const sla = executiveSummary.sla || {};
+    const breaches = sla.breaches || [];
+    const readiness = executiveSummary.readinessScore ?? 100;
+    const subject = `📊 [SAFESOLO EXECUTIVE SLA] Điểm Sẵn Sàng ${readiness}/100 · ${breaches.length} Vi Phạm SLA (${new Date().toLocaleDateString('vi-VN')})`;
+
+    const breachRowsHtml = breaches.length === 0
+      ? '<p style="color:#059669;font-weight:700;">✅ Toàn hệ thống đang đạt 100% chuẩn SLA tác chiến 115 — Không có vi phạm mở.</p>'
+      : `<table role="presentation" style="width:100%;border-collapse:collapse;font-size:12.5px;">
+          <tr style="background:#f1f5f9;text-align:left;"><th style="padding:8px;">Nhóm</th><th style="padding:8px;">Chi tiết</th><th style="padding:8px;">Quá hạn</th></tr>
+          ${breaches.slice(0, 12).map((b) => `<tr style="border-bottom:1px solid #e2e8f0;"><td style="padding:8px;font-weight:700;color:#dc2626;">${b.category}</td><td style="padding:8px;">${b.title}</td><td style="padding:8px;font-family:monospace;">${b.elapsedLabel}</td></tr>`).join('')}
+        </table>`;
+
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>${subject}</title></head>
+<body style="margin:0;padding:20px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:640px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #cbd5e1;overflow:hidden;">
+    <div style="background:#0f172a;color:#ffffff;padding:22px 24px;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:1px;color:#38bdf8;text-transform:uppercase;">SAFESOLO ENTERPRISE TOC · EXECUTIVE SLA DIGEST</div>
+      <h1 style="margin:6px 0 0;font-size:20px;font-weight:900;">BÁO CÁO ĐIỀU HÀNH CA TRỰC &amp; GIÁM SÁT SLA 115</h1>
+      <p style="margin:4px 0 0;font-size:12px;color:#94a3b8;">Người xuất: ${requestedBy} · Chính sách AI v${executiveSummary.policyVersion ?? 1} · ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</p>
+    </div>
+    <div style="padding:22px 24px;">
+      <table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:16px;text-align:center;">
+        <tr>
+          <td style="padding:12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">
+            <div style="font-size:11px;color:#15803d;font-weight:700;">SẴN SÀNG TOC</div>
+            <div style="font-size:24px;font-weight:900;color:#059669;">${readiness}/100</div>
+          </td>
+          <td style="width:10px;"></td>
+          <td style="padding:12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;">
+            <div style="font-size:11px;color:#1d4ed8;font-weight:700;">TUÂN THỦ SLA</div>
+            <div style="font-size:24px;font-weight:900;color:#2563eb;">${sla.overallSlaScore ?? 100}%</div>
+          </td>
+          <td style="width:10px;"></td>
+          <td style="padding:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;">
+            <div style="font-size:11px;color:#b91c1c;font-weight:700;">VI PHẠM SLA</div>
+            <div style="font-size:24px;font-weight:900;color:#dc2626;">${breaches.length}</div>
+          </td>
+        </tr>
+      </table>
+      <div style="font-size:13px;font-weight:800;margin-bottom:8px;">Danh sách Cảnh báo SLA cần xử lý:</div>
+      ${breachRowsHtml}
+      <div style="margin-top:16px;font-size:12px;color:#475569;">
+        • SOS đang mở: <strong>${executiveSummary.fleetAndUsers?.activeSosCount ?? 0}</strong> · Hiệp sĩ KYC: <strong>${executiveSummary.fleetAndUsers?.verifiedHeroes ?? 0}</strong> · Kho văn bản ký số: <strong>${executiveSummary.documentVault?.totalSigned ?? 0}</strong> (SHA-256: ${executiveSummary.documentVault?.chainValid ? 'Toàn vẹn' : 'Cảnh báo'})
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    return this.sendMail({
+      to: targetEmail,
+      subject,
+      html,
+      text: `[SAFESOLO SLA DIGEST] Readiness=${readiness}/100 | SLA=${sla.overallSlaScore ?? 100}% | Breaches=${breaches.length} | ActiveSOS=${executiveSummary.fleetAndUsers?.activeSosCount ?? 0}`,
+      meta: {
+        templateType: 'SLA_DIGEST',
+        recipientRole: 'TOC_ADMIN',
+      },
     });
   }
 }

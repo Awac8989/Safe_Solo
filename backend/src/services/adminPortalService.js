@@ -4274,125 +4274,13 @@ class AdminPortalService {
   }
 
   async getAiIncidentBriefing(incidentId) {
-    const overview = await this.getOverview();
-    const incident = overview.incidents.find((item) => String(item.id) === String(incidentId)) || overview.incidents[0];
-
-    const existingState = incidentSopStates.get(String(incident.id));
-    const initialSteps = [
-      {
-        code: 'SOP_VERIFY_GUARDIAN',
-        label: 'Xác thực định vị & Ping đa kênh cho người thân (Guardian Circle)',
-        status: 'COMPLETED',
-        autoExecuted: true,
-        completedAt: new Date(Date.now() - 45000).toISOString(),
-        actor: 'Hệ thống SafeSolo Auto-Dispatch',
-        description: 'Đã gửi tọa độ GPS & thông báo khẩn qua Telegram Bot, Gmail SMTP và SMS.',
-      },
-      {
-        code: 'SOP_DISPATCH_HEROES',
-        label: 'Phái cử 2 Hiệp sĩ sơ cấp cứu SafeSolo gần nhất (< 600m)',
-        status: 'COMPLETED',
-        autoExecuted: true,
-        completedAt: new Date(Date.now() - 25000).toISOString(),
-        actor: 'Đoàn Minh Quân (SUP-0137)',
-        description: 'Hiệp sĩ Lê Hữu Phước (cách 320m) và Phan Thị Mai (cách 480m) đã nhận nhiệm vụ.',
-      },
-      {
-        code: 'SOP_REMOTE_SIREN',
-        label: 'Kích hoạt còi hú âm lượng tối đa 100dB từ xa trên điện thoại nạn nhân',
-        status: 'PENDING',
-        autoExecuted: false,
-        canExecute: true,
-        description: 'Phát còi báo động xua đuổi kẻ gian và hỗ trợ người đi đường nhanh chóng phát hiện nạn nhân.',
-      },
-      {
-        code: 'SOP_DISPATCH_115',
-        label: 'Xuất hồ sơ y tế & Chuyển giao xe Cấp cứu 115 Bệnh viện Chợ Rẫy',
-        status: incident.hitl?.state === 'AMBULANCE_DISPATCHED' ? 'COMPLETED' : 'PENDING',
-        autoExecuted: false,
-        canExecute: true,
-        description: 'Chuyển gói dữ liệu tiền sử bệnh (Nhóm máu O+, hen suyễn) và sinh tồn cho kíp cấp cứu 115.',
-      },
-      {
-        code: 'SOP_START_3WAY_CALL',
-        label: 'Khởi tạo phòng đàm thoại khẩn cấp 3 bên (Điều phối viên - Nạn nhân - Hiệp sĩ)',
-        status: 'PENDING',
-        autoExecuted: false,
-        canExecute: true,
-        description: 'Mở kênh PTT Voice VoIP trực tiếp để hướng dẫn nạn nhân giữ bình tĩnh và hỗ trợ hiệp sĩ tìm ngõ.',
-      },
-    ];
-
-    const sopSteps = existingState ? existingState.sopSteps : initialSteps;
-
-    return {
-      incidentId: incident.id,
-      victimName: incident.name,
-      incidentType: incident.type,
-      credibilityScore: 98,
-      credibilityVerdict: 'XÁC THỰC CAO (98% Sự cố thực tế / 2% Báo động giả)',
-      riskLevel: incident.severity >= 4 ? 'CỰC KỲ NGUY HIỂM (P1_CRITICAL)' : 'NGUY HIỂM (P2_URGENT)',
-      multimodalAnalysis: {
-        audio: {
-          decibelPeak: 88,
-          detectedKeywords: ['cứu tôi với', 'đau quá', 'tiếng va chạm xe'],
-          transcript: 'Phát hiện tiếng rít phanh gấp (1.8s) -> Va chạm cơ học 88dB -> Nạn nhân la hét "Đau chân quá, cứu tôi với!" ở giây thứ 3.',
-          ambientStatus: 'Đường vắng đêm khuya, không có tạp âm phụ huynh/trẻ em đùa nghịch.',
-        },
-        motion: {
-          impactG: 4.8,
-          freeFallDurationMs: 650,
-          postImpactImmobilitySeconds: 45,
-          status: 'Té ngã chấn thương & Bất động (Man-Down Protocol kích hoạt)',
-        },
-        biometrics: {
-          baselineHr: 76,
-          peakHr: 146,
-          currentHr: incident.vitals?.heartRate || 124,
-          spo2: incident.vitals?.spo2 || 91,
-          rhythm: incident.vitals?.strokeRisk || 'Rung nhĩ kịch phát (AFib) - Nguy cơ sốc chấn thương',
-        },
-        medicalContext: {
-          bloodType: incident.blood || 'O+',
-          allergies: incident.allergies || 'Không có',
-          chronicConditions: 'Hen suyễn nhẹ',
-          emergencyContact: `${incident.emergencyContactName} - ${incident.emergencyContactPhone}`,
-        },
-      },
-      goldenHourPrognosis: {
-        remainingMinutes: 11,
-        risk: 'NGUY CƠ TỤT HUYẾT ÁP & THIẾU OXY NÃO',
-        advice: 'Cần can thiệp nẹp cố định chi & hỗ trợ hô hấp trong vòng 11 phút để ngăn ngừa thiếu máu cục bộ.',
-      },
-      sopSteps,
-      generatedAt: new Date().toISOString(),
-    };
+    const aiIncidentCommanderService = require('./aiIncidentCommanderService');
+    return aiIncidentCommanderService.buildLiveIncidentBriefing(incidentId);
   }
 
-  async executeSopAction(incidentId, actionCode, payload = {}) {
-    const briefing = await this.getAiIncidentBriefing(incidentId);
-    const steps = briefing.sopSteps;
-    const targetStep = steps.find((s) => s.code === actionCode);
-
-    if (!targetStep) {
-      throw new Error(`SOP Action code ${actionCode} not found`);
-    }
-
-    targetStep.status = 'COMPLETED';
-    targetStep.completedAt = new Date().toISOString();
-    targetStep.actor = payload.supervisorName || 'Đoàn Minh Quân (Trưởng ca SUP-0137)';
-    targetStep.note = payload.note || 'Thực thi 1-chạm thành công';
-
-    incidentSopStates.set(String(incidentId), { sopSteps: steps });
-
-    return {
-      success: true,
-      incidentId,
-      actionCode,
-      updatedStep: targetStep,
-      sopSteps: steps,
-      executedAt: new Date().toISOString(),
-    };
+  async executeSopAction(incidentId, actionCode, payload = {}, adminUser = {}) {
+    const aiIncidentCommanderService = require('./aiIncidentCommanderService');
+    return aiIncidentCommanderService.executeRealSopAction(incidentId, actionCode, adminUser, payload);
   }
 
   async runClinicalSop(incidentId, payload = {}) {

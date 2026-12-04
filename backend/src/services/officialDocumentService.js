@@ -349,6 +349,33 @@ function dispatchDocumentNotificationToMobile(doc) {
     deliveredAt: new Date(),
     note: 'Đã lưu vào Hộp thông báo ứng dụng của người nhận',
   });
+
+  // Nhóm 40: Tự động bàn giao Văn bản Ký số qua Gmail & Telegram nếu người nhận có liên kết (non-blocking)
+  if (mongoose.connection.readyState === 1) {
+    setImmediate(async () => {
+      try {
+        const recipient = await User.findById(doc.recipientUserId)
+          .select('email fullName telegramChatId')
+          .lean()
+          .catch(() => null);
+        if (recipient?.email && recipient.email.includes('@')) {
+          const emailService = require('./emailService');
+          await emailService
+            .sendOfficialDocumentIssuedEmail({ to: recipient.email, document: doc })
+            .catch(() => {});
+        }
+        if (recipient?.telegramChatId) {
+          const telegramBotService = require('./telegramBotService');
+          if (typeof telegramBotService.sendOfficialDocumentNotice === 'function') {
+            await telegramBotService
+              .sendOfficialDocumentNotice({ chatId: recipient.telegramChatId, document: doc })
+              .catch(() => {});
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
   return deliveryEntries;
 }
 

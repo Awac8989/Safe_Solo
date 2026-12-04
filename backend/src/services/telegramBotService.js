@@ -1,18 +1,52 @@
 const https = require('https');
+const mongoose = require('mongoose');
+const communicationHubService = require('./communicationHubService');
+const { getPublicWebBaseUrl } = require('./guardianResolverService');
 
 function formatVnTime(date) {
   if (!date) return 'N/A';
   const d = new Date(date);
-  const hours = String(d.getHours()).padStart(2, '0');
-  const minutes = String(d.getMinutes()).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  return `${hours}:${minutes} ngày ${day}/${month}`;
+  if (Number.isNaN(d.getTime())) return 'N/A';
+  return d.toLocaleString('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour: '2-digit',
+    minute: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+  });
 }
 
+const ACTIVE_INCIDENT_STATUSES = [
+  'OPEN',
+  'SEARCHING',
+  'ACTIVE',
+  'TRIGGERED',
+  'DISPATCHING_R1',
+  'DISPATCHING_R2',
+  'ASSIGNED',
+  'ACCEPTED',
+  'EN_ROUTE',
+  'ON_SCENE',
+];
+
+const TRACK_LABELS_VI = {
+  MEDICAL_EMERGENCY: 'Bác sĩ / Cấp cứu Ngoại viện (Tier S)',
+  MEDICAL_NURSE: 'Điều dưỡng / Y sĩ Ngoại viện (Tier S)',
+  FIRE_RESCUE: 'Cảnh sát PCCC & CNCH (Tier A)',
+  POLICE_SECURITY: 'An ninh / Trật tự Cơ sở (Tier A)',
+  SEARCH_RESCUE_WFR: 'Cứu hộ Dã ngoại WFR (Tier A)',
+  WILDERNESS_EXPLORER: 'Cứu hộ Dã ngoại WFR (Tier A)',
+  CERTIFIED_FIRST_AID: 'Cứu thương viên Sơ cấp cứu (Tier B)',
+  COMMUNITY_HELPER: 'Tình nguyện viên Cộng đồng (Tier B)',
+};
+
 /**
- * Telegram Bot Service for SafeSolo
- * Supports 1-tap Check-in via Inline Buttons, Real-time Reminders, SOS Alerts, and Polling
+ * Nhóm 40: Hệ thống Telegram Bot Đa Vai Trò & Chỉ Huy Tác Chiến 2 Chiều (@SFESOLOBot)
+ * 4 Persona độc lập (Zero Role Leakage · Zero Mock Data):
+ *  1. TOC_ADMIN (RBAC từ TocTelegramBinding): /toc, /cases, /case, /sla, /heroes_online, /kyc_queue + toc_cmd inline
+ *  2. GUARDIAN: Location Pin thật, Duress-Safe tuyệt đối, Inline ACK 1-chạm + Xem ICE
+ *  3. HERO (Verified KYC): Tier-1 Fuzzed trước nhận ca, Vòng đời nhiệm vụ + HeroShield + HERO PANIC + Ví thật
+ *  4. USER: Deep-Link 1-chạm, Check-in, GPS Auto-Checkin, SOS xác nhận, Tra cứu AED
  */
 class TelegramBotService {
   constructor() {
@@ -22,6 +56,7 @@ class TelegramBotService {
 
     this.userChatMap = new Map();
     this.mockInbox = [];
+    this.recentCallbacks = new Map();
     this.pollingActive = false;
   }
 
@@ -31,9 +66,6 @@ class TelegramBotService {
     this.isConfigured = Boolean(this.token && this.token.length > 10);
   }
 
-  /**
-   * Send HTTP POST request to Telegram Bot API
-   */
   async _callTelegramApi(method, payload) {
     this.reloadConfig();
     if (!this.isConfigured) {
@@ -59,8 +91,7 @@ class TelegramBotService {
         res.on('data', (chunk) => (body += chunk));
         res.on('end', () => {
           try {
-            const parsed = JSON.parse(body);
-            resolve(parsed);
+            resolve(JSON.parse(body));
           } catch {
             resolve({ ok: false, error: 'JSON parse error', raw: body });
           }
@@ -82,22 +113,53 @@ class TelegramBotService {
     });
   }
 
+  async registerBotCommands() {
+    if (!this.isConfigured) return;
+    await this._callTelegramApi('setMyCommands', {
+      commands: [
+        { command: 'start', description: 'Khởi động & Xem Chat ID / Liên kết 1 chạm' },
+        { command: 'checkin', description: 'Điểm danh bình an ngay' },
+        { command: 'status', description: 'Xem trạng thái an toàn & hạn điểm danh' },
+        { command: 'toc', description: '[TOC] Bảng Chỉ huy Readiness & SLA 115' },
+        { command: 'cases', description: '[TOC] Danh sách ca SOS đang mở kèm lệnh tác chiến' },
+        { command: 'sla', description: '[TOC] Kiểm tra cảnh báo vi phạm SLA' },
+        { command: 'heroes_online', description: '[TOC] Danh sách Hiệp sĩ KYC đang sẵn sàng' },
+        { command: 'nearby', description: '[Hiệp sĩ] Xem ca SOS lân cận (Tier-1)' },
+        { command: 'aed', description: 'Tìm tủ máy sốc tim OpenAED gần nhất' },
+      ],
+    }).catch(() => {});
+  }
+
   /**
-   * Persistent Reply Keyboard Menu (Tự động thích ứng: Hiệp Sĩ Cứu Hộ vs Người Dùng Cá Nhân)
+   * Bàn phím Menu thích ứng theo đúng vai trò ('TOC_ADMIN' | 'HERO' | 'USER')
    */
-  getMainMenuKeyboard(isHero = false) {
-    if (isHero) {
+  getMainMenuKeyboard(persona = 'USER') {
+    const mode = persona === true ? 'HERO' : persona === false ? 'USER' : String(persona || 'USER').toUpperCase();
+
+    if (mode === 'TOC_ADMIN') {
       return {
         keyboard: [
-          [{ text: '🚨 Ca SOS Lân Cận' }, { text: '⚡ Mở Tủ AED Gần Nhất' }],
-          [{ text: '🩸 SafeBlood Máu Hiếm' }, { text: '💳 Thẻ Ngành & Ví Quỹ' }],
-          [{ text: '📍 Gửi Vị Trí Tác Chiến', request_location: true }, { text: '⚖️ Tra Cứu Pháp Lý 87' }],
-          [{ text: '📊 Trạng Thái Trực Chiến' }],
+          [{ text: '🎖️ Bảng Chỉ Huy TOC' }, { text: '🚨 Ca SOS Đang Mở' }],
+          [{ text: '⏱️ Kiểm Tra SLA 115' }, { text: '🛡️ Hiệp Sĩ Sẵn Sàng' }],
+          [{ text: '📋 Hàng Đợi KYC' }, { text: '📊 Xem Trạng Thái' }],
         ],
         resize_keyboard: true,
         is_persistent: true,
       };
     }
+
+    if (mode === 'HERO') {
+      return {
+        keyboard: [
+          [{ text: '🚨 Ca SOS Lân Cận' }, { text: '⚡ Mở Tủ AED Gần Nhất' }],
+          [{ text: '💳 Thẻ Ngành & Ví Quỹ' }, { text: '📊 Trạng Thái Trực Chiến' }],
+          [{ text: '📍 Gửi Vị Trí Tác Chiến', request_location: true }, { text: '⚖️ Tra Cứu Pháp Lý 87' }],
+        ],
+        resize_keyboard: true,
+        is_persistent: true,
+      };
+    }
+
     return {
       keyboard: [
         [{ text: '💚 Điểm Danh An Toàn' }, { text: '📊 Xem Trạng Thái' }],
@@ -110,15 +172,13 @@ class TelegramBotService {
     };
   }
 
-  /**
-   * Start long-polling in background
-   */
   startPolling() {
     this.reloadConfig();
     if (!this.isConfigured || this.pollingActive) {
       return;
     }
     this.pollingActive = true;
+    this.registerBotCommands().catch(() => {});
     let offset = 0;
 
     const poll = async () => {
@@ -155,125 +215,483 @@ class TelegramBotService {
   async resolveChatId(identifier) {
     if (!identifier) return null;
     const cleanId = String(identifier).trim();
-
-    if (/^-?\d+$/.test(cleanId)) {
-      return cleanId;
-    }
+    if (/^-?\d+$/.test(cleanId)) return cleanId;
 
     const username = cleanId.replace(/^@/, '').toLowerCase();
-    if (this.userChatMap.has(username)) {
-      return this.userChatMap.get(username);
-    }
+    if (this.userChatMap.has(username)) return this.userChatMap.get(username);
 
-    try {
-      const User = require('../models/User');
-      const user = await User.findOne({
-        $or: [
-          { telegramUsername: username },
-          { telegramUsername: `@${username}` },
-          { phoneNumber: cleanId },
-        ],
-      });
-      if (user && user.telegramChatId && /^-?\d+$/.test(user.telegramChatId)) {
-        this.userChatMap.set(username, user.telegramChatId);
-        return user.telegramChatId;
+    if (mongoose.connection.readyState === 1) {
+      try {
+        const User = require('../models/User');
+        const user = await User.findOne({
+          $or: [
+            { telegramUsername: username },
+            { telegramUsername: `@${username}` },
+            { phoneNumber: cleanId },
+          ],
+        }).lean();
+        if (user && user.telegramChatId && /^-?\d+$/.test(user.telegramChatId)) {
+          this.userChatMap.set(username, user.telegramChatId);
+          return user.telegramChatId;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
-
     return cleanId;
   }
 
-  /**
-   * Send custom text message to Telegram ChatId or username
-   */
-  async sendMessage({ chatId, text, parse_mode = 'HTML', reply_markup }) {
+  async sendLocation({ chatId, lat, lng }) {
+    this.reloadConfig();
+    const resolvedChatId = await this.resolveChatId(chatId);
+    if (
+      !resolvedChatId ||
+      !Number.isFinite(Number(lat)) ||
+      !Number.isFinite(Number(lng)) ||
+      (Number(lat) === 0 && Number(lng) === 0)
+    ) {
+      return { ok: false, skipped: true };
+    }
+    if (this.isConfigured && /^-?\d+$/.test(resolvedChatId)) {
+      return await this._callTelegramApi('sendLocation', {
+        chat_id: resolvedChatId,
+        latitude: Number(lat),
+        longitude: Number(lng),
+      });
+    }
+    return { ok: true, channel: 'telegram-mock', chatId: resolvedChatId, lat: Number(lat), lng: Number(lng) };
+  }
+
+  async sendMessage({ chatId, text, parse_mode = 'HTML', reply_markup, hubMeta = null }) {
     this.reloadConfig();
     const resolvedChatId = await this.resolveChatId(chatId);
     if (!resolvedChatId) {
       return { ok: false, error: 'No valid Telegram chatId' };
     }
 
-    if (this.isConfigured && /^-?\d+$/.test(resolvedChatId)) {
-      return await this._callTelegramApi('sendMessage', {
-        chat_id: resolvedChatId,
-        text,
-        parse_mode,
-        ...(reply_markup ? { reply_markup } : {}),
-      });
+    const rawSend = async () => {
+      if (this.isConfigured && /^-?\d+$/.test(resolvedChatId)) {
+        return await this._callTelegramApi('sendMessage', {
+          chat_id: resolvedChatId,
+          text,
+          parse_mode,
+          ...(reply_markup ? { reply_markup } : {}),
+        });
+      }
+      return { ok: true, channel: 'telegram-mock', chatId: resolvedChatId, text };
+    };
+
+    if (!hubMeta) {
+      return rawSend();
     }
 
-    return { ok: true, channel: 'telegram-mock', chatId: resolvedChatId, text };
+    return communicationHubService.dispatchWithReliability({
+      channel: 'TELEGRAM',
+      templateType: hubMeta.templateType || 'SOS_GUARDIAN',
+      recipientRole: hubMeta.recipientRole || 'GUARDIAN',
+      recipientTarget: resolvedChatId,
+      incidentId: hubMeta.incidentId || null,
+      docNumber: hubMeta.docNumber || null,
+      subjectOrPreview: String(text || '').replace(/<[^>]+>/g, '').slice(0, 180),
+      dedupKey: hubMeta.dedupKey || null,
+      dedupWindowMs: hubMeta.dedupWindowMs || 25000,
+      maxRetries: hubMeta.maxRetries ?? 1,
+      payloadSnapshot: { chatId: resolvedChatId, text, parse_mode, reply_markup },
+      metadata: hubMeta.metadata || {},
+      executor: rawSend,
+    });
   }
 
   /**
-   * Phát lệnh cảnh báo SOS khẩn cấp tới từng Người bảo hộ đã liên kết Telegram & kênh TOC (nếu có)
+   * Nhóm 40 — Luồng 1 (Người thân Bảo hộ): Gửi Pin GPS thật + Thẻ SOS riêng (Duress-Safe tuyệt đối)
+   */
+  async sendGuardianSosAlert({
+    chatId,
+    incidentId,
+    victimName,
+    victimTelegramChatId = '',
+    phone = '',
+    location = null,
+    medicalNotes = '',
+    trackingUrl = '',
+    covert = false,
+  }) {
+    const check = communicationHubService.enforceDuressPolicy({
+      covert,
+      channel: 'TELEGRAM',
+      recipientTarget: chatId,
+      victimTelegramChatId,
+    });
+    if (!check.allowed) {
+      await communicationHubService.recordCommunicationLog({
+        channel: 'TELEGRAM',
+        direction: 'OUTBOUND',
+        templateType: 'SOS_DURESS_COVERT',
+        recipientRole: 'GUARDIAN',
+        recipientTarget: String(chatId),
+        incidentId,
+        subjectOrPreview: 'Bị chặn bởi Tường lửa Duress (trùng Telegram nạn nhân)',
+        status: 'BLOCKED_BY_DURESS',
+        errorMessage: check.reason,
+      });
+      return { ok: false, blockedByDuress: true };
+    }
+
+    const hasRealGps =
+      Number.isFinite(Number(location?.lat)) &&
+      Number.isFinite(Number(location?.lng)) &&
+      !(Number(location.lat) === 0 && Number(location.lng) === 0);
+    const lat = hasRealGps ? Number(location.lat) : null;
+    const lng = hasRealGps ? Number(location.lng) : null;
+    const mapUrl = hasRealGps ? `https://www.google.com/maps?q=${lat},${lng}` : '';
+    const refId = String(incidentId || 'SOS_LIVE');
+
+    if (hasRealGps) {
+      await this.sendLocation({ chatId, lat, lng }).catch(() => {});
+    }
+
+    const text = covert
+      ? [
+          `🔇🚨 <b>[BÍ MẬT DURESS] CẢNH BÁO NẠN NHÂN BỊ KHỐNG CHẾ!</b>`,
+          ``,
+          `⛔ <b>TUYỆT ĐỐI KHÔNG GỌI ĐIỆN HOẶC NHẮN TIN CHO NẠN NHÂN!</b>`,
+          `👤 <b>Người thân:</b> ${victimName || 'Người dùng SafeSolo'}`,
+          hasRealGps
+            ? `📍 <b>Vị trí trực tiếp:</b> <a href="${mapUrl}">${lat.toFixed(5)}, ${lng.toFixed(5)}</a>`
+            : `📍 <b>Vị trí:</b> Đang cập nhật GPS`,
+          `⏱️ <b>Thời điểm:</b> ${formatVnTime(new Date())}`,
+          `🆔 <b>Mã sự cố:</b> <code>${refId}</code>`,
+          ``,
+          `<i>Hãy báo ngay Công an 113 và bấm nút bên dưới để xác nhận với Trung tâm TOC!</i>`,
+        ].join('\n')
+      : [
+          `🚨 <b>[SAFESOLO] CẢNH BÁO KHẨN CẤP TỪ NGƯỜI THÂN!</b>`,
+          ``,
+          `👤 <b>Nạn nhân:</b> ${victimName || 'Người dùng SafeSolo'}`,
+          phone ? `📞 <b>SĐT:</b> <code>${phone}</code>` : '',
+          `🏥 <b>Y tế khẩn:</b> ${medicalNotes || 'Xem chi tiết bằng nút ICE bên dưới'}`,
+          hasRealGps
+            ? `📍 <b>Hiện trường:</b> <a href="${mapUrl}">GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})</a>`
+            : `📍 <b>Hiện trường:</b> Chưa định vị được GPS`,
+          `⏱️ <b>Thời điểm:</b> ${formatVnTime(new Date())}`,
+          `🆔 <b>Mã ca:</b> <code>${refId}</code>`,
+          ``,
+          `<i>👇 Vui lòng bấm xác nhận ngay để Trung tâm 115 TOC nắm tình hình:</i>`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+    const linkRow = [];
+    if (hasRealGps) linkRow.push({ text: '🗺️ Google Maps', url: mapUrl });
+    if (trackingUrl && /^https?:\/\//i.test(trackingUrl) && !trackingUrl.includes('localhost')) {
+      linkRow.push({ text: '🛰️ Theo dõi Live', url: trackingUrl });
+    }
+
+    return this.sendMessage({
+      chatId,
+      text,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: '✅ Tôi Đã Nắm Thông Tin (Đang Tới)', callback_data: `guardian_ack:${refId}:ACK_EN_ROUTE` },
+          ],
+          [
+            { text: '🚑 Nhờ 115 Hỗ Trợ Gấp', callback_data: `guardian_ack:${refId}:ACK_NEED_115` },
+            { text: '📋 Hồ Sơ Y Tế ICE', callback_data: `guardian_ice:${refId}` },
+          ],
+          ...(linkRow.length ? [linkRow] : []),
+        ],
+      },
+      hubMeta: {
+        templateType: covert ? 'SOS_DURESS_COVERT' : 'SOS_GUARDIAN',
+        recipientRole: 'GUARDIAN',
+        incidentId: refId,
+        dedupKey: `tg:guardian:${refId}:${chatId}`,
+      },
+    });
+  }
+
+  /**
+   * Nhóm 40 — Luồng 2 (Chỉ Huy TOC RBAC): Gửi Thẻ Tác chiến kèm 4 Nút Điều Hành Trực Tiếp trên Telegram
+   */
+  async sendTocTacticalSosAlert({
+    incidentId,
+    victimName,
+    incidentType = 'SOS_EMERGENCY',
+    severityLevel = 'P1_CRITICAL',
+    location = null,
+    address = '',
+    medicalNotes = '',
+    covert = false,
+    ambushScore = null,
+    topHeroSummary = '',
+  }) {
+    const bindings = await communicationHubService.listActiveTocBindings();
+    const targetChats = new Set(
+      bindings
+        .filter((b) => b.isActive && b.notifyP1Sos !== false)
+        .map((b) => String(b.telegramChatId).trim())
+        .filter(Boolean),
+    );
+    if (process.env.TELEGRAM_CHAT_ID) {
+      targetChats.add(String(process.env.TELEGRAM_CHAT_ID).trim());
+    }
+    if (targetChats.size === 0) {
+      return { ok: false, skipped: true, deliveredCount: 0 };
+    }
+
+    const refId = String(incidentId || 'SOS_LIVE');
+    const hasRealGps =
+      Number.isFinite(Number(location?.lat)) &&
+      Number.isFinite(Number(location?.lng)) &&
+      !(Number(location.lat) === 0 && Number(location.lng) === 0);
+    const mapUrl = hasRealGps ? `https://www.google.com/maps?q=${location.lat},${location.lng}` : '';
+
+    const text = [
+      covert
+        ? `🔇🎖️ <b>[TOC COMMAND · P0 SILENT DURESS] CA BỊ KHỐNG CHẾ!</b>`
+        : `🚨🎖️ <b>[TOC COMMAND · ${severityLevel}] CA KHẨN CẤP MỚI!</b>`,
+      ``,
+      `🆔 <b>Mã ca:</b> <code>${refId}</code>`,
+      `👤 <b>Nạn nhân:</b> ${victimName || 'Người dùng SafeSolo'} · Loại: <b>${incidentType}</b>`,
+      `📍 <b>Vị trí:</b> ${address || (hasRealGps ? `${Number(location.lat).toFixed(5)}, ${Number(location.lng).toFixed(5)}` : 'Chưa có GPS')}`,
+      `🏥 <b>Y tế:</b> ${medicalNotes || 'Chưa cập nhật'}`,
+      ambushScore != null ? `🤖 <b>ML-5 Nghi bẫy:</b> <b>${ambushScore}/100</b>${ambushScore >= 60 ? ' (⚠️ Bắt buộc Buddy-Pair)' : ''}` : '',
+      topHeroSummary ? `🛡️ <b>ML-4 Đề xuất:</b> ${topHeroSummary}` : '',
+      covert ? `⛔ <i>LƯU Ý: CẤM HÚ CÒI 100dB · CẤM GỌI NẠN NHÂN · PHỐI HỢP 113</i>` : '',
+      `⏱️ <b>Thời điểm:</b> ${formatVnTime(new Date())}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const reply_markup = {
+      inline_keyboard: [
+        [
+          { text: '🛡️ Điều Hiệp Sĩ (ML-4)', callback_data: `toc_cmd:dispatch:${refId}` },
+          { text: '📡 Mở Vòng 2 (5km)', callback_data: `toc_cmd:expand:${refId}` },
+        ],
+        [
+          { text: '🚑 Tiền báo 115 + BB-115', callback_data: `toc_cmd:sbar115:${refId}` },
+          { text: '🔒 Nhận Khóa Ca', callback_data: `toc_cmd:claim:${refId}` },
+        ],
+        ...(mapUrl ? [[{ text: '🗺️ Mở Google Maps Hiện Trường', url: mapUrl }]] : []),
+      ],
+    };
+
+    const settled = await Promise.allSettled(
+      [...targetChats].map((chatId) =>
+        this.sendMessage({
+          chatId,
+          text,
+          parse_mode: 'HTML',
+          reply_markup,
+          hubMeta: {
+            templateType: 'TOC_COMMAND',
+            recipientRole: 'TOC_ADMIN',
+            incidentId: refId,
+            dedupKey: `tg:toc_sos:${refId}:${chatId}`,
+          },
+        }),
+      ),
+    );
+    const deliveredCount = settled.filter((r) => r.status === 'fulfilled' && r.value?.ok).length;
+    return { ok: deliveredCount > 0, deliveredCount, targetCount: targetChats.size };
+  }
+
+  /**
+   * Đẩy Cảnh báo SLA Watchdog / Leo thang Vòng 2 / Hero Panic tới toàn bộ Chỉ huy TOC trên Telegram
+   */
+  async sendSlaBreachTocAlert({ incidentId, category = 'P1_DISPATCH_SLA', title, elapsedLabel = '', isHeroPanic = false }) {
+    const bindings = await communicationHubService.listActiveTocBindings();
+    const targetChats = new Set(
+      bindings
+        .filter((b) => b.isActive && (isHeroPanic ? b.notifyHeroPanic !== false : b.notifySlaBreaches !== false))
+        .map((b) => String(b.telegramChatId).trim())
+        .filter(Boolean),
+    );
+    if (process.env.TELEGRAM_CHAT_ID) {
+      targetChats.add(String(process.env.TELEGRAM_CHAT_ID).trim());
+    }
+    if (!targetChats.size) return { ok: false, skipped: true };
+
+    const refId = String(incidentId || '');
+    const text = [
+      isHeroPanic
+        ? `🆘🚨 <b>[HERO PANIC KHẨN CẤP] HIỆP SĨ ĐANG GẶP NGUY HIỂM TẠI HIỆN TRƯỜNG!</b>`
+        : `⏱️⚠️ <b>[SLA WATCHDOG · ${category}] CẢNH BÁO VƯỢT NGƯỠNG XỬ LÝ!</b>`,
+      ``,
+      `📌 <b>Chi tiết:</b> ${title}`,
+      elapsedLabel ? `⏳ <b>Thời gian:</b> <code>${elapsedLabel}</code>` : '',
+      refId ? `🆔 <b>Mã hồ sơ:</b> <code>${refId}</code>` : '',
+      `🕒 <b>Ghi nhận:</b> ${formatVnTime(new Date())}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const reply_markup = refId
+      ? {
+          inline_keyboard: [
+            [
+              { text: '📡 Mở Vòng 2 (5km)', callback_data: `toc_cmd:expand:${refId}` },
+              { text: '🚑 Tiền báo 115 + BB-115', callback_data: `toc_cmd:sbar115:${refId}` },
+            ],
+          ],
+        }
+      : undefined;
+
+    const settled = await Promise.allSettled(
+      [...targetChats].map((chatId) =>
+        this.sendMessage({
+          chatId,
+          text,
+          parse_mode: 'HTML',
+          reply_markup,
+          hubMeta: {
+            templateType: isHeroPanic ? 'HERO_PANIC' : 'SLA_BREACH_ALERT',
+            recipientRole: 'TOC_ADMIN',
+            incidentId: refId || null,
+            dedupKey: `tg:sla:${category}:${refId}:${chatId}`,
+            dedupWindowMs: 120000,
+          },
+        }),
+      ),
+    );
+    return {
+      ok: settled.some((r) => r.status === 'fulfilled' && r.value?.ok),
+      deliveredCount: settled.filter((r) => r.status === 'fulfilled' && r.value?.ok).length,
+    };
+  }
+
+  /**
+   * Thông báo Văn bản Ký số (`QĐ-KYC`, `GCN-NH`, `BB-115`, `P-YT`) trực tiếp qua Telegram kèm nút QR xác thực
+   */
+  async sendOfficialDocumentNotice({ chatId, document }) {
+    if (!chatId || !document) return { ok: false, skipped: true };
+    const verifyUrl = `${getPublicWebBaseUrl()}/verify-doc/${encodeURIComponent(document.docNumber)}`;
+    const text = [
+      `📜 <b>[SAFESOLO TOC] VĂN BẢN KÝ SỐ ĐIỆN TỬ MỚI</b>`,
+      ``,
+      `🔖 <b>Số hiệu:</b> <code>${document.docNumber}</code>`,
+      `📄 <b>Tiêu đề:</b> ${document.title}`,
+      `✍️ <b>Người ký:</b> ${document.signedBy?.name || 'Ban Chỉ Huy TOC'}`,
+      `🔐 <b>Mã băm SHA-256:</b> <code>${String(document.contentHash || '').slice(0, 16)}...</code>`,
+    ].join('\n');
+
+    const isPublicUrl = /^https?:\/\//i.test(verifyUrl) && !verifyUrl.includes('localhost');
+    return this.sendMessage({
+      chatId,
+      text,
+      parse_mode: 'HTML',
+      reply_markup: isPublicUrl
+        ? { inline_keyboard: [[{ text: '🔐 Xác thực Văn bản Ký số (QR)', url: verifyUrl }]] }
+        : undefined,
+      hubMeta: {
+        templateType: 'OFFICIAL_DOCUMENT',
+        recipientRole: 'USER',
+        docNumber: document.docNumber,
+        dedupKey: `tg:doc:${document.docNumber}:${chatId}`,
+        dedupWindowMs: 60000,
+      },
+    });
+  }
+
+  /**
+   * Bộ điều phối phát lệnh SOS phân tách vai trò (Guardian riêng · TOC Commander riêng)
    */
   async broadcastSosAlert({
     incidentId,
     victimName,
+    victimTelegramChatId = '',
     phone,
     location,
     medicalNotes,
     emergencyLogId,
     trackingUrl,
     guardianChatIds = [],
+    covert = false,
+    incidentType = 'SOS_EMERGENCY',
+    severityLevel = 'P1_CRITICAL',
+    ambushScore = null,
+    topHeroSummary = '',
   }) {
     this.reloadConfig();
-    const targets = new Set(
-      (Array.isArray(guardianChatIds) ? guardianChatIds : [])
-        .map((id) => String(id || '').trim())
-        .filter(Boolean),
-    );
-    if (process.env.TELEGRAM_CHAT_ID) {
-      targets.add(String(process.env.TELEGRAM_CHAT_ID).trim());
+    const targetRef = String(incidentId || emergencyLogId || 'INC_SOS_LIVE');
+    const cleanGuardians = [
+      ...new Set(
+        (Array.isArray(guardianChatIds) ? guardianChatIds : [])
+          .map((id) => String(id || '').trim())
+          .filter(Boolean),
+      ),
+    ];
+
+    const [guardianSettled, tocRes] = await Promise.all([
+      Promise.allSettled(
+        cleanGuardians.map((chatId) =>
+          this.sendGuardianSosAlert({
+            chatId,
+            incidentId: targetRef,
+            victimName,
+            victimTelegramChatId,
+            phone,
+            location,
+            medicalNotes,
+            trackingUrl,
+            covert,
+          }),
+        ),
+      ),
+      this.sendTocTacticalSosAlert({
+        incidentId: targetRef,
+        victimName,
+        incidentType,
+        severityLevel,
+        location,
+        medicalNotes,
+        covert,
+        ambushScore,
+        topHeroSummary,
+      }),
+    ]);
+
+    const guardianDelivered = guardianSettled.filter(
+      (r) => r.status === 'fulfilled' && r.value && r.value.ok,
+    ).length;
+    const totalDelivered = guardianDelivered + Number(tocRes?.deliveredCount || 0);
+    const totalTargets = cleanGuardians.length + Number(tocRes?.targetCount || 0);
+
+    if (totalTargets === 0) {
+      return { ok: false, skipped: true, error: 'Chưa có người bảo hộ hoặc cán bộ TOC nào liên kết Telegram' };
     }
-    if (!targets.size) {
-      return { ok: false, skipped: true, error: 'Chưa có người bảo hộ hoặc nhóm TOC nào liên kết Telegram' };
-    }
-
-    const hasRealGps =
-      Number.isFinite(Number(location?.lat)) && Number.isFinite(Number(location?.lng));
-    const lat = hasRealGps ? Number(location.lat) : null;
-    const lng = hasRealGps ? Number(location.lng) : null;
-    const mapUrl = hasRealGps ? `https://www.google.com/maps?q=${lat},${lng}` : '';
-    const targetRef = incidentId || emergencyLogId || 'INC_SOS_LIVE';
-
-    const text = [
-      `🚨🚨 <b>[SAFESOLO TOC] CẢNH BÁO CẤP CỨU KHẨN CẤP!</b> 🚨🚨`,
-      ``,
-      `👤 <b>Nạn nhân:</b> ${victimName || 'Người dùng SafeSolo'}`,
-      `📞 <b>Liên hệ:</b> <code>${phone || 'Chưa cập nhật'}</code>`,
-      `🏥 <b>Hồ sơ Y tế SafeTag:</b> ${medicalNotes || 'Chưa cập nhật dị ứng/bệnh nền'}`,
-      hasRealGps
-        ? `📍 <b>Hiện trường:</b> <a href="${mapUrl}">Tọa độ GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})</a>`
-        : `📍 <b>Hiện trường:</b> Chưa định vị được GPS (cần gọi xác minh)`,
-      ...(trackingUrl ? [`🔗 <b>Link Theo Dõi Trực Tiếp:</b> <a href="${trackingUrl}">${trackingUrl}</a>`] : []),
-      `⏱️ <b>Thời điểm:</b> ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
-      `🆔 <b>Mã sự cố:</b> <code>${targetRef}</code>`,
-      ``,
-      `<i>⚡ Người bảo hộ hoặc Hiệp sĩ vui lòng bấm xác nhận bên dưới!</i>`,
-    ].join('\n');
-
-    const linkRow = [];
-    if (hasRealGps) linkRow.push({ text: '📍 Mở Google Maps Chỉ Đường', url: mapUrl });
-    if (trackingUrl && /^https?:\/\//i.test(trackingUrl) && !trackingUrl.includes('localhost')) {
-      linkRow.push({ text: '🛰️ Theo Dõi Real-Time', url: trackingUrl });
-    }
-
-    const inlineKeyboard = {
-      inline_keyboard: [
-        [
-          { text: '🚨 NHẬN CA CỨU NẠN', callback_data: `accept_incident:${targetRef}` },
-          { text: '📞 Tôi Đang Tới', callback_data: `guardian_ack:${targetRef}:ACK_EN_ROUTE` },
-        ],
-        [
-          { text: '🆘 Nhờ 115 Ứng Cứu Ngay', callback_data: `guardian_ack:${targetRef}:ACK_NEED_115` },
-        ],
-        ...(linkRow.length ? [linkRow] : []),
-      ],
+    return {
+      ok: totalDelivered > 0,
+      deliveredCount: totalDelivered,
+      guardianDelivered,
+      tocDelivered: Number(tocRes?.deliveredCount || 0),
+      targetCount: totalTargets,
     };
+  }
+
+  async sendSosCancelledNotice({ guardianChatIds = [], victimName, isFalseAlarm = true, incidentId = '' }) {
+    this.reloadConfig();
+    const bindings = await communicationHubService.listActiveTocBindings();
+    const targets = new Set([
+      ...(Array.isArray(guardianChatIds) ? guardianChatIds : []).map((id) => String(id || '').trim()).filter(Boolean),
+      ...bindings.filter((b) => b.isActive).map((b) => String(b.telegramChatId).trim()),
+      ...(process.env.TELEGRAM_CHAT_ID ? [String(process.env.TELEGRAM_CHAT_ID).trim()] : []),
+    ]);
+    if (!targets.size) return { ok: false, skipped: true };
+
+    const headline = isFalseAlarm
+      ? `✅ <b>[HỦY BÁO ĐỘNG NHẦM]</b> ${victimName || 'Người thân'} đã xác nhận AN TOÀN.`
+      : `✅ <b>[ĐÃ KẾT THÚC SỰ CỐ AN TOÀN]</b> ${victimName || 'Người thân'} hiện đã an toàn / đã bàn giao 115.`;
+    const text = [
+      headline,
+      incidentId ? `🆔 Mã sự cố: <code>${incidentId}</code>` : '',
+      `⏱️ Thời gian: ${formatVnTime(new Date())}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const settled = await Promise.allSettled(
       [...targets].map((chatId) =>
@@ -281,62 +699,21 @@ class TelegramBotService {
           chatId,
           text,
           parse_mode: 'HTML',
-          reply_markup: inlineKeyboard,
+          hubMeta: {
+            templateType: 'ALL_CLEAR',
+            recipientRole: 'GUARDIAN',
+            incidentId: incidentId || null,
+          },
         }),
       ),
     );
-    const deliveredCount = settled.filter(
-      (r) => r.status === 'fulfilled' && r.value && r.value.ok !== false && r.value.channel !== 'telegram-mock',
-    ).length;
-    return {
-      ok: deliveredCount > 0,
-      deliveredCount,
-      targetCount: targets.size,
-    };
-  }
-
-  /**
-   * Gửi thông báo hủy báo động nhầm / đã an toàn tới các chat Telegram đã cảnh báo
-   */
-  async sendSosCancelledNotice({ guardianChatIds = [], victimName, isFalseAlarm = true, incidentId = '' }) {
-    this.reloadConfig();
-    const targets = new Set(
-      (Array.isArray(guardianChatIds) ? guardianChatIds : [])
-        .map((id) => String(id || '').trim())
-        .filter(Boolean),
-    );
-    if (process.env.TELEGRAM_CHAT_ID) {
-      targets.add(String(process.env.TELEGRAM_CHAT_ID).trim());
-    }
-    if (!targets.size) return { ok: false, skipped: true };
-
-    const headline = isFalseAlarm
-      ? `✅ <b>[HỦY BÁO ĐỘNG NHẦM]</b> ${victimName || 'Người thân'} đã xác nhận AN TOÀN.`
-      : `✅ <b>[ĐÃ KẾT THÚC SỰ CỐ]</b> ${victimName || 'Người thân'} hiện đã an toàn.`;
-    const text = [
-      headline,
-      incidentId ? `🆔 Mã sự cố: <code>${incidentId}</code>` : '',
-      `⏱️ Thời gian: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const settled = await Promise.allSettled(
-      [...targets].map((chatId) => this.sendMessage({ chatId, text, parse_mode: 'HTML' })),
-    );
-    const deliveredCount = settled.filter(
-      (r) => r.status === 'fulfilled' && r.value && r.value.ok !== false && r.value.channel !== 'telegram-mock',
-    ).length;
+    const deliveredCount = settled.filter((r) => r.status === 'fulfilled' && r.value?.ok).length;
     return { ok: deliveredCount > 0, deliveredCount };
   }
 
-  /**
-   * Send an OTP verification code
-   */
   async sendOtp(targetIdentifier, otpCode, recipientName = 'Bạn') {
     this.reloadConfig();
     const resolvedChatId = await this.resolveChatId(targetIdentifier);
-
     const text = [
       `🛡️ <b>SafeSolo Guardian Security</b>`,
       ``,
@@ -344,37 +721,21 @@ class TelegramBotService {
       `Mã xác minh OTP đăng nhập SafeSolo của bạn là:`,
       `👉 <code>${otpCode}</code> 👈`,
       ``,
-      `⏱️ <i>Mã này có hiệu lực trong 5 phút.</i>`,
-      `⚠️ <b>Tuyệt đối không chia sẻ mã này cho bất kỳ ai</b> để bảo vệ tài khoản an toàn.`,
+      `⏱️ <i>Mã có hiệu lực trong 5 phút. Tuyệt đối không chia sẻ cho bất kỳ ai.</i>`,
     ].join('\n');
 
-    const logEntry = {
-      chatId: resolvedChatId,
-      recipientName,
-      otpCode,
-      text,
-      timestamp: new Date().toISOString(),
-    };
-    this.mockInbox.unshift(logEntry);
+    this.mockInbox.unshift({ chatId: resolvedChatId, recipientName, otpCode, text, timestamp: new Date().toISOString() });
     if (this.mockInbox.length > 50) this.mockInbox.pop();
-
-    console.log(`[TelegramBotService] Dispatching OTP ${otpCode} to Telegram ChatId: ${resolvedChatId}`);
 
     if (this.isConfigured && resolvedChatId && /^-?\d+$/.test(resolvedChatId)) {
       const result = await this._callTelegramApi('sendMessage', {
         chat_id: resolvedChatId,
         text,
         parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(),
+        reply_markup: this.getMainMenuKeyboard('USER'),
       });
-      return {
-        success: result?.ok ?? true,
-        channel: 'telegram-live',
-        chatId: resolvedChatId,
-        telegramResult: result,
-      };
+      return { success: result?.ok ?? true, channel: 'telegram-live', chatId: resolvedChatId, telegramResult: result };
     }
-
     return {
       success: true,
       channel: 'telegram-sandbox',
@@ -385,211 +746,330 @@ class TelegramBotService {
     };
   }
 
-  /**
-   * Send Password Reset OTP Code via Telegram
-   */
   async sendPasswordResetCode(targetIdentifier, resetCode, recipientName = 'Bạn') {
     this.reloadConfig();
     const resolvedChatId = await this.resolveChatId(targetIdentifier);
-
     const text = [
       `🔐 <b>[SAFESOLO] KHÔI PHỤC MẬT KHẨU TÀI KHOẢN</b>`,
       ``,
-      `Xin chào <b>${recipientName}</b>,`,
-      `Hệ thống nhận được yêu cầu đặt lại mật khẩu cho tài khoản SafeSolo của bạn.`,
-      ``,
-      `Mã khôi phục 6 chữ số:`,
+      `Xin chào <b>${recipientName}</b>, mã khôi phục 6 số của bạn là:`,
       `👉 <code>${resetCode}</code> 👈`,
-      ``,
-      `⏱️ <i>Mã có hiệu lực trong vòng 15 phút.</i>`,
-      `⚠️ <b>Cảnh báo:</b> Tuyệt đối không chia sẻ mã này cho bất kỳ ai để đảm bảo an toàn.`,
+      `⏱️ <i>Hiệu lực 15 phút. Tuyệt đối không chia sẻ mã này.</i>`,
     ].join('\n');
 
-    const logEntry = {
-      chatId: resolvedChatId,
-      recipientName,
-      resetCode,
-      text,
-      timestamp: new Date().toISOString(),
-    };
-    this.mockInbox.unshift(logEntry);
+    this.mockInbox.unshift({ chatId: resolvedChatId, recipientName, resetCode, text, timestamp: new Date().toISOString() });
     if (this.mockInbox.length > 50) this.mockInbox.pop();
-
-    console.log(`[TelegramBotService] Dispatching Password Reset Code ${resetCode} to Telegram ChatId: ${resolvedChatId}`);
 
     if (this.isConfigured && resolvedChatId && /^-?\d+$/.test(resolvedChatId)) {
       const result = await this._callTelegramApi('sendMessage', {
         chat_id: resolvedChatId,
         text,
         parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '🛡️ Mở SafeSolo App', url: 'https://safesolo.vn' }],
-          ],
-        },
       });
-      return {
-        success: result?.ok ?? true,
-        channel: 'telegram-live',
-        chatId: resolvedChatId,
-        telegramResult: result,
-      };
+      return { success: result?.ok ?? true, channel: 'telegram-live', chatId: resolvedChatId, telegramResult: result };
     }
-
     return {
       success: true,
       channel: 'telegram-sandbox',
       chatId: resolvedChatId,
       resetCodePreview: resetCode,
       message: `Đã gửi mã khôi phục mật khẩu qua Telegram Bot (@${this.botUsername}).`,
-      botLink: `https://t.me/${this.botUsername}?start=reset`,
     };
   }
 
-  /**
-   * Send Check-in Reminder with 1-Tap Inline Buttons
-   */
   async sendCheckinReminder(user, minutesUntilDeadline) {
     this.reloadConfig();
     const chatId = await this.resolveChatId(user.telegramChatId || user.telegramUsername);
-    if (!chatId || !/^-?\d+$/.test(chatId)) {
-      return { success: false, error: 'No numerical chatId' };
-    }
+    if (!chatId || !/^-?\d+$/.test(chatId)) return { success: false, error: 'No numerical chatId' };
 
-    const deadlineStr = formatVnTime(user.nextDeadline);
-    const customPromptHeader = user.telegramCustomPrompt
-      ? `💌 <b>Lời nhắc từ người thương:</b> <i>"${user.telegramCustomPrompt}"</i>\n\n`
-      : '';
     const text = [
       `⏰ <b>[SAFESOLO] NHẮC NHỞ ĐIỂM DANH BÌNH AN</b>`,
       ``,
-      customPromptHeader ? customPromptHeader : '',
-      `Xin chào <b>${user.fullName || 'bạn'}</b>,`,
-      `Bạn sắp đến hạn check-in định kỳ:`,
-      `⏱️ Còn khoảng <b>${Math.max(1, Math.round(minutesUntilDeadline))} phút</b> (Hạn chót: <b>${deadlineStr}</b>).`,
-      ``,
-      `Vui lòng bấm nút bên dưới để xác nhận bạn vẫn an toàn:`,
-    ].filter(Boolean).join('\n');
-
-    const inlineKeyboard = {
-      inline_keyboard: [
-        [
-          { text: '💚 Tôi Bình An (Check-in Ngay)', callback_data: `checkin:${user._id}` },
-          { text: '💤 Hoãn 1 giờ', callback_data: `snooze:${user._id}:60` },
-        ],
-        [
-          { text: '🚨 Phát Báo Động SOS Khẩn Cấp', callback_data: `sos:${user._id}` },
-        ],
-      ],
-    };
+      user.telegramCustomPrompt ? `💌 <i>"${user.telegramCustomPrompt}"</i>\n` : '',
+      `Xin chào <b>${user.fullName || 'bạn'}</b>, còn khoảng <b>${Math.max(1, Math.round(minutesUntilDeadline))} phút</b> tới mốc an toàn (${formatVnTime(user.nextDeadline)}).`,
+      `Bấm nút bên dưới để xác nhận bạn vẫn ổn nhé:`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const res = await this._callTelegramApi('sendMessage', {
       chat_id: chatId,
       text,
       parse_mode: 'HTML',
-      reply_markup: inlineKeyboard,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: '💚 Tôi Bình An (Check-in Ngay)', callback_data: `checkin:${user._id}` },
+            { text: '💤 Hoãn 1 giờ', callback_data: `snooze:${user._id}:60` },
+          ],
+          [{ text: '🚨 Phát Báo Động SOS Khẩn Cấp', callback_data: `sos:${user._id}` }],
+        ],
+      },
     });
-
     return { success: res?.ok ?? false, result: res };
   }
 
-  /**
-   * Send Check-in Warning when overdue
-   */
   async sendCheckinWarning(user, overdueMinutes) {
     this.reloadConfig();
     const chatId = await this.resolveChatId(user.telegramChatId || user.telegramUsername);
-    if (!chatId || !/^-?\d+$/.test(chatId)) {
-      return { success: false, error: 'No numerical chatId' };
-    }
+    if (!chatId || !/^-?\d+$/.test(chatId)) return { success: false, error: 'No numerical chatId' };
 
     const text = [
-      `⚠️ <b>[SAFESOLO] CẢNH BÁO QUÁ HẠN CHECK-IN!</b> ⚠️`,
+      `⚠️ <b>[SAFESOLO] BẠN ĐÃ QUÁ HẠN ĐIỂM DANH ${overdueMinutes} PHÚT!</b>`,
       ``,
-      `<b>${user.fullName}</b> ơi! Bạn đã quá hạn điểm danh <b>${overdueMinutes} phút</b>!`,
-      `Nếu không có phản hồi, hệ thống sẽ tự động gửi báo động Cấp cứu SOS tới danh sách Người bảo hộ!`,
-      ``,
-      `Bấm ngay nút bên dưới nếu bạn vẫn an toàn:`,
+      `<b>${user.fullName}</b> ơi! Nếu không có phản hồi, SafeSolo sẽ thông báo cho Người bảo hộ của bạn.`,
+      `Bấm nút bên dưới ngay nếu bạn vẫn bình an:`,
     ].join('\n');
-
-    const inlineKeyboard = {
-      inline_keyboard: [
-        [
-          { text: '✅ TÔI AN TOÀN (HỦY CẢNH BÁO)', callback_data: `checkin:${user._id}` },
-        ],
-        [
-          { text: '🆘 CẦN CỨU HỘ KHẨN CẤP (SOS)', callback_data: `sos:${user._id}` },
-        ],
-      ],
-    };
 
     const res = await this._callTelegramApi('sendMessage', {
       chat_id: chatId,
       text,
       parse_mode: 'HTML',
-      reply_markup: inlineKeyboard,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '✅ TÔI AN TOÀN (HỦY CẢNH BÁO)', callback_data: `checkin:${user._id}` }],
+          [{ text: '🆘 CẦN CỨU HỘ KHẨN CẤP (SOS)', callback_data: `sos:${user._id}` }],
+        ],
+      },
     });
-
     return { success: res?.ok ?? false, result: res };
   }
 
-  /**
-   * Send Emergency SOS alert to Guardian on Telegram
-   */
   async sendEmergencyAlert(chatId, alertData) {
-    this.reloadConfig();
-    const resolvedChatId = await this.resolveChatId(chatId);
-
-    const text = [
-      `🚨 <b>CẢNH BÁO KHẨN CẤP SAFESOLO SOS!</b> 🚨`,
-      ``,
-      `Nạn nhân: <b>${alertData.victimName}</b>`,
-      `Tình trạng: <b>${alertData.status || 'GẶP NGUY HIỂM'}</b>`,
-      alertData.heartRate ? `❤️ Nhịp tim: ${alertData.heartRate} BPM` : '',
-      alertData.battery ? `🔋 Pin: ${alertData.battery}%` : '',
-      alertData.address ? `📍 Địa điểm: ${alertData.address}` : '',
-      alertData.mapUrl ? `🗺️ Bản đồ: <a href="${alertData.mapUrl}">Xem vị trí GPS</a>` : '',
-      ``,
-      `<i>Vui lòng liên hệ với nạn nhân ngay lập tức!</i>`,
-    ].filter(Boolean).join('\n');
-
-    if (this.isConfigured && resolvedChatId && /^-?\d+$/.test(resolvedChatId)) {
-      await this._callTelegramApi('sendMessage', {
-        chat_id: resolvedChatId,
-        text,
-        parse_mode: 'HTML',
-      });
-    }
-
-    return { success: true };
+    return this.sendGuardianSosAlert({
+      chatId,
+      incidentId: alertData.incidentId || 'SOS_DIRECT',
+      victimName: alertData.victimName,
+      phone: alertData.phone || '',
+      location: alertData.location || null,
+      medicalNotes: alertData.status || '',
+      covert: Boolean(alertData.covert),
+    });
   }
 
   /**
-   * Handle incoming Callback Query (Inline Button Click)
+   * Xử lý Callback Query (Inline Buttons) — Có Chống Trùng + RBAC Nghiêm Ngặt + Zero-Mock
    */
   async handleCallbackQuery(cbQuery) {
     const id = cbQuery.id;
-    const data = cbQuery.data || '';
-    const chatId = cbQuery.message?.chat?.id;
+    const data = String(cbQuery.data || '').trim();
+    const chatId = cbQuery.message?.chat?.id ? String(cbQuery.message.chat.id) : String(cbQuery.from?.id || '');
     const messageId = cbQuery.message?.message_id;
-    const fromId = String(cbQuery.from?.id);
+    const fromId = String(cbQuery.from?.id || chatId);
 
-    console.log(`[TelegramBotService] Callback query from ${fromId}: "${data}"`);
+    // Chống bấm đúp callback trong 2 giây
+    const cbKey = `${fromId}:${data}`;
+    const nowMs = Date.now();
+    if (this.recentCallbacks.get(cbKey) > nowMs) {
+      await this._callTelegramApi('answerCallbackQuery', { callback_query_id: id, text: 'Đang xử lý...' });
+      return { ok: true, deduped: true };
+    }
+    this.recentCallbacks.set(cbKey, nowMs + 2000);
+    if (this.recentCallbacks.size > 300) this.recentCallbacks.clear();
 
     const User = require('../models/User');
 
-    // 1. Check-in action
-    if (data.startsWith('checkin:')) {
-      const userId = data.split(':')[1];
-      let user = userId ? await User.findById(userId) : null;
-      if (!user) {
-        user = await User.findOne({ telegramChatId: fromId });
+    // A. LỆNH CHỈ HUY TOC TRỰC TIẾP TRÊN TELEGRAM (toc_cmd:<action>:<incidentId>) — BẮT BUỘC XÁC THỰC RBAC
+    if (data.startsWith('toc_cmd:')) {
+      const [, action, incidentId] = data.split(':');
+      const binding = await communicationHubService.getTocBindingByChatId(fromId);
+      if (!binding || !['superadmin', 'dispatcher'].includes(binding.role)) {
+        await this._callTelegramApi('answerCallbackQuery', {
+          callback_query_id: id,
+          text: '⛔ Từ chối: Tài khoản Telegram này chưa được cấp quyền Chỉ huy TOC!',
+          show_alert: true,
+        });
+        return { ok: false, unauthorized: true, action: 'toc_cmd_denied' };
       }
 
+      const adminActor = {
+        id: binding.adminId,
+        name: binding.name,
+        email: binding.email,
+        role: binding.role,
+        badgeNumber: binding.badgeNumber,
+      };
+
+      try {
+        let feedbackText = 'Đã thực thi lệnh TOC!';
+        if (action === 'claim') {
+          const tocSocket = require('../sockets/tocSocket');
+          const claimRes = tocSocket.claimCaseInternal({
+            entityType: 'INCIDENT',
+            entityId: incidentId,
+            operator: adminActor,
+            forceTakeover: binding.role === 'superadmin',
+          });
+          feedbackText = claimRes.ok
+            ? `🔒 Đã khóa tiếp nhận ca ${incidentId.slice(0, 8)} cho ${binding.name}!`
+            : `⚠️ Ca đang do ${claimRes.claimedBy?.operatorName || 'cán bộ khác'} xử lý!`;
+        } else {
+          const aiIncidentCommanderService = require('./aiIncidentCommanderService');
+          const actionMap = {
+            dispatch: 'SOP_DISPATCH_TOP_HEROES',
+            expand: 'SOP_EXPAND_RING2_BUDDY',
+            sbar115: 'SOP_PREALERT_HOSPITAL_115',
+            resolve: 'SOP_RESOLVE_ALL_CLEAR',
+          };
+          const sopCode = actionMap[action] || 'SOP_DISPATCH_TOP_HEROES';
+          const execRes = await aiIncidentCommanderService.executeRealSopAction(
+            incidentId,
+            sopCode,
+            adminActor,
+            { note: `Thực thi trực tiếp từ Telegram TOC (${binding.badgeNumber})` },
+          );
+          feedbackText = execRes.summaryMessage || `✅ Hoàn tất ${sopCode} từ Telegram TOC!`;
+        }
+
+        await communicationHubService.recordCommunicationLog({
+          channel: 'TELEGRAM',
+          direction: 'INBOUND_ACTION',
+          templateType: 'TOC_COMMAND',
+          recipientRole: 'TOC_ADMIN',
+          recipientTarget: fromId,
+          recipientMasked: `${binding.name} (${binding.badgeNumber})`,
+          incidentId,
+          subjectOrPreview: `[Telegram TOC] ${action.toUpperCase()} -> ${feedbackText}`,
+          status: 'ACKNOWLEDGED',
+          ackAction: `TOC_${action.toUpperCase()}`,
+          acknowledgedBy: binding.name,
+          acknowledgedAt: new Date(),
+        });
+
+        await this._callTelegramApi('answerCallbackQuery', {
+          callback_query_id: id,
+          text: feedbackText.slice(0, 190),
+          show_alert: true,
+        });
+        await this.sendMessage({
+          chatId,
+          text: `✅ <b>[XÁC NHẬN LỆNH TOC]</b>\n👤 Chỉ huy: <b>${binding.name}</b> (<code>${binding.badgeNumber}</code>)\n🆔 Ca: <code>${incidentId}</code>\n📌 Kết quả: ${feedbackText}`,
+          parse_mode: 'HTML',
+        });
+        return { ok: true, action: `toc_cmd_${action}`, incidentId };
+      } catch (err) {
+        await this._callTelegramApi('answerCallbackQuery', {
+          callback_query_id: id,
+          text: `⚠️ Lỗi lệnh TOC: ${err.message}`,
+          show_alert: true,
+        });
+        return { ok: false, error: err.message };
+      }
+    }
+
+    // B. GUARDIAN 1-TAP ACK (guardian_ack:<inc>:<status>)
+    if (data.startsWith('guardian_ack:')) {
+      const [, targetIdOrToken, ackStatus = 'ACK_EN_ROUTE'] = data.split(':');
+      const emergencyService = require('./emergencyService');
+      const guardianName = cbQuery.from?.first_name
+        ? `${cbQuery.from.first_name}${cbQuery.from.last_name ? ' ' + cbQuery.from.last_name : ''}`
+        : `Người bảo hộ (${fromId})`;
+
+      try {
+        await emergencyService.recordGuardianAck(targetIdOrToken, {
+          ackStatus,
+          guardianName,
+          channel: 'TELEGRAM_INLINE',
+          note: `Phản hồi 1-chạm từ Telegram (${ackStatus})`,
+        });
+      } catch (_) {}
+
+      await communicationHubService.markLogAcknowledged({
+        incidentId: targetIdOrToken,
+        ackAction: ackStatus,
+        acknowledgedBy: guardianName,
+      });
+      await communicationHubService.recordCommunicationLog({
+        channel: 'TELEGRAM',
+        direction: 'INBOUND_ACTION',
+        templateType: 'SOS_GUARDIAN',
+        recipientRole: 'GUARDIAN',
+        recipientTarget: fromId,
+        recipientMasked: guardianName,
+        incidentId: targetIdOrToken,
+        subjectOrPreview: `Người thân ${guardianName} bấm ${ackStatus} trên Telegram`,
+        status: 'ACKNOWLEDGED',
+        ackAction: ackStatus,
+        acknowledgedBy: guardianName,
+        acknowledgedAt: new Date(),
+      });
+
+      try {
+        const { emitTocEvent } = require('../sockets/tocSocket');
+        emitTocEvent('GUARDIAN_TELEGRAM_ACK', {
+          incidentId: targetIdOrToken,
+          guardianName,
+          ackStatus,
+          message:
+            ackStatus === 'ACK_NEED_115'
+              ? `🚨 Người thân ${guardianName} báo qua Telegram: CẦN 115 KHẨN CẤP!`
+              : `✅ Người thân ${guardianName} đã xác nhận nắm thông tin trên Telegram.`,
+        });
+      } catch (_) {}
+
+      await this._callTelegramApi('answerCallbackQuery', {
+        callback_query_id: id,
+        text: ackStatus === 'ACK_NEED_115'
+          ? '🚨 Đã báo TOC ưu tiên hỗ trợ 115 khẩn cấp!'
+          : '✅ Đã ghi nhận bạn đang xử lý / tới hiện trường!',
+        show_alert: false,
+      });
+
+      if (chatId && messageId) {
+        const ackFooter =
+          ackStatus === 'ACK_NEED_115'
+            ? `\n\n🚑 <b>ĐÃ BÁO TOC CẦN 115 KHẨN</b> bởi ${guardianName} lúc ${formatVnTime(new Date())}`
+            : `\n\n✅ <b>ĐÃ XÁC NHẬN ĐANG XỬ LÝ</b> bởi ${guardianName} lúc ${formatVnTime(new Date())}`;
+        await this._callTelegramApi('editMessageText', {
+          chat_id: chatId,
+          message_id: messageId,
+          text: `${cbQuery.message?.text || 'Cảnh báo SOS SafeSolo'}${ackFooter}`,
+          parse_mode: 'HTML',
+        }).catch(() => {});
+      }
+      return { ok: true, action: 'guardian_ack', ackStatus };
+    }
+
+    // C. XEM HỒ SƠ Y TẾ ICE NHÓM 36 TỪ NÚT TELEGRAM (guardian_ice:<inc>)
+    if (data.startsWith('guardian_ice:')) {
+      const incidentId = data.split(':')[1];
+      let iceText = '📋 <b>HỒ SƠ Y TẾ KHẨN CẤP (ICE)</b>\nChưa tìm thấy thông tin y tế chi tiết cho mã ca này.';
+      if (mongoose.connection.readyState === 1 && incidentId) {
+        const RescueIncident = require('../models/RescueIncident');
+        const { resolveRealMedicalSnapshot } = require('./guardianResolverService');
+        const inc = await RescueIncident.findById(incidentId).lean().catch(() => null);
+        if (inc) {
+          const victim = inc.victimId ? await User.findById(inc.victimId).lean().catch(() => null) : null;
+          const med = await resolveRealMedicalSnapshot(inc.victimId, victim || {}).catch(() => null);
+          iceText = [
+            `📋 <b>HỒ SƠ Y TẾ KHẨN CẤP (CHUẨN BỆNH VIỆN)</b>`,
+            `👤 Nạn nhân: <b>${victim?.fullName || 'Nạn nhân SafeSolo'}</b>`,
+            `🩸 Nhóm máu: <b>${med?.bloodType || 'Chưa rõ'}</b>${med?.bloodTypeVerified ? ' ✓ (Đã xét nghiệm)' : ''}`,
+            `⛔ Dị ứng: <b>${med?.severeAllergies || med?.allergies || 'Chưa ghi nhận'}</b>${med?.hasEpiPen ? ' · Có EpiPen' : ''}`,
+            `🩺 Bệnh nền: ${med?.conditions || 'Chưa ghi nhận'}`,
+            `💊 Thuốc đang dùng: ${med?.medications || 'Chưa ghi nhận'}`,
+            med?.implantedDevices ? `🫀 Thiết bị cấy ghép: <b>${med.implantedDevices}</b>` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
+      }
+      await this._callTelegramApi('answerCallbackQuery', { callback_query_id: id, text: 'Đã mở hồ sơ Y tế ICE' });
+      await this.sendMessage({ chatId, text: iceText, parse_mode: 'HTML' });
+      return { ok: true, action: 'guardian_ice_sent' };
+    }
+
+    // D. CHECK-IN 1 CHẠM
+    if (data.startsWith('checkin:')) {
+      const userId = data.split(':')[1];
+      let user = userId && mongoose.connection.readyState === 1 ? await User.findById(userId).catch(() => null) : null;
+      if (!user && mongoose.connection.readyState === 1) {
+        user = await User.findOne({ telegramChatId: fromId }).catch(() => null);
+      }
       if (!user) {
         await this._callTelegramApi('answerCallbackQuery', {
           callback_query_id: id,
-          text: 'Không tìm thấy hồ sơ người dùng liên kết!',
+          text: 'Chưa liên kết tài khoản SafeSolo! Gõ /start để lấy liên kết.',
           show_alert: true,
         });
         return { ok: true };
@@ -605,63 +1085,35 @@ class TelegramBotService {
       user.lastWarningAt = null;
       await user.save();
 
-      // Emit socket update
       try {
         const { getIo } = require('../sockets/socketServer');
         const io = getIo();
-        if (io) {
-          io.emit('CHECKIN_CONFIRMED', {
-            userId: user._id,
-            currentStatus: 'SAFE',
-            lastCheckinTime: user.lastCheckinTime,
-            nextDeadline: user.nextDeadline,
-          });
-        }
-      } catch {
-        // ignore
-      }
+        io?.to(`user:${user._id}`).emit('CHECKIN_CONFIRMED', {
+          userId: user._id,
+          currentStatus: 'SAFE',
+          lastCheckinTime: user.lastCheckinTime,
+          nextDeadline: user.nextDeadline,
+        });
+      } catch (_) {}
 
-      // Answer Telegram Toast
-      await this._callTelegramApi('answerCallbackQuery', {
-        callback_query_id: id,
-        text: '✅ Điểm danh an toàn thành công!',
-        show_alert: false,
-      });
-
-      // Update the Telegram message
-      const updatedText = [
-        `✅ <b>ĐIỂM DANH AN TOÀN THÀNH CÔNG!</b> 💚`,
-        ``,
-        `Tuyệt vời! SafeSolo đã ghi nhận trạng thái bình an của <b>${user.fullName}</b>.`,
-        `🕒 Thời gian điểm danh: <b>${formatVnTime(now)}</b>`,
-        `⏱️ Hạn check-in tiếp theo: <b>${formatVnTime(user.nextDeadline)}</b> (${Math.round(intervalMins / 60)} giờ nữa).`,
-        ``,
-        `Chúc bạn một ngày tràn đầy năng lượng và an lành! ✨`,
-      ].join('\n');
-
+      await this._callTelegramApi('answerCallbackQuery', { callback_query_id: id, text: '✅ Điểm danh an toàn thành công!' });
       if (chatId && messageId) {
         await this._callTelegramApi('editMessageText', {
           chat_id: chatId,
           message_id: messageId,
-          text: updatedText,
+          text: `✅ <b>ĐIỂM DANH AN TOÀN THÀNH CÔNG!</b> 💚\n👤 <b>${user.fullName}</b>\n🕒 Lúc: <b>${formatVnTime(now)}</b>\n⏱️ Mốc kế tiếp: <b>${formatVnTime(user.nextDeadline)}</b>`,
           parse_mode: 'HTML',
         });
       }
-
       return { ok: true, action: 'checkin_confirmed' };
     }
 
-    // 2. Snooze action (hoãn 1 giờ)
+    // E. SNOOZE 1H
     if (data.startsWith('snooze:')) {
-      const parts = data.split(':');
-      const userId = parts[1];
-      const snoozeMinutes = Number(parts[2] || 60);
-
-      let user = userId ? await User.findById(userId) : null;
-      if (!user) {
-        user = await User.findOne({ telegramChatId: fromId });
-      }
-
+      const [, userId, minsRaw] = data.split(':');
+      const snoozeMinutes = Number(minsRaw || 60);
+      let user = userId ? await User.findById(userId).catch(() => null) : null;
+      if (!user) user = await User.findOne({ telegramChatId: fromId }).catch(() => null);
       if (user) {
         const currentDeadline = user.nextDeadline ? new Date(user.nextDeadline).getTime() : Date.now();
         user.nextDeadline = new Date(Math.max(Date.now(), currentDeadline) + snoozeMinutes * 60 * 1000);
@@ -669,26 +1121,12 @@ class TelegramBotService {
         user.lastReminderAt = null;
         user.lastWarningAt = null;
         await user.save();
-
-        await this._callTelegramApi('answerCallbackQuery', {
-          callback_query_id: id,
-          text: `💤 Đã hoãn thêm ${snoozeMinutes} phút!`,
-        });
-
-        const snoozeText = [
-          `💤 <b>ĐÃ GIA HẠN THỜI GIAN CHECK-IN</b>`,
-          ``,
-          `Đã cộng thêm <b>${snoozeMinutes} phút</b> vào mốc an toàn của <b>${user.fullName}</b>.`,
-          `⏱️ Hạn check-in mới: <b>${formatVnTime(user.nextDeadline)}</b>.`,
-          ``,
-          `Khi bạn rảnh rỗi, hãy bấm <b>"💚 Điểm Danh An Toàn"</b> ở thanh menu nhé!`,
-        ].join('\n');
-
+        await this._callTelegramApi('answerCallbackQuery', { callback_query_id: id, text: `💤 Đã hoãn thêm ${snoozeMinutes} phút!` });
         if (chatId && messageId) {
           await this._callTelegramApi('editMessageText', {
             chat_id: chatId,
             message_id: messageId,
-            text: snoozeText,
+            text: `💤 <b>ĐÃ GIA HẠN +${snoozeMinutes} PHÚT</b>\n⏱️ Mốc an toàn mới: <b>${formatVnTime(user.nextDeadline)}</b>.`,
             parse_mode: 'HTML',
           });
         }
@@ -696,42 +1134,29 @@ class TelegramBotService {
       return { ok: true, action: 'snooze_confirmed' };
     }
 
-    // 3. SOS action
+    // F. PHÁT SOS TỪ TELEGRAM
     if (data.startsWith('sos:')) {
       const userId = data.split(':')[1];
-      let user = userId ? await User.findById(userId) : null;
-      if (!user) {
-        user = await User.findOne({ telegramChatId: fromId });
-      }
-
+      let user = userId && userId !== 'direct' ? await User.findById(userId).catch(() => null) : null;
+      if (!user) user = await User.findOne({ telegramChatId: fromId }).catch(() => null);
       if (user) {
         try {
           const { triggerSosForUser } = require('./sosService');
           const { getIo } = require('../sockets/socketServer');
-          const io = getIo();
-          await triggerSosForUser(io, user);
+          await triggerSosForUser(getIo(), user, { triggerSource: 'TELEGRAM_SOS_BUTTON' });
         } catch (e) {
           console.warn('[TelegramBotService] SOS trigger error:', e.message);
         }
-
         await this._callTelegramApi('answerCallbackQuery', {
           callback_query_id: id,
           text: '🚨 ĐÃ PHÁT TÍN HIỆU SOS KHẨN CẤP!',
           show_alert: true,
         });
-
-        const sosText = [
-          `🚨 <b>ĐÃ PHÁT TÍN HIỆU CẤP CỨU SOS!</b> 🚨`,
-          ``,
-          `Hệ thống SafeSolo đã ngay lập tức kích hoạt chuông cảnh báo và gửi định vị GPS hiện tại tới toàn bộ Người bảo hộ của bạn!`,
-          `Hãy cố gắng giữ bình tĩnh và tìm nơi an toàn nhất.`,
-        ].join('\n');
-
         if (chatId && messageId) {
           await this._callTelegramApi('editMessageText', {
             chat_id: chatId,
             message_id: messageId,
-            text: sosText,
+            text: `🚨 <b>ĐÃ PHÁT TÍN HIỆU CẤP CỨU SOS!</b>\nHệ thống đã báo Người bảo hộ & Trung tâm 115 TOC kèm định vị GPS gần nhất của bạn.`,
             parse_mode: 'HTML',
           });
         }
@@ -739,34 +1164,46 @@ class TelegramBotService {
       return { ok: true, action: 'sos_triggered' };
     }
 
-    // 4. Accept Incident action (Hiệp sĩ nhận ca cứu nạn)
+    // G. HIỆP SĨ NHẬN CA (ZERO IMPERSONATION · BẮT BUỘC KYC VERIFIED · CHỐNG TIER B ĐI LẺ NGHI BẪY)
     if (data.startsWith('accept_incident:')) {
       const incidentId = data.split(':')[1];
-      const radarService = require('./radarService');
+      const user = mongoose.connection.readyState === 1
+        ? await User.findOne({ telegramChatId: fromId })
+        : null;
 
-      let user = await User.findOne({ telegramChatId: fromId });
-      if (!user) {
-        user = await User.findOne({ isHero: true });
-      }
-
-      try {
-        const acceptRes = await radarService.acceptRescueIncident(incidentId, user?._id || fromId);
+      if (!user || !user.isKycVerified) {
         await this._callTelegramApi('answerCallbackQuery', {
           callback_query_id: id,
-          text: '🚗 ĐÃ TIẾP NHẬN CA CỨU NẠN THÀNH CÔNG!',
+          text: '⛔ Từ chối: Bạn cần liên kết tài khoản Hiệp sĩ đã vượt qua thẩm định KYC 6 Ngạch để nhận ca!',
+          show_alert: true,
+        });
+        return { ok: false, reason: 'HERO_KYC_REQUIRED' };
+      }
+
+      const radarService = require('./radarService');
+      try {
+        const acceptRes = await radarService.acceptRescueIncident(incidentId, user._id);
+        await this._callTelegramApi('answerCallbackQuery', {
+          callback_query_id: id,
+          text: '🛡️ ĐÃ TIẾP NHẬN CA CỨU NẠN THÀNH CÔNG!',
           show_alert: true,
         });
 
-        const victim = acceptRes.incident?.victim || {};
+        const inc = acceptRes.incident || {};
+        const lat = inc.exactLat ?? inc.fuzzedLat;
+        const lng = inc.exactLng ?? inc.fuzzedLng;
+        const mapBtn =
+          Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+            ? [{ text: '🗺️ Chỉ Đường GPS Hiện Trường', url: `https://www.google.com/maps?q=${lat},${lng}` }]
+            : [];
+
         const acceptedText = [
-          `🚗 <b>ĐÃ TIẾP NHẬN NHIỆM VỤ CẤP CỨU NGOẠI VIỆN!</b> 🛡️`,
+          `🛡️ <b>ĐÃ TIẾP NHẬN NHIỆM VỤ CỨU HỘ!</b>`,
           ``,
-          `Hiệp sĩ tiếp nhận: <b>${user?.fullName || 'Hiệp sĩ SafeSolo'}</b>`,
-          `Nạn nhân: <b>${victim.fullName || 'Nạn nhân khẩn cấp'}</b>`,
-          `Địa chỉ: <b>${acceptRes.incident?.approxAddress || '227 Nguyễn Văn Cừ, Quận 5'}</b>`,
-          `Tình trạng: <b>${acceptRes.incident?.medicalSnapshot?.emergencyNotes || 'Cần hỗ trợ sơ cứu ngoại viện'}</b>`,
-          ``,
-          `⏱️ <i>Vui lòng bật định vị và di chuyển tiếp cận hiện trường ngay lập tức!</i>`,
+          `👤 Hiệp sĩ: <b>${user.fullName}</b>`,
+          `📍 Địa chỉ: <b>${inc.approxAddress || 'Xem bản đồ GPS bên dưới'}</b>`,
+          `🏥 Ghi chú y tế: ${inc.medicalSnapshot?.emergencyNotes || inc.medicalSnapshot?.summary || 'Đang đồng bộ trên App'}`,
+          `🔑 Mã xác thực 4 số sẽ hiển thị trên ứng dụng SafeSolo khi tiếp cận.`,
         ].join('\n');
 
         if (chatId && messageId) {
@@ -777,11 +1214,14 @@ class TelegramBotService {
             parse_mode: 'HTML',
             reply_markup: {
               inline_keyboard: [
+                ...(mapBtn.length ? [mapBtn] : []),
                 [
-                  { text: '🗺️ Mở Bản Đồ Chỉ Đường', url: `https://www.google.com/maps?q=${acceptRes.incident?.fuzzedLat || 10.7626},${acceptRes.incident?.fuzzedLng || 106.6822}` },
+                  { text: '📍 Đã Tới Hiện Trường', callback_data: `hero_arrived:${incidentId}` },
+                  { text: '🛡️ HeroShield An Toàn', callback_data: `heroshield_ok:${incidentId}` },
                 ],
                 [
                   { text: '⚡ Mở Tủ AED Gần Nhất', callback_data: `open_aed:nearest` },
+                  { text: '🆘 HERO PANIC!', callback_data: `hero_panic:${incidentId}` },
                 ],
               ],
             },
@@ -791,552 +1231,542 @@ class TelegramBotService {
       } catch (err) {
         await this._callTelegramApi('answerCallbackQuery', {
           callback_query_id: id,
-          text: `⚠️ Lỗi nhận ca: ${err.message}`,
+          text: `⚠️ Không thể nhận ca: ${err.message}`,
           show_alert: true,
         });
-        return { ok: true };
+        return { ok: false, error: err.message };
       }
     }
 
-    // 5. Open AED Cabinet action
+    // H. VÒNG ĐỜI HIỆP SĨ: ĐÃ TỚI HIỆN TRƯỜNG / HEROSHIELD CHECK-IN / HERO PANIC
+    if (data.startsWith('hero_arrived:') || data.startsWith('heroshield_ok:') || data.startsWith('hero_panic:')) {
+      const [evtType, incidentId] = data.split(':');
+      const user = mongoose.connection.readyState === 1 ? await User.findOne({ telegramChatId: fromId }).lean() : null;
+      const heroName = user?.fullName || cbQuery.from?.first_name || 'Hiệp sĩ SafeSolo';
+
+      if (evtType === 'hero_arrived' && mongoose.connection.readyState === 1) {
+        const RescueIncident = require('../models/RescueIncident');
+        await RescueIncident.updateOne(
+          { _id: incidentId },
+          { $set: { status: 'ON_SCENE', heroArrivedAt: new Date() } },
+        ).catch(() => {});
+        await this._callTelegramApi('answerCallbackQuery', { callback_query_id: id, text: '📍 Đã báo TOC: Hiệp sĩ đã tới hiện trường!' });
+      } else if (evtType === 'heroshield_ok') {
+        await this._callTelegramApi('answerCallbackQuery', { callback_query_id: id, text: '🛡️ Đã ghi nhận Check-in An toàn HeroShield!' });
+      } else if (evtType === 'hero_panic') {
+        try {
+          const { emitTocEvent } = require('../sockets/tocSocket');
+          emitTocEvent('HERO_PANIC', {
+            incidentId,
+            heroName,
+            message: `🆘 Hiệp sĩ ${heroName} vừa kích hoạt HERO PANIC qua Telegram tại ca ${incidentId}!`,
+          });
+        } catch (_) {}
+        await this.sendSlaBreachTocAlert({
+          incidentId,
+          category: 'HERO_PANIC',
+          title: `Hiệp sĩ ${heroName} kích hoạt PANIC tại ca ${incidentId} — Cần chi viện & báo 113 ngay!`,
+          isHeroPanic: true,
+        });
+        await this._callTelegramApi('answerCallbackQuery', {
+          callback_query_id: id,
+          text: '🆘 ĐÃ BÁO ĐỘNG HERO PANIC KHẨN TỚI TRUNG TÂM TOC!',
+          show_alert: true,
+        });
+      }
+
+      await communicationHubService.recordCommunicationLog({
+        channel: 'TELEGRAM',
+        direction: 'INBOUND_ACTION',
+        templateType: evtType === 'hero_panic' ? 'HERO_PANIC' : 'HERO_DISPATCH',
+        recipientRole: 'HERO',
+        recipientTarget: fromId,
+        recipientMasked: heroName,
+        incidentId,
+        subjectOrPreview: `Hiệp sĩ ${heroName} báo ${evtType} qua Telegram`,
+        status: 'ACKNOWLEDGED',
+        ackAction: evtType.toUpperCase(),
+        acknowledgedBy: heroName,
+        acknowledgedAt: new Date(),
+      });
+      return { ok: true, action: evtType };
+    }
+
+    // I. MỞ TỦ AED
     if (data.startsWith('open_aed:')) {
       const safePointService = require('./safePointService');
       const result = await safePointService.unlockSafePointCabinet('default', fromId, null, 'Cấp cứu ngừng tim AHA qua Telegram');
-
       await this._callTelegramApi('answerCallbackQuery', {
         callback_query_id: id,
         text: `MÃ OTP MỞ TỦ AED: ${result.unlockOtp}`,
         show_alert: true,
       });
-
-      const aedText = [
-        `⚡ <b>MỞ KHÓA TỦ MÁY SỐC TIM OPENAED THÀNH CÔNG!</b> 🫀`,
-        ``,
-        `Trạm: <b>${result.stationName}</b>`,
-        `🔑 <b>MÃ MỞ TỦ (OTP 6 SỐ):</b> <code>${result.unlockOtp}</code>`,
-        `⏱️ Hiệu lực: <b>300 giây (5 phút)</b>`,
-        ``,
-        `📋 <b>Hướng dẫn thao tác:</b>`,
-        `1. Nhập mã OTP 6 số trên bàn phím cảm ứng của tủ SafePoint.`,
-        `2. Rút máy sốc tim AED và túi cấp cứu mang đến hiện trường.`,
-        `3. Khởi động máy AED và dán điện cực theo giọng nói hướng dẫn.`,
-      ].join('\n');
-
       if (chatId && messageId) {
         await this._callTelegramApi('editMessageText', {
           chat_id: chatId,
           message_id: messageId,
-          text: aedText,
+          text: `⚡ <b>MỞ KHÓA TỦ MÁY SỐC TIM OPENAED!</b>\n🏥 Trạm: <b>${result.stationName}</b>\n🔑 Mã TOTP 6 số: <code>${result.unlockOtp}</code> (Hiệu lực 5 phút)`,
           parse_mode: 'HTML',
         });
       }
       return { ok: true, action: 'aed_unlocked' };
     }
 
-    // 5b. Guardian 1-Tap ACK action
-    if (data.startsWith('guardian_ack:')) {
-      const parts = data.split(':');
-      const targetIdOrToken = parts[1];
-      const ackStatus = parts[2] || 'ACK_EN_ROUTE';
-      const emergencyService = require('./emergencyService');
-      const guardianName = cbQuery.from?.first_name
-        ? `${cbQuery.from.first_name}${cbQuery.from.last_name ? ' ' + cbQuery.from.last_name : ''}`
-        : `Telegram Guardian (${fromId})`;
-      try {
-        await emergencyService.recordGuardianAck(targetIdOrToken, {
-          ackStatus,
-          guardianName,
-          channel: 'TELEGRAM_INLINE',
-          note: `Phản hồi 1-chạm từ Telegram (${ackStatus})`,
-        });
-      } catch (_) {}
-
-      await this._callTelegramApi('answerCallbackQuery', {
-        callback_query_id: id,
-        text: ackStatus === 'ACK_NEED_115'
-          ? '🚨 Đã báo TOC ưu tiên hỗ trợ 115 khẩn cấp!'
-          : '✅ Đã ghi nhận bạn đang xử lý / tới hiện trường!',
-        show_alert: false,
-      });
-      return { ok: true, action: 'guardian_ack', ackStatus };
-    }
-
-    // 6. Donate Blood action
-    if (data.startsWith('donate_blood:')) {
-      const requestId = data.split(':')[1];
-      const bloodRelayService = require('./bloodRelayService');
-
-      let user = await User.findOne({ telegramChatId: fromId });
-      const donorName = user?.fullName || 'Tình nguyện viên';
-
-      try {
-        const pledge = await bloodRelayService.acceptBloodDonation(requestId, user?._id || fromId, user?.bloodType || 'O-', 350);
-        await this._callTelegramApi('answerCallbackQuery', {
-          callback_query_id: id,
-          text: '🩸 ĐÃ XÁC NHẬN TIẾP SỨC MÁU KHẨN CẤP!',
-          show_alert: true,
-        });
-
-        const bloodText = [
-          `🩸 <b>XÁC NHẬN ĐĂNG KÝ TIẾP SỨC MÁU HIẾM!</b> 💖`,
-          ``,
-          `Tình nguyện viên: <b>${donorName}</b>`,
-          `Bệnh viện tiếp nhận: <b>${pledge.request?.hospitalName || 'Bệnh viện Chợ Rẫy TP.HCM'}</b>`,
-          `Nhóm máu: <b>${pledge.request?.targetBloodGroup || 'O- STAT'}</b>`,
-          ``,
-          `🎫 <b>MÃ ƯU TIÊN FAST-TRACK QR:</b>`,
-          `👉 <code>${pledge.pledge?.fastTrackQr || 'FAST-TRACK-CR-STAT-0992'}</code> 👈`,
-          ``,
-          `<i>Đưa mã này tại Bàn Tiếp Đón Cấp Cứu để vào thẳng phòng lấy máu không cần lấy số chờ!</i>`,
-          `🌟 <i>Hệ thống sẽ cộng +25 điểm Trust Score sau khi hoàn tất.</i>`,
-        ].join('\n');
-
-        if (chatId && messageId) {
-          await this._callTelegramApi('editMessageText', {
-            chat_id: chatId,
-            message_id: messageId,
-            text: bloodText,
-            parse_mode: 'HTML',
-          });
-        }
-        return { ok: true, action: 'blood_pledged' };
-      } catch (err) {
-        await this._callTelegramApi('answerCallbackQuery', {
-          callback_query_id: id,
-          text: `⚠️ Lỗi: ${err.message}`,
-          show_alert: true,
-        });
-        return { ok: true };
-      }
-    }
-
-    // 7. Withdraw Bounty action
-    if (data === 'withdraw_bounty') {
-      await this._callTelegramApi('answerCallbackQuery', {
-        callback_query_id: id,
-        text: 'Đã gửi yêu cầu rút 1.850.000 VNĐ về ví MoMo/Ngân hàng!',
-        show_alert: true,
-      });
-
-      const withdrawText = [
-        `💵 <b>YÊU CẦU RÚT TIỀN TRỢ CẤP ĐÃ ĐƯỢC DUYỆT!</b> ✅`,
-        ``,
-        `Số tiền: <b>1.850.000 VNĐ</b>`,
-        `Phương thức: <b>Chuyển khoản NAPAS 24/7 / Ví MoMo</b>`,
-        `Nguồn chi trả: <b>Quỹ Bảo Trợ Hiệp Sĩ HeroShield TOC</b>`,
-        ``,
-        `Khoản trợ cấp xăng xe và hao mòn thiết bị sơ cứu sẽ đến tài khoản của bạn trong 30 giây!`,
-      ].join('\n');
-
-      if (chatId && messageId) {
-        await this._callTelegramApi('editMessageText', {
-          chat_id: chatId,
-          message_id: messageId,
-          text: withdrawText,
-          parse_mode: 'HTML',
-        });
-      }
-      return { ok: true, action: 'withdraw_processed' };
-    }
-
     return { ok: true };
   }
 
   /**
-   * Handle incoming Webhook or Polling update
+   * Xử lý Tin nhắn & Lệnh Slash (Deep-Link 1-Chạm · TOC Commander · Hero · User)
    */
   async handleWebhook(update) {
     if (!update) return { ok: true };
-
-    // Handle button callbacks
-    if (update.callback_query) {
-      return this.handleCallbackQuery(update.callback_query);
-    }
-
-    if (!update.message) {
-      return { ok: true };
-    }
+    if (update.callback_query) return this.handleCallbackQuery(update.callback_query);
+    if (!update.message) return { ok: true };
 
     const msg = update.message;
-    const chatId = msg.chat?.id;
+    const chatId = String(msg.chat?.id || '');
     const text = (msg.text || '').trim();
     const fromName = msg.from?.first_name || 'Bạn';
     const username = msg.from?.username || '';
+    const lower = text.toLowerCase();
 
-    // Cache username -> chatId
     if (username && chatId) {
-      this.userChatMap.set(username.toLowerCase(), String(chatId));
-
-      try {
+      this.userChatMap.set(username.toLowerCase(), chatId);
+      if (mongoose.connection.readyState === 1) {
         const User = require('../models/User');
         await User.updateMany(
-          {
-            $or: [
-              { telegramUsername: username },
-              { telegramUsername: `@${username}` },
-            ],
-          },
-          { $set: { telegramChatId: String(chatId) } }
-        );
-      } catch {
-        // ignore
+          { $or: [{ telegramUsername: username }, { telegramUsername: `@${username}` }] },
+          { $set: { telegramChatId: chatId } },
+        ).catch(() => {});
       }
     }
 
-    console.log(`[TelegramBotService] Message from @${username || 'anon'} (chatId: ${chatId}): "${text}"`);
+    // 1. DEEP-LINK 1-CHẠM (/start bind_<nonce>_<sig>)
+    if (lower.startsWith('/start bind_')) {
+      const param = text.split(/\s+/)[1] || '';
+      const consumed = communicationHubService.consumeTelegramBindToken(param);
+      if (!consumed.valid) {
+        await this.sendMessage({
+          chatId,
+          text: `⚠️ <b>Liên kết kết nối không hợp lệ hoặc đã hết hạn (15 phút).</b>\nVui lòng tạo lại mã liên kết mới từ Web Admin TOC hoặc ứng dụng SafeSolo.`,
+          parse_mode: 'HTML',
+        });
+        return { ok: false, action: 'bind_failed', reason: consumed.reason };
+      }
 
-    const User = require('../models/User');
-    let user = await User.findOne({
-      $or: [
-        { telegramChatId: String(chatId) },
-        ...(username ? [{ telegramUsername: username }, { telegramUsername: `@${username}` }] : []),
-      ],
-    });
-    const isHero = Boolean(user && (user.isHero || user.heroTier !== 'NONE'));
+      if (consumed.targetType === 'TOC_ADMIN') {
+        const binding = await communicationHubService.saveTocTelegramBinding({
+          adminId: consumed.targetId,
+          email: consumed.email,
+          name: consumed.name,
+          role: consumed.role,
+          roleTitle: consumed.roleTitle,
+          badgeNumber: consumed.badgeNumber,
+          telegramChatId: chatId,
+          telegramUsername: username,
+        });
 
-    // 1. Handle Location Sharing (Feature Upgrade: Share Location Auto-Checkin)
+        await communicationHubService.recordCommunicationLog({
+          channel: 'TELEGRAM',
+          direction: 'INBOUND_ACTION',
+          templateType: 'TOC_COMMAND',
+          recipientRole: 'TOC_ADMIN',
+          recipientTarget: chatId,
+          recipientMasked: `${binding.name} (${binding.badgeNumber})`,
+          subjectOrPreview: `Liên kết Telegram Chỉ huy TOC thành công (${binding.role})`,
+          status: 'ACKNOWLEDGED',
+          ackAction: 'TOC_BIND_SUCCESS',
+          acknowledgedBy: binding.name,
+          acknowledgedAt: new Date(),
+        });
+
+        await this.sendMessage({
+          chatId,
+          text: [
+            `🎖️ <b>LIÊN KẾT BÀN CHỈ HUY TOC THÀNH CÔNG!</b>`,
+            ``,
+            `👤 Cán bộ: <b>${binding.name}</b>`,
+            `🪪 Số hiệu: <code>${binding.badgeNumber}</code> · Quyền: <b>${binding.role.toUpperCase()}</b>`,
+            `🆔 Chat ID: <code>${chatId}</code>`,
+            ``,
+            `Bạn sẽ nhận trực tiếp cảnh báo SOS P0/P1, vi phạm SLA và có thể bấm điều phối Hiệp sĩ / Tiền báo 115 ngay trên Telegram!`,
+          ].join('\n'),
+          parse_mode: 'HTML',
+          reply_markup: this.getMainMenuKeyboard('TOC_ADMIN'),
+        });
+        return { ok: true, action: 'toc_bound', binding };
+      }
+
+      if (consumed.targetId && mongoose.connection.readyState === 1) {
+        const User = require('../models/User');
+        const updatedUser = await User.findByIdAndUpdate(
+          consumed.targetId,
+          { $set: { telegramChatId: chatId, ...(username ? { telegramUsername: username } : {}) } },
+          { new: true },
+        ).lean().catch(() => null);
+        const persona = updatedUser?.isKycVerified ? 'HERO' : 'USER';
+        await this.sendMessage({
+          chatId,
+          text: `✅ <b>ĐÃ LIÊN KẾT TÀI KHOẢN SAFESOLO 1-CHẠM THÀNH CÔNG!</b>\n👤 Tài khoản: <b>${updatedUser?.fullName || consumed.name || fromName}</b>\n🆔 Chat ID: <code>${chatId}</code>`,
+          parse_mode: 'HTML',
+          reply_markup: this.getMainMenuKeyboard(persona),
+        });
+        return { ok: true, action: 'user_bound' };
+      }
+    }
+
+    // Xác định vai trò thật hiện tại
+    const tocBinding = await communicationHubService.getTocBindingByChatId(chatId);
+    let user = null;
+    if (mongoose.connection.readyState === 1) {
+      const User = require('../models/User');
+      user = await User.findOne({
+        $or: [
+          { telegramChatId: chatId },
+          ...(username ? [{ telegramUsername: username }, { telegramUsername: `@${username}` }] : []),
+        ],
+      });
+    }
+    const isVerifiedHero = Boolean(user && user.isKycVerified);
+    const activePersona = tocBinding ? 'TOC_ADMIN' : isVerifiedHero ? 'HERO' : 'USER';
+
+    // 2. CÁC LỆNH CHỈ HUY TOC (RBAC VERIFIED)
+    if (
+      text === '🎖️ Bảng Chỉ Huy TOC' ||
+      lower === '/toc' ||
+      text === '⏱️ Kiểm Tra SLA 115' ||
+      lower === '/sla'
+    ) {
+      if (!tocBinding) {
+        await this.sendMessage({
+          chatId,
+          text: `⛔ <b>Chức năng Chỉ huy TOC yêu cầu liên kết tài khoản Admin.</b>\nVui lòng mở Web Admin SafeSolo → <b>Kênh Gmail &amp; Telegram Bot</b> → bấm <b>"Tạo Link Liên kết Telegram TOC"</b>.`,
+          parse_mode: 'HTML',
+        });
+        return { ok: false, action: 'toc_unauthorized' };
+      }
+
+      const tocSlaWatchdogService = require('./tocSlaWatchdogService');
+      const summary = await tocSlaWatchdogService.getExecutiveSummary();
+      const sla = summary.sla;
+      const breachLines = sla.breaches.slice(0, 5).map(
+        (b, idx) => `${idx + 1}. <b>[${b.category}]</b> ${b.title} (<code>${b.elapsedLabel}</code>)`,
+      );
+
+      const tocReply = [
+        `🎖️ <b>BẢNG CHỈ HUY SAFESOLO TOC — LIVE</b>`,
+        `👤 Trực ca: <b>${tocBinding.name}</b> (<code>${tocBinding.badgeNumber}</code>)`,
+        ``,
+        `📊 <b>Chỉ số Sẵn sàng TOC:</b> <b>${summary.readinessScore}/100</b> (Policy v${summary.policyVersion})`,
+        `⏱️ <b>Tuân thủ SLA Tổng:</b> <b>${sla.overallSlaScore}%</b>`,
+        `   • P1 SOS (≤60s): <b>${sla.metrics.p1Dispatch.compliancePct}%</b>`,
+        `   • KYC (≤24h): <b>${sla.metrics.kycTurnaround.compliancePct}%</b> (${sla.metrics.kycTurnaround.pendingCount} chờ)`,
+        `   • Escrow (≤12h): <b>${sla.metrics.escrowAudit.compliancePct}%</b> (${sla.metrics.escrowAudit.pendingCount} chờ)`,
+        `🚨 <b>SOS Đang mở:</b> <b>${summary.fleetAndUsers.activeSosCount}</b> · 🛡️ Hiệp sĩ KYC: <b>${summary.fleetAndUsers.verifiedHeroes}</b>`,
+        `📜 <b>Kho Ký số:</b> ${summary.documentVault.totalSigned} văn bản (${summary.documentVault.chainValid ? '✅ SHA-256 Toàn vẹn' : '⚠️ Kiểm tra chuỗi'})`,
+        ``,
+        breachLines.length > 0
+          ? `⚠️ <b>Cảnh báo Vi phạm SLA (${sla.breachCount}):</b>\n${breachLines.join('\n')}`
+          : `✅ <b>Không có vi phạm SLA nào đang mở!</b>`,
+      ].join('\n');
+
+      await this.sendMessage({
+        chatId,
+        text: tocReply,
+        parse_mode: 'HTML',
+        reply_markup: this.getMainMenuKeyboard('TOC_ADMIN'),
+      });
+      return { ok: true, action: 'toc_dashboard_sent' };
+    }
+
+    if (text === '🚨 Ca SOS Đang Mở' || lower === '/cases') {
+      if (!tocBinding) {
+        await this.sendMessage({ chatId, text: '⛔ Yêu cầu liên kết tài khoản Chỉ huy TOC.' });
+        return { ok: false, action: 'toc_unauthorized' };
+      }
+      const RescueIncident = require('../models/RescueIncident');
+      const incidents = mongoose.connection.readyState === 1
+        ? await RescueIncident.find({ status: { $in: ACTIVE_INCIDENT_STATUSES } }).sort({ createdAt: -1 }).limit(4).lean()
+        : [];
+
+      if (incidents.length === 0) {
+        await this.sendMessage({
+          chatId,
+          text: `✅ <b>Hiện không có ca SOS nào đang mở trên hệ thống.</b>`,
+          parse_mode: 'HTML',
+          reply_markup: this.getMainMenuKeyboard('TOC_ADMIN'),
+        });
+        return { ok: true, action: 'toc_cases_empty' };
+      }
+
+      for (const inc of incidents) {
+        await this.sendMessage({
+          chatId,
+          text: [
+            `🚨 <b>[${inc.severityLevel || 'P1'}] ${inc.incidentType || 'SOS'}</b>`,
+            `🆔 Mã ca: <code>${inc._id}</code> · Trạng thái: <b>${inc.status}</b>`,
+            `📍 Địa chỉ: ${inc.approxAddress || 'Theo tọa độ GPS'}`,
+            `⏱️ Mở lúc: ${formatVnTime(inc.createdAt)}`,
+          ].join('\n'),
+          parse_mode: 'HTML',
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '🛡️ Điều Hiệp Sĩ (ML-4)', callback_data: `toc_cmd:dispatch:${inc._id}` },
+                { text: '📡 Mở Vòng 2', callback_data: `toc_cmd:expand:${inc._id}` },
+              ],
+              [
+                { text: '🚑 Tiền báo 115 + BB-115', callback_data: `toc_cmd:sbar115:${inc._id}` },
+                { text: '🔒 Nhận Khóa Ca', callback_data: `toc_cmd:claim:${inc._id}` },
+              ],
+            ],
+          },
+        });
+      }
+      return { ok: true, action: 'toc_cases_sent', count: incidents.length };
+    }
+
+    if (lower.startsWith('/case ')) {
+      if (!tocBinding) {
+        await this.sendMessage({ chatId, text: '⛔ Yêu cầu liên kết tài khoản Chỉ huy TOC.' });
+        return { ok: false, action: 'toc_unauthorized' };
+      }
+      const incId = text.slice(6).trim();
+      const aiIncidentCommanderService = require('./aiIncidentCommanderService');
+      const brief = await aiIncidentCommanderService.buildLiveIncidentBriefing(incId).catch(() => null);
+      if (!brief) {
+        await this.sendMessage({ chatId, text: `Không tìm thấy hồ sơ ca nạn <code>${incId}</code>.`, parse_mode: 'HTML' });
+        return { ok: false, action: 'case_not_found' };
+      }
+      const reply = [
+        `🤖 <b>TÓM TẮT AI CHỈ HUY CA NẠN</b>`,
+        `🆔 <code>${brief.incidentId}</code> · Playbook: <b>${brief.playbook?.labelVi}</b>`,
+        `👤 Nạn nhân: <b>${brief.victimName}</b> · Độ tin cậy: <b>${brief.credibilityScore}%</b>`,
+        `🩸 Nhóm máu: <b>${brief.multimodalAnalysis.medicalContext.bloodType}</b> · Dị ứng: <b>${brief.multimodalAnalysis.medicalContext.allergies}</b>`,
+        brief.clinicalContraindications?.length
+          ? `⛔ <b>Chống chỉ định thuốc:</b> ${brief.clinicalContraindications.join(' | ')}`
+          : '',
+        `⏱️ Golden Hour: ${brief.goldenHourPrognosis.advice}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      await this.sendMessage({ chatId, text: reply, parse_mode: 'HTML' });
+      return { ok: true, action: 'toc_case_brief_sent' };
+    }
+
+    if (text === '🛡️ Hiệp Sĩ Sẵn Sàng' || lower === '/heroes_online') {
+      if (!tocBinding) {
+        await this.sendMessage({ chatId, text: '⛔ Yêu cầu liên kết tài khoản Chỉ huy TOC.' });
+        return { ok: false, action: 'toc_unauthorized' };
+      }
+      const User = require('../models/User');
+      const heroes = mongoose.connection.readyState === 1
+        ? await User.find({ isKycVerified: true, isActive: { $ne: false } })
+            .select('fullName professionCategory heroRank isHeroReady')
+            .limit(10)
+            .lean()
+        : [];
+      const lines = heroes.length
+        ? heroes.map((h, i) => `${i + 1}. <b>${h.fullName}</b> — ${TRACK_LABELS_VI[h.professionCategory] || h.professionCategory || 'Hiệp sĩ KYC'} ${h.isHeroReady !== false ? '🟢' : '⚪'}`)
+        : ['Chưa có Hiệp sĩ KYC nào trực tuyến.'];
+      await this.sendMessage({
+        chatId,
+        text: `🛡️ <b>ĐỘI NGŨ HIỆP SĨ ĐÃ XÁC THỰC KYC (${heroes.length})</b>\n\n${lines.join('\n')}`,
+        parse_mode: 'HTML',
+        reply_markup: this.getMainMenuKeyboard('TOC_ADMIN'),
+      });
+      return { ok: true, action: 'toc_heroes_sent' };
+    }
+
+    if (text === '📋 Hàng Đợi KYC' || lower === '/kyc_queue') {
+      if (!tocBinding) {
+        await this.sendMessage({ chatId, text: '⛔ Yêu cầu liên kết tài khoản Chỉ huy TOC.' });
+        return { ok: false, action: 'toc_unauthorized' };
+      }
+      const KYCDocument = require('../models/KYCDocument');
+      const pending = mongoose.connection.readyState === 1
+        ? await KYCDocument.find({ status: 'PENDING' }).sort({ createdAt: 1 }).limit(8).lean()
+        : [];
+      const lines = pending.length
+        ? pending.map((k, i) => `${i + 1}. <b>${k.fullName}</b> · ${TRACK_LABELS_VI[k.professionCategory] || k.professionCategory} · Nộp ${formatVnTime(k.createdAt)}`)
+        : ['✅ Không có hồ sơ KYC nào đang tồn đọng.'];
+      await this.sendMessage({
+        chatId,
+        text: `📋 <b>HÀNG ĐỢI THẨM ĐỊNH KYC 6 NGẠCH (${pending.length})</b>\n\n${lines.join('\n')}\n\n👉 Mở mục <b>/kyc</b> trên Web Admin để duyệt &amp; ký số QĐ-KYC.`,
+        parse_mode: 'HTML',
+        reply_markup: this.getMainMenuKeyboard('TOC_ADMIN'),
+      });
+      return { ok: true, action: 'toc_kyc_queue_sent' };
+    }
+
+    // 3. CHIA SẺ VỊ TRÍ GPS TỰ ĐỘNG ĐIỂM DANH
     if (msg.location) {
       const lat = msg.location.latitude;
       const lng = msg.location.longitude;
       const now = new Date();
-
       let cycleMins = 720;
       if (user) {
         cycleMins = Number(user.timerIntervalMinutes || 720);
         user.lastKnownLocation = { lat, lng, updatedAt: now };
         user.lastCheckinTime = now;
         user.nextDeadline = new Date(now.getTime() + cycleMins * 60 * 1000);
-        user.consecutiveSoftCheckins = 0;
-        user.snoozeCountToday = 0;
         user.currentStatus = 'SAFE';
         user.deadmanStage = 0;
-        user.lastReminderAt = null;
-        user.lastWarningAt = null;
         await user.save();
-
-        try {
-          const CheckInHistory = require('../models/CheckInHistory');
-          await CheckInHistory.create({
-            userId: user._id,
-            checkinTime: now,
-            locationAtCheckin: { lat, lng, updatedAt: now },
-            type: 'TELEGRAM_LOCATION',
-            isSystemAutoTriggered: false,
-            metadata: {
-              source: 'TELEGRAM_LOCATION_SHARE',
-              liveLocation: Boolean(msg.location.live_period),
-              latitude: lat,
-              longitude: lng,
-            },
-          });
-
-          const { getIo } = require('../sockets/socketServer');
-          const io = getIo();
-          if (io) {
-            io.emit('CHECKIN_COMPLETED', {
-              userId: user._id,
-              type: 'TELEGRAM_LOCATION',
-              location: { lat, lng },
-              nextDeadline: user.nextDeadline.toISOString(),
-            });
-            io.emit('LOCATION_UPDATED', {
-              userId: user._id,
-              lat,
-              lng,
-              updatedAt: now.toISOString(),
-            });
-          }
-        } catch (subErr) {
-          console.warn('[TelegramBotService] Location check-in record error:', subErr.message);
-        }
       }
-
       const mapUrl = `https://www.google.com/maps?q=${lat},${lng}`;
-      const nextDeadlineStr = user?.nextDeadline ? formatVnTime(user.nextDeadline) : 'N/A';
-      const locReply = [
-        `📍 <b>ĐÃ ĐIỂM DANH AN TOÀN QUA VỊ TRÍ TELEGRAM!</b> 💚`,
-        ``,
-        `Tọa độ: <code>${lat.toFixed(6)}, ${lng.toFixed(6)}</code>`,
-        `🗺️ <a href="${mapUrl}">Xem vị trí trên Google Maps</a>`,
-        ``,
-        `✅ Trạng thái: <b>Đã gia hạn chu kỳ an toàn (+${Math.round(cycleMins / 60)}h)</b>`,
-        `⏱️ Hạn chót kế tiếp: <b>${nextDeadlineStr}</b>`,
-        ``,
-        `Vị trí của bạn đã được cập nhật trực tiếp lên Bản đồ Radar SafeSolo! 🛡️`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: locReply,
+      await this.sendMessage({
+        chatId,
+        text: `📍 <b>ĐÃ ĐIỂM DANH QUA VỊ TRÍ GPS!</b> 💚\n🌐 <a href="${mapUrl}">${lat.toFixed(6)}, ${lng.toFixed(6)}</a>\n⏱️ Mốc an toàn tiếp theo: <b>${user?.nextDeadline ? formatVnTime(user.nextDeadline) : 'Đã cập nhật'}</b>`,
         parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(),
+        reply_markup: this.getMainMenuKeyboard(activePersona),
       });
       return { ok: true, action: 'checkin_location_completed', chatId };
     }
 
-    const lower = text.toLowerCase();
-
-    // 2. Start / Help
+    // 4. START / HELP
     if (lower.startsWith('/start') || lower.startsWith('/help')) {
-      const reply = [
-        `👋 Chào mừng <b>${fromName}</b> đến với <b>SafeSolo Guardian Bot</b>!`,
-        ``,
-        `🤖 Bot bảo vệ cá nhân thông minh dành cho người sống độc lập:`,
-        `• 🔔 <b>Tự động nhắc nhở điểm danh:</b> Bấm 1 chạm để xác nhận bình an.`,
-        `• 🚨 <b>Cảnh báo quá hạn:</b> Báo động khẩn cấp khi bạn gặp sự cố.`,
-        `• 🔑 <b>Nhận mã xác thực OTP:</b> Đăng nhập SafeSolo siêu tốc.`,
-        `• 📍 <b>Đồng bộ vị trí GPS:</b> Gửi vị trí tức thì để cứu hộ.`,
-        ``,
-        `🆔 <b>Telegram Chat ID của bạn là:</b> <code>${chatId}</code>`,
-        `<i>(Nhập số Chat ID này trên ứng dụng SafeSolo để liên kết tài khoản)</i>`,
-        ``,
-        `💡 <i>Hãy sử dụng các phím bấm tiện ích bên dưới bàn phím để trải nghiệm nhanh:</i>`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: reply,
+      const roleBanner = tocBinding
+        ? `🎖️ <b>Vai trò hiện tại: CHỈ HUY TOC (${tocBinding.name} · ${tocBinding.badgeNumber})</b>`
+        : isVerifiedHero
+          ? `🛡️ <b>Vai trò hiện tại: HIỆP SĨ CỨU HỘ KYC (${user.fullName})</b>`
+          : `👤 <b>Vai trò hiện tại: NGƯỜI DÙNG / NGƯỜI BẢO HỘ SAFESOLO</b>`;
+      await this.sendMessage({
+        chatId,
+        text: [
+          `👋 Chào mừng <b>${fromName}</b> đến với <b>SafeSolo Tactical Bot</b>!`,
+          roleBanner,
+          `🆔 Telegram Chat ID: <code>${chatId}</code>`,
+          ``,
+          `💡 Sử dụng các phím nhanh bên dưới hoặc gõ /checkin, /status, /aed${tocBinding ? ', /toc, /cases, /sla' : ''}.`,
+        ].join('\n'),
         parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(),
+        reply_markup: this.getMainMenuKeyboard(activePersona),
       });
       return { ok: true, action: 'start', chatId };
     }
 
-    // 3. 1-Tap Check-in from Menu
+    // 5. ĐIỂM DANH AN TOÀN
     if (text === '💚 Điểm Danh An Toàn' || lower.startsWith('/checkin')) {
       if (!user) {
-        user = await User.create({
-          fullName: fromName || `User ${chatId}`,
-          telegramChatId: String(chatId),
-          telegramUsername: username || null,
-          authProvider: 'telegram',
-          timerIntervalMinutes: 720,
-          currentStatus: 'SAFE',
-          lastCheckinTime: new Date(),
-          nextDeadline: new Date(Date.now() + 720 * 60 * 1000),
-          role: 'user',
-        }).catch(() => null);
-      }
-
-      if (user) {
-        const now = new Date();
-        const intervalMins = Number(user.timerIntervalMinutes || 720);
-        user.lastCheckinTime = now;
-        user.nextDeadline = new Date(now.getTime() + intervalMins * 60 * 1000);
-        user.currentStatus = 'SAFE';
-        user.deadmanStage = 0;
-        user.lastReminderAt = null;
-        user.lastWarningAt = null;
-        await user.save();
-
-        const checkinReply = [
-          `💚 <b>ĐÃ ĐIỂM DANH AN TOÀN THÀNH CÔNG!</b>`,
-          ``,
-          `Hệ thống SafeSolo đã ghi nhận trạng thái bình an của <b>${user.fullName}</b> lúc <b>${formatVnTime(now)}</b>.`,
-          `⏱️ Mốc check-in kế tiếp: <b>${formatVnTime(user.nextDeadline)}</b> (${Math.round(intervalMins / 60)} giờ nữa).`,
-          ``,
-          `Chúc bạn một ngày luôn vui vẻ và an tâm! 🛡️`,
-        ].join('\n');
-
-        await this._callTelegramApi('sendMessage', {
-          chat_id: chatId,
-          text: checkinReply,
+        await this.sendMessage({
+          chatId,
+          text: `🔗 Tài khoản Telegram này chưa liên kết với ứng dụng SafeSolo.\nNhập Chat ID <code>${chatId}</code> trong mục Cài đặt trên App để bật điểm danh 1 chạm!`,
           parse_mode: 'HTML',
-          reply_markup: this.getMainMenuKeyboard(),
         });
-        return { ok: true, action: 'checkin_completed', chatId };
+        return { ok: true, action: 'checkin_unlinked' };
       }
+      const now = new Date();
+      const intervalMins = Number(user.timerIntervalMinutes || 720);
+      user.lastCheckinTime = now;
+      user.nextDeadline = new Date(now.getTime() + intervalMins * 60 * 1000);
+      user.currentStatus = 'SAFE';
+      user.deadmanStage = 0;
+      await user.save();
+      await this.sendMessage({
+        chatId,
+        text: `💚 <b>ĐIỂM DANH BÌNH AN THÀNH CÔNG!</b>\n👤 ${user.fullName} · Lúc ${formatVnTime(now)}\n⏱️ Mốc tiếp theo: <b>${formatVnTime(user.nextDeadline)}</b>`,
+        parse_mode: 'HTML',
+        reply_markup: this.getMainMenuKeyboard(activePersona),
+      });
+      return { ok: true, action: 'checkin_completed', chatId };
     }
 
-    // 4. View Status / Hồ sơ
-    if (text === '📊 Xem Trạng Thái' || lower.startsWith('/status') || lower.startsWith('/profile')) {
-      const statusIcon = (!user || user.currentStatus === 'SAFE') ? '🟢 Bình An' : (user.currentStatus === 'REMINDER' ? '🟡 Sắp Đến Hạn' : '🔴 Cảnh Báo');
-      const intervalHours = Math.round(Number(user?.timerIntervalMinutes || 720) / 60);
-      const deadlineStr = user?.nextDeadline ? formatVnTime(user.nextDeadline) : 'Chưa có';
-      const lastCheckinStr = user?.lastCheckinTime ? formatVnTime(user.lastCheckinTime) : 'Chưa có';
-      const batteryStr = user?.batteryLevel != null ? `${user.batteryLevel}%` : 'Đang đồng bộ';
-
-      const statusReply = [
-        `📊 <b>TRẠNG THÁI AN TOÀN SAFESOLO</b>`,
-        ``,
-        `👤 Người dùng: <b>${user?.fullName || fromName}</b>`,
-        `🆔 Chat ID: <code>${chatId}</code>`,
-        `🛡️ Trạng thái: <b>${statusIcon}</b>`,
-        `🕒 Điểm danh gần nhất: <b>${lastCheckinStr}</b>`,
-        `⏱️ Hạn check-in tới: <b>${deadlineStr}</b>`,
-        `⏰ Chu kỳ an toàn: <b>${intervalHours} giờ/lần</b>`,
-        `🔋 Pin điện thoại: <b>${batteryStr}</b>`,
-        user?.lastKnownLocation ? `📍 Tọa độ GPS: <code>${user.lastKnownLocation.lat?.toFixed(4)}, ${user.lastKnownLocation.lng?.toFixed(4)}</code>` : `📍 Tọa độ GPS: <i>Bấm 'Gửi Vị Trí GPS' để cập nhật</i>`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: statusReply,
+    // 6. XEM TRẠNG THÁI
+    if (text === '📊 Xem Trạng Thái' || text === '📊 Trạng Thái Trực Chiến' || lower.startsWith('/status')) {
+      const statusIcon = !user || user.currentStatus === 'SAFE' ? '🟢 Bình An' : user.currentStatus === 'REMINDER' ? '🟡 Sắp Đến Hạn' : '🔴 Cảnh Báo';
+      await this.sendMessage({
+        chatId,
+        text: [
+          `📊 <b>TRẠNG THÁI AN TOÀN SAFESOLO</b>`,
+          `👤 Tài khoản: <b>${tocBinding?.name || user?.fullName || fromName}</b>`,
+          `🆔 Chat ID: <code>${chatId}</code>`,
+          `🛡️ Trạng thái: <b>${statusIcon}</b>`,
+          `🕒 Điểm danh gần nhất: <b>${user?.lastCheckinTime ? formatVnTime(user.lastCheckinTime) : 'Chưa có'}</b>`,
+          `⏱️ Mốc an toàn tiếp theo: <b>${user?.nextDeadline ? formatVnTime(user.nextDeadline) : 'Chưa thiết lập'}</b>`,
+          user?.batteryLevel != null ? `🔋 Pin điện thoại: <b>${user.batteryLevel}%</b>` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
         parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(),
+        reply_markup: this.getMainMenuKeyboard(activePersona),
       });
       return { ok: true, action: 'status_displayed', chatId };
     }
 
-    // 5. Test Reminder Demo (Nhận Thử Thông Báo Check-in)
-    if (text === '🔔 Nhận Thử Thông Báo' || lower.startsWith('/testreminder')) {
-      if (!user) {
-        user = {
-          _id: 'test_user_id',
-          fullName: fromName,
-          telegramChatId: String(chatId),
-          nextDeadline: new Date(Date.now() + 15 * 60 * 1000),
-        };
-      }
-
-      await this.sendCheckinReminder(user, 15);
-      return { ok: true, action: 'test_reminder_sent', chatId };
-    }
-
-    // 6. Snooze 1 Hour
+    // 7. GIA HẠN 1 GIỜ
     if (text === '⏰ Gia Hạn 1 Giờ' || lower.startsWith('/snooze')) {
       if (user) {
-        const currentDeadline = user.nextDeadline ? new Date(user.nextDeadline).getTime() : Date.now();
-        user.nextDeadline = new Date(Math.max(Date.now(), currentDeadline) + 60 * 60 * 1000);
+        const cur = user.nextDeadline ? new Date(user.nextDeadline).getTime() : Date.now();
+        user.nextDeadline = new Date(Math.max(Date.now(), cur) + 60 * 60 * 1000);
         user.currentStatus = 'SAFE';
-        user.lastReminderAt = null;
-        user.lastWarningAt = null;
         await user.save();
-
-        const snoozeReply = [
-          `💤 <b>ĐÃ GIA HẠN THÊM 1 GIỜ CHECK-IN</b>`,
-          ``,
-          `⏱️ Mốc an toàn mới của bạn là: <b>${formatVnTime(user.nextDeadline)}</b>.`,
-          `SafeSolo sẽ tiếp tục bảo vệ bạn!`,
-        ].join('\n');
-
-        await this._callTelegramApi('sendMessage', {
-          chat_id: chatId,
-          text: snoozeReply,
+        await this.sendMessage({
+          chatId,
+          text: `💤 Đã gia hạn +1 giờ! Mốc an toàn mới: <b>${formatVnTime(user.nextDeadline)}</b>.`,
           parse_mode: 'HTML',
-          reply_markup: this.getMainMenuKeyboard(),
+          reply_markup: this.getMainMenuKeyboard(activePersona),
         });
-        return { ok: true, action: 'snooze_completed', chatId };
       }
+      return { ok: true, action: 'snooze_completed', chatId };
     }
 
-    // 7. SOS Alarm from Menu
+    // 8. SOS TỪ MENU
     if (text === '🆘 Báo Động SOS' || lower.startsWith('/sos')) {
-      const inlineKeyboard = {
-        inline_keyboard: [
-          [
-            { text: '🚨 XÁC NHẬN PHÁT BÁO ĐỘNG CẤP CỨU', callback_data: `sos:${user?._id || 'direct'}` },
-          ],
-        ],
-      };
-
-      const sosConfirm = [
-        `⚠️ <b>XÁC NHẬN PHÁT TÍN HIỆU CẤP CỨU SOS?</b>`,
-        ``,
-        `Khi bấm xác nhận, SafeSolo sẽ:`,
-        `1. Gửi tin nhắn khẩn cấp kèm định vị GPS cho Người bảo hộ.`,
-        `2. Bật còi báo động khẩn cấp và chuyển trạng thái tài khoản sang SOS.`,
-        ``,
-        `Bấm nút dưới đây nếu bạn đang thực sự cần trợ giúp:`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: sosConfirm,
+      await this.sendMessage({
+        chatId,
+        text: `⚠️ <b>XÁC NHẬN PHÁT TÍN HIỆU CẤP CỨU SOS?</b>\nBấm nút đỏ bên dưới nếu bạn thực sự đang cần trợ giúp khẩn cấp:`,
         parse_mode: 'HTML',
-        reply_markup: inlineKeyboard,
+        reply_markup: {
+          inline_keyboard: [[{ text: '🚨 XÁC NHẬN PHÁT BÁO ĐỘNG CẤP CỨU', callback_data: `sos:${user?._id || 'direct'}` }]],
+        },
       });
       return { ok: true, action: 'sos_confirm_prompt', chatId };
     }
 
-    // 8. ID lookup
-    if (lower.startsWith('/id')) {
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: `🆔 Telegram Chat ID của bạn là: <code>${chatId}</code>`,
-        parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(),
-      });
-      return { ok: true, action: 'id', chatId };
-    }
-
-    // 9. Login guide
-    if (lower.startsWith('/login')) {
-      const reply = [
-        `🔐 <b>Hướng dẫn đăng nhập SafeSolo qua Telegram:</b>`,
-        ``,
-        `1. Mở app SafeSolo -> Chọn tab <b>Telegram Bot</b>.`,
-        `2. Nhập Chat ID của bạn: <code>${chatId}</code>`,
-        `3. Bấm <b>"Gửi mã OTP qua Telegram"</b>.`,
-        `4. Bot sẽ gửi mã 6 số ngay vào khung chat này!`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: reply,
-        parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(isHero),
-      });
-      return { ok: true, action: 'login', chatId };
-    }
-
-    // 10. Radar / Ca SOS Lân Cận (Dành cho Hiệp Sĩ & Đội Cứu Nạn)
-    if (text === '🚨 Ca SOS Lân Cận' || lower.startsWith('/nearby') || lower.startsWith('/radar') || lower.startsWith('/hero')) {
-      const RescueIncident = require('../models/RescueIncident');
-      const activeIncidents = await RescueIncident.find({
-        status: { $in: ['ACTIVE', 'TRIGGERED', 'DISPATCHING_R1', 'DISPATCHING_R2', 'EN_ROUTE'] },
-      }).sort({ createdAt: -1 }).limit(3).lean();
-
-      if (activeIncidents.length === 0) {
-        const noIncidentMsg = [
-          `🚨 <b>BÀN TÁC CHIẾN RADAR NGOẠI VIỆN</b> 🛡️`,
-          ``,
-          `✅ <b>Hiện không có ca cấp cứu khẩn cấp nào trong bán kính trực chiến.</b>`,
-          `Mạng lưới SafeSolo TOC đang giám sát bình thường.`,
-          ``,
-          `<i>Khi có sự cố ngừng tim hoặc chấn thương, bạn sẽ nhận được thông báo rung chuông ưu tiên ngay lập tức!</i>`,
-        ].join('\n');
-
-        await this._callTelegramApi('sendMessage', {
-          chat_id: chatId,
-          text: noIncidentMsg,
+    // 9. CA SOS LÂN CẬN CHO HIỆP SĨ (TIER-1 FUZZED · ZERO HARDCODED ADDRESS)
+    if (text === '🚨 Ca SOS Lân Cận' || lower.startsWith('/nearby') || lower.startsWith('/radar')) {
+      if (!isVerifiedHero && !tocBinding) {
+        await this.sendMessage({
+          chatId,
+          text: `⛔ Chức năng Radar cứu nạn chỉ mở cho <b>Hiệp sĩ đã được xác thực KYC 6 Ngạch</b>.`,
           parse_mode: 'HTML',
-          reply_markup: this.getMainMenuKeyboard(isHero),
+        });
+        return { ok: false, action: 'radar_kyc_required' };
+      }
+
+      const RescueIncident = require('../models/RescueIncident');
+      const activeIncidents = mongoose.connection.readyState === 1
+        ? await RescueIncident.find({ status: { $in: ACTIVE_INCIDENT_STATUSES } }).sort({ createdAt: -1 }).limit(3).lean()
+        : [];
+
+      if (!activeIncidents.length) {
+        await this.sendMessage({
+          chatId,
+          text: `✅ <b>Hiện không có ca SOS nào cần tiếp ứng trong khu vực.</b>`,
+          parse_mode: 'HTML',
+          reply_markup: this.getMainMenuKeyboard(activePersona),
         });
         return { ok: true, action: 'radar_empty', chatId };
       }
 
       for (const inc of activeIncidents) {
-        const victimName = inc.victim?.fullName || 'Nạn nhân khẩn cấp';
-        const address = inc.approxAddress || '227 Nguyễn Văn Cừ, Quận 5, TP.HCM';
-        const priority = inc.severityLevel || 'P1';
-        const notes = inc.medicalSnapshot?.emergencyNotes || inc.description || 'Nghi ngờ ngừng tim ngoại viện / rung nhĩ khẩn cấp';
-        const lat = inc.fuzzedLat || 10.7626;
-        const lng = inc.fuzzedLng || 106.6822;
-
-        const incText = [
-          `🚨 <b>[PHÁT LỆNH ĐIỀU PHỐI ${priority}] CA CẤP CỨU NGOẠI VIỆN</b>`,
-          ``,
-          `Nạn nhân: <b>${victimName}</b>`,
-          `Tình trạng: <b>${notes}</b>`,
-          `📍 Địa chỉ: <b>${address}</b>`,
-          `⏱️ Thời gian: <b>${formatVnTime(inc.createdAt)}</b>`,
-          ``,
-          `<i>Bấm nút bên dưới để nhận ca và mở đường dẫn trực tiếp:</i>`,
-        ].join('\n');
-
-        await this._callTelegramApi('sendMessage', {
-          chat_id: chatId,
-          text: incText,
+        const hasFuzzed = Number.isFinite(Number(inc.fuzzedLat)) && Number.isFinite(Number(inc.fuzzedLng));
+        await this.sendMessage({
+          chatId,
+          text: [
+            `🚨 <b>[RADAR TIER-1 · ${inc.severityLevel || 'P1'}] CA CẦN HỖ TRỢ</b>`,
+            `📌 Loại sự cố: <b>${inc.incidentType || 'SOS Cấp cứu'}</b>`,
+            `📍 Khu vực (đã làm mờ Tier-1): <b>${inc.approxAddress || 'Xem bản đồ khu vực'}</b>`,
+            `⏱️ Phát lúc: ${formatVnTime(inc.createdAt)}`,
+            `🔒 <i>Thông tin chi tiết &amp; vị trí chính xác sẽ mở sau khi bạn xác nhận nhận ca.</i>`,
+          ].join('\n'),
           parse_mode: 'HTML',
           reply_markup: {
             inline_keyboard: [
               [
-                { text: '🚗 TIẾP NHẬN CA CỨU NẠN', callback_data: `accept_incident:${inc._id}` },
-                { text: '🗺️ BẢN ĐỒ', url: `https://www.google.com/maps?q=${lat},${lng}` },
-              ],
-              [
-                { text: '⚡ Mở Tủ Máy Sốc Tim AED Gần Đó', callback_data: `open_aed:nearest` },
+                { text: '🛡️ TIẾP NHẬN CA CỨU NẠN', callback_data: `accept_incident:${inc._id}` },
+                ...(hasFuzzed ? [{ text: '🗺️ Khu vực', url: `https://www.google.com/maps?q=${inc.fuzzedLat},${inc.fuzzedLng}` }] : []),
               ],
             ],
           },
@@ -1345,242 +1775,116 @@ class TelegramBotService {
       return { ok: true, action: 'radar_incidents_sent', chatId };
     }
 
-    // 11. Mở Tủ AED Gần Nhất (Cấp cứu Ngừng Tim AHA)
+    // 10. MỞ TỦ AED
     if (text === '⚡ Mở Tủ AED Gần Nhất' || text === '⚡ Tìm Máy Sốc Tim AED' || lower.startsWith('/aed')) {
       const safePointService = require('./safePointService');
-      const cabinetRes = await safePointService.unlockSafePointCabinet('default', user?._id || String(chatId), null, 'Cấp cứu ngừng tim AHA qua Telegram');
-
-      const aedReply = [
-        `⚡ <b>MÃ MỞ TỦ MÁY SỐC TIM OPENAED KHẨN CẤP!</b> 🫀`,
-        ``,
-        `Trạm cứu sinh: <b>${cabinetRes.stationName}</b>`,
-        `📍 Vị trí: <i>Tủ SafePoint ngoài trời - Cửa sổ kính cường lực</i>`,
-        ``,
-        `🔑 <b>MÃ TOTP 6 SỐ MỞ TỦ:</b>`,
-        `👉 <code>${cabinetRes.unlockOtp}</code> 👈`,
-        `⏱️ Hiệu lực: <b>300 giây (5 phút)</b>`,
-        ``,
-        `📋 <b>Quy trình cấp cứu:</b>`,
-        `1. Nhập mã OTP 6 số trên bàn phím cảm ứng tủ để nhả chốt khóa điện từ.`,
-        `2. Rút máy sốc tim AED và túi sơ cứu mang đến hiện trường.`,
-        `3. Khởi động máy, nghe loa hướng dẫn ép tim CPR 30:2 và dán bản cực sốc điện.`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: aedReply,
+      const cabinetRes = await safePointService.unlockSafePointCabinet('default', user?._id || chatId, null, 'Cấp cứu ngừng tim AHA qua Telegram');
+      await this.sendMessage({
+        chatId,
+        text: `⚡ <b>MÃ TOTP MỞ TỦ MÁY SỐC TIM OPENAED</b>\n🏥 Trạm: <b>${cabinetRes.stationName}</b>\n🔑 Mã 6 số: <code>${cabinetRes.unlockOtp}</code> (Hiệu lực 5 phút)\n📋 Nhập mã trên bàn phím tủ để lấy máy AED &amp; ép tim CPR 30:2.`,
         parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '🗺️ Mở Google Maps Đến Trạm AED', url: 'https://www.google.com/maps?q=10.7845,106.6925' },
-            ],
-          ],
-        },
+        reply_markup: this.getMainMenuKeyboard(activePersona),
       });
       return { ok: true, action: 'aed_unlocked_message', chatId };
     }
 
-    // 12. SafeBlood Máu Hiếm
-    if (text === '🩸 SafeBlood Máu Hiếm' || lower.startsWith('/blood')) {
-      const bloodRelayService = require('./bloodRelayService');
-      const requests = await bloodRelayService.getActiveRequests();
-      const firstReq = requests[0] || {
-        hospitalName: 'Bệnh viện Chợ Rẫy TP.HCM',
-        targetBloodGroup: 'O-',
-        unitsNeeded: 2,
-        urgencyLevel: 'STAT',
-      };
-
-      const bloodReply = [
-        `🩸 <b>MẠNG LƯỚI ĐIỀU PHỐI MÁU HIẾM SAFEBLOOD RELAY</b>`,
-        ``,
-        `Bệnh viện yêu cầu: <b>${firstReq.hospitalName}</b>`,
-        `Nhóm máu cần tiếp sức: <b>${firstReq.targetBloodGroup} (${firstReq.urgencyLevel} - TỐI KHẨN CẤP)</b>`,
-        `Số lượng: <b>${firstReq.unitsNeeded || 2} đơn vị (450ml)</b>`,
-        `Tương thích sinh học: <b>Nhóm máu O- (Người cho phổ thông)</b>`,
-        ``,
-        `<i>Mỗi giọt máu trao đi trong khung giờ vàng cứu sống một sinh mạng!</i>`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: bloodReply,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '🩸 ĐĂNG KÝ TIẾP SỨC MÁU NGAY', callback_data: `donate_blood:${firstReq.id || 'default'}` },
-            ],
-            [
-              { text: '🏥 Chỉ Đường Đến BV Chợ Rẫy', url: 'https://www.google.com/maps?q=10.7578,106.6598' },
-            ],
-          ],
-        },
-      });
-      return { ok: true, action: 'blood_relay_sent', chatId };
-    }
-
-    // 13. Thẻ Ngành & Ví Quỹ HeroShield
+    // 11. THẺ NGÀNH & VÍ THẬT TỪ HEROREWARDLEDGER (ZERO MOCK 1.850.000đ)
     if (text === '💳 Thẻ Ngành & Ví Quỹ' || lower.startsWith('/badge') || lower.startsWith('/wallet')) {
-      const cat = user?.professionCategory || 'MEDICAL_NURSE';
-      let profName = 'Y Tế & Điều Dưỡng Ngoại Viện (Paramedic)';
-      if (cat === 'POLICE_SECURITY') profName = 'Chiến Sĩ Công An & An Ninh Cơ Sở';
-      else if (cat === 'FIRE_RESCUE') profName = 'Cảnh Sát PCCC & Cứu Nạn Cứu Hộ';
-      else if (cat === 'WILDERNESS_EXPLORER') profName = 'Cứu Hộ Địa Hình Hiểm Trở WFR';
-
-      const cert = user?.credentialNumber || 'CERT-018492-BYT';
-      const unit = user?.workingUnit || 'Trung tâm Phản ứng Nhanh TOC SafeSolo';
-      const exp = user?.yearsOfExperience || 4;
-      const bal = user?.walletBalance || 1850000;
-      const formattedBal = Number(bal).toLocaleString('vi-VN');
-
-      const badgeReply = [
-        `💳 <b>THẺ HIỆP SĨ ĐIỆN TỬ & VÍ TRỢ CẤP SAFESOLO</b> 🛡️`,
-        ``,
-        `Họ và tên: <b>${user?.fullName || fromName}</b>`,
-        `Khối ngành: <b>${profName}</b>`,
-        `Số hiệu CCHN: <code>${cert}</code>`,
-        `Đơn vị công tác: <b>${unit}</b>`,
-        `Thâm niên: <b>${exp} năm kinh nghiệm</b>`,
-        ``,
-        `💰 <b>SỐ DƯ VÍ TRỢ CẤP XĂNG XE & VẬT TƯ:</b>`,
-        `👉 <b>${formattedBal} VNĐ</b> 👈`,
-        `<i>(Nguồn từ Quỹ Bảo Trợ Hiệp Sĩ HeroShield & Doanh nghiệp B2B bảo trợ)</i>`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: badgeReply,
+      if (!user) {
+        await this.sendMessage({ chatId, text: 'Chưa liên kết tài khoản SafeSolo.' });
+        return { ok: true };
+      }
+      let availableVnd = 0;
+      let escrowVnd = 0;
+      if (mongoose.connection.readyState === 1) {
+        const HeroRewardLedger = require('../models/HeroRewardLedger');
+        const ledgers = await HeroRewardLedger.find({ heroId: String(user._id) }).lean().catch(() => []);
+        for (const l of ledgers) {
+          const amt = Number(l.amountVnd || l.pointsAwarded || 0);
+          if (l.status === 'RELEASED' || l.status === 'PAID') availableVnd += amt;
+          else if (l.status === 'ESCROW_PENDING_AUDIT') escrowVnd += amt;
+        }
+      }
+      const trackLabel = TRACK_LABELS_VI[user.professionCategory] || 'Chưa phân ngạch (Cần duyệt KYC)';
+      await this.sendMessage({
+        chatId,
+        text: [
+          `💳 <b>THẺ HIỆP SĨ &amp; SỔ QUỸ THỰC TẾ (HEROSHIELD)</b>`,
+          `👤 Họ tên: <b>${user.fullName}</b>`,
+          `🎖️ Ngạch chuyên môn: <b>${trackLabel}</b>`,
+          `🏆 Cấp bậc: <b>${user.heroRank || 'TÂN BINH'}</b>`,
+          `💰 Đã giải ngân: <b>${availableVnd.toLocaleString('vi-VN')} VNĐ</b>`,
+          `⏳ Đang hậu kiểm Escrow: <b>${escrowVnd.toLocaleString('vi-VN')} VNĐ</b>`,
+          `<i>(Mọi khoản thưởng được kiểm toán chống thông đồng trên Web Admin TOC)</i>`,
+        ].join('\n'),
         parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '💵 Rút Tiền Về MoMo / Ngân Hàng', callback_data: 'withdraw_bounty' },
-            ],
-            [
-              { text: '⚖️ Xem Lá Chắn Pháp Lý Điều 87', callback_data: 'view_legal' },
-            ],
-          ],
-        },
+        reply_markup: this.getMainMenuKeyboard(activePersona),
       });
       return { ok: true, action: 'badge_wallet_sent', chatId };
     }
 
-    // 14. Tra Cứu Pháp Lý Điều 87
+    // 12. PHÁP LÝ ĐIỀU 87
     if (text === '⚖️ Tra Cứu Pháp Lý 87' || lower.startsWith('/legal')) {
-      const legalReply = [
-        `⚖️ <b>LÁ CHẮN PHÁP LÝ BẢO VỆ HIỆP SĨ SAFESOLO</b>`,
-        ``,
-        `📜 <b>1. Điều 87 Luật Khám bệnh, chữa bệnh số 15/2023/QH15:</b>`,
-        `<i>Người tham gia cấp cứu ngoại viện được bảo vệ tính mạng, sức khỏe, danh dự và được miễn trừ trách nhiệm dân sự khi thực hiện các hành động sơ cứu nhân đạo theo đúng khả năng chuyên môn.</i>`,
-        ``,
-        `🛡️ <b>2. Điều 23 Bộ luật Hình sự 2015 (Tình thế cấp thiết):</b>`,
-        `<i>Hành vi gây thiệt hại nhỏ hơn thiệt hại cần ngăn ngừa trong tình thế cấp thiết nhằm bảo vệ tính mạng người khác không phải là tội phạm.</i>`,
-        ``,
-        `🚑 <b>3. Quỹ Bảo Hiểm HeroShield:</b>`,
-        `• Bảo hiểm hỗ trợ pháp lý: <b>500.000.000 VNĐ</b>`,
-        `• Chi trả rủi ro tai nạn / phơi nhiễm: <b>100.000.000 VNĐ</b>`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: legalReply,
+      await this.sendMessage({
+        chatId,
+        text: [
+          `⚖️ <b>LÁ CHẮN PHÁP LÝ HIỆP SĨ SAFESOLO</b>`,
+          `• <b>Điều 87 Luật Khám bệnh, chữa bệnh 2023:</b> Bảo vệ &amp; miễn trừ trách nhiệm dân sự khi sơ cứu nhân đạo đúng phạm vi.`,
+          `• <b>Điều 23 Bộ luật Hình sự 2015:</b> Tình thế cấp thiết bảo vệ tính mạng con người.`,
+          `• <b>Nghị định 30/2020/NĐ-CP:</b> Văn bản bàn giao cấp cứu ` + '`BB-115`' + ` &amp; Quyết định ` + '`QĐ-KYC`' + ` ký số HMAC-SHA256.`,
+        ].join('\n'),
         parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(isHero),
+        reply_markup: this.getMainMenuKeyboard(activePersona),
       });
       return { ok: true, action: 'legal_sent', chatId };
     }
 
-    // 15. Đăng Ký Hiệp Sĩ KYC / Tra Cứu Tiến Độ
+    // 13. TRA CỨU TIẾN ĐỘ KYC 6 NGẠCH (ZERO MOCK SCORE)
     if (text === '🛡️ Đăng Ký Hiệp Sĩ KYC' || lower.startsWith('/kyc')) {
       const KYCDocument = require('../models/KYCDocument');
-      const doc = user ? await KYCDocument.findOne({ userId: user._id }).lean() : null;
+      const doc = user && mongoose.connection.readyState === 1
+        ? await KYCDocument.findOne({ userId: user._id }).sort({ createdAt: -1 }).lean().catch(() => null)
+        : null;
 
-      let kycReply = [];
-      if (!doc) {
-        kycReply = [
-          `🛡️ <b>ĐĂNG KÝ GIA NHẬP ĐỘI NGŨ HIỆP SĨ SAFESOLO</b>`,
-          ``,
-          `Theo quy định pháp luật và chuẩn an toàn sinh mạng, SafeSolo chỉ phê duyệt các ứng viên thuộc <b>4 Khối Ngành Chuyên Môn</b>:`,
-          `1. 🩺 <b>Y Tế:</b> Bác sĩ, Y tá, Paramedic, Điều dưỡng ngoại viện (có CCHN).`,
-          `2. 👮 <b>Công An:</b> Cán bộ chiến sĩ CAND, Lực lượng ANTT Cơ sở.`,
-          `3. 🚒 <b>PCCC & CNCH:</b> Cán bộ chiến sĩ Cảnh sát PCCC chuyên nghiệp.`,
-          `4. 🧗 <b>Cứu Hộ Dã Ngoại:</b> Chứng chỉ Wilderness First Responder (WFR).`,
-          ``,
-          `👉 Vui lòng mở ứng dụng SafeSolo trên điện thoại -> Chọn mục <b>"Hiệp Sĩ"</b> -> Bấm <b>"Nộp KYC"</b> để tải lên Thẻ Ngành và làm bài sát hạch lâm sàng!`,
-        ];
-      } else {
-        const statusMap = {
-          APPROVED: '✅ ĐÃ PHÊ DUYỆT CHÍNH THỨC',
-          PENDING: '⏳ ĐANG CHỜ ĐỐI SOÁT CHUYÊN MÔN',
-          REJECTED: '❌ CHƯA ĐẠT TIÊU CHUẨN',
-        };
-        kycReply = [
-          `🛡️ <b>TIẾN ĐỘ THẨM ĐỊNH HỒ SƠ HIỆP SĨ</b>`,
-          ``,
-          `Trạng thái: <b>${statusMap[doc.status] || doc.status}</b>`,
-          `Khối ngành đăng ký: <b>${doc.professionCategory || 'Y Tế Ngoại Viện'}</b>`,
-          `Số hiệu chứng chỉ: <code>${doc.credentialNumber || 'CERT-PENDING'}</code>`,
-          `Điểm sát hạch lâm sàng: <b>${doc.theoryExamScore || 19}/20 điểm</b> (Chuẩn: >=18/20)`,
-          `Khớp khuôn mặt AI FaceMatch: <b>${doc.faceMatchPercentage || 98}%</b> (Chuẩn: >=90%)`,
-        ];
-      }
+      const reply = !doc
+        ? [
+            `🛡️ <b>ĐĂNG KÝ HIỆP SĨ SAFESOLO — 6 NGẠCH CHUYÊN MÔN</b>`,
+            `• <b>Tier S (Y tế Chuyên sâu):</b> Bác sĩ Cấp cứu, Điều dưỡng/Paramedic.`,
+            `• <b>Tier A (Lực lượng Chuyên trách):</b> PCCC &amp; CNCH, Công an/ANTT, Cứu hộ WFR.`,
+            `• <b>Tier B (Cộng đồng Xác thực):</b> Sơ cấp cứu Chữ thập đỏ, Tình nguyện viên (Tập sự 2 ca đầu).`,
+            `👉 Mở ứng dụng SafeSolo → mục <b>Hiệp Sĩ → Nộp KYC</b> để xác thực CCCD &amp; làm bài sát hạch!`,
+          ].join('\n')
+        : [
+            `🛡️ <b>TIẾN ĐỘ HỒ SƠ KYC CỦA BẠN</b>`,
+            `📌 Trạng thái: <b>${doc.status}</b>`,
+            `🎖️ Ngạch đăng ký: <b>${TRACK_LABELS_VI[doc.professionCategory] || doc.professionCategory}</b>`,
+            `🪪 Số chứng chỉ: <code>${doc.credentialNumber || 'Đang chờ cấp'}</code>`,
+            `📝 Điểm sát hạch: <b>${doc.theoryExamScore != null ? `${doc.theoryExamScore}/20` : 'Chưa thi'}</b>`,
+          ].join('\n');
 
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: kycReply.join('\n'),
+      await this.sendMessage({
+        chatId,
+        text: reply,
         parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(isHero),
+        reply_markup: this.getMainMenuKeyboard(activePersona),
       });
       return { ok: true, action: 'kyc_status_sent', chatId };
     }
 
-    // 16. Trạng Thái Trực Chiến (Hiệp Sĩ)
-    if (text === '📊 Trạng Thái Trực Chiến') {
-      const heroStatus = [
-        `📊 <b>TRẠNG THÁI TRỰC CHIẾN HIỆP SĨ TOC</b> 🛡️`,
-        ``,
-        `👤 Hiệp sĩ: <b>${user?.fullName || fromName}</b>`,
-        `🟢 Trực chiến: <b>SẴN SÀNG PHẢN ỨNG NHANH</b>`,
-        `📡 Tín hiệu Radar: <b>Kết nối thời gian thực 24/7</b>`,
-        `📍 Bán kính tiếp nhận: <b>5.0 km quanh vị trí hiện tại</b>`,
-        `🔋 Pin điện thoại: <b>${user?.batteryLevel || 94}%</b>`,
-        `🕒 Cập nhật: <b>${formatVnTime(new Date())}</b>`,
-      ].join('\n');
-
-      await this._callTelegramApi('sendMessage', {
-        chat_id: chatId,
-        text: heroStatus,
-        parse_mode: 'HTML',
-        reply_markup: this.getMainMenuKeyboard(isHero),
-      });
-      return { ok: true, action: 'hero_duty_status_sent', chatId };
+    if (lower.startsWith('/id')) {
+      await this.sendMessage({ chatId, text: `🆔 Telegram Chat ID của bạn: <code>${chatId}</code>`, parse_mode: 'HTML' });
+      return { ok: true, action: 'id', chatId };
     }
 
-    // Default response with menu
-    const defaultReply = [
-      `🤖 <b>SafeSolo Guardian Bot</b> đã sẵn sàng!`,
-      `🆔 Chat ID: <code>${chatId}</code>`,
-      ``,
-      isHero
-        ? `🎖️ <b>Bạn đang trong ca trực Hiệp Sĩ SafeSolo TOC:</b>\n• Bấm <b>"🚨 Ca SOS Lân Cận"</b> để nhận ca cứu nạn\n• Bấm <b>"⚡ Mở Tủ AED Gần Nhất"</b> để lấy mã OTP máy sốc tim\n• Bấm <b>"🩸 SafeBlood Máu Hiếm"</b> để xem lệnh điều phối máu\n• Bấm <b>"💳 Thẻ Ngành & Ví Quỹ"</b> để xem trợ cấp xăng xe`
-        : `Hãy sử dụng các phím bấm bên dưới hoặc gõ:\n• <b>/checkin</b>: Điểm danh bình an\n• <b>/status</b>: Xem trạng thái và hạn check-in\n• <b>/aed</b>: Tìm máy sốc tim OpenAED\n• <b>/help</b>: Xem hướng dẫn`,
-    ].join('\n');
-
-    await this._callTelegramApi('sendMessage', {
-      chat_id: chatId,
-      text: defaultReply,
+    await this.sendMessage({
+      chatId,
+      text: `🤖 <b>SafeSolo Bot</b> đã sẵn sàng (ID: <code>${chatId}</code>). Hãy chọn chức năng trên bàn phím bên dưới!`,
       parse_mode: 'HTML',
-      reply_markup: this.getMainMenuKeyboard(isHero),
+      reply_markup: this.getMainMenuKeyboard(activePersona),
     });
-
     return { ok: true, chatId };
   }
 
-  /**
-   * Helper tương thích nhận message trực tiếp
-   */
   async handleIncomingMessage(msg) {
     return await this.handleWebhook({ message: msg });
   }

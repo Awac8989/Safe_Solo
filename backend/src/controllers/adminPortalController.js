@@ -307,6 +307,22 @@ async function executeSopAction(req, res, next) {
       req.params.id,
       req.body?.actionCode,
       req.body,
+      req.adminUser || {},
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function askAiIncidentCopilot(req, res, next) {
+  try {
+    const aiIncidentCommanderService = require('../services/aiIncidentCommanderService');
+    const data = await aiIncidentCommanderService.askIncidentAiCopilot(
+      req.params.id,
+      req.body?.question || '',
+      req.adminUser || {},
+      req.body?.quickMode || '',
     );
     res.json({ success: true, data });
   } catch (error) {
@@ -800,6 +816,7 @@ module.exports = {
   broadcastGeofenceAlert,
   getAiIncidentBriefing,
   executeSopAction,
+  askAiIncidentCopilot,
   listDisasterAlerts,
   createDisasterAlert,
   resolveDisasterAlert,

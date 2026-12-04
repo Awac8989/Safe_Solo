@@ -15,6 +15,7 @@ const PUBLIC_QR_NFC_PATHS = [
   '/journeys/track/',
   '/guardians/invite/',
   '/public/documents/verify/',
+  '/public/comms/email-ack',
 ];
 
 const requireApiKey = (req, res, next) => {

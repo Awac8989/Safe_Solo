@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   Gauge,
   Lock,
+  Mail,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -26,6 +27,7 @@ import { useAdminRealtime } from "@/context/AdminRealtimeContext";
 import {
   createOfficialDocumentApi,
   fetchExecutiveSummary,
+  sendTocSlaDigestEmailApi,
   signOfficialDocumentApi,
   type OfficialDocumentItem,
 } from "@/lib/api";
@@ -89,6 +91,14 @@ function ExecutiveCommandCenterPage() {
     onSuccess: (res) => {
       setIssuedReportDoc(res.data);
       void queryClient.invalidateQueries({ queryKey: ["admin-official-documents"] });
+    },
+  });
+
+  const sendSlaEmailMutation = useMutation({
+    mutationFn: () => sendTocSlaDigestEmailApi(),
+    onSuccess: (res) => {
+      setNotice(`Đã gửi Báo cáo SLA Ban Điều hành (${res.data.readinessScore}/100) qua Gmail!`);
+      setTimeout(() => setNotice(null), 5000);
     },
   });
 
@@ -204,6 +214,15 @@ function ExecutiveCommandCenterPage() {
                 >
                   <FileSignature className="h-3.5 w-3.5" />
                   {generateShiftReportMutation.isPending ? "Đang lập..." : "Lập & Ký Biên bản Ca trực A4"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendSlaEmailMutation.mutate()}
+                  disabled={sendSlaEmailMutation.isPending}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-500 hover:bg-sky-500/20 disabled:opacity-50 cursor-pointer"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  {sendSlaEmailMutation.isPending ? "Đang gửi..." : "Gửi SLA qua Gmail"}
                 </button>
               </div>
             </div>

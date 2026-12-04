@@ -1371,11 +1371,13 @@ export const broadcastGeofenceAlert = async (geofenceId: string, message?: strin
 // ==========================================
 export type SopStepItem = {
   code: string;
+  mode?: "AUTO_GUARDED" | "ONE_CLICK_EXECUTE" | "HARD_BLOCKED";
   label: string;
   status: "COMPLETED" | "PENDING";
   autoExecuted: boolean;
-  completedAt?: string;
-  actor?: string;
+  hardBlockedSiren?: boolean;
+  completedAt?: string | null;
+  actor?: string | null;
   canExecute?: boolean;
   description: string;
   note?: string;
@@ -1385,9 +1387,49 @@ export type AiBriefingData = {
   incidentId: string;
   victimName: string;
   incidentType: string;
+  incidentStatus?: string;
+  covert?: boolean;
+  playbook?: {
+    code: string;
+    labelVi: string;
+    severityTag: string;
+    goldenMinutesTarget: number;
+    forbidRemoteSiren: boolean;
+    forbidVictimContact: boolean;
+    enforceBuddyPair: boolean;
+    priorityAdviceVi: string;
+  };
   credibilityScore: number;
   credibilityVerdict: string;
   riskLevel: string;
+  ambushAssessment?: {
+    score: number;
+    enforceBuddyPair: boolean;
+    xaiTopDrivers: Array<{ feature?: string; labelVi?: string; contribution?: number }>;
+  };
+  ml4TopCandidates?: Array<{
+    id: string;
+    fullName: string;
+    predictedEtaMin: number;
+    acceptProbability: number;
+    mlDispatchScore: number;
+    dispatchReasonVi?: string;
+  }>;
+  clinicalContraindications?: string[];
+  commsStatus?: {
+    totalDispatched: number;
+    guardianAcked: boolean;
+    guardianAckStatus: string;
+    recentLogs: Array<{
+      id: string;
+      channel: string;
+      status: string;
+      templateType: string;
+      recipientMasked: string;
+      createdAt: string;
+    }>;
+  };
+  nearestHospital?: { name: string; address: string; hotline115?: string } | null;
   multimodalAnalysis: {
     audio: {
       decibelPeak: number;
@@ -1412,11 +1454,16 @@ export type AiBriefingData = {
       bloodType: string;
       allergies: string;
       chronicConditions: string;
+      medications?: string;
+      implantedDevices?: string;
+      hasEpiPen?: boolean;
       emergencyContact: string;
     };
   };
   goldenHourPrognosis: {
     remainingMinutes: number;
+    elapsedMinutes?: number;
+    targetMinutes?: number;
     risk: string;
     advice: string;
   };
@@ -1428,17 +1475,41 @@ export const fetchAiIncidentBriefing = async (incidentId: string) => {
   return request<{ success: true; data: AiBriefingData }>(`/admin/incidents/${incidentId}/ai-briefing`);
 };
 
-export const executeSopAction = async (incidentId: string, actionCode: string, payload?: Record<string, any>) => {
+export const executeSopAction = async (incidentId: string, actionCode: string, payload?: Record<string, unknown>) => {
   return request<{
     success: true;
-    incidentId: string;
-    actionCode: string;
-    updatedStep: SopStepItem;
-    sopSteps: SopStepItem[];
-    executedAt: string;
+    data: {
+      incidentId: string;
+      actionCode: string;
+      summaryMessage: string;
+      issuedDocument?: OfficialDocumentItem | null;
+      updatedStep: SopStepItem;
+      sopSteps: SopStepItem[];
+      briefing?: AiBriefingData;
+      executedAt: string;
+    };
   }>(`/admin/incidents/${incidentId}/sop-action`, {
     method: "POST",
     body: JSON.stringify({ actionCode, ...(payload || {}) }),
+  });
+};
+
+export const askIncidentAiCopilotApi = async (
+  incidentId: string,
+  payload: { question?: string; quickMode?: string },
+) => {
+  return request<{
+    success: true;
+    data: {
+      mode: string;
+      titleVi: string;
+      answerVi: string;
+      sourceEngine: string;
+      answeredAt: string;
+    };
+  }>(`/admin/incidents/${incidentId}/ai-copilot/ask`, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 };
 
@@ -5150,6 +5221,128 @@ export const verifyAdminUnlockApi = async (password: string) => {
   return request<{ success: true; data: { unlockedAt: string } }>("/admin/auth/verify-unlock", {
     method: "POST",
     body: JSON.stringify({ password }),
+  });
+};
+
+// ===== Nhóm 40: Trung tâm Truyền thông Gmail & Telegram Bot Nghiệp vụ =====
+export type CommunicationLogItem = {
+  id: string;
+  channel: "GMAIL" | "TELEGRAM" | "SMS" | "SOCKET";
+  direction: "OUTBOUND" | "INBOUND_ACTION";
+  templateType: string;
+  recipientRole: string;
+  recipientMasked: string;
+  incidentId: string | null;
+  docNumber: string | null;
+  subjectOrPreview: string;
+  status: string;
+  retryCount: number;
+  latencyMs: number;
+  providerMessageId: string;
+  ackAction: string | null;
+  acknowledgedBy: string | null;
+  acknowledgedAt: string | null;
+  errorMessage: string | null;
+  canRetry: boolean;
+  createdAt: string;
+};
+
+export type CommunicationLogsResponse = {
+  summary: {
+    total: number;
+    delivered: number;
+    acknowledged: number;
+    failed: number;
+    blockedDuress: number;
+    deliveryRatePct: number;
+    avgLatencyMs: number;
+  };
+  logs: CommunicationLogItem[];
+};
+
+export type TocTelegramBindingItem = {
+  id: string;
+  adminId: string;
+  name: string;
+  email: string;
+  role: string;
+  badgeNumber: string;
+  telegramChatId: string;
+  telegramUsername: string;
+  notifyP1Sos: boolean;
+  notifySlaBreaches: boolean;
+  notifyHeroPanic: boolean;
+  linkedAt: string;
+};
+
+export const fetchCommunicationLogs = async (params?: {
+  channel?: string;
+  status?: string;
+  recipientRole?: string;
+  incidentId?: string;
+  limit?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.channel && params.channel !== "ALL") qs.set("channel", params.channel);
+  if (params?.status && params.status !== "ALL") qs.set("status", params.status);
+  if (params?.recipientRole && params.recipientRole !== "ALL") qs.set("recipientRole", params.recipientRole);
+  if (params?.incidentId) qs.set("incidentId", params.incidentId);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  return request<{ success: true; data: CommunicationLogsResponse }>(`/admin/comms/logs?${qs.toString()}`);
+};
+
+export const retryCommunicationLogApi = async (logId: string) => {
+  return request<{ success: true; data: { ok: boolean; channel: string } }>(
+    `/admin/comms/logs/${encodeURIComponent(logId)}/retry`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+};
+
+export const createTocTelegramBindLinkApi = async () => {
+  return request<{
+    success: true;
+    data: { token: string; deepLink: string; expiresAt: string };
+  }>("/admin/comms/telegram/bind-link", { method: "POST", body: JSON.stringify({}) });
+};
+
+export const fetchTocTelegramBindings = async () => {
+  return request<{ success: true; data: TocTelegramBindingItem[] }>("/admin/comms/telegram/bindings");
+};
+
+export const revokeTocTelegramBindingApi = async (bindingId: string) => {
+  return request<{ success: true; data: { revoked: boolean } }>(
+    `/admin/comms/telegram/bindings/${encodeURIComponent(bindingId)}`,
+    { method: "DELETE" },
+  );
+};
+
+export const sendTocSlaDigestEmailApi = async (to?: string) => {
+  return request<{
+    success: true;
+    data: { result: Record<string, unknown>; readinessScore: number };
+  }>("/admin/comms/gmail/send-sla-digest", {
+    method: "POST",
+    body: JSON.stringify({ to }),
+  });
+};
+
+export const runCommsTestScenarioApi = async (payload: {
+  scenario: string;
+  targetEmail?: string;
+  targetTelegramChatId?: string;
+}) => {
+  return request<{
+    success: true;
+    data: {
+      scenario: string;
+      incidentId: string;
+      gmailResult: Record<string, unknown> | null;
+      telegramResult: Record<string, unknown> | null;
+      executedAt: string;
+    };
+  }>("/admin/comms/test-scenario", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 };
 
