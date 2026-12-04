@@ -145,23 +145,26 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                         includeLocation = true
                     )
                 }
-                // 2. Bắn Full-Screen Intent Notification đánh thức màn hình (vượt Android 10-15 BAL)
-                EmergencyAlarmHelper.showEmergencyFullScreenNotification(
-                    context = applicationContext,
-                    title = "🚨 KHẨN CẤP TỪ GALAXY WATCH 5",
-                    body = payload?.optString("alert", "Đã nhận tín hiệu $action từ đồng hồ!") ?: "Đã nhận tín hiệu $action",
-                    wearAction = action,
-                    payloadJson = jsonStr
-                )
-                // 3. Thử mở thẳng MainActivity nếu thiết bị cho phép
-                val intent = Intent(applicationContext, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra("safesolo_wear_action", action)
-                    putExtra("safesolo_wear_packet", jsonStr)
+                // Nhóm 34 Stealth Fix: DURESS_SOS tuyệt đối KHÔNG phát còi/Full-Screen đỏ/mở sáng màn hình điện thoại nạn nhân!
+                if (action != "DURESS_SOS") {
+                    // 2. Bắn Full-Screen Intent Notification đánh thức màn hình (vượt Android 10-15 BAL)
+                    EmergencyAlarmHelper.showEmergencyFullScreenNotification(
+                        context = applicationContext,
+                        title = "🚨 KHẨN CẤP TỪ GALAXY WATCH 5",
+                        body = payload?.optString("alert", "Đã nhận tín hiệu $action từ đồng hồ!") ?: "Đã nhận tín hiệu $action",
+                        wearAction = action,
+                        payloadJson = jsonStr
+                    )
+                    // 3. Thử mở thẳng MainActivity nếu thiết bị cho phép
+                    val intent = Intent(applicationContext, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        putExtra("safesolo_wear_action", action)
+                        putExtra("safesolo_wear_packet", jsonStr)
+                    }
+                    try {
+                        startActivity(intent)
+                    } catch (_: Exception) {}
                 }
-                try {
-                    startActivity(intent)
-                } catch (_: Exception) {}
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed parsing Wearable message: ${e.message}")

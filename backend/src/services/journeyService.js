@@ -115,6 +115,24 @@ class JourneyService {
       }
     }
 
+    // Nhóm 34: Đồng bộ trạng thái Hành trình An toàn lên đồng hồ Galaxy Watch 5
+    try {
+      const watchRoutes = require('../routes/watchRoutes');
+      void watchRoutes.enqueueCommandForUser(
+        String(userId),
+        'JOURNEY_STATUS_SYNC',
+        {
+          journeyId: String(journey._id),
+          status: 'IN_TRANSIT',
+          destinationLabel: journey.destinationLabel,
+          expectedArrivalAt: toIso(journey.expectedArrivalAt),
+          travelMode: journey.travelMode,
+          licensePlate: journey.rideInfo?.licensePlate || '',
+        },
+        { issuedBy: 'LiveJourney', replaceKey: 'JOURNEY_STATUS' },
+      );
+    } catch (_) {}
+
     return this._formatJourney(journey);
   }
 

@@ -160,7 +160,9 @@ class WearOsService extends ChangeNotifier {
     if (_accelerometerSub != null) return;
     _isFallMonitoringActive = true;
 
-    if (WatchSyncManager.kIsTesting) {
+    if (WatchSyncManager.kIsTesting || WatchSyncManager.instance.isRunningOnWatch) {
+      // Nhóm 34 Fix: Trên Galaxy Watch 5 đã có native WatchSensorForegroundService / EventChannel đọc 3 trục —
+      // tránh đăng ký trùng sensors_plus gây nạp kép FallFusionEngine!
       notifyListeners();
       return;
     }

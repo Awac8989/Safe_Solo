@@ -20,6 +20,7 @@ import '../../models/medical_profile_model.dart';
 import '../../models/security_settings_model.dart';
 import '../../models/user_model.dart';
 import '../../models/live_journey_model.dart';
+import '../../models/watch_protocol.dart';
 import '../../services/background_safety_service.dart';
 import '../../services/api_service.dart';
 import '../../services/chat_service.dart';
@@ -4048,6 +4049,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           payload['message'] as String? ??
           'Phát hiện tín hiệu SOS/Tai nạn va chạm từ Galaxy Watch 5!';
 
+      // Nhóm 34 Stealth Fix: DURESS_SOS từ Watch 5 tuyệt đối KHÔNG rung/mở dialog/hiện thông báo lộ liễu trên ĐT nạn nhân!
+      if (action == WatchAction.duressSos) {
+        return;
+      }
+
       // Rung còi báo động khẩn cấp trên điện thoại
       HapticFeedback.heavyImpact();
       for (int i = 1; i <= 4; i++) {
@@ -4113,6 +4119,48 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     WatchSyncManager.instance.onJourneyCheckSafeReceived = (_) {
       JourneyAnomalyService.instance.confirmWellbeing(source: 'WATCH_5');
+    };
+
+    // Nhóm 34: Nhận Hoãn điểm danh (+30p), Báo An toàn Thiên tai & Thao tác Hiệp sĩ từ Watch 5
+    WatchSyncManager.instance.onWatchSnoozeReceived = (minutes) async {
+      if (WatchSyncManager.instance.isRunningOnWatch) return;
+      try {
+        await performSnooze(minutes: minutes);
+      } catch (_) {}
+    };
+
+    WatchSyncManager.instance.onWatchDisasterSafeAckReceived = (ack) async {
+      if (WatchSyncManager.instance.isRunningOnWatch) return;
+      final status = ack['status']?.toString().toUpperCase() ?? 'SAFE';
+      if (status == 'SAFE') {
+        try {
+          await checkIn(
+            mood: Mood.calm,
+            metadata: {
+              'source': 'WATCH_DISASTER_SAFE',
+              'disasterAlertId': ack['alertId']?.toString() ?? '',
+            },
+          );
+        } catch (_) {}
+      }
+    };
+
+    WatchSyncManager.instance.onWatchHeroActionReceived = (action, payload) async {
+      if (WatchSyncManager.instance.isRunningOnWatch) return;
+      final incId = payload['incidentId']?.toString() ?? '';
+      final uid = _user?.id ?? '';
+      if (incId.isEmpty || uid.isEmpty) return;
+      try {
+        if (action == WatchAction.heroAcceptIncident) {
+          await _api.acceptRadarIncident(incId, token: _authToken, userId: uid);
+        } else if (action == WatchAction.heroArrivedScene) {
+          await _api.markArrivedAtScene(incId, token: _authToken, userId: uid);
+        } else if (action == WatchAction.heroShieldCheckin) {
+          await _api.heroSafetyCheckin(userId: uid, incidentId: incId, note: 'WATCH_5_HEROSHIELD');
+        } else if (action == WatchAction.heroPanicSos) {
+          await _api.triggerHeroPanic(userId: uid, incidentId: incId, reason: 'HERO_WRIST_PANIC_P0');
+        }
+      } catch (_) {}
     };
 
     // Đồng bộ xác nhận điều phối cứu hộ từ Web Admin TOC về Điện thoại & Đồng hồ

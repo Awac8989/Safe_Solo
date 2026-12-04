@@ -35,6 +35,7 @@ class SafeSoloTileService : TileService() {
         private const val RESOURCES_VERSION = "1"
         private const val ACTION_CHECKIN = "tile_checkin_now"
         private const val ACTION_SOS = "tile_sos_now"
+        private const val ACTION_MEDICAL_ICE = "tile_open_medical_ice"
     }
 
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> {
@@ -124,6 +125,23 @@ class SafeSoloTileService : TileService() {
                 try {
                     startActivity(intent)
                 } catch (_: Exception) {}
+            } else if (lastClick == ACTION_MEDICAL_ICE) {
+                pulseTileHaptic(70)
+                WatchNativeBridgeBus.emitToFlutter(
+                    mapOf(
+                        "sensorType" to "WEAR_TILE_ACTION",
+                        "action" to "OPEN_MEDICAL_ICE",
+                        "timestamp" to System.currentTimeMillis()
+                    )
+                )
+                val intent = Intent(applicationContext, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra("safesolo_wear_action", "OPEN_MEDICAL_ICE")
+                }
+                try {
+                    startActivity(intent)
+                } catch (_: Exception) {}
+                feedbackBanner = "🩺 Đang mở Thẻ Y tế I.C.E..."
             }
 
             val tile = buildTileLayout(requestParams.deviceConfiguration, feedbackBanner)
@@ -227,6 +245,16 @@ class SafeSoloTileService : TileService() {
                     id = ACTION_SOS,
                     label = "🚨 SOS KHẨN CẤP",
                     bgColor = 0xFFDC2626.toInt()
+                )
+            )
+            .addContent(
+                LayoutElementBuilders.Spacer.Builder().setHeight(dp(5f)).build()
+            )
+            .addContent(
+                buildActionButton(
+                    id = ACTION_MEDICAL_ICE,
+                    label = "🩺 THẺ Y TẾ I.C.E",
+                    bgColor = 0xFF0284C7.toInt()
                 )
             )
             .build()

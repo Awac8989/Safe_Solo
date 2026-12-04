@@ -209,6 +209,20 @@ async function processDispatchLifecycle() {
           io.to(incident.victimId).emit('INCIDENT_ESCALATED_115', escPayload);
           io.to('admin_toc').emit('INCIDENT_ESCALATED_115', escPayload);
         }
+        try {
+          const watchRoutes = require('../routes/watchRoutes');
+          void watchRoutes.enqueueCommandForUser(
+            String(incident.victimId),
+            'RESCUE_HUD_SYNC',
+            {
+              incidentId: String(incident._id),
+              status: 'ESCALATED_115',
+              recommendedHospital: recommendedHospital?.name || null,
+              message: 'Đã kết nối Cấp cứu 115 tự động — xe cấp cứu đang tiếp cận!',
+            },
+            { issuedBy: 'DispatchWorker', replaceKey: 'RESCUE_HUD' },
+          );
+        } catch (_) {}
 
         console.log(
           `[DispatchWorker] Incident ${incident._id} escalated to 115 emergency services`,
@@ -275,6 +289,19 @@ async function processDispatchLifecycle() {
                   graceSeconds: 30,
                 });
               }
+              try {
+                const watchRoutes = require('../routes/watchRoutes');
+                void watchRoutes.enqueueCommandForUser(
+                  String(volunteerId),
+                  'HERO_WELFARE_PING',
+                  {
+                    incidentId: String(incident._id),
+                    graceSeconds: 30,
+                    message: 'Bạn dừng di chuyển — bạn có ổn không?',
+                  },
+                  { issuedBy: 'DispatchWorker', replaceKey: 'HERO_WELFARE_PING', ttlMs: 45000 },
+                );
+              } catch (_) {}
               continue;
             }
 
@@ -299,7 +326,7 @@ async function processDispatchLifecycle() {
               if (typeof chatService.removeResponderFromIncidentRoom === 'function') {
                 await chatService.removeResponderFromIncidentRoom(incident._id, volunteerId).catch(() => null);
               }
-            } catch (_) {}
+            } catch (_) { }
 
             // Trừ nhẹ -10 điểm (thay vì -20 ngay lập tức) + ghi nhận audit
             await trustService.calculateAndUpdateTrustScore(volunteerId, -10);
@@ -421,6 +448,19 @@ async function processDispatchLifecycle() {
           io.to('admin_toc').emit('HEROSHIELD_CHECKIN_OVERDUE', overduePayload);
           io.to(`user:${resp.volunteerId}`).emit('HEROSHIELD_CHECKIN_OVERDUE', overduePayload);
         }
+        try {
+          const watchRoutes = require('../routes/watchRoutes');
+          void watchRoutes.enqueueCommandForUser(
+            String(resp.volunteerId),
+            'HEROSHIELD_CHECKIN_OVERDUE',
+            {
+              incidentId: String(resp.incidentId),
+              safetyCheckinDueAt: resp.safetyCheckinDueAt,
+              message: 'Quá hạn check-in an toàn 5 phút! Chạm xác nhận an toàn ngay.',
+            },
+            { issuedBy: 'HeroShield Watchdog', replaceKey: 'HEROSHIELD_DUE', ttlMs: 5 * 60 * 1000 },
+          );
+        } catch (_) {}
       }
     } catch (shieldErr) {
       console.error('[DispatchWorker] HeroShield on-scene watchdog error:', shieldErr.message);
@@ -511,6 +551,22 @@ async function processDispatchLifecycle() {
                 message: `CẢNH BÁO Y KHOA PHTLS: Garô tại ${tourniquet.limbLocation || 'chi'} đã thắt ${elapsedMinutes} phút. Vui lòng kiểm tra mạch ngoại vi và khẩn trương liên hệ bác sĩ 115!`,
               });
             }
+            if (incident.assignedVolunteerId) {
+              try {
+                const watchRoutes = require('../routes/watchRoutes');
+                void watchRoutes.enqueueCommandForUser(
+                  String(incident.assignedVolunteerId),
+                  'TOURNIQUET_ALERT',
+                  {
+                    incidentId: String(incident._id),
+                    alertLevel: 'WARNING_90M',
+                    elapsedMinutes,
+                    limbLocation: tourniquet.limbLocation || 'chi',
+                  },
+                  { issuedBy: 'PHTLS Watchdog', replaceKey: 'TOURNIQUET_ALERT' },
+                );
+              } catch (_) {}
+            }
           }
         } else if (elapsedMinutes >= maxSafeMinutes) {
           const alreadyAlerted120 = incident.auditTrail.some(
@@ -536,6 +592,22 @@ async function processDispatchLifecycle() {
                 limbLocation: tourniquet.limbLocation,
                 message: `BÁO ĐỘNG ĐỎ NGUY KỊCH: Garô đã vượt quá ${maxSafeMinutes} phút! Nguy cơ hoại tử chi không hồi phục! KHÔNG tự ý tháo mở nếu không có kíp cấp cứu 115 hồi sức!`,
               });
+            }
+            if (incident.assignedVolunteerId) {
+              try {
+                const watchRoutes = require('../routes/watchRoutes');
+                void watchRoutes.enqueueCommandForUser(
+                  String(incident.assignedVolunteerId),
+                  'TOURNIQUET_ALERT',
+                  {
+                    incidentId: String(incident._id),
+                    alertLevel: 'CRITICAL_120M',
+                    elapsedMinutes,
+                    limbLocation: tourniquet.limbLocation || 'chi',
+                  },
+                  { issuedBy: 'PHTLS Watchdog', replaceKey: 'TOURNIQUET_ALERT' },
+                );
+              } catch (_) {}
             }
           }
         }

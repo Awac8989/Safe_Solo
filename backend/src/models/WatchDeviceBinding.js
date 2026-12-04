@@ -29,6 +29,11 @@ const watchDeviceBindingSchema = new mongoose.Schema(
       type: String,
       default: 'EXCLUSIVE_1_TO_1',
     },
+    watchAuthToken: {
+      type: String,
+      default: null,
+      index: true,
+    },
     latestVitals: {
       type: mongoose.Schema.Types.Mixed,
       default: null,

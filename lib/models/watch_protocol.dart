@@ -56,6 +56,34 @@ class WatchAction {
   static const String journeyCheckSafe = 'JOURNEY_CHECK_SAFE';
   static const String cprSync = 'CPR_SYNC';
 
+  // Nhóm 34: 7 Nghiệp vụ Đồng hồ Mở rộng 2 Chiều (Dual-Role Watch 5 Engine)
+  static const String deadmanSnooze = 'DEADMAN_SNOOZE';
+  static const String checkinReminder = 'CHECKIN_REMINDER';
+  static const String checkinOverdue = 'CHECKIN_OVERDUE';
+  static const String journeyStatusSync = 'JOURNEY_STATUS_SYNC';
+  static const String rescueHudSync = 'RESCUE_HUD_SYNC';
+  static const String incidentResolvedSync = 'INCIDENT_RESOLVED_SYNC';
+  static const String heroDispatchAlert = 'HERO_DISPATCH_ALERT';
+  static const String heroMissionSync = 'HERO_MISSION_SYNC';
+  static const String heroAcceptIncident = 'HERO_ACCEPT_INCIDENT';
+  static const String heroDeclineIncident = 'HERO_DECLINE_INCIDENT';
+  static const String heroArrivedScene = 'HERO_ARRIVED_SCENE';
+  static const String heroShieldCheckinDue = 'HEROSHIELD_CHECKIN_DUE';
+  static const String heroShieldCheckinOverdue = 'HEROSHIELD_CHECKIN_OVERDUE';
+  static const String heroShieldCheckin = 'HEROSHIELD_CHECKIN';
+  static const String heroPanicSos = 'HERO_PANIC_SOS';
+  static const String heroWelfarePing = 'HERO_WELFARE_PING';
+  static const String heroWelfareAck = 'HERO_WELFARE_ACK';
+  static const String tourniquetAlert = 'TOURNIQUET_ALERT';
+  static const String disasterAlert = 'DISASTER_ALERT';
+  static const String disasterAlertResolved = 'DISASTER_ALERT_RESOLVED';
+  static const String disasterSafeAck = 'DISASTER_SAFE_ACK';
+  static const String cprTelemetry = 'CPR_TELEMETRY';
+  static const String cprSessionSummary = 'CPR_SESSION_SUMMARY';
+  static const String cprCoachDirective = 'CPR_COACH_DIRECTIVE';
+  static const String covertSosAck = 'COVERT_SOS_ACK';
+  static const String covertSosUpdate = 'COVERT_SOS_UPDATE';
+
   // Commands & Health Reports from Watch
   static const String findPhonePing = 'FIND_PHONE_PING';
   static const String precisionMeasureStart = 'PRECISION_MEASURE_START';

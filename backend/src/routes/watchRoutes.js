@@ -273,11 +273,13 @@ router.post('/pair/verify-code', (req, res) => {
     unbindUserOtherWatches(resolvedVerifyUserId, targetDeviceId);
   }
 
+  const watchAuthToken = crypto.randomBytes(24).toString('hex');
   const pairedMeta = {
     userId: resolvedVerifyUserId || 'anonymous',
     deviceModel: targetModel,
     pairedAt: new Date(),
     lockMode: 'EXCLUSIVE_1_TO_1',
+    watchAuthToken,
   };
   activePairedDevices.set(targetDeviceId, pairedMeta);
 
@@ -287,6 +289,7 @@ router.post('/pair/verify-code', (req, res) => {
     pairedUserId: !isPlaceholderUserId(pairedMeta.userId) ? pairedMeta.userId : null,
     pairedAt: pairedMeta.pairedAt,
     lockMode: 'EXCLUSIVE_1_TO_1',
+    watchAuthToken,
   });
 
   if (info) {
@@ -352,11 +355,13 @@ router.post('/pair/auto-pair', (req, res) => {
     unbindUserOtherWatches(resolvedUserId, actualDeviceId);
   }
 
+  const watchAuthToken = crypto.randomBytes(24).toString('hex');
   const pairedMeta = {
     userId: resolvedUserId,
     deviceModel: model,
     pairedAt: new Date(),
     lockMode: 'EXCLUSIVE_1_TO_1',
+    watchAuthToken,
   };
   activePairedDevices.set(actualDeviceId, pairedMeta);
 
@@ -366,6 +371,7 @@ router.post('/pair/auto-pair', (req, res) => {
     pairedUserId: !isPlaceholderUserId(resolvedUserId) ? resolvedUserId : null,
     pairedAt: pairedMeta.pairedAt,
     lockMode: 'EXCLUSIVE_1_TO_1',
+    watchAuthToken,
   });
 
   try {
@@ -584,7 +590,7 @@ async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) 
       io.to(`user:${resolvedUserId}`).emit('watch:vitals', vitals);
     }
 
-    if (vitals.spO2 < 92 || vitals.heartRate > 130 || vitals.isOffWrist || vitals.svmG >= 2.5) {
+    if ((vitals.spO2 > 0 && vitals.spO2 < 92) || vitals.heartRate > 130 || vitals.isOffWrist || vitals.svmG >= 2.5) {
       const sigType = vitals.isOffWrist
         ? 'WATCH_OFF_WRIST'
         : vitals.svmG >= 2.5
@@ -688,6 +694,39 @@ router.get('/vitals/:deviceId', (req, res) => {
 const pendingPacketsForWatch = new Map(); // deviceId -> [packets]
 const pendingPacketsForPhone = new Map(); // deviceId -> [packets]
 const deviceTimers = new Map(); // deviceId -> { remainingSeconds, deadline, updatedAt }
+
+function pruneExpiredPackets(list = []) {
+  const now = Date.now();
+  return (Array.isArray(list) ? list : []).filter((p) => {
+    if (!p) return false;
+    const exp = Number(p.expiresAt || 0);
+    return !exp || exp > now;
+  });
+}
+
+function pushQueuePacket(map, deviceId, packet, { replaceKey = null, ttlMs = 0 } = {}) {
+  if (!deviceId || !packet) return [];
+  const current = pruneExpiredPackets(map.get(deviceId) || []);
+  const enriched = {
+    ...packet,
+    replaceKey: replaceKey || packet.replaceKey || null,
+    expiresAt: ttlMs > 0 ? Date.now() + ttlMs : (packet.expiresAt || null),
+  };
+  const key = enriched.replaceKey;
+  if (key) {
+    const idx = current.findIndex((p) => p && p.replaceKey === key);
+    if (idx >= 0) {
+      current[idx] = enriched;
+    } else {
+      current.push(enriched);
+    }
+  } else {
+    current.push(enriched);
+  }
+  while (current.length > 20) current.shift();
+  map.set(deviceId, current);
+  return current;
+}
 
 // 4. Truyền gói tin SafeSolo Watch Protocol (SSWP) qua HTTP Fallback
 router.post('/packet', async (req, res) => {
@@ -845,16 +884,25 @@ router.post('/packet', async (req, res) => {
     }
   }
 
-  // Nhóm 22B: Điểm danh An Toàn trực tiếp từ Watch 5 Tile (hoạt động cả khi điện thoại tắt nguồn)
+  // Nhóm 22B + 34: Điểm danh An Toàn (kèm Tâm trạng & Nguồn cử chỉ) trực tiếp từ Watch 5
   if (packet.action === 'DEADMAN_CHECKIN' && resolvedUserId && mongoose.connection.readyState === 1) {
     try {
       const checkinUser = await User.findById(resolvedUserId);
       if (checkinUser) {
         const now = new Date();
         const intervalMin = Number(checkinUser.timerIntervalMinutes || 720);
+        const nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
+        const rawMood = String(packet.payload?.mood || 'calm').trim();
+        const normalizedMood = ['happy', 'calm', 'tired', 'sick', 'anxious'].includes(rawMood.toLowerCase())
+          ? rawMood.toLowerCase()
+          : 'calm';
+        const checkinSource = String(packet.payload?.source || 'WATCH_5_TILE');
         checkinUser.lastCheckinTime = now;
-        checkinUser.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
+        checkinUser.nextDeadline = nextDeadline;
         checkinUser.currentStatus = 'SAFE';
+        checkinUser.currentMood = normalizedMood;
+        checkinUser.checkinStage = 0;
+        checkinUser.consecutiveSoftCheckins = 0;
         checkinUser.lastReminderAt = null;
         checkinUser.lastWarningAt = null;
         await checkinUser.save();
@@ -862,12 +910,306 @@ router.post('/packet', async (req, res) => {
         await CheckInHistory.create({
           userId: String(resolvedUserId),
           checkinTime: now,
+          mood: normalizedMood,
+          type: 'WATCH_CHECKIN',
           isSystemAutoTriggered: false,
-          source: 'WATCH_5_TILE',
+          source: checkinSource,
         }).catch(() => { });
+        deviceTimers.set(deviceId, {
+          remainingSeconds: intervalMin * 60,
+          deadline: nextDeadline.toISOString(),
+          updatedAt: Date.now(),
+        });
+        void enqueueWatchCommand({
+          deviceId,
+          userId: resolvedUserId,
+          action: 'TIMER_SYNC',
+          payload: {
+            remainingSeconds: intervalMin * 60,
+            deadline: nextDeadline.toISOString(),
+            mood: normalizedMood,
+            source: checkinSource,
+          },
+          issuedBy: 'Watch Check-in Sync',
+          sender: 'toc',
+          replaceKey: 'TIMER_SYNC',
+        }).catch(() => {});
       }
     } catch (err) {
       console.warn('[WatchRoutes] DEADMAN_CHECKIN warning:', err.message);
+    }
+  }
+
+  // Nhóm 34: Hoãn điểm danh nhanh (+15p/+30p) trực tiếp từ Watch 5
+  if (packet.action === 'DEADMAN_SNOOZE' && resolvedUserId && mongoose.connection.readyState === 1) {
+    try {
+      const snoozeUser = await User.findById(resolvedUserId);
+      if (snoozeUser) {
+        const now = new Date();
+        const mins = Math.max(5, Math.min(120, Number(packet.payload?.snoozeMinutes || 30)));
+        const baseMs = Math.max(now.getTime(), snoozeUser.nextDeadline ? new Date(snoozeUser.nextDeadline).getTime() : now.getTime());
+        const nextDeadline = new Date(baseMs + mins * 60 * 1000);
+        snoozeUser.nextDeadline = nextDeadline;
+        snoozeUser.currentStatus = 'SAFE';
+        snoozeUser.lastReminderAt = null;
+        await snoozeUser.save();
+        const CheckInHistory = require('../models/CheckInHistory');
+        await CheckInHistory.create({
+          userId: String(resolvedUserId),
+          checkinTime: now,
+          type: 'SNOOZE',
+          isSystemAutoTriggered: false,
+          source: 'WATCH_5_SNOOZE',
+        }).catch(() => {});
+        const remSec = Math.max(60, Math.round((nextDeadline.getTime() - now.getTime()) / 1000));
+        deviceTimers.set(deviceId, {
+          remainingSeconds: remSec,
+          deadline: nextDeadline.toISOString(),
+          updatedAt: Date.now(),
+        });
+        void enqueueWatchCommand({
+          deviceId,
+          userId: resolvedUserId,
+          action: 'TIMER_SYNC',
+          payload: {
+            remainingSeconds: remSec,
+            deadline: nextDeadline.toISOString(),
+            snoozedMinutes: mins,
+          },
+          issuedBy: 'Watch Snooze Sync',
+          sender: 'toc',
+          replaceKey: 'TIMER_SYNC',
+        }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[WatchRoutes] DEADMAN_SNOOZE warning:', err.message);
+    }
+  }
+
+  // Nhóm 34: Phản hồi Cảnh báo Thiên tai từ Watch 5 ('SAFE' -> báo an toàn, 'NEED_HELP' -> SOS)
+  if (packet.action === 'DISASTER_SAFE_ACK' && resolvedUserId) {
+    try {
+      const alertId = String(packet.payload?.alertId || '').trim();
+      const ackStatus = String(packet.payload?.status || 'SAFE').toUpperCase() === 'NEED_HELP'
+        ? 'NEED_HELP'
+        : 'SAFE';
+      const ackLat = Number.isFinite(Number(packet.payload?.lat)) ? Number(packet.payload.lat) : null;
+      const ackLng = Number.isFinite(Number(packet.payload?.lng)) ? Number(packet.payload.lng) : null;
+      if (mongoose.connection.readyState === 1 && alertId) {
+        const DisasterAlert = require('../models/DisasterAlert');
+        const alertDoc = await DisasterAlert.findById(alertId);
+        if (alertDoc) {
+          const existing = Array.isArray(alertDoc.acknowledgements) ? alertDoc.acknowledgements : [];
+          const filtered = existing.filter((a) => String(a.userId) !== String(resolvedUserId));
+          filtered.push({
+            userId: String(resolvedUserId),
+            deviceId,
+            status: ackStatus,
+            lat: ackLat,
+            lng: ackLng,
+            source: packet.payload?.source || 'WATCH_5',
+            acknowledgedAt: new Date(),
+          });
+          alertDoc.acknowledgements = filtered;
+          await alertDoc.save();
+          try {
+            const io = getIo();
+            io.to('admin_toc').emit('DISASTER_ALERT_ACK_UPDATED', {
+              alertId,
+              userId: String(resolvedUserId),
+              status: ackStatus,
+              safeCount: filtered.filter((a) => a.status === 'SAFE').length,
+              needHelpCount: filtered.filter((a) => a.status === 'NEED_HELP').length,
+            });
+          } catch (_) {}
+        }
+      }
+      if (ackStatus === 'NEED_HELP' && mongoose.connection.readyState === 1) {
+        setImmediate(async () => {
+          try {
+            const u = await User.findById(resolvedUserId);
+            if (!u) return;
+            const lat = ackLat ?? u.lastKnownLocation?.lat ?? null;
+            const lng = ackLng ?? u.lastKnownLocation?.lng ?? null;
+            const radarService = require('../services/radarService');
+            const { triggerSosForUser } = require('../services/sosService');
+            let incId = null;
+            let shareToken = null;
+            if (lat != null && lng != null) {
+              const bRes = await radarService.broadcastSOS(String(resolvedUserId), 'DISASTER_NEED_HELP', lat, lng, {
+                severity: 1,
+                severityLevel: 'P1_CRITICAL',
+                source: 'WATCH_5_DISASTER_SOS',
+                skipOmnichannelSos: true,
+              }).catch(() => null);
+              incId = bRes?.incident?.id || bRes?.incident?._id || null;
+              shareToken = bRes?.incident?.shareToken || null;
+            }
+            await triggerSosForUser(null, u, {
+              incidentId: incId,
+              shareToken,
+              incidentType: 'DISASTER_NEED_HELP',
+              triggerSource: 'WATCH_5_DISASTER_SOS',
+              source: 'SAMSUNG_GALAXY_WATCH_5',
+              location: lat != null && lng != null ? { lat, lng } : null,
+              extraMetadata: { alertId, fromWatch: true },
+              skipRadarBroadcast: Boolean(incId),
+            });
+          } catch (_) {}
+        });
+      }
+    } catch (err) {
+      console.warn('[WatchRoutes] DISASTER_SAFE_ACK warning:', err.message);
+    }
+  }
+
+  // Nhóm 34: Tương tác Hiệp sĩ & HeroShield trực tiếp từ Watch 5
+  if (
+    resolvedUserId &&
+    mongoose.connection.readyState === 1 &&
+    [
+      'HERO_ACCEPT_INCIDENT',
+      'HERO_DECLINE_INCIDENT',
+      'HERO_ARRIVED_SCENE',
+      'HEROSHIELD_CHECKIN',
+      'HERO_PANIC_SOS',
+      'HERO_WELFARE_ACK',
+    ].includes(packet.action)
+  ) {
+    try {
+      const radarService = require('../services/radarService');
+      const incId = String(packet.payload?.incidentId || '').trim();
+      const hLat = Number.isFinite(Number(packet.payload?.lat)) ? Number(packet.payload.lat) : undefined;
+      const hLng = Number.isFinite(Number(packet.payload?.lng)) ? Number(packet.payload.lng) : undefined;
+      if (packet.action === 'HERO_ACCEPT_INCIDENT' && incId && typeof radarService.acceptIncident === 'function') {
+        await radarService.acceptIncident(incId, String(resolvedUserId), hLat, hLng).catch((e) => {
+          console.warn('[WatchRoutes] HERO_ACCEPT_INCIDENT:', e.message);
+        });
+      } else if (packet.action === 'HERO_DECLINE_INCIDENT' && incId && typeof radarService.declineIncident === 'function') {
+        await radarService.declineIncident(incId, String(resolvedUserId), packet.payload?.reason || 'WATCH_DECLINE').catch(() => {});
+      } else if (packet.action === 'HERO_ARRIVED_SCENE' && incId && typeof radarService.arriveAtScene === 'function') {
+        await radarService.arriveAtScene(incId, String(resolvedUserId)).catch(() => {});
+      } else if (
+        (packet.action === 'HEROSHIELD_CHECKIN' || packet.action === 'HERO_WELFARE_ACK') &&
+        incId &&
+        typeof radarService.heroSafetyCheckin === 'function'
+      ) {
+        await radarService.heroSafetyCheckin(incId, String(resolvedUserId), {
+          status: 'SAFE',
+          source: 'WATCH_5_HEROSHIELD',
+          lat: hLat,
+          lng: hLng,
+          heartRate: packet.payload?.heartRate,
+        }).catch(() => {});
+      } else if (packet.action === 'HERO_PANIC_SOS' && incId && typeof radarService.triggerHeroPanic === 'function') {
+        await radarService.triggerHeroPanic(incId, String(resolvedUserId), {
+          reason: packet.payload?.reason || 'HERO_WRIST_PANIC_P0',
+          lat: hLat,
+          lng: hLng,
+          source: 'WATCH_5_HEROSHIELD',
+        }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn(`[WatchRoutes] ${packet.action} warning:`, err.message);
+    }
+  }
+
+  // Nhóm 34: Telemetry Ép tim CPR Trục Z 50Hz thật từ cổ tay Hiệp sĩ
+  if (packet.action === 'CPR_TELEMETRY' || packet.action === 'CPR_SESSION_SUMMARY') {
+    try {
+      const incId = String(packet.payload?.incidentId || '').trim();
+      const cprMetrics = {
+        currentRateBpm: Number(packet.payload?.currentRateBpm || packet.payload?.rateBpm || 0),
+        avgRateBpm: Number(packet.payload?.avgRateBpm || packet.payload?.rateBpm || 0),
+        avgDepthCm: Number(packet.payload?.avgDepthCm || packet.payload?.depthCm || 0),
+        recoilQualityPct: Number(packet.payload?.recoilQualityPct || 0),
+        compressionsCount: Number(packet.payload?.compressionsCount || 0),
+        cyclesCount: Number(packet.payload?.cyclesCount || 0),
+        handsOffSeconds: Number(packet.payload?.handsOffSeconds || 0),
+        cprQualityScore: Number(packet.payload?.cprQualityScore || 0),
+        source: String(packet.payload?.source || 'WATCH_5_ACCEL_50HZ'),
+        lastTelemetryAt: new Date(),
+      };
+      if (mongoose.connection.readyState === 1 && incId) {
+        const RescueIncident = require('../models/RescueIncident');
+        await RescueIncident.findByIdAndUpdate(incId, {
+          $set: {
+            'clinicalAssessment.cprDetails.currentRateBpm': cprMetrics.currentRateBpm,
+            'clinicalAssessment.cprDetails.avgRateBpm': cprMetrics.avgRateBpm,
+            'clinicalAssessment.cprDetails.avgDepthCm': cprMetrics.avgDepthCm,
+            'clinicalAssessment.cprDetails.recoilQualityPct': cprMetrics.recoilQualityPct,
+            'clinicalAssessment.cprDetails.compressionsCount': cprMetrics.compressionsCount,
+            'clinicalAssessment.cprDetails.cyclesCount': cprMetrics.cyclesCount,
+            'clinicalAssessment.cprDetails.handsOffSeconds': cprMetrics.handsOffSeconds,
+            'clinicalAssessment.cprDetails.cprQualityScore': cprMetrics.cprQualityScore,
+            'clinicalAssessment.cprDetails.source': cprMetrics.source,
+            'clinicalAssessment.cprDetails.lastTelemetryAt': cprMetrics.lastTelemetryAt,
+          },
+        }).catch(() => {});
+      }
+      if (resolvedUserId) {
+        void persistWatchSignalToMongo({
+          deviceId,
+          userId: resolvedUserId,
+          signalType: 'WATCH_CPR_TELEMETRY',
+          vitals: cprMetrics,
+          action: packet.action,
+          force: packet.action === 'CPR_SESSION_SUMMARY',
+        });
+      }
+      try {
+        const io = getIo();
+        const livePayload = {
+          incidentId: incId || null,
+          heroId: resolvedUserId || null,
+          deviceId,
+          summary: packet.action === 'CPR_SESSION_SUMMARY',
+          ...cprMetrics,
+        };
+        if (incId) io.to(`incident:${incId}`).emit('CPR_TELEMETRY_LIVE', livePayload);
+        io.to('admin_toc').emit('CPR_TELEMETRY_LIVE', livePayload);
+      } catch (_) {}
+    } catch (err) {
+      console.warn('[WatchRoutes] CPR_TELEMETRY warning:', err.message);
+    }
+  }
+
+  // Nhóm 34: Cập nhật vị trí/nhịp tim ngầm cho sự cố Covert Duress đang mở & xác nhận kín đáo
+  if (packet.action === 'COVERT_SOS_UPDATE' && resolvedUserId) {
+    try {
+      const cLat = Number.isFinite(Number(packet.payload?.lat)) ? Number(packet.payload.lat) : null;
+      const cLng = Number.isFinite(Number(packet.payload?.lng)) ? Number(packet.payload.lng) : null;
+      if (mongoose.connection.readyState === 1 && cLat != null && cLng != null) {
+        const RescueIncident = require('../models/RescueIncident');
+        await RescueIncident.findOneAndUpdate(
+          {
+            victimId: String(resolvedUserId),
+            status: { $in: ['ACTIVE', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE'] },
+          },
+          {
+            $set: {
+              'location.coordinates': [cLng, cLat],
+              updatedAt: new Date(),
+            },
+          },
+          { sort: { createdAt: -1 } },
+        ).catch(() => {});
+      }
+      void enqueueWatchCommand({
+        deviceId,
+        userId: resolvedUserId,
+        action: 'COVERT_SOS_ACK',
+        payload: {
+          covert: true,
+          confirmedAt: new Date().toISOString(),
+        },
+        issuedBy: 'Covert SOS Relay',
+        sender: 'toc',
+        replaceKey: 'COVERT_SOS_ACK',
+        ttlMs: 120000,
+      }).catch(() => {});
+    } catch (err) {
+      console.warn('[WatchRoutes] COVERT_SOS_UPDATE warning:', err.message);
     }
   }
 
@@ -998,27 +1340,21 @@ router.post('/packet', async (req, res) => {
   }
 
   // Phân luồng hàng đợi: Gói tin từ Phone gửi cho Watch, từ Watch gửi cho Phone, hoặc từ TOC cho cả 2
+  const replaceKey = packet.replaceKey || packet.payload?.replaceKey || null;
+  const ttlMs = Number(packet.ttlMs || packet.payload?.ttlMs || 0);
   if (packet.sender === 'phone') {
-    if (!pendingPacketsForWatch.has(deviceId)) {
-      pendingPacketsForWatch.set(deviceId, []);
-    }
-    const q = pendingPacketsForWatch.get(deviceId);
-    q.push(packet);
-    if (q.length > 20) q.shift();
+    const q = pushQueuePacket(pendingPacketsForWatch, deviceId, packet, { replaceKey, ttlMs });
+    void syncDeviceBindingToMongo(deviceId, { pendingWatchCommands: q });
   } else if (packet.sender === 'watch') {
-    if (!pendingPacketsForPhone.has(deviceId)) {
-      pendingPacketsForPhone.set(deviceId, []);
-    }
-    const q = pendingPacketsForPhone.get(deviceId);
-    q.push(packet);
-    if (q.length > 20) q.shift();
+    const q = pushQueuePacket(pendingPacketsForPhone, deviceId, packet, { replaceKey, ttlMs });
+    void syncDeviceBindingToMongo(deviceId, { pendingPhoneCommands: q });
   } else if (packet.sender === 'toc') {
-    for (const map of [pendingPacketsForWatch, pendingPacketsForPhone]) {
-      if (!map.has(deviceId)) map.set(deviceId, []);
-      const q = map.get(deviceId);
-      q.push(packet);
-      if (q.length > 20) q.shift();
-    }
+    const qw = pushQueuePacket(pendingPacketsForWatch, deviceId, packet, { replaceKey, ttlMs });
+    const qp = pushQueuePacket(pendingPacketsForPhone, deviceId, packet, { replaceKey, ttlMs });
+    void syncDeviceBindingToMongo(deviceId, {
+      pendingWatchCommands: qw,
+      pendingPhoneCommands: qp,
+    });
   }
 
   pushWatchEventLog({
@@ -1091,20 +1427,38 @@ router.post('/packet', async (req, res) => {
   return res.json({ success: true, messageId: packet.messageId, receivedAt: new Date() });
 });
 
-// 5. Thiết bị lấy các lệnh chờ (Commands Polling: target = 'watch' | 'phone')
+// 5. Thiết bị lấy các lệnh chờ (Commands Polling: target = 'watch' | 'phone', hỗ trợ ackIds & mode=peek)
 router.get('/commands/:deviceId', (req, res) => {
   const { deviceId } = req.params;
   const target = req.query.target || 'watch';
+  const mode = String(req.query.mode || 'drain').toLowerCase();
+  const ackIds = String(req.query.ackIds || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   const map = target === 'phone' ? pendingPacketsForPhone : pendingPacketsForWatch;
-  const packets = map.get(deviceId) || [];
-  map.set(deviceId, []); // Lấy xong làm trống hàng đợi (drain queue)
-  if (packets.length > 0) {
+  let current = pruneExpiredPackets(map.get(deviceId) || []);
+  if (ackIds.length > 0) {
+    const ackSet = new Set(ackIds);
+    current = current.filter((p) => !ackSet.has(String(p.messageId || '')));
+  }
+
+  let returned = current;
+  let remaining = current;
+  if (mode !== 'peek') {
+    remaining = [];
+  }
+  map.set(deviceId, remaining);
+
+  if (returned.length > 0 || ackIds.length > 0) {
     void syncDeviceBindingToMongo(
       deviceId,
-      target === 'phone' ? { pendingPhoneCommands: [] } : { pendingWatchCommands: [] }
+      target === 'phone' ? { pendingPhoneCommands: remaining } : { pendingWatchCommands: remaining }
     );
-    console.log(`[WatchRoutes] /commands: target=${target}, deviceId=${deviceId}, returning ${packets.length} commands: ${packets.map(p => p.action).join(', ')}`);
+    if (returned.length > 0) {
+      console.log(`[WatchRoutes] /commands: target=${target}, deviceId=${deviceId}, returning ${returned.length} commands: ${returned.map(p => p.action).join(', ')}`);
+    }
   }
 
   const timerInfo = deviceTimers.get(deviceId) || null;
@@ -1113,10 +1467,116 @@ router.get('/commands/:deviceId', (req, res) => {
     success: true,
     target,
     deviceId,
-    commands: packets,
+    commands: returned,
     timer: timerInfo,
     timestamp: Date.now(),
   });
+});
+
+// 5b. Nhóm 34: Lấy toàn cảnh ngữ cảnh hoạt động hiện tại cho Watch 5 khi mở lại/có mạng lại
+router.get('/active-context/:deviceId', async (req, res) => {
+  const { deviceId } = req.params;
+  const resolvedUserId = resolveUserIdForDevice(deviceId, req.query.userId);
+  const timerInfo = deviceTimers.get(deviceId) || null;
+  const medicalProfile = deviceMedicalProfiles.get(deviceId) || null;
+
+  const result = {
+    success: true,
+    deviceId,
+    userId: resolvedUserId || null,
+    timer: timerInfo,
+    activeVictimIncident: null,
+    activeHeroMission: null,
+    activeJourney: null,
+    activeDisasterAlert: null,
+    medicalProfile,
+    serverTime: new Date().toISOString(),
+  };
+
+  if (!resolvedUserId || mongoose.connection.readyState !== 1) {
+    return res.json(result);
+  }
+
+  try {
+    const RescueIncident = require('../models/RescueIncident');
+    const DisasterAlert = require('../models/DisasterAlert');
+    const [userDoc, victimInc, heroInc, activeDisaster] = await Promise.all([
+      User.findById(resolvedUserId).lean().catch(() => null),
+      RescueIncident.findOne({
+        victimId: String(resolvedUserId),
+        status: { $in: ['ACTIVE', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'ESCALATED_115'] },
+      })
+        .sort({ createdAt: -1 })
+        .lean()
+        .catch(() => null),
+      RescueIncident.findOne({
+        'assignedVolunteer.volunteerId': String(resolvedUserId),
+        status: { $in: ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE'] },
+      })
+        .sort({ createdAt: -1 })
+        .lean()
+        .catch(() => null),
+      DisasterAlert.findOne({ status: 'ACTIVE' })
+        .sort({ createdAt: -1 })
+        .lean()
+        .catch(() => null),
+    ]);
+
+    if (userDoc?.nextDeadline) {
+      const remSec = Math.max(0, Math.round((new Date(userDoc.nextDeadline).getTime() - Date.now()) / 1000));
+      result.timer = {
+        remainingSeconds: remSec,
+        deadline: new Date(userDoc.nextDeadline).toISOString(),
+        currentStatus: userDoc.currentStatus || 'SAFE',
+        checkinStage: userDoc.checkinStage || 0,
+      };
+    }
+
+    if (victimInc) {
+      result.activeVictimIncident = {
+        incidentId: String(victimInc._id),
+        status: victimInc.status,
+        incidentType: victimInc.incidentType,
+        heroName: victimInc.assignedVolunteer?.name || null,
+        heroTier: victimInc.assignedVolunteer?.tier || null,
+        distanceMeters: victimInc.assignedVolunteer?.distanceMeters ?? null,
+        etaMinutes: victimInc.assignedVolunteer?.etaMinutes ?? null,
+        handshakeCode: victimInc.mutualHandshake?.code || null,
+        recommendedHospital: victimInc.hospitalPreArrival?.targetHospitalName || null,
+      };
+    }
+
+    if (heroInc) {
+      result.activeHeroMission = {
+        incidentId: String(heroInc._id),
+        status: heroInc.status,
+        incidentType: heroInc.incidentType,
+        victimLat: heroInc.location?.coordinates?.[1] ?? null,
+        victimLng: heroInc.location?.coordinates?.[0] ?? null,
+        address: heroInc.address || '',
+        handshakeCode: heroInc.mutualHandshake?.code || null,
+        safetyCheckinDueAt: heroInc.heroShield?.safetyCheckinDueAt || null,
+      };
+    }
+
+    if (activeDisaster) {
+      result.activeDisasterAlert = {
+        alertId: String(activeDisaster._id),
+        title: activeDisaster.title,
+        severity: activeDisaster.severity,
+        category: activeDisaster.category,
+        address: activeDisaster.address || '',
+        safetyAdvice: activeDisaster.safetyAdvice || '',
+        lat: activeDisaster.lat,
+        lng: activeDisaster.lng,
+        radiusMeters: activeDisaster.radiusMeters || 2000,
+      };
+    }
+  } catch (err) {
+    console.warn('[WatchRoutes] active-context warning:', err.message);
+  }
+
+  return res.json(result);
 });
 
 // Bộ nhớ lưu trữ hồ sơ y tế theo từng thiết bị đồng hồ
@@ -1245,7 +1705,7 @@ function getLatestWatchVitalsByUserId(userId) {
   return matched;
 }
 
-// Helper: Xếp lệnh từ Web Admin TOC hoặc Phone vào hàng đợi cho Galaxy Watch 5
+// Helper: Xếp lệnh từ Web Admin TOC hoặc Backend/Phone vào hàng đợi cho Galaxy Watch 5
 async function enqueueWatchCommand({
   deviceId,
   userId,
@@ -1253,6 +1713,8 @@ async function enqueueWatchCommand({
   payload = {},
   issuedBy = 'Web Admin TOC',
   sender = 'toc',
+  replaceKey = null,
+  ttlMs = 0,
 }) {
   const allowedActions = new Set([
     'FIND_WATCH_PING',
@@ -1262,6 +1724,22 @@ async function enqueueWatchCommand({
     'ALERT_CANCELLED',
     'ROUTE_DEVIATION_CHECK',
     'JOURNEY_CHECK_SAFE',
+    // Nhóm 34: 7 nghiệp vụ mở rộng 2 chiều trên Galaxy Watch 5
+    'CHECKIN_REMINDER',
+    'CHECKIN_OVERDUE',
+    'JOURNEY_STATUS_SYNC',
+    'RESCUE_HUD_SYNC',
+    'INCIDENT_RESOLVED_SYNC',
+    'HERO_DISPATCH_ALERT',
+    'HERO_MISSION_SYNC',
+    'HEROSHIELD_CHECKIN_DUE',
+    'HEROSHIELD_CHECKIN_OVERDUE',
+    'HERO_WELFARE_PING',
+    'TOURNIQUET_ALERT',
+    'DISASTER_ALERT',
+    'DISASTER_ALERT_RESOLVED',
+    'CPR_COACH_DIRECTIVE',
+    'COVERT_SOS_ACK',
   ]);
   if (!allowedActions.has(action)) {
     throw new Error(`Unsupported watch command action: ${action}`);
@@ -1280,40 +1758,41 @@ async function enqueueWatchCommand({
         }
       }
     }
+    // Nhóm 34 Security Fix: tuyệt đối không rơi sang gửi nhầm lệnh sang đồng hồ của tài khoản khác!
+    if (!targetDeviceId) {
+      return null;
+    }
   }
   if (!targetDeviceId) {
-    // Fallback to primary watch if any exists, else watch_galaxy_5
     const firstKey = activePairedDevices.keys().next().value || latestVitals.keys().next().value;
     targetDeviceId = firstKey || 'watch_galaxy_5';
   }
 
   const resolvedUserId = resolveUserIdForDevice(targetDeviceId, userId);
   const packet = {
-    protocol: 'SAFESOLO_WATCH_V1',
+    protocol: 'SSWP/1.0',
     messageId: `toc_${Date.now()}_${Math.floor(Math.random() * 900 + 100)}`,
     timestamp: new Date().toISOString(),
     sender,
     type: 'command',
     action,
+    replaceKey: replaceKey || null,
+    expiresAt: ttlMs > 0 ? Date.now() + ttlMs : null,
     payload: {
       ...payload,
       deviceId: targetDeviceId,
       userId: resolvedUserId || userId || undefined,
-      source: 'WEB_ADMIN_TOC',
+      source: payload.source || 'SAFESOLO_BACKEND',
       issuedBy,
       issuedAt: new Date().toISOString(),
     },
   };
 
-  for (const map of [pendingPacketsForWatch, pendingPacketsForPhone]) {
-    if (!map.has(targetDeviceId)) map.set(targetDeviceId, []);
-    const q = map.get(targetDeviceId);
-    q.push(packet);
-    if (q.length > 20) q.shift();
-  }
+  const qw = pushQueuePacket(pendingPacketsForWatch, targetDeviceId, packet, { replaceKey, ttlMs });
+  const qp = pushQueuePacket(pendingPacketsForPhone, targetDeviceId, packet, { replaceKey, ttlMs });
   void syncDeviceBindingToMongo(targetDeviceId, {
-    pendingWatchCommands: pendingPacketsForWatch.get(targetDeviceId) || [],
-    pendingPhoneCommands: pendingPacketsForPhone.get(targetDeviceId) || [],
+    pendingWatchCommands: qw,
+    pendingPhoneCommands: qp,
   });
 
   pushWatchEventLog({
@@ -1361,13 +1840,13 @@ async function enqueueWatchCommand({
 }
 
 // 8. Lấy danh sách đồng hồ Galaxy Watch 5 đang kết nối + lịch sử gói tin (Web Admin TOC)
-router.get('/devices', async (_req, res) => {
+router.get('/devices', requireAdminAuth, async (_req, res) => {
   const snapshot = await getAllWatchDevicesSnapshot();
   return res.json({ success: true, data: snapshot });
 });
 
 // 9. Luồng Server-Sent Events (SSE) đẩy telemetry & lệnh Watch 5 tức thời về Web Admin TOC
-router.get('/stream', async (req, res) => {
+router.get('/stream', requireAdminAuth, async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -1423,8 +1902,16 @@ router.getLatestWatchVitalsByUserId = getLatestWatchVitalsByUserId;
 router.getAllWatchDevicesSnapshot = getAllWatchDevicesSnapshot;
 router.hydrateWatchStateFromMongo = hydrateWatchStateFromMongo;
 router.enqueueWatchCommand = enqueueWatchCommand;
-router.enqueueCommandForUser = (userId, action, payload = {}) =>
-  enqueueWatchCommand({ userId, action, payload, issuedBy: 'LiveJourney Watchdog', sender: 'toc' }).catch((err) => {
+router.enqueueCommandForUser = (userId, action, payload = {}, options = {}) =>
+  enqueueWatchCommand({
+    userId,
+    action,
+    payload,
+    issuedBy: options.issuedBy || 'SafeSolo Backend',
+    sender: options.sender || 'toc',
+    replaceKey: options.replaceKey || null,
+    ttlMs: options.ttlMs || 0,
+  }).catch((err) => {
     console.warn('[WatchRoutes] enqueueCommandForUser warning:', err.message);
     return null;
   });

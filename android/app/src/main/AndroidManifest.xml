@@ -98,10 +98,10 @@
             android:exported="true"
             tools:replace="android:foregroundServiceType" />
 
-        <!-- Wear OS Independent 24/7 Sensor & 3-Phase Fall Fusion Foreground Service -->
+        <!-- Wear OS Independent 24/7 Sensor & 4-Phase Fall Fusion Foreground Service -->
         <service
             android:name=".WatchSensorForegroundService"
-            android:foregroundServiceType="health|dataSync"
+            android:foregroundServiceType="health|dataSync|location"
             android:exported="false" />
 
         <!-- Wear OS Data Layer (MessageClient / DataClient) Bluetooth Receiver -->

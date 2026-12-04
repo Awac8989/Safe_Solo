@@ -15,17 +15,21 @@ import '../../services/stroke_timelock_service.dart';
 import '../../services/watch_hardware_sensor_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../../services/wear_os_service.dart';
+import 'widgets/watch_checkin_and_journey_overlays.dart';
+import 'widgets/watch_hero_and_cpr_views.dart';
+import 'widgets/watch_rescue_and_ice_overlays.dart';
 
-/// 5 tile chính xoay vòng trên Galaxy Watch 5 + 2 overlay khẩn cấp toàn màn hình
+/// 6 tile chính xoay vòng trên Galaxy Watch 5 + 5 overlay ngữ cảnh khẩn cấp
 enum WatchScreen {
-  watchface, // Tile 1: WatchHomeTile (Giờ, Vòng an toàn, HR/Steps, SOS, Tôi ổn)
-  dashboard, // Tile 2: WatchStepsTile (Bước chân hợp nhất, mục tiêu, kcal/km, nhịp bước)
-  health,    // Tile 3: WatchHealthTile (HR, SpO2, đo 10s BioActive, Khiên ngủ đêm)
-  stroke,    // Tile 4: WatchStrokeTile (BE-FAST Giơ tay, Giọng nói, Giờ Vàng 4.5h)
-  medical,   // Tile 5: WatchMedicalAndLinkTile (Ghép nối Bluetooth/QR, Hồ sơ ICE, Cảm biến)
+  watchface, // Tile 1: An toàn (Countdown thật, Mood/Snooze, HR/Steps, SOS, Covert 5-tap)
+  mission,   // Tile 2: Nhiệm vụ Hiệp sĩ (La bàn + HeroShield 5p) / Hành trình / CPR 50Hz
+  dashboard, // Tile 3: Bước chân hợp nhất, mục tiêu, kcal/km, nhịp bước
+  health,    // Tile 4: Sinh tồn (HR, SpO2, HRV, Barometer, đo 10s BioActive, Khiên ngủ đêm)
+  stroke,    // Tile 5: Khiên Đột quỵ (BE-FAST Giơ tay, Giọng nói, Giờ Vàng 4.5h)
+  medical,   // Tile 6: Y tế I.C.E QR (115), Tìm ĐT, Ghép nối Bluetooth/QR
   checkin,   // Alias chuyển nhanh về check-in tâm trạng trên Home
   warning,   // Overlay 1: Đếm ngược té ngã 15s / Xác nhận an toàn
-  sos,       // Overlay 2: Trạng thái đã phát SOS & điều phối TOC 115
+  sos,       // Overlay 2: Victim Live Rescue HUD & điều phối TOC 115 + nút mở I.C.E QR
 }
 
 const List<WatchScreen> kRoutineScreens = [
@@ -34,10 +38,12 @@ const List<WatchScreen> kRoutineScreens = [
   WatchScreen.health,
   WatchScreen.stroke,
   WatchScreen.medical,
+  WatchScreen.mission,
 ];
 
 const List<WatchScreen> kWatchScreens = [
   WatchScreen.watchface,
+  WatchScreen.mission,
   WatchScreen.dashboard,
   WatchScreen.health,
   WatchScreen.stroke,
@@ -49,6 +55,7 @@ const List<WatchScreen> kWatchScreens = [
 
 const Map<WatchScreen, String> kScreenLabels = {
   WatchScreen.watchface: 'An toàn',
+  WatchScreen.mission: 'Nhiệm vụ',
   WatchScreen.dashboard: 'Bước chân',
   WatchScreen.health: 'Sinh tồn',
   WatchScreen.stroke: 'Đột quỵ',
@@ -82,9 +89,19 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
   String? _tocAckMessage;
   String? _statusBanner;
   bool _showQrModal = false;
+  bool _showMedicalIceQr = false;
+  bool _showCprCoach = false;
+  bool _dismissedDisasterOverlay = false;
+  bool _dismissedCheckinOverlay = false;
   bool _showPinPad = false;
   String _enteredPin = '';
   String? _pinError;
+
+  // Nhóm 34: Covert Duress 5-tap & Rotary Bezel / Double-Twist subscriptions
+  final List<DateTime> _covertTapTimestamps = [];
+  StreamSubscription<double>? _rotarySub;
+  StreamSubscription<DateTime>? _doubleTwistSub;
+  DateTime _lastRotaryNavAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
@@ -102,6 +119,7 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
       WatchSyncManager.instance.initialize();
       WatchHardwareSensorService.instance.initialize();
       PedometerService.instance.init();
+      unawaited(WatchSyncManager.instance.fetchActiveWatchContext());
     }
 
     _wireCallbacks();
@@ -115,6 +133,37 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     });
   }
 
+  void _showTransientBanner(String text, {int seconds = 3}) {
+    if (!mounted) return;
+    setState(() => _statusBanner = text);
+    _bannerTimer?.cancel();
+    _bannerTimer = Timer(Duration(seconds: seconds), () {
+      if (mounted) setState(() => _statusBanner = null);
+    });
+  }
+
+  void _handleClockCovertTap() {
+    final sync = WatchSyncManager.instance;
+    if (!sync.covertFiveTapEnabled) return;
+    final now = DateTime.now();
+    _covertTapTimestamps.removeWhere((t) => now.difference(t).inMilliseconds > 2500);
+    _covertTapTimestamps.add(now);
+    if (_covertTapTimestamps.length >= 5) {
+      _covertTapTimestamps.clear();
+      // Kích hoạt Covert Duress SOS ngầm — chỉ rung 1 nhịp siêu nhẹ 30ms, GIỮ NGUYÊN mặt đồng hồ bình thường!
+      WatchHardwareSensorService.instance.triggerWatchHapticPattern('covert_ack');
+      WearOsService.instance.triggerDuressSilentSos(userId: sync.pairedUserId);
+      unawaited(() async {
+        final gps = await WatchHardwareSensorService.instance.getWatchSingleFixLocation();
+        sync.emitCovertSosUpdate(
+          lat: gps?['lat'],
+          lng: gps?['lng'],
+          heartRate: WearOsService.instance.heartRate,
+        );
+      }());
+    }
+  }
+
   void _wireCallbacks() {
     final sync = WatchSyncManager.instance;
     final wear = WearOsService.instance;
@@ -122,6 +171,8 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     final stroke = StrokeDefenseService.instance;
     final guardian = SoloHealthGuardianService.instance;
     final fusion = FallFusionEngine.instance;
+    final timelock = StrokeTimelockService.instance;
+    final hw = WatchHardwareSensorService.instance;
 
     sync.addListener(_onServiceChanged);
     wear.addListener(_onServiceChanged);
@@ -129,6 +180,102 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     stroke.addListener(_onServiceChanged);
     guardian.addListener(_onServiceChanged);
     fusion.addListener(_onServiceChanged);
+    timelock.addListener(_onServiceChanged);
+
+    _rotarySub = hw.rotaryScrollStream.listen((delta) {
+      if (!mounted) return;
+      if (_screen == WatchScreen.warning ||
+          _screen == WatchScreen.sos ||
+          _showCprCoach ||
+          _showMedicalIceQr ||
+          _showQrModal) {
+        return;
+      }
+      final now = DateTime.now();
+      if (now.difference(_lastRotaryNavAt).inMilliseconds < 240) return;
+      _lastRotaryNavAt = now;
+      final idx = kRoutineScreens.indexOf(
+        kRoutineScreens.contains(_screen) ? _screen : WatchScreen.watchface,
+      );
+      if (delta > 0 && idx < kRoutineScreens.length - 1) {
+        _nav(kRoutineScreens[idx + 1]);
+      } else if (delta < 0 && idx > 0) {
+        _nav(kRoutineScreens[idx - 1]);
+      }
+    });
+
+    _doubleTwistSub = hw.doubleTwistStream.listen((_) {
+      if (!mounted || !sync.doubleTwistCheckinEnabled) return;
+      if (_screen == WatchScreen.warning || _screen == WatchScreen.sos) return;
+      hw.triggerWatchHapticPattern('checkin_l1');
+      sync.clearActiveCheckinAlarm();
+      sync.emitDeadmanCheckin(
+        mood: 'Cử chỉ lắc cổ tay (DOUBLE_TWIST)',
+        userId: sync.pairedUserId,
+      );
+      _showTransientBanner('✓ Điểm danh rảnh tay (Lắc cổ tay)!');
+    });
+
+    sync.onTimerSyncReceived = (_, __) {
+      if (mounted) setState(() {});
+    };
+
+    sync.onCheckinAlarmReceived = (alarm) {
+      if (!mounted) return;
+      final isOverdue = alarm['isOverdue'] == true;
+      hw.triggerWatchHapticPattern(isOverdue ? 'checkin_l3_alarm' : 'checkin_l1');
+      setState(() => _dismissedCheckinOverlay = false);
+    };
+
+    sync.onRouteDeviationCheckReceived = (_) {
+      if (!mounted) return;
+      hw.triggerWatchHapticPattern('checkin_l3_alarm');
+      setState(() {});
+    };
+
+    sync.onDisasterAlertReceived = (_) {
+      if (!mounted) return;
+      hw.triggerWatchHapticPattern('disaster_alert');
+      setState(() => _dismissedDisasterOverlay = false);
+    };
+
+    sync.onHeroDispatchReceived = (_) {
+      if (!mounted) return;
+      hw.triggerWatchHapticPattern('hero_dispatch');
+      setState(() {});
+    };
+
+    sync.onRescueHudUpdated = (hud) {
+      if (!mounted) return;
+      final status = hud['status']?.toString().toUpperCase() ?? '';
+      if (status == 'ON_SCENE' || status == 'ESCALATED_115') {
+        hw.triggerWatchHapticPattern('hero_arriving');
+      }
+      setState(() {});
+    };
+
+    sync.onCprSyncReceived = (_) {
+      if (!mounted) return;
+      setState(() => _showCprCoach = true);
+    };
+
+    sync.onAlertCancelledReceived = () {
+      if (!mounted) return;
+      _graceTimer?.cancel();
+      if (_screen == WatchScreen.warning || _screen == WatchScreen.sos) {
+        _nav(WatchScreen.watchface);
+      }
+      _showTransientBanner('Đã hủy cảnh báo an toàn');
+    };
+
+    sync.onOpenMedicalIceRequested = () {
+      if (!mounted) return;
+      setState(() => _showMedicalIceQr = true);
+    };
+
+    sync.onCovertSosAckReceived = (_) {
+      hw.triggerWatchHapticPattern('covert_ack');
+    };
 
     sync.onTocDispatchAckReceived = (payload) {
       if (!mounted) return;
@@ -139,17 +286,14 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
               : 'Trung tâm 115 / Người thân đã tiếp nhận tín hiệu SOS!');
       setState(() {
         _tocAckMessage = msg;
-        _statusBanner = msg;
       });
+      _showTransientBanner(msg, seconds: 4);
     };
 
     sync.onFindWatchPingReceived = () {
       if (!mounted) return;
-      setState(() => _statusBanner = 'Điện thoại đang tìm đồng hồ!');
-      _bannerTimer?.cancel();
-      _bannerTimer = Timer(const Duration(seconds: 4), () {
-        if (mounted) setState(() => _statusBanner = null);
-      });
+      hw.triggerWatchHapticPattern('hero_dispatch');
+      _showTransientBanner('Điện thoại đang tìm đồng hồ!', seconds: 4);
     };
 
     sync.onInstantMeasureReqReceived = () {
@@ -309,6 +453,8 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     _clockTimer?.cancel();
     _graceTimer?.cancel();
     _bannerTimer?.cancel();
+    _rotarySub?.cancel();
+    _doubleTwistSub?.cancel();
     _pageController.dispose();
     WatchSyncManager.instance.removeListener(_onServiceChanged);
     WearOsService.instance.removeListener(_onServiceChanged);
@@ -316,6 +462,7 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     StrokeDefenseService.instance.removeListener(_onServiceChanged);
     SoloHealthGuardianService.instance.removeListener(_onServiceChanged);
     FallFusionEngine.instance.removeListener(_onServiceChanged);
+    StrokeTimelockService.instance.removeListener(_onServiceChanged);
     super.dispose();
   }
 
@@ -345,6 +492,118 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
                       _buildActiveSosOverlay(side, horizontalPad)
                     else
                       _buildRoutineCarousel(side, horizontalPad, isSmallWatch),
+
+                    // Nhóm 34: 5 Dynamic Context Overlays (ưu tiên từ thấp đến cao)
+                    if (_screen != WatchScreen.warning &&
+                        _screen != WatchScreen.sos &&
+                        WatchSyncManager.instance.activeCheckinAlarm != null &&
+                        !_dismissedCheckinOverlay)
+                      WatchCheckinAlarmOverlay(
+                        side: side,
+                        hPad: horizontalPad,
+                        alarm: WatchSyncManager.instance.activeCheckinAlarm!,
+                        onCheckin: (mood) {
+                          WatchSyncManager.instance.clearActiveCheckinAlarm();
+                          WatchSyncManager.instance.emitDeadmanCheckin(
+                            mood: mood,
+                            userId: WatchSyncManager.instance.pairedUserId,
+                          );
+                          _showTransientBanner('✓ Đã điểm danh ($mood)!');
+                        },
+                        onSnooze: (mins) {
+                          WatchSyncManager.instance.emitDeadmanSnooze(snoozeMinutes: mins);
+                          _showTransientBanner('Đã hoãn +$mins phút');
+                        },
+                        onDismiss: () => setState(() => _dismissedCheckinOverlay = true),
+                      ),
+
+                    if (_screen != WatchScreen.warning &&
+                        _screen != WatchScreen.sos &&
+                        WatchSyncManager.instance.activeDisasterAlert != null &&
+                        !_dismissedDisasterOverlay)
+                      WatchDisasterAlertOverlay(
+                        side: side,
+                        hPad: horizontalPad,
+                        alert: WatchSyncManager.instance.activeDisasterAlert!,
+                        onSafeAck: () async {
+                          final alertId = WatchSyncManager.instance.activeDisasterAlert?['alertId']?.toString() ?? '';
+                          final gps = await WatchHardwareSensorService.instance.getWatchSingleFixLocation();
+                          WatchSyncManager.instance.emitDisasterSafeAck(
+                            alertId: alertId,
+                            status: 'SAFE',
+                            lat: gps?['lat'],
+                            lng: gps?['lng'],
+                          );
+                          _showTransientBanner('✓ Đã báo An toàn tới Người thân!');
+                        },
+                        onNeedHelp: () async {
+                          final alertId = WatchSyncManager.instance.activeDisasterAlert?['alertId']?.toString() ?? '';
+                          final gps = await WatchHardwareSensorService.instance.getWatchSingleFixLocation();
+                          WatchSyncManager.instance.emitDisasterSafeAck(
+                            alertId: alertId,
+                            status: 'NEED_HELP',
+                            lat: gps?['lat'],
+                            lng: gps?['lng'],
+                          );
+                          _triggerImmediateSos();
+                        },
+                        onDismiss: () => setState(() => _dismissedDisasterOverlay = true),
+                      ),
+
+                    if (_screen != WatchScreen.warning &&
+                        _screen != WatchScreen.sos &&
+                        WatchSyncManager.instance.activeRouteDeviation != null)
+                      WatchRouteDeviationOverlay(
+                        side: side,
+                        hPad: horizontalPad,
+                        deviation: WatchSyncManager.instance.activeRouteDeviation!,
+                        onSafe: () {
+                          WatchSyncManager.instance.clearActiveRouteDeviation();
+                          WatchSyncManager.instance.emitJourneyCheckSafe();
+                          _showTransientBanner('✓ Đã xác nhận hành trình an toàn!');
+                        },
+                        onTriggerSos: () {
+                          WatchSyncManager.instance.clearActiveRouteDeviation();
+                          _triggerImmediateSos();
+                        },
+                      ),
+
+                    if (WatchSyncManager.instance.activeHeroDispatch != null)
+                      WatchHeroDispatchOverlay(
+                        side: side,
+                        hPad: horizontalPad,
+                        dispatch: WatchSyncManager.instance.activeHeroDispatch!,
+                        onAccept: () async {
+                          final incId = WatchSyncManager.instance.activeHeroDispatch?['incidentId']?.toString() ?? '';
+                          final gps = await WatchHardwareSensorService.instance.getWatchSingleFixLocation();
+                          WatchSyncManager.instance.emitHeroAcceptIncident(
+                            incId,
+                            lat: gps?['lat'],
+                            lng: gps?['lng'],
+                          );
+                          _nav(WatchScreen.mission);
+                          _showTransientBanner('✓ Đã nhận ca cứu hộ!');
+                        },
+                        onDecline: () {
+                          final incId = WatchSyncManager.instance.activeHeroDispatch?['incidentId']?.toString() ?? '';
+                          WatchSyncManager.instance.emitHeroDeclineIncident(incId);
+                        },
+                      ),
+
+                    if (_showCprCoach)
+                      WatchCprCoachOverlay(
+                        side: side,
+                        hPad: horizontalPad,
+                        incidentId: WatchSyncManager.instance.activeHeroMission?['incidentId']?.toString(),
+                        onClose: () => setState(() => _showCprCoach = false),
+                      ),
+
+                    if (_showMedicalIceQr)
+                      WatchMedicalIceQrOverlay(
+                        side: side,
+                        hPad: horizontalPad,
+                        onClose: () => setState(() => _showMedicalIceQr = false),
+                      ),
 
                     if (_showQrModal) _buildQrModalOverlay(side),
 
@@ -406,6 +665,12 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
               _buildHealthTile(hPad),
               _buildStrokeTile(hPad),
               _buildMedicalAndLinkTile(hPad),
+              WatchContextMissionTile(
+                hPad: hPad,
+                onOpenCprCoach: () => setState(() => _showCprCoach = true),
+                onOpenDisasterOverlay: () => setState(() => _dismissedDisasterOverlay = false),
+                onTriggerSos: () => _nav(WatchScreen.warning),
+              ),
             ],
           ),
         ),
@@ -436,12 +701,17 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
           decoration: BoxDecoration(color: linkDot, shape: BoxShape.circle),
         ),
         const SizedBox(width: 5),
-        Text(
-          '$hh:$mm',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
+        GestureDetector(
+          key: const Key('watch_clock_covert_trigger'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _handleClockCovertTap,
+          child: Text(
+            '$hh:$mm',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
         if (wear.battery >= 0) ...[
@@ -536,7 +806,7 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
     final sync = WatchSyncManager.instance;
     final guardian = SoloHealthGuardianService.instance;
     final app = _maybeAppProvider(context);
-    final deadline = app?.effectiveNextDeadline;
+    final deadline = sync.syncedNextDeadline ?? app?.effectiveNextDeadline;
     String deadmanStr = '--:--';
     if (deadline != null) {
       final diff = deadline.difference(_now);
@@ -1058,7 +1328,7 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
             )
           else if (stroke.state == StrokeVerificationState.speechCheckTest)
             Text(
-              'Đọc to: "Tôi đang ở nhà an toàn" (${stroke.speechSecondsLeft}s)',
+              'Đọc to: "${StrokeDefenseService.speechPromptSentence}" (${stroke.speechSecondsLeft}s)',
               textAlign: TextAlign.center,
               style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12),
             ),
@@ -1180,6 +1450,55 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
                   child: const Text(
                     'Mã QR',
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  key: const Key('watch_tile_open_ice_qr_btn'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(44, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () => setState(() => _showMedicalIceQr = true),
+                  icon: const Icon(Icons.qr_code_2_rounded, size: 14),
+                  label: const Text(
+                    'QR I.C.E',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('watch_find_phone_btn'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF7DD3FC),
+                    side: const BorderSide(color: Color(0xFF0284C7)),
+                    minimumSize: const Size(44, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () {
+                    sync.sendFindPhonePing();
+                    _showTransientBanner('Đang đổ chuông tìm ĐT...');
+                  },
+                  icon: const Icon(Icons.phone_android_rounded, size: 14),
+                  label: const Text(
+                    'Tìm ĐT',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
                   ),
                 ),
               ),
@@ -1388,134 +1707,108 @@ class _WearOsWatchPageState extends State<WearOsWatchPage> {
   }
 
   Widget _buildPinPadOverlay(double hPad) {
+    final side = math.min(MediaQuery.sizeOf(context).width, MediaQuery.sizeOf(context).height);
+    final isCompact = side < 240;
+    final btnW = isCompact ? 38.0 : 44.0;
+    final btnH = isCompact ? 29.0 : 38.0;
+
     return Container(
+      key: const Key('watch_pin_pad_overlay'),
       color: Colors.black,
-      padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 10),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'Nhập PIN hủy SOS',
-              style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _enteredPin.padRight(4, '•'),
-              style: const TextStyle(
-                color: Color(0xFF38BDF8),
-                fontSize: 18,
-                letterSpacing: 4,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            if (_pinError != null)
-              Text(_pinError!, style: const TextStyle(color: Color(0xFFF87171), fontSize: 12)),
-            const SizedBox(height: 4),
-            for (final row in [
-              ['1', '2', '3'],
-              ['4', '5', '6'],
-              ['7', '8', '9'],
-              ['←', '0', '✕'],
-            ])
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: row.map((k) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: SizedBox(
-                        width: 44,
-                        height: 40,
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF1E293B),
-                            foregroundColor: Colors.white,
-                            padding: EdgeInsets.zero,
-                          ),
-                          onPressed: () {
-                            if (k == '✕') {
-                              setState(() => _showPinPad = false);
-                            } else if (k == '←') {
-                              if (_enteredPin.isNotEmpty) {
-                                setState(() {
-                                  _enteredPin = _enteredPin.substring(0, _enteredPin.length - 1);
-                                });
-                              }
-                            } else {
-                              _onPinDigit(k);
-                            }
-                          },
-                          child: Text(k, style: const TextStyle(fontSize: 14)),
-                        ),
-                      ),
-                    );
-                  }).toList(),
+      padding: EdgeInsets.symmetric(horizontal: hPad, vertical: isCompact ? 6 : 10),
+      child: Center(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Nhập PIN hủy SOS',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: isCompact ? 11 : 13,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-          ],
+              const SizedBox(height: 2),
+              Text(
+                _enteredPin.padRight(4, '•'),
+                style: TextStyle(
+                  color: const Color(0xFF38BDF8),
+                  fontSize: isCompact ? 15 : 18,
+                  letterSpacing: 4,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (_pinError != null)
+                Text(_pinError!, style: TextStyle(color: const Color(0xFFF87171), fontSize: isCompact ? 10 : 12)),
+              const SizedBox(height: 3),
+              for (final row in [
+                ['1', '2', '3'],
+                ['4', '5', '6'],
+                ['7', '8', '9'],
+                ['←', '0', '✕'],
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: row.map((k) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: SizedBox(
+                          width: btnW,
+                          height: btnH,
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF1E293B),
+                              foregroundColor: Colors.white,
+                              padding: EdgeInsets.zero,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () {
+                              if (k == '✕') {
+                                setState(() => _showPinPad = false);
+                              } else if (k == '←') {
+                                if (_enteredPin.isNotEmpty) {
+                                  setState(() {
+                                    _enteredPin = _enteredPin.substring(0, _enteredPin.length - 1);
+                                  });
+                                }
+                              } else {
+                                _onPinDigit(k);
+                              }
+                            },
+                            child: Text(k, style: TextStyle(fontSize: isCompact ? 12 : 14)),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
   // ---------------------------------------------------------------------------
-  // OVERLAY 2: ĐANG PHÁT SOS KHẨN CẤP THẬT
+  // OVERLAY 2: VICTIM LIVE RESCUE HUD + THẺ Y TẾ I.C.E QR CẤP CỨU 115
   // ---------------------------------------------------------------------------
   Widget _buildActiveSosOverlay(double side, double hPad) {
     final wear = WearOsService.instance;
-    return Container(
-      color: const Color(0xFF7F1D1D),
-      padding: EdgeInsets.symmetric(horizontal: hPad, vertical: side * 0.09),
-      child: Center(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.emergency_share, color: Colors.white, size: 32),
-              const SizedBox(height: 5),
-              const Text(
-                'ĐÃ PHÁT TÍN HIỆU SOS',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _tocAckMessage ??
-                    'Đang gửi tọa độ & sinh tồn (${wear.heartRate > 0 ? '${wear.heartRate} BPM' : 'chờ PPG'}) tới người thân & 115.',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xFFFEE2E2), fontSize: 12),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF059669),
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(44, 46),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-                  ),
-                  onPressed: () {
-                    wear.cancelEmergency();
-                    WatchSyncManager.instance.sendAlertCancelled();
-                    _nav(WatchScreen.watchface);
-                  },
-                  child: const Text(
-                    'ĐÃ AN TOÀN',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    final sync = WatchSyncManager.instance;
+    return WatchVictimRescueHudOverlay(
+      side: side,
+      hPad: hPad,
+      rescueHud: sync.activeVictimRescueHud,
+      tocAckMessage: _tocAckMessage,
+      onOpenMedicalIce: () => setState(() => _showMedicalIceQr = true),
+      onCancelSafe: () {
+        wear.cancelEmergency();
+        sync.sendAlertCancelled();
+        _nav(WatchScreen.watchface);
+      },
     );
   }
 }

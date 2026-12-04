@@ -34,6 +34,20 @@ const DisasterAlertSchema = new mongoose.Schema(
     issuedBy: { type: String, default: 'Ban Điều Phối Cứu Hộ SafeSolo 115/114' },
     broadcastCount: { type: Number, default: 1 },
     resolvedAt: { type: Date, default: null },
+    acknowledgements: {
+      type: [
+        {
+          userId: { type: String, required: true },
+          deviceId: { type: String, default: '' },
+          status: { type: String, enum: ['SAFE', 'NEED_HELP'], default: 'SAFE' },
+          lat: { type: Number, default: null },
+          lng: { type: Number, default: null },
+          source: { type: String, default: 'WATCH_5' },
+          acknowledgedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     metadata: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   {

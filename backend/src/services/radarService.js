@@ -398,6 +398,25 @@ class RadarService {
 
           // Luôn bắn FCM High-Priority để đánh thức màn hình khóa kể cả khi app đang tắt/nền
           await fcmService.sendHeroDispatchPush(volunteer.id, fuzzedPayload);
+
+          // Nhóm 34: Đẩy lệnh điều phối 30s trực tiếp lên cổ tay Hiệp sĩ (Galaxy Watch 5)
+          try {
+            const watchRoutes = require('../routes/watchRoutes');
+            void watchRoutes.enqueueCommandForUser(
+              String(volunteer.id),
+              'HERO_DISPATCH_ALERT',
+              {
+                incidentId: String(incident._id),
+                incidentType: incident.incidentType,
+                severityLevel: incident.severityLevel || 'P1_CRITICAL',
+                distanceKm: volunteer.distanceKm ?? null,
+                responderRoleOffered: roleOffered,
+                approxAddress: fuzzedPayload.approxAddress || incident.address || 'Khu vực lân cận',
+                expiresAt: expiresAt.toISOString(),
+              },
+              { issuedBy: 'Radar Dispatch', replaceKey: `HERO_DISPATCH_${incident._id}`, ttlMs: 35000 },
+            );
+          } catch (_) {}
         } catch (_err) {
           // non-blocking per-candidate dispatch
         }
@@ -1405,6 +1424,43 @@ class RadarService {
       }
     }
 
+    // Nhóm 34: Đồng bộ Live Rescue HUD lên đồng hồ Nạn nhân & Hero Mission HUD lên đồng hồ Hiệp sĩ
+    try {
+      const watchRoutes = require('../routes/watchRoutes');
+      if (incident.victimId) {
+        void watchRoutes.enqueueCommandForUser(
+          String(incident.victimId),
+          'RESCUE_HUD_SYNC',
+          {
+            incidentId: String(incidentId),
+            status: 'EN_ROUTE',
+            heroName: volunteer.fullName || heroCard?.name || 'Hiệp sĩ SafeSolo',
+            heroTier: heroCard?.heroTier || volunteer.heroTier || 'KYC_VERIFIED',
+            distanceMeters: response.distanceMeters ?? null,
+            etaMinutes: response.etaMinutes ?? null,
+            handshakeCode: incident.handshake?.code || null,
+          },
+          { issuedBy: 'RadarService', replaceKey: 'RESCUE_HUD' },
+        );
+      }
+      void watchRoutes.enqueueCommandForUser(
+        String(volunteerId),
+        'HERO_MISSION_SYNC',
+        {
+          incidentId: String(incidentId),
+          status: 'EN_ROUTE',
+          responderRole,
+          incidentType: incident.incidentType,
+          victimLat: incident.exactLat ?? incident.location?.coordinates?.[1] ?? null,
+          victimLng: incident.exactLng ?? incident.location?.coordinates?.[0] ?? null,
+          address: incident.address || '',
+          handshakeCode: incident.handshake?.code || null,
+          safetyCheckinDueAt: response.safetyCheckinDueAt || null,
+        },
+        { issuedBy: 'RadarService', replaceKey: 'HERO_MISSION' },
+      );
+    } catch (_) {}
+
     return {
       response: mapResponse(response),
       heroCard,
@@ -2338,6 +2394,35 @@ class RadarService {
         await emitToVictimGuardians(io, incident.victimId, 'HERO_ARRIVED', arrivedPayload);
       }
     }
+
+    // Nhóm 34: Cập nhật ON_SCENE lên đồng hồ Nạn nhân & hẹn nhắc HeroShield 5 phút lên đồng hồ Hiệp sĩ
+    try {
+      const watchRoutes = require('../routes/watchRoutes');
+      if (incident.victimId) {
+        void watchRoutes.enqueueCommandForUser(
+          String(incident.victimId),
+          'RESCUE_HUD_SYNC',
+          {
+            incidentId: String(incidentId),
+            status: 'ON_SCENE',
+            handshakeCode: incident.handshake?.code || null,
+            message: 'Hiệp sĩ đã có mặt tại hiện trường!',
+          },
+          { issuedBy: 'RadarService', replaceKey: 'RESCUE_HUD' },
+        );
+      }
+      void watchRoutes.enqueueCommandForUser(
+        String(volunteerId),
+        'HEROSHIELD_CHECKIN_DUE',
+        {
+          incidentId: String(incidentId),
+          status: 'ON_SCENE',
+          safetyCheckinDueAt: response.safetyCheckinDueAt,
+          intervalMinutes: 5,
+        },
+        { issuedBy: 'HeroShield Live', replaceKey: 'HEROSHIELD_DUE' },
+      );
+    } catch (_) {}
 
     return mapResponse(response);
   }

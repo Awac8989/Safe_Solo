@@ -216,6 +216,22 @@ function initializeSocket(server) {
         fromSocketId: socket.id,
         ts: Date.now(),
       });
+      // Nhóm 34: Chuyển tiếp chỉ đạo CPR từ Bác sĩ 115 trực tiếp xuống cổ tay Hiệp sĩ
+      if (payload.heroUserId || payload.targetUserId) {
+        try {
+          const watchRoutes = require('../routes/watchRoutes');
+          void watchRoutes.enqueueCommandForUser(
+            String(payload.heroUserId || payload.targetUserId),
+            'CPR_COACH_DIRECTIVE',
+            {
+              incidentId: payload.incidentId || roomId,
+              directive: payload.instruction || payload.message || 'Giữ nhịp ép tim 110 BPM, ấn sâu 5–6 cm!',
+              targetBpm: Number(payload.targetBpm || 110),
+            },
+            { issuedBy: 'Bác sĩ 115 Tele-FirstAid', replaceKey: 'CPR_DIRECTIVE', ttlMs: 60000 },
+          );
+        } catch (_) {}
+      }
     });
 
     // 3. SafeCall 2-Way Voice & Video Calling (Galaxy A53 <-> Galaxy A71)

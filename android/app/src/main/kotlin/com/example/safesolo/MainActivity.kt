@@ -10,6 +10,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.LocationManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.BatteryManager
@@ -17,10 +18,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.WindowManager
 import java.io.File
 import java.io.FileOutputStream
@@ -696,6 +702,19 @@ class MainActivity : FlutterActivity() {
                         val json = call.argument<String>("medicationsJson") ?: "[]"
                         WatchNativeBridgeBus.saveMedicationsJson(applicationContext, json)
                         result.success(true)
+                    }
+                    "setWatchCprHighRateMode" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        WatchSensorForegroundService.setCprMode(enabled)
+                        result.success(true)
+                    }
+                    "triggerWatchHapticPattern" -> {
+                        val patternName = call.argument<String>("pattern") ?: "cpr_tick"
+                        triggerWatchHapticWaveform(patternName)
+                        result.success(true)
+                    }
+                    "getWatchSingleFixLocation" -> {
+                        result.success(readSingleWatchLocationMap())
                     }
                     else -> result.notImplemented()
                 }
@@ -1397,6 +1416,79 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {}
         }
         batteryReceiver = null
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (event != null &&
+            event.action == MotionEvent.ACTION_SCROLL &&
+            event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)
+        ) {
+            val delta = -event.getAxisValue(MotionEvent.AXIS_SCROLL)
+            if (delta != 0f) {
+                WatchNativeBridgeBus.emitToFlutter(
+                    mapOf(
+                        "sensorType" to "ROTARY_SCROLL",
+                        "delta" to delta.toDouble(),
+                        "timestamp" to System.currentTimeMillis()
+                    )
+                )
+                return true
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    private fun triggerWatchHapticWaveform(patternName: String) {
+        try {
+            val timings: LongArray = when (patternName) {
+                "cpr_tick" -> longArrayOf(0, 28)
+                "cpr_breathe" -> longArrayOf(0, 120, 90, 120)
+                "covert_ack" -> longArrayOf(0, 30)
+                "checkin_l1" -> longArrayOf(0, 120, 100, 120)
+                "checkin_l3_alarm" -> longArrayOf(0, 350, 120, 350, 120, 450)
+                "hero_dispatch" -> longArrayOf(0, 220, 90, 220, 90, 320)
+                "hero_arriving" -> longArrayOf(0, 80, 60, 80, 60, 180)
+                "disaster_alert" -> longArrayOf(0, 300, 120, 300, 120, 300)
+                else -> longArrayOf(0, 80)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(timings, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v?.vibrate(VibrationEffect.createWaveform(timings, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v?.vibrate(timings.lastOrNull() ?: 80L)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun readSingleWatchLocationMap(): Map<String, Any>? {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+            val candidates = listOfNotNull(
+                runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull(),
+                runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull(),
+                runCatching { lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull()
+            )
+            val best = candidates.maxByOrNull { it.time } ?: return null
+            if (best.latitude == 0.0 && best.longitude == 0.0) return null
+            mapOf(
+                "lat" to best.latitude,
+                "lng" to best.longitude,
+                "accuracy" to best.accuracy.toDouble(),
+                "timestamp" to best.time
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun sendEvent(data: Map<String, Any>) {

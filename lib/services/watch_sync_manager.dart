@@ -12,6 +12,7 @@ import 'fall_fusion_engine.dart';
 import 'blackbox_service.dart';
 import 'pedometer_service.dart';
 import 'solo_health_guardian_service.dart';
+import 'watch_cpr_dsp_engine.dart';
 import 'wear_os_service.dart';
 
 enum WatchConnectionType {
@@ -110,6 +111,87 @@ class WatchSyncManager extends ChangeNotifier {
   String _medicalEmergencyName = '';
   String _medicalInsuranceProvider = '';
   String _medicalInsuranceNumber = '';
+
+  // Nhóm 34: Trạng thái phản ứng cho 7 Nghiệp vụ Đồng hồ Mở rộng
+  DateTime? _syncedNextDeadline;
+  int? _syncedRemainingSeconds;
+  Map<String, dynamic>? _activeCheckinAlarm;
+  Map<String, dynamic>? _activeJourneySnapshot;
+  Map<String, dynamic>? _activeRouteDeviation;
+  Map<String, dynamic>? _activeVictimRescueHud;
+  Map<String, dynamic>? _activeHeroDispatch;
+  Map<String, dynamic>? _activeHeroMission;
+  Map<String, dynamic>? _activeHeroShieldPrompt;
+  Map<String, dynamic>? _activeTourniquetAlert;
+  Map<String, dynamic>? _activeDisasterAlert;
+  bool _doubleTwistCheckinEnabled = true;
+  bool _covertFiveTapEnabled = true;
+  Future<void> Function(String profile)? _nativeSensitivityPersister;
+
+  // Nhóm 34 Callbacks
+  VoidCallback? onOpenMedicalIceRequested;
+  void Function(Map<String, dynamic> alarm)? onCheckinAlarmReceived;
+  void Function(Map<String, dynamic> alert)? onDisasterAlertReceived;
+  void Function(Map<String, dynamic> dispatch)? onHeroDispatchReceived;
+  void Function(Map<String, dynamic> hud)? onRescueHudUpdated;
+  void Function(int minutes)? onWatchSnoozeReceived;
+  void Function(Map<String, dynamic> ack)? onWatchDisasterSafeAckReceived;
+  void Function(String action, Map<String, dynamic> payload)? onWatchHeroActionReceived;
+  void Function(Map<String, dynamic> telemetry)? onWatchCprTelemetryReceived;
+  void Function(Map<String, dynamic> ack)? onCovertSosAckReceived;
+
+  DateTime? get syncedNextDeadline => _syncedNextDeadline;
+  int? get syncedRemainingSeconds => _syncedRemainingSeconds;
+  Map<String, dynamic>? get activeCheckinAlarm => _activeCheckinAlarm;
+  Map<String, dynamic>? get activeJourneySnapshot => _activeJourneySnapshot;
+  Map<String, dynamic>? get activeRouteDeviation => _activeRouteDeviation;
+  Map<String, dynamic>? get activeVictimRescueHud => _activeVictimRescueHud;
+  Map<String, dynamic>? get activeHeroDispatch => _activeHeroDispatch;
+  Map<String, dynamic>? get activeHeroMission => _activeHeroMission;
+  Map<String, dynamic>? get activeHeroShieldPrompt => _activeHeroShieldPrompt;
+  Map<String, dynamic>? get activeTourniquetAlert => _activeTourniquetAlert;
+  Map<String, dynamic>? get activeDisasterAlert => _activeDisasterAlert;
+  bool get doubleTwistCheckinEnabled => _doubleTwistCheckinEnabled;
+  bool get covertFiveTapEnabled => _covertFiveTapEnabled;
+
+  void setDoubleTwistCheckinEnabled(bool enabled) {
+    _doubleTwistCheckinEnabled = enabled;
+    notifyListeners();
+  }
+
+  void setCovertFiveTapEnabled(bool enabled) {
+    _covertFiveTapEnabled = enabled;
+    notifyListeners();
+  }
+
+  void clearActiveCheckinAlarm() {
+    _activeCheckinAlarm = null;
+    notifyListeners();
+  }
+
+  void clearActiveRouteDeviation() {
+    _activeRouteDeviation = null;
+    notifyListeners();
+  }
+
+  void clearActiveDisasterAlert() {
+    _activeDisasterAlert = null;
+    notifyListeners();
+  }
+
+  void clearActiveHeroDispatch() {
+    _activeHeroDispatch = null;
+    notifyListeners();
+  }
+
+  void clearActiveHeroShieldPrompt() {
+    _activeHeroShieldPrompt = null;
+    notifyListeners();
+  }
+
+  void setNativeSensitivityPersister(Future<void> Function(String profile) persister) {
+    _nativeSensitivityPersister = persister;
+  }
 
   // Getters
   bool get isPaired => _isPaired;
@@ -1132,7 +1214,26 @@ class WatchSyncManager extends ChangeNotifier {
         emitDeadmanCheckin(mood: 'Wear OS Tile 1-chạm', userId: _pairedUserId);
       } else if (action == WatchAction.hardwareSos) {
         emitHardwareSos(userId: _pairedUserId);
+      } else if (action == 'OPEN_MEDICAL_ICE') {
+        onOpenMedicalIceRequested?.call();
       }
+      return;
+    }
+
+    if (sensorType == 'FALL_COUNTDOWN_STARTED') {
+      final sec = (event['countdownSec'] as num?)?.toInt() ?? 15;
+      final peakG = (event['peakSvmG'] as num?)?.toDouble() ?? 2.8;
+      _fallCountdownSecondsRemaining = sec;
+      if (_isRunningOnWatch) {
+        emitFallCountdownStarted(countdownSec: sec, peakSvmG: peakG);
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (sensorType == 'FALL_FUSION_CANCELLED') {
+      _fallCountdownSecondsRemaining = 0;
+      notifyListeners();
       return;
     }
 
@@ -1385,6 +1486,9 @@ class WatchSyncManager extends ChangeNotifier {
                 ? FallSensitivityProfile.sportStrict
                 : FallSensitivityProfile.standard);
         FallFusionEngine.instance.setSensitivityProfile(profile);
+        if (_isRunningOnWatch && _nativeSensitivityPersister != null) {
+          unawaited(_nativeSensitivityPersister!(code));
+        }
         break;
 
       // Đồng bộ bảng chẩn đoán phần cứng cảm biến Watch 5 -> Phone
@@ -1443,10 +1547,14 @@ class WatchSyncManager extends ChangeNotifier {
 
       // Nhận đồng bộ thời gian từ điện thoại sang đồng hồ
       case WatchAction.timerSync:
-        final rem = packet.payload['remainingSeconds'] as int?;
+        final rem = (packet.payload['remainingSeconds'] as num?)?.toInt();
         final dl = packet.payload['deadline'] as String? ?? '';
         if (rem != null) {
+          _syncedRemainingSeconds = rem;
+          _syncedNextDeadline = DateTime.tryParse(dl) ??
+              DateTime.now().add(Duration(seconds: rem));
           onTimerSyncReceived?.call(rem, dl);
+          notifyListeners();
         }
         break;
 
@@ -1586,19 +1694,25 @@ class WatchSyncManager extends ChangeNotifier {
       // Nhận lệnh hủy cảnh báo ("Tôi ổn")
       case WatchAction.alertCancelled:
         wearOs.cancelEmergency();
+        _activeVictimRescueHud = null;
         onAlertCancelledReceived?.call();
+        notifyListeners();
         break;
 
       // Nhận lệnh hỏi thăm khi lệch tuyến > 300m hoặc đứng im > 3 phút (Phone/Backend -> Watch 5)
       case WatchAction.routeDeviationCheck:
         HapticFeedback.heavyImpact();
+        _activeRouteDeviation = Map<String, dynamic>.from(packet.payload);
         onRouteDeviationCheckReceived?.call(packet.payload);
+        notifyListeners();
         debugPrint('[WatchSyncManager] Received ROUTE_DEVIATION_CHECK: ${packet.payload['reason']}');
         break;
 
       // Nhận xác nhận "Tôi ổn" từ Watch 5 -> Phone dừng đếm ngược 30s Lệch tuyến
       case WatchAction.journeyCheckSafe:
+        _activeRouteDeviation = null;
         onJourneyCheckSafeReceived?.call(packet.payload);
+        notifyListeners();
         debugPrint('[WatchSyncManager] Received JOURNEY_CHECK_SAFE from Watch 5!');
         break;
 
@@ -1607,6 +1721,131 @@ class WatchSyncManager extends ChangeNotifier {
         HapticFeedback.heavyImpact();
         onCprSyncReceived?.call(packet.payload);
         debugPrint('[WatchSyncManager] Received CPR_SYNC: ${packet.payload['bpm']} BPM (active=${packet.payload['active']})');
+        break;
+
+      // Nhóm 34: Báo thức nhắc / quá hạn điểm danh 4 tầng trên đồng hồ
+      case WatchAction.checkinReminder:
+      case WatchAction.checkinOverdue:
+        _activeCheckinAlarm = {
+          ...packet.payload,
+          'tier': packet.action == WatchAction.checkinOverdue
+              ? 3
+              : ((packet.payload['tier'] as num?)?.toInt() ?? 1),
+          'isOverdue': packet.action == WatchAction.checkinOverdue,
+        };
+        onCheckinAlarmReceived?.call(_activeCheckinAlarm!);
+        notifyListeners();
+        break;
+
+      case WatchAction.deadmanSnooze:
+        final mins = (packet.payload['snoozeMinutes'] as num?)?.toInt() ?? 30;
+        _activeCheckinAlarm = null;
+        onWatchSnoozeReceived?.call(mins);
+        notifyListeners();
+        break;
+
+      // Nhóm 34: Đồng bộ trạng thái Live Journey -> Watch 5
+      case WatchAction.journeyStatusSync:
+        final st = packet.payload['status']?.toString().toUpperCase() ?? '';
+        if (st == 'COMPLETED' || st == 'ARRIVED_SAFE' || st == 'CANCELLED') {
+          _activeJourneySnapshot = null;
+          _activeRouteDeviation = null;
+        } else {
+          _activeJourneySnapshot = Map<String, dynamic>.from(packet.payload);
+        }
+        notifyListeners();
+        break;
+
+      // Nhóm 34: Đồng bộ Victim Live Rescue HUD -> Watch 5
+      case WatchAction.rescueHudSync:
+        _activeVictimRescueHud = Map<String, dynamic>.from(packet.payload);
+        onRescueHudUpdated?.call(_activeVictimRescueHud!);
+        notifyListeners();
+        break;
+
+      case WatchAction.incidentResolvedSync:
+        _activeVictimRescueHud = null;
+        _activeHeroMission = null;
+        _activeHeroDispatch = null;
+        _activeHeroShieldPrompt = null;
+        _activeTourniquetAlert = null;
+        wearOs.cancelEmergency();
+        onAlertCancelledReceived?.call();
+        notifyListeners();
+        break;
+
+      // Nhóm 34: Hiệp sĩ 3.0 & HeroShield trên cổ tay Watch 5
+      case WatchAction.heroDispatchAlert:
+        _activeHeroDispatch = Map<String, dynamic>.from(packet.payload);
+        onHeroDispatchReceived?.call(_activeHeroDispatch!);
+        notifyListeners();
+        break;
+
+      case WatchAction.heroMissionSync:
+        _activeHeroDispatch = null;
+        _activeHeroMission = Map<String, dynamic>.from(packet.payload);
+        notifyListeners();
+        break;
+
+      case WatchAction.heroShieldCheckinDue:
+      case WatchAction.heroShieldCheckinOverdue:
+      case WatchAction.heroWelfarePing:
+        _activeHeroShieldPrompt = {
+          ...packet.payload,
+          'overdue': packet.action == WatchAction.heroShieldCheckinOverdue,
+          'isWelfarePing': packet.action == WatchAction.heroWelfarePing,
+        };
+        notifyListeners();
+        break;
+
+      case WatchAction.tourniquetAlert:
+        _activeTourniquetAlert = Map<String, dynamic>.from(packet.payload);
+        notifyListeners();
+        break;
+
+      case WatchAction.heroAcceptIncident:
+      case WatchAction.heroDeclineIncident:
+      case WatchAction.heroArrivedScene:
+      case WatchAction.heroShieldCheckin:
+      case WatchAction.heroPanicSos:
+      case WatchAction.heroWelfareAck:
+        onWatchHeroActionReceived?.call(packet.action, packet.payload);
+        break;
+
+      // Nhóm 34: Cảnh báo Thiên tai / Nguy cơ -> Watch 5 & Phản hồi Tôi An Toàn
+      case WatchAction.disasterAlert:
+        _activeDisasterAlert = Map<String, dynamic>.from(packet.payload);
+        onDisasterAlertReceived?.call(_activeDisasterAlert!);
+        notifyListeners();
+        break;
+
+      case WatchAction.disasterAlertResolved:
+        final resolvedId = packet.payload['alertId']?.toString();
+        if (resolvedId == null || _activeDisasterAlert?['alertId']?.toString() == resolvedId) {
+          _activeDisasterAlert = null;
+          notifyListeners();
+        }
+        break;
+
+      case WatchAction.disasterSafeAck:
+        onWatchDisasterSafeAckReceived?.call(packet.payload);
+        break;
+
+      // Nhóm 34: Chỉ đạo CPR từ Bác sĩ 115 -> Watch 5 & Telemetry CPR -> Phone
+      case WatchAction.cprCoachDirective:
+        final directive = packet.payload['directive']?.toString();
+        WatchCprDspEngine.instance.setDoctorDirective(directive);
+        onCprSyncReceived?.call(packet.payload);
+        notifyListeners();
+        break;
+
+      case WatchAction.cprTelemetry:
+      case WatchAction.cprSessionSummary:
+        onWatchCprTelemetryReceived?.call(packet.payload);
+        break;
+
+      case WatchAction.covertSosAck:
+        onCovertSosAckReceived?.call(packet.payload);
         break;
     }
   }
@@ -1989,13 +2228,17 @@ class WatchSyncManager extends ChangeNotifier {
     ));
   }
 
-  /// Hủy cảnh báo ("Tôi an toàn")
-  void sendAlertCancelled() {
+  /// Hủy cảnh báo ("Tôi an toàn") — Nhóm 34 Fix: dùng đúng sender thực tế (watch hoặc phone)
+  void sendAlertCancelled({String? reason}) {
     sendPacket(WatchPacket.create(
-      sender: WatchSender.phone,
+      sender: _isRunningOnWatch ? WatchSender.watch : WatchSender.phone,
       type: WatchPacketType.command,
       action: WatchAction.alertCancelled,
-      payload: {'deviceId': _deviceId, 'by': 'user_confirm'},
+      payload: {
+        'deviceId': _deviceId,
+        'by': _isRunningOnWatch ? 'watch_user_confirm' : 'phone_user_confirm',
+        if (reason != null) 'reason': reason,
+      },
     ));
   }
 
@@ -2184,6 +2427,271 @@ class WatchSyncManager extends ChangeNotifier {
       },
     ));
     notifyListeners();
+  }
+
+  // ===========================================================================
+  // NHÓM 34: CÁC HÀM PHÁT & ĐỒNG BỘ 7 NGHIỆP VỤ ĐỒNG HỒ MỞ RỘNG
+  // ===========================================================================
+
+  /// Watch: Hoãn điểm danh nhanh (+15p/+30p) từ cổ tay
+  void emitDeadmanSnooze({int snoozeMinutes = 30}) {
+    _activeCheckinAlarm = null;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.command,
+      action: WatchAction.deadmanSnooze,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'snoozeMinutes': snoozeMinutes,
+        'source': 'WATCH_5_SNOOZE',
+      },
+    ));
+    notifyListeners();
+  }
+
+  /// Watch: Phản hồi Cảnh báo Thiên tai ('SAFE' hoặc 'NEED_HELP') kèm GPS đồng hồ
+  void emitDisasterSafeAck({
+    required String alertId,
+    required String status,
+    double? lat,
+    double? lng,
+  }) {
+    _activeDisasterAlert = null;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: status == 'NEED_HELP' ? WatchPacketType.emergency : WatchPacketType.ack,
+      action: WatchAction.disasterSafeAck,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'alertId': alertId,
+        'status': status,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+        'source': 'WATCH_5',
+      },
+    ));
+    notifyListeners();
+  }
+
+  /// Watch: Hiệp sĩ nhận / từ chối / báo đến hiện trường / check-in HeroShield 5p / Panic P0
+  void emitHeroAcceptIncident(String incidentId, {double? lat, double? lng}) {
+    final prev = _activeHeroDispatch;
+    _activeHeroDispatch = null;
+    if (prev != null) {
+      _activeHeroMission = {
+        ...prev,
+        'incidentId': incidentId,
+        'status': 'EN_ROUTE',
+      };
+    }
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.command,
+      action: WatchAction.heroAcceptIncident,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'incidentId': incidentId,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+      },
+    ));
+    notifyListeners();
+  }
+
+  void emitHeroDeclineIncident(String incidentId, {String reason = 'WATCH_BUSY'}) {
+    _activeHeroDispatch = null;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.command,
+      action: WatchAction.heroDeclineIncident,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'incidentId': incidentId,
+        'reason': reason,
+      },
+    ));
+    notifyListeners();
+  }
+
+  void emitHeroArrivedScene(String incidentId) {
+    if (_activeHeroMission != null) {
+      _activeHeroMission = {..._activeHeroMission!, 'status': 'ON_SCENE'};
+    }
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.command,
+      action: WatchAction.heroArrivedScene,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'incidentId': incidentId,
+      },
+    ));
+    notifyListeners();
+  }
+
+  void emitHeroShieldCheckin(String incidentId, {double? lat, double? lng}) {
+    _activeHeroShieldPrompt = null;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.ack,
+      action: WatchAction.heroShieldCheckin,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'incidentId': incidentId,
+        'heartRate': WearOsService.instance.heartRate,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+      },
+    ));
+    notifyListeners();
+  }
+
+  void emitHeroPanicSos(String incidentId, {double? lat, double? lng}) {
+    _activeHeroShieldPrompt = null;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.emergency,
+      action: WatchAction.heroPanicSos,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        'incidentId': incidentId,
+        'reason': 'HERO_WRIST_PANIC_P0',
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+      },
+    ));
+    notifyListeners();
+  }
+
+  /// Watch: Gửi telemetry ép tim CPR trục Z 50Hz thật lên Phone & Web TOC
+  void emitCprTelemetry(Map<String, dynamic> telemetry, {bool isSummary = false}) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.telemetry,
+      action: isSummary ? WatchAction.cprSessionSummary : WatchAction.cprTelemetry,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        ...telemetry,
+      },
+    ));
+  }
+
+  /// Watch: Gửi cập nhật GPS/HR ngầm trong chế độ Covert SOS
+  void emitCovertSosUpdate({double? lat, double? lng, int? heartRate}) {
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.watch,
+      type: WatchPacketType.emergency,
+      action: WatchAction.covertSosUpdate,
+      payload: {
+        'deviceId': _deviceId,
+        if (_pairedUserId != null) 'userId': _pairedUserId,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+        if (heartRate != null && heartRate > 0) 'heartRate': heartRate,
+        'covert': true,
+      },
+    ));
+  }
+
+  /// Phone -> Watch: Đẩy đồng bộ tiến trình cứu hộ Nạn nhân / Nhiệm vụ Hiệp sĩ / Hành trình / Thiên tai
+  void sendRescueHudSync(Map<String, dynamic> hudPayload) {
+    if (!_isPaired) return;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.rescueHudSync,
+      payload: {'deviceId': _deviceId, 'replaceKey': 'RESCUE_HUD', ...hudPayload},
+    ));
+  }
+
+  void sendIncidentResolvedToWatch({String? incidentId}) {
+    if (!_isPaired) return;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.incidentResolvedSync,
+      payload: {'deviceId': _deviceId, if (incidentId != null) 'incidentId': incidentId},
+    ));
+  }
+
+  void sendHeroDispatchToWatch(Map<String, dynamic> dispatchPayload) {
+    if (!_isPaired) return;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.heroDispatchAlert,
+      payload: {'deviceId': _deviceId, ...dispatchPayload},
+    ));
+  }
+
+  void sendHeroMissionToWatch(Map<String, dynamic> missionPayload) {
+    if (!_isPaired) return;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.heroMissionSync,
+      payload: {'deviceId': _deviceId, 'replaceKey': 'HERO_MISSION', ...missionPayload},
+    ));
+  }
+
+  void sendDisasterAlertToWatch(Map<String, dynamic> alertPayload) {
+    if (!_isPaired) return;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.disasterAlert,
+      payload: {'deviceId': _deviceId, ...alertPayload},
+    ));
+  }
+
+  void sendJourneyStatusToWatch(Map<String, dynamic> journeyPayload) {
+    if (!_isPaired) return;
+    sendPacket(WatchPacket.create(
+      sender: WatchSender.phone,
+      type: WatchPacketType.command,
+      action: WatchAction.journeyStatusSync,
+      payload: {'deviceId': _deviceId, 'replaceKey': 'JOURNEY_STATUS', ...journeyPayload},
+    ));
+  }
+
+  /// Watch: Khôi phục tức thời toàn cảnh ngữ cảnh hoạt động từ Backend (/active-context/:deviceId)
+  Future<void> fetchActiveWatchContext() async {
+    if (kIsTesting || !_isRunningOnWatch) return;
+    try {
+      final q = _pairedUserId != null ? '?userId=$_pairedUserId' : '';
+      final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/active-context/$_deviceId$q');
+      final res = await _client.get(uri, headers: _watchApiHeaders).timeout(const Duration(seconds: 3));
+      if (res.statusCode != 200) return;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (data['timer'] is Map) {
+        final t = Map<String, dynamic>.from(data['timer'] as Map);
+        final rem = (t['remainingSeconds'] as num?)?.toInt();
+        final dl = t['deadline']?.toString() ?? '';
+        if (rem != null) {
+          _syncedRemainingSeconds = rem;
+          _syncedNextDeadline = DateTime.tryParse(dl) ?? DateTime.now().add(Duration(seconds: rem));
+          onTimerSyncReceived?.call(rem, dl);
+        }
+      }
+      if (data['activeVictimIncident'] is Map) {
+        _activeVictimRescueHud = Map<String, dynamic>.from(data['activeVictimIncident'] as Map);
+      }
+      if (data['activeHeroMission'] is Map) {
+        _activeHeroMission = Map<String, dynamic>.from(data['activeHeroMission'] as Map);
+      }
+      if (data['activeDisasterAlert'] is Map) {
+        _activeDisasterAlert = Map<String, dynamic>.from(data['activeDisasterAlert'] as Map);
+      }
+      notifyListeners();
+    } catch (_) {}
   }
 
   @override

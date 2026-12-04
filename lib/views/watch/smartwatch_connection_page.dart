@@ -860,6 +860,68 @@ class _SmartwatchConnectionPageState extends State<SmartwatchConnectionPage>
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        // Nhóm 34: Cài đặt Cử chỉ & Nghiệp vụ Thực chiến trên Galaxy Watch 5
+        Container(
+          key: const Key('watch_nhom34_workflows_card'),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.auto_awesome_rounded, color: Color(0xFF0284C7), size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Nghiệp vụ Thực chiến Watch 5 (Nhóm 34)',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: textPrimary),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Đồng bộ tự động: Smart Check-in 4 tầng · Live Rescue HUD & QR I.C.E 115 · Hiệp sĩ La bàn & HeroShield 5p · CPR 110 BPM (50Hz) · Cảnh báo Thiên tai.',
+                style: TextStyle(fontSize: 11.5, color: textSecondary),
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'Lắc cổ tay kép để điểm danh rảnh tay',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: textPrimary),
+                ),
+                subtitle: Text(
+                  'Dùng Gyroscope thật phát hiện cử chỉ DOUBLE_TWIST',
+                  style: TextStyle(fontSize: 11, color: textSecondary),
+                ),
+                value: _sync.doubleTwistCheckinEnabled,
+                onChanged: (v) => setState(() => _sync.setDoubleTwistCheckinEnabled(v)),
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'SOS Ngầm kín đáo (gõ 5 lần đồng hồ giờ)',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: textPrimary),
+                ),
+                subtitle: Text(
+                  'Kích hoạt DURESS_SOS im lặng, chỉ rung 30ms & không kêu còi',
+                  style: TextStyle(fontSize: 11, color: textSecondary),
+                ),
+                value: _sync.covertFiveTapEnabled,
+                onChanged: (v) => setState(() => _sync.setCovertFiveTapEnabled(v)),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

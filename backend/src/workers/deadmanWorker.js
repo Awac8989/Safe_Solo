@@ -123,6 +123,20 @@ function startDeadManWorker(io) {
             voicePrompt: user.checkinVoicePrompt ?? preset.defaultVoicePrompt,
             message: 'Sắp đến mốc điểm danh an toàn',
           });
+          try {
+            const watchRoutes = require('../routes/watchRoutes');
+            void watchRoutes.enqueueCommandForUser(
+              String(user._id),
+              'CHECKIN_REMINDER',
+              {
+                tier: 1,
+                minutesUntilDeadline,
+                nextDeadline: user.nextDeadline,
+                message: `Còn ${minutesUntilDeadline} phút tới mốc điểm danh an toàn`,
+              },
+              { issuedBy: 'DeadManWorker', replaceKey: 'CHECKIN_ALARM', ttlMs: 30 * 60 * 1000 },
+            );
+          } catch (_) {}
 
           const event = await createAlertEvent({
             userId: user._id,
@@ -180,6 +194,20 @@ function startDeadManWorker(io) {
             voicePrompt: user.checkinVoicePrompt ?? preset.defaultVoicePrompt,
             message: 'Bạn đã quá hạn điểm danh, vui lòng xác nhận an toàn ngay.',
           });
+          try {
+            const watchRoutes = require('../routes/watchRoutes');
+            void watchRoutes.enqueueCommandForUser(
+              String(user._id),
+              'CHECKIN_OVERDUE',
+              {
+                tier: 3,
+                overdueMinutes,
+                bypassSilent: user.checkinBypassSilentOnOverdue !== false,
+                message: `Quá hạn điểm danh ${overdueMinutes} phút — xác nhận an toàn ngay!`,
+              },
+              { issuedBy: 'DeadManWorker', replaceKey: 'CHECKIN_ALARM', ttlMs: 30 * 60 * 1000 },
+            );
+          } catch (_) {}
 
           // Gửi thẻ Hỏi thăm nhẹ tới đúng danh sách Người bảo hộ thật (KHÔNG hú còi SOS!)
           try {

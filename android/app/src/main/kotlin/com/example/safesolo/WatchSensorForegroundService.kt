@@ -1,5 +1,6 @@
 package com.example.safesolo
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,20 +8,25 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Location
+import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.wear.tiles.TileService
 import org.json.JSONArray
 import org.json.JSONObject
@@ -44,6 +50,12 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         const val ACTION_STOP = "com.example.safesolo.WATCH_SENSOR_STOP"
         @Volatile
         var isRunning: Boolean = false
+        @Volatile
+        var activeInstance: WatchSensorForegroundService? = null
+
+        fun setCprMode(enabled: Boolean) {
+            activeInstance?.setCprHighRateMode(enabled)
+        }
     }
 
     private var sensorManager: SensorManager? = null
@@ -53,10 +65,20 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
     private var rotationSensor: Sensor? = null
     private var hrSensor: Sensor? = null
     private var heartBeatSensor: Sensor? = null
+    private var spo2Sensor: Sensor? = null
     private var offbodySensor: Sensor? = null
     private var stepCounterSensor: Sensor? = null
     private var stepDetectorSensor: Sensor? = null
     private var skinTempSensor: Sensor? = null
+
+    @Volatile
+    private var cprHighRateMode: Boolean = false
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastTwistSign: Int = 0
+    private var lastTwistEdgeMs: Long = 0L
+    private var twistTransitions: Int = 0
+    private var lastDoubleTwistEmitMs: Long = 0L
+    private var cloudPollRunnable: Runnable? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val gWaveformBuffer = ArrayDeque<Double>()
@@ -112,9 +134,76 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        activeInstance = this
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification("Bảo vệ Watch 5 · Cảm biến 4 pha hoạt động"))
         registerWatchSensors()
+        startCloudMaintenanceLoop()
+    }
+
+    private fun acquireShortWakeLock(durationMs: Long) {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SafeSolo:WatchShieldWakeLock")
+                wakeLock?.setReferenceCounted(false)
+            }
+            wakeLock?.acquire(durationMs.coerceIn(5_000L, 180_000L))
+        } catch (_: Exception) {}
+    }
+
+    private fun startCloudMaintenanceLoop() {
+        cloudPollRunnable?.let { handler.removeCallbacks(it) }
+        val r = object : Runnable {
+            override fun run() {
+                if (!isRunning) return
+                try {
+                    WatchDirectCloudRelay.flushPending(applicationContext)
+                    WatchDirectCloudRelay.pollPendingCommands(applicationContext)
+                } catch (_: Exception) {}
+                handler.postDelayed(this, 30_000L)
+            }
+        }
+        cloudPollRunnable = r
+        handler.postDelayed(r, 15_000L)
+    }
+
+    fun setCprHighRateMode(enabled: Boolean) {
+        if (cprHighRateMode == enabled) return
+        cprHighRateMode = enabled
+        val sm = sensorManager ?: return
+        val accel = accelSensor ?: return
+        handler.post {
+            try {
+                sm.unregisterListener(this, accel)
+                val delay = if (enabled) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_UI
+                sm.registerListener(this, accel, delay)
+                if (enabled) {
+                    acquireShortWakeLock(180_000L)
+                }
+                Log.i(TAG, "CPR 50Hz high-rate mode=${enabled} (delay=$delay)")
+            } catch (e: Exception) {
+                Log.w(TAG, "setCprHighRateMode error: ${e.message}")
+            }
+        }
+    }
+
+    private fun readBestWatchLocation(): Pair<Double, Double>? {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+            val candidates = listOfNotNull(
+                runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull(),
+                runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull(),
+                runCatching { lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull()
+            )
+            val best: Location = candidates.maxByOrNull { it.time } ?: return null
+            if (best.latitude == 0.0 && best.longitude == 0.0) null else Pair(best.latitude, best.longitude)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -141,24 +230,27 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             offbodySensor = sm.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT)
         }
-        // Auto-probe Samsung Watch 5 Skin Temperature vendor sensor (if exposed by ROM)
+        // Auto-probe Samsung Watch 5 Skin Temperature & SpO2 vendor sensors (if exposed by ROM)
         for (s in sm.getSensorList(Sensor.TYPE_ALL)) {
             val n = s.name.lowercase()
             val st = s.stringType.lowercase()
-            if (n.contains("skin_temp") || n.contains("skin temp") || st.contains("skin_temp") ||
-                s.type == Sensor.TYPE_AMBIENT_TEMPERATURE
+            if (skinTempSensor == null && (n.contains("skin_temp") || n.contains("skin temp") || st.contains("skin_temp") ||
+                s.type == Sensor.TYPE_AMBIENT_TEMPERATURE)
             ) {
                 skinTempSensor = s
-                break
+            }
+            if (spo2Sensor == null && (s.type == 65545 || s.type == 38 || n.contains("spo2") || st.contains("spo2") || n.contains("oxygen"))) {
+                spo2Sensor = s
             }
         }
 
-        accelSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        accelSensor?.let { sm.registerListener(this, it, if (cprHighRateMode) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_UI) }
         gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         pressureSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         rotationSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         hrSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         heartBeatSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        spo2Sensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
         stepCounterSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         stepDetectorSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         offbodySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
@@ -168,7 +260,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             TAG,
             "WatchSensorFGS registered: accel=${accelSensor != null}, gyro=${gyroSensor != null}, " +
                 "baro=${pressureSensor != null}, rot=${rotationSensor != null}, hr=${hrSensor != null}, " +
-                "hb=${heartBeatSensor != null}, offbody=${offbodySensor != null}, skinTemp=${skinTempSensor != null}"
+                "hb=${heartBeatSensor != null}, spo2=${spo2Sensor != null}, offbody=${offbodySensor != null}, skinTemp=${skinTempSensor != null}"
         )
     }
 
@@ -201,7 +293,19 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
                 evaluateNative4PhaseFusion(now, svm, tiltDeg)
 
-                if (svm >= 2.1 || now - lastAccelEmitMs >= 120) {
+                // Nhóm 34: Khi Hiệp sĩ bật chế độ CPR 50Hz -> phát mẫu trục Z không bóp tần số cho WatchCprDspEngine
+                if (cprHighRateMode) {
+                    WatchNativeBridgeBus.emitToFlutter(
+                        mapOf(
+                            "sensorType" to "CPR_ACCEL_Z",
+                            "axG" to ax,
+                            "ayG" to ay,
+                            "azG" to az,
+                            "svmG" to svm,
+                            "timestamp" to now
+                        )
+                    )
+                } else if (svm >= 2.1 || now - lastAccelEmitMs >= 120) {
                     lastAccelEmitMs = now
                     WatchNativeBridgeBus.emitToFlutter(
                         mapOf(
@@ -225,6 +329,36 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 if (omegaDeg > peakGyroWindowDegPerSec || (now - peakGyroAtMs > 1800L)) {
                     peakGyroWindowDegPerSec = omegaDeg
                     peakGyroAtMs = now
+                }
+                // Nhóm 34: Nhận diện cử chỉ lắc cổ tay kép (DOUBLE_TWIST) bằng trục X Gyroscope thật
+                if (!isOffWrist && fusionPhase == "IDLE_MONITORING" && !cprHighRateMode && latestSvmG < 2.1) {
+                    val sign = when {
+                        gx > 3.2 -> 1
+                        gx < -3.2 -> -1
+                        else -> 0
+                    }
+                    if (sign != 0) {
+                        if (now - lastTwistEdgeMs > 1400L) {
+                            twistTransitions = 1
+                            lastTwistSign = sign
+                            lastTwistEdgeMs = now
+                        } else if (sign != lastTwistSign && now - lastTwistEdgeMs >= 140L) {
+                            twistTransitions += 1
+                            lastTwistSign = sign
+                            lastTwistEdgeMs = now
+                            if (twistTransitions >= 3 && now - lastDoubleTwistEmitMs > 4000L) {
+                                lastDoubleTwistEmitMs = now
+                                twistTransitions = 0
+                                WatchNativeBridgeBus.emitToFlutter(
+                                    mapOf(
+                                        "sensorType" to "WRIST_DOUBLE_TWIST",
+                                        "omegaDegPerSec" to omegaDeg,
+                                        "timestamp" to now
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
                 if (omegaDeg >= 140.0 || now - lastGyroEmitMs >= 150) {
                     lastGyroEmitMs = now
@@ -414,6 +548,19 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                         Log.i(TAG, "4-Phase Fusion REJECTED: off-body == true (watch on table)")
                     }
                     maybeSyncStateAndTile(now)
+                } else if (spo2Sensor != null && event.sensor == spo2Sensor) {
+                    val spo2Val = event.values[0].toInt()
+                    if (spo2Val in 70..100 && !isOffWrist) {
+                        WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, spO2 = spo2Val)
+                        WatchNativeBridgeBus.emitToFlutter(
+                            mapOf(
+                                "sensorType" to "SPO2",
+                                "value" to spo2Val,
+                                "accuracy" to event.accuracy,
+                                "timestamp" to now
+                            )
+                        )
+                    }
                 } else if (skinTempSensor != null && event.sensor == skinTempSensor) {
                     val temp = event.values[0].toDouble()
                     if (temp in 24.0..44.0 && !isOffWrist) {
@@ -629,12 +776,14 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
     }
 
     private fun dispatchBackgroundFallPacket(peakG: Double, tiltDeg: Double, fallType: String) {
+        acquireShortWakeLock(25_000L)
         val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
         val action = if (fallType == "SOFT_SLUMP_STROKE_SUSPECT") "SOFT_COLLAPSE_DETECTED" else "FALL_DETECTED"
         val resolvedDev = snap.optString("deviceId", "").ifBlank { "watch_r900_local" }
         val spo2 = snap.optInt("spO2", 0)
+        val watchGps = readBestWatchLocation()
         val packet = JSONObject().apply {
-            put("protocol", "SAFESOLO_WATCH_V1")
+            put("protocol", "SSWP/1.0")
             put("messageId", "bg_fall_${System.currentTimeMillis()}")
             put("timestamp", java.time.Instant.now().toString())
             put("sender", "watch")
@@ -643,6 +792,11 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             put("payload", JSONObject().apply {
                 put("deviceId", resolvedDev)
                 put("userId", snap.optString("pairedUserId", ""))
+                if (watchGps != null) {
+                    put("lat", watchGps.first)
+                    put("lng", watchGps.second)
+                    put("locationSource", "WATCH_GNSS")
+                }
                 put("fallType", fallType)
                 put("svmG", (peakG * 100).toInt() / 100.0)
                 put("gyroPeakDegPerSec", (peakGyroDeg * 10).toInt() / 10.0)
@@ -765,8 +919,14 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance === this) activeInstance = null
+        cloudPollRunnable?.let { handler.removeCallbacks(it) }
+        cloudPollRunnable = null
         pendingFallConfirmRunnable?.let { handler.removeCallbacks(it) }
         pendingFallConfirmRunnable = null
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {}
         sensorManager?.unregisterListener(this)
         super.onDestroy()
     }

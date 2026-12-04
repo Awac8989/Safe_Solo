@@ -7,6 +7,7 @@ import 'fall_fusion_engine.dart';
 import 'pedometer_service.dart';
 import 'solo_health_guardian_service.dart';
 import 'stroke_defense_service.dart';
+import 'watch_cpr_dsp_engine.dart';
 import 'watch_sync_manager.dart';
 import 'wear_os_service.dart';
 
@@ -65,6 +66,9 @@ class WatchHardwareSensorService extends ChangeNotifier {
   bool _isOffWrist = false;
   DateTime? _lastReadingTime;
   bool _backgroundSensorServiceStarted = false;
+  double _compassHeadingDeg = 0.0;
+  final StreamController<double> _rotaryScrollController = StreamController<double>.broadcast();
+  final StreamController<DateTime> _doubleTwistController = StreamController<DateTime>.broadcast();
 
   bool get _isWatchDevice =>
       _isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch;
@@ -88,6 +92,9 @@ class WatchHardwareSensorService extends ChangeNotifier {
   bool get isOffWrist => _isOffWrist;
   DateTime? get lastReadingTime => _lastReadingTime;
   bool get backgroundSensorServiceStarted => _backgroundSensorServiceStarted;
+  double get compassHeadingDeg => _compassHeadingDeg;
+  Stream<double> get rotaryScrollStream => _rotaryScrollController.stream;
+  Stream<DateTime> get doubleTwistStream => _doubleTwistController.stream;
 
   /// Bật và kết nối với các cảm biến phần cứng của đồng hồ SM-R900 + Cầu nối Wear Data Layer trên Phone
   Future<void> initialize() async {
@@ -143,6 +150,14 @@ class WatchHardwareSensorService extends ChangeNotifier {
               nextDeadline: nextDeadline,
             ),
       );
+      WatchSyncManager.instance.setNativeSensitivityPersister((code) async {
+        final profile = code == 'ELDERLY_HIGH'
+            ? FallSensitivityProfile.elderlyHigh
+            : (code == 'SPORT_STRICT'
+                ? FallSensitivityProfile.sportStrict
+                : FallSensitivityProfile.standard);
+        await setNativeFallSensitivity(profile);
+      });
 
       // 2. Chỉ xin quyền & đọc pin/cảm biến đồng hồ khi đang chạy trên Watch thật
       if (_isWatchDevice) {
@@ -318,6 +333,38 @@ class WatchHardwareSensorService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Nhóm 34: Bật/tắt chế độ gia tốc kế 50Hz (SENSOR_DELAY_GAME) khi Hiệp sĩ đang ép tim CPR
+  Future<void> setWatchCprHighRateMode(bool enabled) async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('setWatchCprHighRateMode', {'enabled': enabled});
+    } catch (_) {}
+  }
+
+  /// Nhóm 34: Phát mẫu rung Haptic đặc trưng theo nghiệp vụ trên Galaxy Watch 5
+  Future<void> triggerWatchHapticPattern(String pattern) async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('triggerWatchHapticPattern', {'pattern': pattern});
+    } catch (_) {}
+  }
+
+  /// Nhóm 34: Lấy 1 điểm GPS thật từ GNSS nội bộ đồng hồ khi phát SOS/Thiên tai độc lập
+  Future<Map<String, double>?> getWatchSingleFixLocation() async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return null;
+    try {
+      final raw = await _methodChannel.invokeMethod('getWatchSingleFixLocation');
+      if (raw is Map) {
+        final lat = (raw['lat'] as num?)?.toDouble();
+        final lng = (raw['lng'] as num?)?.toDouble();
+        if (lat != null && lng != null && (lat != 0 || lng != 0)) {
+          return {'lat': lat, 'lng': lng};
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   void _startSensorStream() {
     _sensorStreamSub?.cancel();
     _sensorState = BioActiveSensorState.measuring;
@@ -409,6 +456,30 @@ class WatchHardwareSensorService extends ChangeNotifier {
         WatchSyncManager.instance.handleNativeWearBridgeEvent(map);
         break;
 
+      case 'CPR_ACCEL_Z':
+        final cAx = (map['axG'] as num?)?.toDouble() ?? 0.0;
+        final cAy = (map['ayG'] as num?)?.toDouble() ?? 0.0;
+        final cAz = (map['azG'] as num?)?.toDouble() ?? 1.0;
+        final cTs = (map['timestamp'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch;
+        WatchCprDspEngine.instance.ingestAccelerometerSample(
+          axG: cAx,
+          ayG: cAy,
+          azG: cAz,
+          timestampMs: cTs,
+        );
+        break;
+
+      case 'ROTARY_SCROLL':
+        final delta = (map['delta'] as num?)?.toDouble() ?? 0.0;
+        if (delta != 0.0) {
+          _rotaryScrollController.add(delta);
+        }
+        break;
+
+      case 'WRIST_DOUBLE_TWIST':
+        _doubleTwistController.add(DateTime.now());
+        break;
+
       case 'ACCELEROMETER':
         final axG = (map['axG'] as num?)?.toDouble() ?? 0.0;
         final ayG = (map['ayG'] as num?)?.toDouble() ?? 0.0;
@@ -424,6 +495,14 @@ class WatchHardwareSensorService extends ChangeNotifier {
             ayG: ayG,
             azG: azG,
           );
+          if (WatchCprDspEngine.instance.isActive) {
+            WatchCprDspEngine.instance.ingestAccelerometerSample(
+              axG: axG,
+              ayG: ayG,
+              azG: azG,
+              timestampMs: (map['timestamp'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
+            );
+          }
         }
         break;
 
@@ -458,6 +537,10 @@ class WatchHardwareSensorService extends ChangeNotifier {
       case 'ORIENTATION':
         final pitch = (map['pitchDeg'] as num?)?.toDouble() ?? 0.0;
         final roll = (map['rollDeg'] as num?)?.toDouble() ?? 0.0;
+        final yaw = (map['yawDeg'] as num?)?.toDouble();
+        if (yaw != null) {
+          _compassHeadingDeg = (yaw % 360 + 360) % 360;
+        }
         if (_isSamsungWatch5 || _isSmR900 || WatchSyncManager.instance.isRunningOnWatch) {
           FallFusionEngine.instance.ingestOrientation(pitchDeg: pitch, rollDeg: roll);
           StrokeDefenseService.instance.ingestWatchOrientation(pitchDeg: pitch, rollDeg: roll);

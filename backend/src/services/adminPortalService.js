@@ -4118,6 +4118,38 @@ class AdminPortalService {
       });
     } catch (_) { }
 
+    // Nhóm 34: Đẩy cảnh báo thiên tai/nguy cơ trực tiếp tới đồng hồ Galaxy Watch 5 trong vùng ảnh hưởng
+    try {
+      const WatchDeviceBinding = require('../models/WatchDeviceBinding');
+      const watchRoutes = require('../routes/watchRoutes');
+      const boundWatches = await WatchDeviceBinding.find({ paired: true, pairedUserId: { $ne: null } })
+        .select('deviceId pairedUserId')
+        .lean()
+        .catch(() => []);
+      for (const w of boundWatches) {
+        void watchRoutes.enqueueWatchCommand({
+          deviceId: w.deviceId,
+          userId: String(w.pairedUserId),
+          action: 'DISASTER_ALERT',
+          payload: {
+            alertId: String(alert._id),
+            title: alert.title,
+            severity: alert.severity,
+            category: alert.category,
+            address: alert.address || '',
+            safetyAdvice: alert.safetyAdvice || '',
+            lat: alert.lat,
+            lng: alert.lng,
+            radiusMeters: alert.radiusMeters || 2000,
+          },
+          issuedBy: alert.issuedBy || 'Admin 115/114',
+          sender: 'toc',
+          replaceKey: `DISASTER_${alert._id}`,
+          ttlMs: 6 * 3600 * 1000,
+        }).catch(() => {});
+      }
+    } catch (_) {}
+
     return alert.toObject ? alert.toObject() : alert;
   }
 
@@ -4129,6 +4161,25 @@ class AdminPortalService {
     alert.status = 'RESOLVED';
     alert.resolvedAt = new Date();
     await alert.save();
+    try {
+      const WatchDeviceBinding = require('../models/WatchDeviceBinding');
+      const watchRoutes = require('../routes/watchRoutes');
+      const boundWatches = await WatchDeviceBinding.find({ paired: true, pairedUserId: { $ne: null } })
+        .select('deviceId pairedUserId')
+        .lean()
+        .catch(() => []);
+      for (const w of boundWatches) {
+        void watchRoutes.enqueueWatchCommand({
+          deviceId: w.deviceId,
+          userId: String(w.pairedUserId),
+          action: 'DISASTER_ALERT_RESOLVED',
+          payload: { alertId: String(alert._id) },
+          issuedBy: 'Admin 115/114',
+          sender: 'toc',
+          replaceKey: `DISASTER_${alert._id}`,
+        }).catch(() => {});
+      }
+    } catch (_) {}
     return { success: true, alert: alert.toObject ? alert.toObject() : alert };
   }
 

@@ -93,7 +93,7 @@ async function computeSafetyReadinessPayload(userDoc) {
   const [medicalDoc, vaultDoc, watchDoc] = await Promise.all([
     MedicalProfile.findOne({ userId }).lean().catch(() => null),
     Vault.findOne({ userId }).lean().catch(() => null),
-    WatchDeviceBinding.findOne({ userId }).lean().catch(() => null),
+    WatchDeviceBinding.findOne({ pairedUserId: userId, paired: true }).lean().catch(() => null),
   ]);
 
   const contacts = mapped.emergencyContacts || [];

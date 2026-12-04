@@ -3,6 +3,9 @@ package com.example.safesolo
 import android.content.Context
 import android.util.Log
 import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -33,6 +36,16 @@ object WatchDirectCloudRelay {
         val appCtx = context.applicationContext
         executor.execute {
             flushInternal(appCtx)
+        }
+    }
+
+    /**
+     * Nhóm 34: Kéo lệnh hai chiều từ Cloud -> Watch khi đồng hồ chạy độc lập qua Wi-Fi/LTE không có điện thoại.
+     */
+    fun pollPendingCommands(context: Context) {
+        val appCtx = context.applicationContext
+        executor.execute {
+            pollCommandsInternal(appCtx)
         }
     }
 
@@ -116,5 +129,44 @@ object WatchDirectCloudRelay {
         val remaining = JSONArray()
         items.forEach { remaining.put(it) }
         prefs.edit().putString(KEY_QUEUE, remaining.toString()).apply()
+    }
+
+    @Synchronized
+    private fun pollCommandsInternal(context: Context) {
+        val snap = WatchNativeBridgeBus.readSnapshot(context)
+        val deviceId = snap.optString("deviceId", "").trim()
+        if (deviceId.isBlank()) return
+
+        val (baseUrl, apiKey) = WatchNativeBridgeBus.getServerConfig(context)
+        val endpoint = "$baseUrl/watch/commands/$deviceId?target=watch"
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3500
+                readTimeout = 4500
+                setRequestProperty("x-api-key", apiKey)
+            }
+            if (conn.responseCode !in 200..299) return
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val json = JSONObject(body)
+            val cmds = json.optJSONArray("commands") ?: return
+            for (i in 0 until cmds.length()) {
+                val cmdObj = cmds.optJSONObject(i) ?: continue
+                WatchNativeBridgeBus.emitToFlutter(
+                    mapOf(
+                        "sensorType" to "WEAR_MESSAGE",
+                        "path" to WearDataLayerHelper.PATH_COMMAND,
+                        "payloadJson" to cmdObj.toString(),
+                        "sourceNodeId" to "cloud_direct_relay",
+                        "timestamp" to System.currentTimeMillis()
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Watch direct command poll deferred: ${e.message}")
+        } finally {
+            conn?.disconnect()
+        }
     }
 }
