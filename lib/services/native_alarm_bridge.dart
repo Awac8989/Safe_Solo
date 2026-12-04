@@ -249,6 +249,28 @@ class NativeAlarmBridge {
     }
   }
 
+  Future<bool> playCheckinSound({
+    required String soundStyle,
+    String? soundUri,
+    required bool voicePrompt,
+    bool bypassSilent = true,
+    int level = 2,
+  }) async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('playCheckinSound', {
+        'soundStyle': soundStyle,
+        'soundUri': soundUri ?? '',
+        'voicePrompt': voicePrompt,
+        'bypassSilent': bypassSilent,
+        'level': level,
+      });
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> stopCheckinSound() async {
     if (kIsWeb) return;
     try {
@@ -265,6 +287,40 @@ class NativeAlarmBridge {
       return Map<String, dynamic>.from(res ?? const {'selected': false});
     } catch (_) {
       return {'selected': false, 'code': 'ERROR'};
+    }
+  }
+
+  Future<Map<String, dynamic>> pickCustomMusicFile() async {
+    if (kIsWeb) return {'selected': false, 'code': 'WEB'};
+    try {
+      final res = await _channel.invokeMethod<Map>('pickCustomMusicFile');
+      return Map<String, dynamic>.from(res ?? const {'selected': false});
+    } catch (_) {
+      return {'selected': false, 'code': 'ERROR'};
+    }
+  }
+
+  Future<Map<String, dynamic>> scheduleTestCheckinAlarm({
+    int delaySeconds = 10,
+    int level = 3,
+    String? soundStyle,
+    String? soundUri,
+    bool? voicePrompt,
+    bool? bypassSilent,
+  }) async {
+    if (kIsWeb) return {'scheduled': false, 'reason': 'WEB'};
+    try {
+      final res = await _channel.invokeMethod<Map>('scheduleTestCheckinAlarm', {
+        'delaySeconds': delaySeconds,
+        'level': level,
+        if (soundStyle != null) 'soundStyle': soundStyle,
+        if (soundUri != null) 'soundUri': soundUri,
+        if (voicePrompt != null) 'voicePrompt': voicePrompt,
+        if (bypassSilent != null) 'bypassSilent': bypassSilent,
+      });
+      return Map<String, dynamic>.from(res ?? const {'scheduled': false});
+    } catch (_) {
+      return {'scheduled': false, 'reason': 'ERROR'};
     }
   }
 }

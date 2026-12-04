@@ -34,6 +34,7 @@ import '../emergency/sos_dry_run_drill_sheet.dart';
 import '../heroes/hero_workspace_page.dart';
 import '../../services/survival_siren_service.dart';
 import '../../services/native_alarm_bridge.dart';
+import '../settings/widgets/checkin_ringtone_sheet.dart';
 import 'widgets/disaster_alert_card.dart';
 import 'widgets/disaster_live_feed_section.dart';
 import 'widgets/quick_safety_convenience_dock.dart';
@@ -750,36 +751,79 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           if (user != null && user.checkinEnabled && !appProvider.isVacation) ...[
             const SizedBox(height: 8),
             Center(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () => Navigator.pushNamed(context, '/settings'),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF0284C7).withValues(alpha: 0.16)
-                        : const Color(0xFFE0F2FE),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  InkWell(
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: const Color(0xFF0284C7).withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.alarm_rounded, size: 14, color: Color(0xFF0284C7)),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Lịch cố định: ${user.checkinScheduleTimes.join(", ")} · Mốc kế: ${_formatTime(nextDeadline)}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1),
+                    onTap: () => Navigator.pushNamed(context, '/settings'),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF0284C7).withValues(alpha: 0.16)
+                            : const Color(0xFFE0F2FE),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: const Color(0xFF0284C7).withValues(alpha: 0.35),
                         ),
                       ),
-                    ],
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.alarm_rounded, size: 14, color: Color(0xFF0284C7)),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Lịch cố định: ${user.checkinScheduleTimes.join(", ")} · Mốc kế: ${_formatTime(nextDeadline)}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => showCheckinRingtoneSheet(context),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF10B981).withValues(alpha: 0.16)
+                            : const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.40),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.music_note_rounded, size: 14, color: Color(0xFF10B981)),
+                          const SizedBox(width: 5),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 210),
+                            child: Text(
+                              'Nhạc điểm danh: ${checkinSoundStyleDisplayLabel(user.checkinSoundStyle, customTitle: appProvider.customRingtoneTitle)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

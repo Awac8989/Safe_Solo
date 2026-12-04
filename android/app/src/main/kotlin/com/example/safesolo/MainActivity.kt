@@ -17,9 +17,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
+import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.acos
@@ -69,12 +72,14 @@ class MainActivity : FlutterActivity() {
     private var pendingCallPermissionResult: MethodChannel.Result? = null
     private var pendingAccountPickerResult: MethodChannel.Result? = null
     private var pendingRingtonePickerResult: MethodChannel.Result? = null
+    private var pendingMusicFilePickerResult: MethodChannel.Result? = null
     private var authMethodChannel: MethodChannel? = null
     private var alarmMethodChannel: MethodChannel? = null
     private var pendingAuthMagicLink: Map<String, String>? = null
     private var pendingCheckinAlarmPayload: Map<String, Any?>? = null
 
     private val REQ_CODE_PICK_RINGTONE = 2027
+    private val REQ_CODE_PICK_MUSIC_FILE = 2028
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,6 +134,46 @@ class MainActivity : FlutterActivity() {
                     cb?.success(mapOf("selected" to true, "uri" to pickedUri.toString(), "title" to title))
                 } else {
                     cb?.success(mapOf("selected" to false, "code" to "SILENT_SELECTED"))
+                }
+            } else {
+                cb?.success(mapOf("selected" to false, "code" to "CANCELLED"))
+            }
+            return
+        }
+        if (requestCode == REQ_CODE_PICK_MUSIC_FILE) {
+            val cb = pendingMusicFilePickerResult
+            pendingMusicFilePickerResult = null
+            if (resultCode == android.app.Activity.RESULT_OK && data?.data != null) {
+                val uri = data.data!!
+                try {
+                    var displayName = "Nhạc điểm danh của tôi"
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) {
+                                val candidate = cursor.getString(idx)?.trim()
+                                if (!candidate.isNullOrEmpty()) displayName = candidate
+                            }
+                        }
+                    }
+                    val ext = displayName.substringAfterLast('.', "mp3").lowercase().take(8)
+                    val destFile = File(filesDir, "safesolo_checkin_custom_music.$ext")
+                    filesDir.listFiles { f -> f.name.startsWith("safesolo_checkin_custom_music") && f.name != destFile.name }
+                        ?.forEach { runCatching { it.delete() } }
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            input.copyTo(output)
+                        }
+                    } ?: throw IllegalStateException("Không đọc được file nhạc đã chọn")
+                    cb?.success(
+                        mapOf(
+                            "selected" to true,
+                            "uri" to destFile.absolutePath,
+                            "title" to displayName
+                        )
+                    )
+                } catch (e: Exception) {
+                    cb?.success(mapOf("selected" to false, "code" to "COPY_ERROR", "error" to (e.message ?: "")))
                 }
             } else {
                 cb?.success(mapOf("selected" to false, "code" to "CANCELLED"))
@@ -816,14 +861,77 @@ class MainActivity : FlutterActivity() {
                                 customUri = uri,
                                 level = level,
                                 voicePrompt = voicePrompt,
-                                bypassSilent = false,
+                                bypassSilent = true,
                                 isPreview = true
+                            )
+                        )
+                    }
+                    "playCheckinSound" -> {
+                        val style = call.argument<String>("soundStyle") ?: "GENTLE_CHIME"
+                        val uri = call.argument<String>("soundUri")
+                        val voicePrompt = call.argument<Boolean>("voicePrompt") ?: false
+                        val bypassSilent = call.argument<Boolean>("bypassSilent") ?: true
+                        val level = call.argument<Int>("level") ?: 2
+                        result.success(
+                            EmergencyAlarmHelper.playCheckinReminderSound(
+                                context = this,
+                                soundStyle = style,
+                                customUri = uri,
+                                level = level,
+                                voicePrompt = voicePrompt,
+                                bypassSilent = bypassSilent,
+                                isPreview = false
                             )
                         )
                     }
                     "stopCheckinSound" -> {
                         EmergencyAlarmHelper.stopCheckinReminderSound(this)
                         result.success(true)
+                    }
+                    "pickCustomMusicFile" -> {
+                        pendingMusicFilePickerResult?.success(mapOf("selected" to false, "code" to "SUPERSEDED"))
+                        pendingMusicFilePickerResult = result
+                        try {
+                            val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "audio/*"
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(docIntent, REQ_CODE_PICK_MUSIC_FILE)
+                        } catch (e: Exception) {
+                            pendingMusicFilePickerResult = null
+                            result.success(mapOf("selected" to false, "code" to "PICKER_UNAVAILABLE", "error" to (e.message ?: "")))
+                        }
+                    }
+                    "scheduleTestCheckinAlarm" -> {
+                        val delaySeconds = call.argument<Int>("delaySeconds") ?: 10
+                        val level = call.argument<Int>("level") ?: 3
+                        val existing = CheckinAlarmManager.readConfig(this)
+                        val style = call.argument<String>("soundStyle") ?: existing.soundStyle
+                        val uri = call.argument<String>("soundUri") ?: existing.soundUri
+                        val voicePrompt = call.argument<Boolean>("voicePrompt") ?: existing.voicePrompt
+                        val bypassSilent = call.argument<Boolean>("bypassSilent") ?: existing.bypassSilent
+                        CheckinAlarmManager.saveAndSchedule(
+                            this,
+                            mapOf(
+                                "enabled" to existing.enabled,
+                                "nextDeadlineMs" to existing.nextDeadlineMs,
+                                "reminderBeforeMinutes" to existing.reminderBeforeMinutes,
+                                "soundStyle" to style,
+                                "soundUri" to uri,
+                                "voicePrompt" to voicePrompt,
+                                "bypassSilent" to bypassSilent,
+                                "quietStart" to existing.quietStart,
+                                "quietEnd" to existing.quietEnd,
+                                "pausedUntilMs" to existing.pausedUntilMs,
+                                "slotLabel" to existing.slotLabel,
+                                "userId" to existing.userId,
+                                "apiBaseUrl" to existing.apiBaseUrl,
+                                "authToken" to existing.authToken,
+                                "apiKey" to existing.apiKey
+                            )
+                        )
+                        result.success(CheckinAlarmManager.scheduleTestAlarmInSeconds(this, delaySeconds, level))
                     }
                     "pickSystemRingtone" -> {
                         val currentUriStr = call.argument<String>("currentUri")

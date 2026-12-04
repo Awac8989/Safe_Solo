@@ -24,6 +24,7 @@ import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.io.File
 import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.PI
@@ -50,11 +51,15 @@ object EmergencyAlarmHelper {
     private var isStrobeRunning = false
     @Volatile
     private var isBystanderSpeaking = false
+    @Volatile
+    private var isCheckinChimeRunning = false
 
     private var sirenThread: Thread? = null
     private var strobeThread: Thread? = null
+    private var checkinChimeThread: Thread? = null
     private var audioTrack: AudioTrack? = null
     private var previousAlarmVolume: Int = -1
+    private var previousCheckinAlarmVolume: Int = -1
     private var activeRingtone: Ringtone? = null
     private var checkinMediaPlayer: MediaPlayer? = null
     private var checkinRingtone: Ringtone? = null
@@ -371,7 +376,8 @@ object EmergencyAlarmHelper {
 
     /**
      * Nhóm 27: Chuông nhắc / báo thức điểm danh 3 cấp độ (KHÔNG dùng còi hú SOS 920/1380Hz!).
-     * Hỗ trợ âm lượng tăng dần êm ái, nhạc chuông hệ thống tùy chọn, và giọng nói Tiếng Việt TTS.
+     * Hỗ trợ âm lượng tăng dần êm ái, nhạc chuông hệ thống, file nhạc MP3 tự chọn trong máy,
+     * kênh USAGE_ALARM chống im lặng, harmonic chime fallback & giọng nói Tiếng Việt TTS.
      */
     fun playCheckinReminderSound(
         context: Context,
@@ -385,32 +391,48 @@ object EmergencyAlarmHelper {
         stopCheckinReminderSound(context)
         val appCtx = context.applicationContext
 
+        fun defaultUri(type: Int): Uri? =
+            RingtoneManager.getActualDefaultRingtoneUri(appCtx, type)
+                ?: RingtoneManager.getDefaultUri(type)
+
+        val trimmedCustom = customUri?.trim().orEmpty()
+        val isLocalCustomFile = trimmedCustom.isNotEmpty() && File(trimmedCustom).exists()
+
         val soundUri: Uri? = when (soundStyle.uppercase(Locale.US)) {
             "CUSTOM_SYSTEM_RINGTONE" -> {
-                customUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                if (isLocalCustomFile) {
+                    Uri.fromFile(File(trimmedCustom))
+                } else {
+                    trimmedCustom.takeIf { it.isNotEmpty() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        ?: defaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
+                }
             }
             "PHONE_RINGTONE" -> {
-                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                defaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: defaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
             }
             "CLASSIC_ALARM" -> {
-                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                defaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
             }
             else -> {
                 if (level >= 3) {
-                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    defaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                        ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
                 } else {
-                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    defaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                        ?: defaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
                 }
             }
         }
 
-        val useAlarmStream = (level >= 3 && bypassSilent) || (isPreview && soundStyle.uppercase(Locale.US) == "CLASSIC_ALARM")
+        // Luôn dùng USAGE_ALARM cho Nghe thử, Cấp >= 2 hoặc khi bật Vượt Im lặng để đảm bảo nghe thấy chuông kể cả khi máy bật Rung/Im lặng
+        val useAlarmStream = isPreview || level >= 2 || bypassSilent
         val shouldLoop = isPreview || level >= 2
         val autoStopMs = when {
             isPreview -> 5500L
@@ -419,12 +441,29 @@ object EmergencyAlarmHelper {
             else -> 45_000L
         }
 
+        if (useAlarmStream) {
+            try {
+                val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am != null) {
+                    val curVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                    if (curVol <= 0 && maxVol > 0) {
+                        previousCheckinAlarmVolume = curVol
+                        val targetVol = (maxVol * 0.55).toInt().coerceAtLeast(1)
+                        am.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not adjust check-in alarm volume: ${e.message}")
+            }
+        }
+
         if (!isPreview) {
             startCheckinVibration(appCtx, urgent = level >= 3)
         }
 
         var started = false
-        if (soundUri != null) {
+        if (isLocalCustomFile || soundUri != null) {
             try {
                 val mp = MediaPlayer().apply {
                     setAudioAttributes(
@@ -436,10 +475,14 @@ object EmergencyAlarmHelper {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build()
                     )
-                    setDataSource(appCtx, soundUri)
+                    if (isLocalCustomFile) {
+                        setDataSource(trimmedCustom)
+                    } else {
+                        setDataSource(appCtx, soundUri!!)
+                    }
                     isLooping = shouldLoop
                     prepare()
-                    val initialVol = if (level >= 2 && !isPreview) 0.30f else 0.75f
+                    val initialVol = if (level >= 2 && !isPreview) 0.35f else 0.85f
                     setVolume(initialVol, initialVol)
                     start()
                 }
@@ -465,18 +508,34 @@ object EmergencyAlarmHelper {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "MediaPlayer check-in sound fallback to Ringtone: ${e.message}")
-                try {
-                    val rt = RingtoneManager.getRingtone(appCtx, soundUri)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && shouldLoop) {
-                        rt.isLooping = true
+                if (soundUri != null) {
+                    try {
+                        val rt = RingtoneManager.getRingtone(appCtx, soundUri)
+                        if (rt != null) {
+                            rt.audioAttributes = AudioAttributes.Builder()
+                                .setUsage(
+                                    if (useAlarmStream) AudioAttributes.USAGE_ALARM
+                                    else AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+                                )
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && shouldLoop) {
+                                rt.isLooping = true
+                            }
+                            rt.play()
+                            checkinRingtone = rt
+                            started = true
+                        }
+                    } catch (e2: Exception) {
+                        Log.w(TAG, "Ringtone fallback failed: ${e2.message}")
                     }
-                    rt.play()
-                    checkinRingtone = rt
-                    started = true
-                } catch (e2: Exception) {
-                    Log.w(TAG, "Ringtone fallback failed: ${e2.message}")
                 }
             }
+        }
+
+        // Bảo đảm KHÔNG BAO GIỜ câm lặng nếu thiết bị để chuông hệ thống = Silent hoặc lỗi giải mã
+        if (!started) {
+            started = startGentleCheckinChimeFallback(shouldLoop)
         }
 
         if (voicePrompt && (level >= 2 || isPreview)) {
@@ -495,7 +554,79 @@ object EmergencyAlarmHelper {
         return started
     }
 
+    /**
+     * Hợp âm chuông gió 3 nốt dịu nhẹ (C5 -> E5 -> G5) phát qua USAGE_ALARM làm lưới an toàn cuối cùng
+     * nếu người dùng đặt chuông hệ thống im lặng; khác hoàn toàn còi hú SOS 920/1380Hz.
+     */
+    private fun startGentleCheckinChimeFallback(loop: Boolean): Boolean {
+        isCheckinChimeRunning = true
+        checkinChimeThread = thread(start = true, name = "SafeSoloCheckinChime") {
+            val sampleRate = 22050
+            val notes = doubleArrayOf(523.25, 659.25, 783.99, 659.25) // C5 - E5 - G5 - E5
+            val noteDurationSamples = sampleRate / 3 // ~333ms mỗi nốt
+            val pauseSamples = sampleRate / 2
+            var track: AudioTrack? = null
+            try {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(noteDurationSamples * 2)
+
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                track.play()
+
+                do {
+                    for (freq in notes) {
+                        if (!isCheckinChimeRunning) break
+                        val buf = ShortArray(noteDurationSamples)
+                        for (i in 0 until noteDurationSamples) {
+                            val env = sin(PI * i.toDouble() / noteDurationSamples.toDouble())
+                            val wave = sin(2.0 * PI * freq * i.toDouble() / sampleRate.toDouble())
+                            buf[i] = (wave * env * 18000.0).toInt().toShort()
+                        }
+                        track.write(buf, 0, buf.size)
+                    }
+                    if (isCheckinChimeRunning && loop) {
+                        val silence = ShortArray(pauseSamples)
+                        track.write(silence, 0, silence.size)
+                    }
+                } while (isCheckinChimeRunning && loop)
+            } catch (e: Exception) {
+                Log.w(TAG, "Gentle check-in chime fallback error: ${e.message}")
+            } finally {
+                try {
+                    track?.stop()
+                    track?.release()
+                } catch (_: Exception) {}
+            }
+        }
+        return true
+    }
+
     fun stopCheckinReminderSound(context: Context) {
+        isCheckinChimeRunning = false
+        try {
+            checkinChimeThread?.interrupt()
+        } catch (_: Exception) {}
+        checkinChimeThread = null
+
         checkinStopRunnable?.let { mainHandler.removeCallbacks(it) }
         checkinStopRunnable = null
         checkinFadeRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -510,6 +641,13 @@ object EmergencyAlarmHelper {
             checkinRingtone?.stop()
         } catch (_: Exception) {}
         checkinRingtone = null
+        if (previousCheckinAlarmVolume >= 0) {
+            try {
+                val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.setStreamVolume(AudioManager.STREAM_ALARM, previousCheckinAlarmVolume, 0)
+            } catch (_: Exception) {}
+            previousCheckinAlarmVolume = -1
+        }
         if (!isBystanderSpeaking) {
             try {
                 tts?.stop()

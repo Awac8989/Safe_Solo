@@ -1089,6 +1089,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           prefs.getBool('${_realSafetyPrefsKey}_direct_call') ?? false;
       _committeeDemoModeEnabled =
           prefs.getBool('${_realSafetyPrefsKey}_demo_mode') ?? false;
+      final savedRingtoneTitle = prefs.getString('safesolo_custom_ringtone_title');
+      if (savedRingtoneTitle != null && savedRingtoneTitle.trim().isNotEmpty) {
+        _customRingtoneTitle = savedRingtoneTitle.trim();
+      }
     } catch (_) {}
   }
 
@@ -1220,6 +1224,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (current == null) return;
     if (customRingtoneTitle != null) {
       _customRingtoneTitle = customRingtoneTitle;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('safesolo_custom_ringtone_title', customRingtoneTitle);
+      } catch (_) {}
     }
     final payload = <String, dynamic>{
       if (checkinEnabled != null) 'checkinEnabled': checkinEnabled,
@@ -1906,6 +1914,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     });
     if (_user != null && _permissionsGranted) {
       await _syncBackgroundSafetyService();
+    }
+    if (_user != null) {
+      unawaited(syncNativeCheckinAlarms());
     }
     await refreshDisasterAlerts();
 
@@ -3435,6 +3446,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       _user = User.fromUserModel(updated, email: current.email);
       await _evaluateSafetyAutomation();
       await _saveToStorage();
+      unawaited(syncNativeCheckinAlarms());
     });
   }
 
@@ -3456,6 +3468,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       );
       _user = User.fromUserModel(updated, email: current.email);
       await _saveToStorage();
+      unawaited(syncNativeCheckinAlarms());
     });
   }
 
@@ -5409,12 +5422,25 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     final deadline = user.nextDeadline;
     if (deadline != null &&
+        user.checkinEnabled &&
         now.isAfter(deadline) &&
         !_sameMinute(_lastOverdueNotificationAt, todayKey)) {
       _lastOverdueNotificationAt = todayKey;
       await _notifications.showOverdueCheckIn(
         isVietnamese: _language == AppLanguage.vi,
       );
+      if (!WatchSyncManager.kIsTesting &&
+          !_isTimeInUserQuietHours(now, user)) {
+        unawaited(
+          NativeAlarmBridge.instance.playCheckinSound(
+            soundStyle: user.checkinSoundStyle,
+            soundUri: user.checkinSoundUri,
+            voicePrompt: user.checkinVoicePrompt,
+            bypassSilent: user.checkinBypassSilentOnOverdue,
+            level: 2,
+          ),
+        );
+      }
       if (!_deadmanOverdueSmsDispatched &&
           now.difference(deadline).inMinutes >= 15 &&
           user.emergencyContacts.isNotEmpty) {
@@ -5434,6 +5460,30 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         ));
       }
     }
+  }
+
+  bool _isTimeInUserQuietHours(DateTime now, User user) {
+    int? parseMin(String hhmm) {
+      final parts = hhmm.trim().split(':');
+      if (parts.length != 2) return null;
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) {
+        return null;
+      }
+      return h * 60 + m;
+    }
+
+    final startMin = parseMin(user.quietHoursStart);
+    final endMin = parseMin(user.quietHoursEnd);
+    if (startMin == null || endMin == null || startMin == endMin) {
+      return false;
+    }
+    final curMin = now.hour * 60 + now.minute;
+    if (startMin < endMin) {
+      return curMin >= startMin && curMin < endMin;
+    }
+    return curMin >= startMin || curMin < endMin;
   }
 
   Future<void> _handleGeofencePosition(Position position) async {

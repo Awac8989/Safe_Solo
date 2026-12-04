@@ -22,6 +22,7 @@ object CheckinAlarmManager {
     const val REQ_CODE_L1 = 9271
     const val REQ_CODE_L2 = 9272
     const val REQ_CODE_L3 = 9273
+    const val REQ_CODE_TEST = 9279
 
     data class AlarmConfig(
         val enabled: Boolean,
@@ -141,6 +142,61 @@ object CheckinAlarmManager {
         if (!cfg.enabled || cfg.nextDeadlineMs <= 0L) return
         Log.i(TAG, "Restoring check-in alarms after boot for deadline=${cfg.nextDeadlineMs}")
         applySchedule(appCtx, cfg)
+    }
+
+    fun scheduleTestAlarmInSeconds(
+        context: Context,
+        delaySeconds: Int = 10,
+        level: Int = 3
+    ): Map<String, Any> {
+        val appCtx = context.applicationContext
+        val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return mapOf("scheduled" to false, "reason" to "NO_ALARM_MANAGER")
+        val clampedSec = delaySeconds.coerceIn(3, 120)
+        val triggerAtMs = System.currentTimeMillis() + clampedSec * 1000L
+        val intent = Intent(appCtx, CheckinAlarmReceiver::class.java).apply {
+            action = CheckinAlarmReceiver.ACTION_TRIGGER_TEST
+            putExtra("testLevel", level)
+        }
+        val pi = PendingIntent.getBroadcast(
+            appCtx,
+            REQ_CODE_TEST,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        try {
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.canScheduleExactAlarms()
+            } else {
+                true
+            }
+            if (canExact) {
+                val showIntent = PendingIntent.getActivity(
+                    appCtx,
+                    REQ_CODE_TEST + 100,
+                    Intent(appCtx, MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, showIntent), pi)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Test exact alarm denied, falling back: ${e.message}")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            }
+        }
+        Log.i(TAG, "Scheduled test check-in alarm in ${clampedSec}s (at $triggerAtMs)")
+        return mapOf(
+            "scheduled" to true,
+            "delaySeconds" to clampedSec,
+            "triggerAtMs" to triggerAtMs
+        )
     }
 
     private fun applySchedule(context: Context, cfg: AlarmConfig): Map<String, Any> {

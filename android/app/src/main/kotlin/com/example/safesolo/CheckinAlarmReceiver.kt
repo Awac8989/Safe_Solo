@@ -28,6 +28,7 @@ class CheckinAlarmReceiver : BroadcastReceiver() {
         const val ACTION_TRIGGER_L1 = "com.example.safesolo.CHECKIN_ALARM_L1"
         const val ACTION_TRIGGER_L2 = "com.example.safesolo.CHECKIN_ALARM_L2"
         const val ACTION_TRIGGER_L3 = "com.example.safesolo.CHECKIN_ALARM_L3"
+        const val ACTION_TRIGGER_TEST = "com.example.safesolo.CHECKIN_ALARM_TEST"
         const val ACTION_LOCKSCREEN_SAFE = "com.example.safesolo.CHECKIN_LOCKSCREEN_SAFE"
         const val ACTION_LOCKSCREEN_SNOOZE = "com.example.safesolo.CHECKIN_LOCKSCREEN_SNOOZE"
     }
@@ -82,6 +83,35 @@ class CheckinAlarmReceiver : BroadcastReceiver() {
                     level = level,
                     slotLabel = cfg.slotLabel,
                     overdueMinutes = overdueMin,
+                    payloadJson = payloadJson
+                )
+            }
+
+            ACTION_TRIGGER_TEST -> {
+                val level = intent.getIntExtra("testLevel", 3)
+                val payloadJson = JSONObject().apply {
+                    put("level", level)
+                    put("slotLabel", "Kiểm tra báo thức")
+                    put("overdueMinutes", 0)
+                    put("soundStyle", cfg.soundStyle)
+                    put("alreadyRinging", true)
+                }.toString()
+
+                EmergencyAlarmHelper.playCheckinReminderSound(
+                    context = appCtx,
+                    soundStyle = cfg.soundStyle,
+                    customUri = cfg.soundUri,
+                    level = level,
+                    voicePrompt = cfg.voicePrompt,
+                    bypassSilent = cfg.bypassSilent,
+                    isPreview = false
+                )
+
+                EmergencyAlarmHelper.showCheckinAlarmNotification(
+                    context = appCtx,
+                    level = level,
+                    slotLabel = "Kiểm tra báo thức",
+                    overdueMinutes = 0,
                     payloadJson = payloadJson
                 )
             }

@@ -17,6 +17,7 @@ import '../../services/offline_sos_service.dart';
 import '../../services/push_notification_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../health/health_history_page.dart';
+import 'widgets/checkin_ringtone_sheet.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -169,8 +170,11 @@ class _SettingsPageState extends State<SettingsPage> {
               _ActionRow(
                 icon: Icons.music_note_rounded,
                 title: strings.text('Nhạc chuông & Giọng nói nhắc', 'Check-in ringtone & voice'),
-                valueText: _soundStyleLabel(provider.user?.checkinSoundStyle ?? 'GENTLE_CHIME'),
-                onTap: () => _showRingtoneSheet(context),
+                valueText: checkinSoundStyleDisplayLabel(
+                  provider.user?.checkinSoundStyle ?? 'GENTLE_CHIME',
+                  customTitle: provider.customRingtoneTitle,
+                ),
+                onTap: () => showCheckinRingtoneSheet(context, runGuarded: _runGuarded),
               ),
               const _SectionDivider(),
               _SliderRow(
@@ -694,19 +698,6 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  String _soundStyleLabel(String style) {
-    switch (style) {
-      case 'CLASSIC_ALARM':
-        return 'Báo thức chuẩn';
-      case 'PHONE_RINGTONE':
-        return 'Chuông ĐT';
-      case 'CUSTOM_SYSTEM_RINGTONE':
-        return 'Nhạc máy';
-      default:
-        return 'Nhắc êm';
-    }
-  }
-
   Future<void> _showSmartScheduleSheet(BuildContext context) async {
     await showModalBottomSheet<void>(
       context: context,
@@ -848,138 +839,6 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                         ),
                       ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Future<void> _showRingtoneSheet(BuildContext context) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetCtx) {
-        return Consumer<AppProvider>(
-          builder: (ctx, provider, _) {
-            final u = provider.user;
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'Nhạc Chuông & Báo Thức Điểm Danh',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Âm lượng tăng dần êm ái — tách biệt hoàn toàn còi hú khẩn cấp SOS.',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        for (final style in const [
-                          ('GENTLE_CHIME', '🔔 Nhắc êm'),
-                          ('CLASSIC_ALARM', '⏰ Báo thức chuẩn'),
-                          ('PHONE_RINGTONE', '📞 Chuông ĐT'),
-                          ('CUSTOM_SYSTEM_RINGTONE', '🎵 Chọn nhạc từ máy'),
-                        ])
-                          ChoiceChip(
-                            label: Text(style.$2, style: const TextStyle(fontSize: 12)),
-                            selected: (u?.checkinSoundStyle ?? 'GENTLE_CHIME') == style.$1,
-                            onSelected: (_) async {
-                              if (style.$1 == 'CUSTOM_SYSTEM_RINGTONE') {
-                                final picked = await NativeAlarmBridge.instance.pickSystemRingtone(
-                                  currentUri: u?.checkinSoundUri,
-                                );
-                                if (picked['selected'] == true && mounted) {
-                                  await _runGuarded(
-                                    () => provider.updateCheckinSchedule(
-                                      checkinSoundStyle: 'CUSTOM_SYSTEM_RINGTONE',
-                                      checkinSoundUri: '${picked['uri'] ?? ''}',
-                                      customRingtoneTitle: '${picked['title'] ?? 'Nhạc chuông máy'}',
-                                    ),
-                                  );
-                                }
-                              } else {
-                                await _runGuarded(
-                                  () => provider.updateCheckinSchedule(checkinSoundStyle: style.$1),
-                                );
-                              }
-                            },
-                          ),
-                      ],
-                    ),
-                    if (provider.customRingtoneTitle != null &&
-                        u?.checkinSoundStyle == 'CUSTOM_SYSTEM_RINGTONE')
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          'Nhạc đang chọn: ${provider.customRingtoneTitle}',
-                          style: const TextStyle(fontSize: 12, color: Color(0xFF10B981), fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        ElevatedButton.icon(
-                          onPressed: () {
-                            NativeAlarmBridge.instance.previewCheckinSound(
-                              soundStyle: u?.checkinSoundStyle ?? 'GENTLE_CHIME',
-                              soundUri: u?.checkinSoundUri,
-                              voicePrompt: u?.checkinVoicePrompt ?? false,
-                              level: 2,
-                            );
-                          },
-                          icon: const Icon(Icons.volume_up_rounded, size: 18),
-                          label: const Text('Nghe thử chuông (5s)'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => NativeAlarmBridge.instance.stopCheckinSound(),
-                          icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                          label: const Text('Dừng'),
-                        ),
-                        TextButton.icon(
-                          onPressed: () {
-                            Navigator.pop(sheetCtx);
-                            Navigator.pushNamed(context, '/checkin-alarm');
-                          },
-                          icon: const Icon(Icons.alarm_on_rounded, size: 18),
-                          label: const Text('Mở thử màn hình báo thức'),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 24),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Giọng nói Tiếng Việt nhắc điểm danh'),
-                      subtitle: const Text('Đọc "Đã đến giờ điểm danh an toàn SafeSolo..." — rất hữu ích cho người cao tuổi.'),
-                      value: u?.checkinVoicePrompt ?? false,
-                      onChanged: (val) => _runGuarded(
-                        () => provider.updateCheckinSchedule(checkinVoicePrompt: val),
-                      ),
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Vượt chế độ Im lặng khi quá hạn Cấp 3'),
-                      subtitle: const Text('Phát qua kênh Báo thức (STREAM_ALARM) sau 15 phút không phản hồi.'),
-                      value: u?.checkinBypassSilentOnOverdue ?? true,
-                      onChanged: (val) => _runGuarded(
-                        () => provider.updateCheckinSchedule(checkinBypassSilentOnOverdue: val),
-                      ),
                     ),
                   ],
                 ),

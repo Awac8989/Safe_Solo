@@ -39,6 +39,19 @@ class _CheckinAlarmPageState extends State<CheckinAlarmPage>
       if (mounted) setState(() => _now = DateTime.now());
     });
     unawaited(NativeAlarmBridge.instance.setEmergencyLockScreenMode(true));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.alarmPayload['alreadyRinging'] == true) return;
+      final user = context.read<AppProvider>().user;
+      unawaited(
+        NativeAlarmBridge.instance.playCheckinSound(
+          soundStyle: '${widget.alarmPayload['soundStyle'] ?? user?.checkinSoundStyle ?? 'CLASSIC_ALARM'}',
+          soundUri: user?.checkinSoundUri,
+          voicePrompt: user?.checkinVoicePrompt ?? false,
+          bypassSilent: user?.checkinBypassSilentOnOverdue ?? true,
+          level: (widget.alarmPayload['level'] as num?)?.toInt() ?? 2,
+        ),
+      );
+    });
   }
 
   @override
