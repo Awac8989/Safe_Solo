@@ -24,16 +24,18 @@ const TOC_STAFF_REGISTRY = [
     id: 'admin_01',
     name: 'Đoàn Minh Quân (Chỉ Huy Trưởng)',
     email: 'admin@safesolo.vn',
+    aliases: ['admin', 'admin@safesolo.vn', 'toc-admin-01'],
     role: 'superadmin',
     roleTitle: 'Tổng Chỉ Huy Hệ Thống (Super Admin)',
     badgeNumber: 'TOC-ADMIN-01',
     salt: crypto.randomBytes(16).toString('hex'),
-    passPlainInit: process.env.TOC_SUPERADMIN_PASSWORD || 'admin123',
+    passPlainInit: process.env.TOC_SUPERADMIN_PASSWORD || '123456',
   },
   {
     id: 'dispatch_02',
     name: 'Nguyễn Văn Hùng (Trưởng Ca 115)',
     email: 'dispatch@safesolo.vn',
+    aliases: ['dispatch', 'dispatch@safesolo.vn', 'dispatch-115-09'],
     role: 'dispatcher',
     roleTitle: 'Trưởng Ca Điều Phối 115 / SOS',
     badgeNumber: 'DISPATCH-115-09',
@@ -44,6 +46,7 @@ const TOC_STAFF_REGISTRY = [
     id: 'mod_03',
     name: 'Lê Thị Mai (Chuyên Viên Pháp Lý & KYC)',
     email: 'moderator@safesolo.vn',
+    aliases: ['moderator', 'mod', 'moderator@safesolo.vn', 'mod-kyc-22'],
     role: 'moderator',
     roleTitle: 'Kiểm Duyệt Viên KYC & Pháp Lý',
     badgeNumber: 'MOD-KYC-22',
@@ -56,6 +59,7 @@ const TOC_STAFF_REGISTRY = [
     id: staff.id,
     name: staff.name,
     email: staff.email,
+    aliases: staff.aliases || [staff.email],
     role: staff.role,
     roleTitle: staff.roleTitle,
     badgeNumber: staff.badgeNumber,
@@ -102,7 +106,9 @@ async function loginAdmin(req, res) {
   }
 
   let matchedUser = null;
-  const registryStaff = TOC_STAFF_REGISTRY.find((s) => s.email === cleanEmail);
+  const registryStaff = TOC_STAFF_REGISTRY.find(
+    (s) => s.email === cleanEmail || (Array.isArray(s.aliases) && s.aliases.includes(cleanEmail)),
+  );
   if (registryStaff && verifyScrypt(rawPassword, registryStaff.salt, registryStaff.passwordHash)) {
     matchedUser = buildAdminPayload(registryStaff);
   } else if (!registryStaff && mongoose.connection.readyState === 1) {

@@ -28,7 +28,7 @@ async function loginAdminJwt() {
     method: 'POST',
     body: JSON.stringify({
       email: 'admin@safesolo.vn',
-      password: process.env.TOC_SUPERADMIN_PASSWORD || 'admin123',
+      password: process.env.TOC_SUPERADMIN_PASSWORD || '123456',
     }),
   });
   assert(res.status === 200 && res.data?.data?.token, `Admin login failed: ${JSON.stringify(res.data)}`);
