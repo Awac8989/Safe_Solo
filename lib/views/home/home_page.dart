@@ -480,6 +480,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      Tooltip(
+                        message: strings.text('Nhạc chuông & báo thức điểm danh', 'Check-in ringtone & alarm'),
+                        child: AppRoundIconButton(
+                          icon: Icons.music_note_rounded,
+                          onPressed: () => showCheckinRingtoneSheet(context),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       AnimatedBuilder(
                         animation: NotificationCenterService.instance,
                         builder: (context, _) {
