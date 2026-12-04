@@ -79,7 +79,7 @@ void main() {
 
       // 1. Verify Header & Title
       expect(find.text('THẺ Y TẾ CẤP CỨU 115'), findsOneWidget);
-      expect(find.text('In Case of Emergency (ICE) • Chuẩn Y Tế'), findsOneWidget);
+      expect(find.text('Hiển thị nhanh cho bác sĩ & người cứu hộ'), findsOneWidget);
 
       // 2. Verify Patient Details & Blood Type Badge
       expect(find.text('ĐOÀN MINH QUÂN'), findsOneWidget);
@@ -87,11 +87,11 @@ void main() {
       expect(find.text('O+'), findsOneWidget);
 
       // 3. Verify Direct Call Buttons
-      expect(find.text('GỌI 115 CẤP CỨU'), findsOneWidget);
+      expect(find.text('GỌI 115'), findsOneWidget);
       expect(find.text('GỌI Mẹ Lan'), findsOneWidget);
 
       // 4. Verify Critical Allergy Box
-      expect(find.text('⚠️ CẢNH BÁO DỊ ỨNG NGUY HIỂM (KHÔNG TIÊM THUỐC)'), findsOneWidget);
+      expect(find.text('CẢNH BÁO DỊ ỨNG — KIỂM TRA TRƯỚC KHI TIÊM THUỐC'), findsOneWidget);
       expect(find.text('Dị ứng Penicillin, Sốc phản vệ hải sản'), findsOneWidget);
 
       // 5. Verify Conditions & Medications
@@ -99,11 +99,11 @@ void main() {
       expect(find.text('Aspirin 81mg, Amlodipine 5mg'), findsOneWidget);
 
       // 6. Verify QR Code Widget
-      expect(find.text('QUÉT MÃ QR CẤP CỨU 115'), findsOneWidget);
+      expect(find.text('QUÉT MÃ QR HỒ SƠ CẤP CỨU 115'), findsOneWidget);
       expect(find.byType(QrImageView), findsOneWidget);
 
       // 7. Verify Share Button
-      expect(find.text('CHIA SẺ HỒ SƠ CẤP CỨU CHO NGƯỜI THÂN'), findsOneWidget);
+      expect(find.text('SAO CHÉP HỒ SƠ GỬI CHO NGƯỜI THÂN'), findsOneWidget);
 
       TopToast.dismiss();
       await tester.pump(const Duration(seconds: 3));

@@ -441,26 +441,132 @@ class MedicalId {
   String citizenId;
   String permanentAddress;
   String bloodType;
+  bool bloodTypeVerified;
+  String gender; // MALE | FEMALE | OTHER | ''
+  double? heightCm;
+  double? weightKg;
+  bool isPregnantOrNursing;
+  bool organDonor;
+  bool carriesEpiPen;
+  List<String> implants;
   String allergies;
   String conditions;
   String medications;
+  List<AllergyEntry> structuredAllergies;
+  List<String> structuredConditions;
+  List<StructuredMedication> structuredMedications;
   String emergencyPhone;
   String insuranceProvider;
   String insuranceNumber;
+  String doctorName;
+  String doctorPhone;
+  String preferredHospital;
 
   MedicalId({
     this.fullName = '',
     this.birthYear = '',
     this.citizenId = '',
     this.permanentAddress = '',
-    this.bloodType = 'O+',
+    this.bloodType = 'UNKNOWN',
+    this.bloodTypeVerified = false,
+    this.gender = '',
+    this.heightCm,
+    this.weightKg,
+    this.isPregnantOrNursing = false,
+    this.organDonor = false,
+    this.carriesEpiPen = false,
+    List<String>? implants,
     this.allergies = '',
     this.conditions = '',
     this.medications = '',
+    List<AllergyEntry>? structuredAllergies,
+    List<String>? structuredConditions,
+    List<StructuredMedication>? structuredMedications,
     this.emergencyPhone = '',
     this.insuranceProvider = '',
     this.insuranceNumber = '',
-  });
+    this.doctorName = '',
+    this.doctorPhone = '',
+    this.preferredHospital = '',
+  })  : implants = implants ?? <String>[],
+        structuredAllergies = structuredAllergies ?? <AllergyEntry>[],
+        structuredConditions = structuredConditions ?? <String>[],
+        structuredMedications = structuredMedications ?? <StructuredMedication>[];
+
+  double? get bmi {
+    final h = heightCm;
+    final w = weightKg;
+    if (h == null || w == null || h <= 40 || w <= 2) return null;
+    final meters = h / 100.0;
+    return w / (meters * meters);
+  }
+
+  String get bmiCategoryLabel {
+    final value = bmi;
+    if (value == null) return '';
+    if (value < 18.5) return 'Thiếu cân';
+    if (value < 23.0) return 'Cân đối';
+    if (value < 25.0) return 'Hơi thừa cân';
+    return 'Thừa cân';
+  }
+
+  int? get ageYears {
+    final y = int.tryParse(birthYear.trim());
+    if (y == null || y < 1900 || y > DateTime.now().year) return null;
+    return DateTime.now().year - y;
+  }
+
+  String get genderLabel {
+    switch (gender.toUpperCase()) {
+      case 'MALE':
+        return 'Nam';
+      case 'FEMALE':
+        return 'Nữ';
+      case 'OTHER':
+        return 'Khác';
+      default:
+        return '';
+    }
+  }
+
+  bool get hasSevereAllergy =>
+      structuredAllergies.any((a) => a.isSevere) ||
+      allergies.toLowerCase().contains('sốc phản vệ') ||
+      allergies.toLowerCase().contains('nặng');
+
+  bool get hasHighRiskMedication =>
+      structuredMedications.any((m) => m.isHighRisk) ||
+      StructuredMedication.detectHighRisk(medications).isHighRisk;
+
+  bool get hasPacemaker => implants.any(
+        (i) => i.toLowerCase().contains('tạo nhịp') || i.toLowerCase().contains('pacemaker'),
+      );
+
+  int get completionPercent {
+    int score = 0;
+    if (fullName.trim().isNotEmpty) score += 20;
+    if (birthYear.trim().length == 4) score += 10;
+    if (bloodType.trim().isNotEmpty && bloodType.toUpperCase() != 'UNKNOWN') score += 20;
+    if (emergencyPhone.trim().length >= 8) score += 15;
+    if (allergies.trim().isNotEmpty || structuredAllergies.isNotEmpty) score += 10;
+    if (conditions.trim().isNotEmpty || structuredConditions.isNotEmpty) score += 10;
+    if (heightCm != null && weightKg != null) score += 5;
+    if (insuranceNumber.trim().isNotEmpty || preferredHospital.trim().isNotEmpty) score += 10;
+    return score.clamp(0, 100);
+  }
+
+  List<String> get missingImportantFields {
+    final missing = <String>[];
+    if (fullName.trim().isEmpty) missing.add('Họ và tên');
+    if (bloodType.trim().isEmpty || bloodType.toUpperCase() == 'UNKNOWN') {
+      missing.add('Nhóm máu');
+    }
+    if (emergencyPhone.trim().length < 8) missing.add('Số người thân khẩn cấp');
+    if (allergies.trim().isEmpty && structuredAllergies.isEmpty) {
+      missing.add('Dị ứng thuốc/thực phẩm');
+    }
+    return missing;
+  }
 
   Map<String, dynamic> toJson() => {
     'fullName': fullName,
@@ -468,12 +574,26 @@ class MedicalId {
     'citizenId': citizenId,
     'permanentAddress': permanentAddress,
     'bloodType': bloodType,
+    'bloodTypeVerified': bloodTypeVerified,
+    'gender': gender,
+    'heightCm': heightCm,
+    'weightKg': weightKg,
+    'isPregnantOrNursing': isPregnantOrNursing,
+    'organDonor': organDonor,
+    'carriesEpiPen': carriesEpiPen,
+    'implants': implants,
     'allergies': allergies,
     'conditions': conditions,
     'medications': medications,
+    'structuredAllergies': structuredAllergies.map((a) => a.toJson()).toList(),
+    'structuredConditions': structuredConditions,
+    'structuredMedications': structuredMedications.map((m) => m.toJson()).toList(),
     'emergencyPhone': emergencyPhone,
     'insuranceProvider': insuranceProvider,
     'insuranceNumber': insuranceNumber,
+    'doctorName': doctorName,
+    'doctorPhone': doctorPhone,
+    'preferredHospital': preferredHospital,
   };
 
   factory MedicalId.fromJson(Map<String, dynamic> json) => MedicalId(
@@ -481,13 +601,49 @@ class MedicalId {
     birthYear: json['birthYear'] as String? ?? '',
     citizenId: json['citizenId'] as String? ?? '',
     permanentAddress: json['permanentAddress'] as String? ?? '',
-    bloodType: json['bloodType'] as String? ?? 'O+',
+    bloodType: json['bloodType'] as String? ?? 'UNKNOWN',
+    bloodTypeVerified: json['bloodTypeVerified'] == true,
+    gender: json['gender'] as String? ?? '',
+    heightCm: (json['heightCm'] is num)
+        ? (json['heightCm'] as num).toDouble()
+        : double.tryParse('${json['heightCm'] ?? ''}'),
+    weightKg: (json['weightKg'] is num)
+        ? (json['weightKg'] as num).toDouble()
+        : double.tryParse('${json['weightKg'] ?? ''}'),
+    isPregnantOrNursing: json['isPregnantOrNursing'] == true,
+    organDonor: json['organDonor'] == true,
+    carriesEpiPen: json['carriesEpiPen'] == true,
+    implants: (json['implants'] as List<dynamic>?)
+            ?.map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        <String>[],
     allergies: json['allergies'] as String? ?? '',
     conditions: json['conditions'] as String? ?? '',
     medications: json['medications'] as String? ?? '',
+    structuredAllergies: (json['structuredAllergies'] as List<dynamic>?)
+            ?.whereType<Map<String, dynamic>>()
+            .map(AllergyEntry.fromJson)
+            .where((a) => a.name.isNotEmpty)
+            .toList() ??
+        <AllergyEntry>[],
+    structuredConditions: (json['structuredConditions'] as List<dynamic>?)
+            ?.map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        <String>[],
+    structuredMedications: (json['structuredMedications'] as List<dynamic>?)
+            ?.whereType<Map<String, dynamic>>()
+            .map(StructuredMedication.fromJson)
+            .where((m) => m.name.isNotEmpty)
+            .toList() ??
+        <StructuredMedication>[],
     emergencyPhone: json['emergencyPhone'] as String? ?? '',
     insuranceProvider: json['insuranceProvider'] as String? ?? '',
     insuranceNumber: json['insuranceNumber'] as String? ?? '',
+    doctorName: json['doctorName'] as String? ?? '',
+    doctorPhone: json['doctorPhone'] as String? ?? '',
+    preferredHospital: json['preferredHospital'] as String? ?? '',
   );
 }
 
@@ -6657,12 +6813,26 @@ MedicalProfileModel _toMedicalProfile(String userId, MedicalId medical) {
     citizenId: medical.citizenId,
     permanentAddress: medical.permanentAddress,
     bloodType: medical.bloodType,
+    bloodTypeVerified: medical.bloodTypeVerified,
+    gender: medical.gender,
+    heightCm: medical.heightCm,
+    weightKg: medical.weightKg,
+    isPregnantOrNursing: medical.isPregnantOrNursing,
+    organDonor: medical.organDonor,
+    carriesEpiPen: medical.carriesEpiPen,
+    implants: medical.implants,
     allergies: medical.allergies,
     conditions: medical.conditions,
     medications: medical.medications,
+    structuredAllergies: medical.structuredAllergies,
+    structuredConditions: medical.structuredConditions,
+    structuredMedications: medical.structuredMedications,
     emergencyPhone: medical.emergencyPhone,
     insuranceProvider: medical.insuranceProvider,
     insuranceNumber: medical.insuranceNumber,
+    doctorName: medical.doctorName,
+    doctorPhone: medical.doctorPhone,
+    preferredHospital: medical.preferredHospital,
   );
 }
 
@@ -6677,13 +6847,27 @@ MedicalId _fromMedicalProfile(
     citizenId: profile.citizenId.isNotEmpty ? profile.citizenId : citizenId,
     permanentAddress:
         profile.permanentAddress.isNotEmpty ? profile.permanentAddress : permanentAddress,
-    bloodType: profile.bloodType,
+    bloodType: profile.bloodType.isNotEmpty ? profile.bloodType : 'UNKNOWN',
+    bloodTypeVerified: profile.bloodTypeVerified,
+    gender: profile.gender,
+    heightCm: profile.heightCm,
+    weightKg: profile.weightKg,
+    isPregnantOrNursing: profile.isPregnantOrNursing,
+    organDonor: profile.organDonor,
+    carriesEpiPen: profile.carriesEpiPen,
+    implants: List<String>.from(profile.implants),
     allergies: profile.allergies,
     conditions: profile.conditions,
     medications: profile.medications,
+    structuredAllergies: List<AllergyEntry>.from(profile.structuredAllergies),
+    structuredConditions: List<String>.from(profile.structuredConditions),
+    structuredMedications: List<StructuredMedication>.from(profile.structuredMedications),
     emergencyPhone: profile.emergencyPhone,
     insuranceProvider: profile.insuranceProvider,
     insuranceNumber: profile.insuranceNumber,
+    doctorName: profile.doctorName,
+    doctorPhone: profile.doctorPhone,
+    preferredHospital: profile.preferredHospital,
   );
 }
 

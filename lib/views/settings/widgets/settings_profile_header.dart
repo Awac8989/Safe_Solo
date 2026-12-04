@@ -29,7 +29,8 @@ class SettingsProfileHeader extends StatelessWidget {
         : (user?.phoneNumber ?? '');
 
     final hasGuardians = (user?.emergencyContacts.isNotEmpty ?? false) || provider.orbitMembers.isNotEmpty;
-    final hasMedical = provider.medical.bloodType.trim().isNotEmpty ||
+    final hasMedical = (provider.medical.bloodType.trim().isNotEmpty &&
+            provider.medical.bloodType.trim().toUpperCase() != 'UNKNOWN') ||
         provider.medical.allergies.trim().isNotEmpty ||
         provider.medical.conditions.trim().isNotEmpty;
     final hasCheckin = user?.checkinEnabled ?? true;
@@ -45,13 +46,13 @@ class SettingsProfileHeader extends StatelessWidget {
     String? fixLabel;
     String? fixRoute;
     if (!hasGuardians) {
-      fixLabel = strings.text('+ Người bảo hộ', '+ Add guardian');
+      fixLabel = strings.text('+ Người thân', '+ Add family');
       fixRoute = '/network';
     } else if (!hasMedical) {
       fixLabel = strings.text('+ Hồ sơ y tế', '+ Medical ID');
       fixRoute = '/medical';
     } else if (!hasWatchOrPin) {
-      fixLabel = strings.text('+ Kết nối Watch/PIN', '+ Watch / PIN');
+      fixLabel = strings.text('+ Đồng hồ / PIN', '+ Watch / PIN');
       fixRoute = '/smartwatch';
     }
 
@@ -117,9 +118,9 @@ class SettingsProfileHeader extends StatelessWidget {
                                   color: const Color(0xFF0EA5E9).withValues(alpha: isDark ? 0.2 : 0.12),
                                   borderRadius: BorderRadius.circular(6),
                                 ),
-                                child: const Text(
-                                  'KYC',
-                                  style: TextStyle(
+                                child: Text(
+                                  strings.text('Đã xác minh', 'Verified'),
+                                  style: const TextStyle(
                                     fontSize: 9.5,
                                     fontWeight: FontWeight.w800,
                                     color: Color(0xFF0284C7),
@@ -144,6 +145,27 @@ class SettingsProfileHeader extends StatelessWidget {
                       ],
                     ),
                   ),
+                  Tooltip(
+                    message: strings.text('Huy hiệu của tôi', 'My achievements'),
+                    child: InkWell(
+                      key: const Key('settings_profile_achievements_btn'),
+                      onTap: () => onFixAction('/achievements'),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.18 : 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.workspace_premium_rounded,
+                          size: 18,
+                          color: Color(0xFFF59E0B),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
                   Icon(
                     Icons.chevron_right_rounded,
                     color: isDark ? AppDarkColors.textMuted : AppColors.textMuted,

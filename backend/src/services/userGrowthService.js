@@ -467,16 +467,64 @@ function todayDateKey() {
   return `${y}-${m}-${d}`;
 }
 
+function detectHighRiskMedication(name) {
+  const lower = String(name || '').toLowerCase();
+  if (
+    lower.includes('warfarin') ||
+    lower.includes('aspirin') ||
+    lower.includes('clopidogrel') ||
+    lower.includes('plavix') ||
+    lower.includes('rivaroxaban') ||
+    lower.includes('xarelto') ||
+    lower.includes('dabigatran') ||
+    lower.includes('apixaban') ||
+    lower.includes('heparin') ||
+    lower.includes('chống đông')
+  ) {
+    return {
+      isHighRisk: true,
+      highRiskReason: 'Thuốc chống đông máu — dễ chảy máu kéo dài khi cấp cứu hoặc phẫu thuật',
+    };
+  }
+  if (
+    lower.includes('insulin') ||
+    lower.includes('gliclazide') ||
+    lower.includes('glimepiride') ||
+    lower.includes('diamicron')
+  ) {
+    return {
+      isHighRisk: true,
+      highRiskReason: 'Thuốc hạ đường huyết — cần kiểm tra đường huyết ngay nếu người dùng ngất hoặc lơ mơ',
+    };
+  }
+  if (lower.includes('prednisolon') || lower.includes('methylprednisolon') || lower.includes('medrol') || lower.includes('corticoid')) {
+    return {
+      isHighRisk: true,
+      highRiskReason: 'Thuốc chống viêm mạnh — cần báo bác sĩ trước khi tiêm truyền hoặc ngừng thuốc đột ngột',
+    };
+  }
+  return { isHighRisk: false, highRiskReason: '' };
+}
+
 function formatMedications(userDoc) {
   const today = todayDateKey();
   const list = Array.isArray(userDoc?.dailyMedications) ? userDoc.dailyMedications : [];
   return list.map((m) => {
     const takenDates = Array.isArray(m.takenDates) ? m.takenDates : [];
+    const primaryTime = m.timeHHmm || '08:00';
+    const times = Array.isArray(m.times) && m.times.length > 0 ? m.times : [primaryTime];
+    const autoRisk = detectHighRiskMedication(m.name);
+    const isHighRisk = Boolean(m.isHighRisk || autoRisk.isHighRisk);
     return {
       id: m.id || String(m._id || ''),
       name: m.name || '',
       dosage: m.dosage || '',
-      timeHHmm: m.timeHHmm || '08:00',
+      timeHHmm: primaryTime,
+      times,
+      mealTiming: m.mealTiming || 'ANYTIME',
+      category: m.category || '',
+      isHighRisk,
+      highRiskReason: m.highRiskReason || (isHighRisk ? autoRisk.highRiskReason : ''),
       notes: m.notes || '',
       lastTakenAt: m.lastTakenAt ? new Date(m.lastTakenAt).toISOString() : null,
       takenDates,
@@ -501,20 +549,39 @@ async function saveMedicationsForUser(userDoc, body = {}) {
     : (body.medication ? [...(userDoc.dailyMedications || []), body.medication] : []);
 
   const normalized = incoming
-    .slice(0, 12)
-    .map((m) => ({
-      id: String(m?.id || crypto.randomUUID()),
-      name: String(m?.name || '').trim().slice(0, 80),
-      dosage: String(m?.dosage || '').trim().slice(0, 60),
-      timeHHmm: /^([01]\d|2[0-3]):([0-5]\d)$/.test(
-        String(m?.timeHHmm || (Array.isArray(m?.times) ? m.times[0] : '') || '').trim(),
+    .slice(0, 16)
+    .map((m) => {
+      const name = String(m?.name || '').trim().slice(0, 80);
+      const validTimes = Array.isArray(m?.times)
+        ? m.times
+            .map((t) => String(t || '').trim())
+            .filter((t) => /^([01]\d|2[0-3]):([0-5]\d)$/.test(t))
+            .slice(0, 4)
+        : [];
+      const primaryTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(
+        String(m?.timeHHmm || validTimes[0] || '').trim(),
       )
-        ? String(m?.timeHHmm || (Array.isArray(m?.times) ? m.times[0] : '')).trim()
-        : '08:00',
-      notes: String(m?.notes || '').trim().slice(0, 140),
-      lastTakenAt: m?.lastTakenAt ? new Date(m.lastTakenAt) : null,
-      takenDates: Array.isArray(m?.takenDates) ? m.takenDates.slice(-30) : [],
-    }))
+        ? String(m?.timeHHmm || validTimes[0]).trim()
+        : '08:00';
+      const autoRisk = detectHighRiskMedication(name);
+      const isHighRisk = Boolean(m?.isHighRisk || autoRisk.isHighRisk);
+      return {
+        id: String(m?.id || crypto.randomUUID()),
+        name,
+        dosage: String(m?.dosage || '').trim().slice(0, 60),
+        timeHHmm: primaryTime,
+        times: validTimes.length > 0 ? validTimes : [primaryTime],
+        mealTiming: String(m?.mealTiming || 'ANYTIME').trim().toUpperCase().slice(0, 24),
+        category: String(m?.category || '').trim().slice(0, 48),
+        isHighRisk,
+        highRiskReason: String(m?.highRiskReason || (isHighRisk ? autoRisk.highRiskReason : ''))
+          .trim()
+          .slice(0, 140),
+        notes: String(m?.notes || '').trim().slice(0, 140),
+        lastTakenAt: m?.lastTakenAt ? new Date(m.lastTakenAt) : null,
+        takenDates: Array.isArray(m?.takenDates) ? m.takenDates.slice(-30) : [],
+      };
+    })
     .filter((m) => m.name.length > 0);
 
   userDoc.dailyMedications = normalized;

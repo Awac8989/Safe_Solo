@@ -59,7 +59,7 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              strings.text('Widget Màn hình chính', 'Home Screen Widget'),
+                              strings.text('Tiện ích ngoài màn hình chính', 'Home Screen Shortcuts'),
                               style: TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.w800,
@@ -69,8 +69,8 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                             const SizedBox(height: 2),
                             Text(
                               strings.text(
-                                '1-Chạm SOS & Điểm danh ngay ngoài màn hình điện thoại',
-                                '1-Tap SOS & Check-in directly on your phone Home Screen',
+                                'Bấm an toàn hoặc cầu cứu ngay ngoài màn hình không cần mở ứng dụng',
+                                'Quick safety check-in and SOS right on your home screen',
                               ),
                               style: TextStyle(
                                 fontSize: 12,
@@ -134,7 +134,7 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'DEAD-MAN SWITCH: $diffStr',
+                          'HẠN ĐIỂM DANH AN TOÀN: $diffStr',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 14,
@@ -145,8 +145,8 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                         const SizedBox(height: 4),
                         Text(
                           WearOsService.instance.heartRate > 0
-                              ? '❤️ ${WearOsService.instance.heartRate} BPM${WearOsService.instance.spO2 > 0 ? " • 🫁 ${WearOsService.instance.spO2}%" : ""}'
-                              : '⌚ Chưa kết nối đồng hồ sinh trắc',
+                              ? '❤️ ${WearOsService.instance.heartRate} nhịp/phút${WearOsService.instance.spO2 > 0 ? " • Oxy máu ${WearOsService.instance.spO2}%" : ""}'
+                              : '⌚ Chưa kết nối đồng hồ thông minh',
                           style: const TextStyle(color: Color(0xFF93C5FD), fontSize: 11.5),
                         ),
                       ],
@@ -168,7 +168,7 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                             WidgetGallerySheet.show(ctx);
                           },
                           icon: const Icon(Icons.grid_view_rounded, size: 17),
-                          label: Text(strings.text('4 Mẫu Widget', '4 Templates')),
+                          label: Text(strings.text('4 mẫu hiển thị', '4 templates')),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -188,8 +188,8 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                                 ctx,
                                 message: success
                                     ? strings.text(
-                                        'Đã gửi yêu cầu ghim Widget! Chạm "Thêm" để đặt ra màn hình chính.',
-                                        'Pin request sent! Tap "Add" to place Widget on Home screen.',
+                                        'Đã gửi yêu cầu ghim tiện ích! Chạm "Thêm" để đặt ra màn hình chính.',
+                                        'Pin request sent! Tap "Add" to place it on your Home screen.',
                                       )
                                     : strings.text(
                                         'Hãy nhấn giữ khoảng trống màn hình chính -> Tiện ích -> SafeSolo.',
@@ -200,7 +200,7 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                             }
                           },
                           icon: const Icon(Icons.push_pin_rounded, size: 17),
-                          label: Text(strings.text('Ghim Widget', 'Pin Widget')),
+                          label: Text(strings.text('Đưa ra màn hình', 'Add to Home')),
                         ),
                       ),
                     ],
@@ -257,15 +257,15 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                           TopToast.show(
                             ctx,
                             message: strings.text(
-                              'Đã đồng bộ dữ liệu mới nhất ra Widget!',
-                              'Synced latest data to Home Screen Widget!',
+                              'Đã cập nhật trạng thái mới nhất ra màn hình chính!',
+                              'Updated latest status on your Home screen!',
                             ),
                             icon: Icons.check_circle_rounded,
                           );
                         }
                       },
                       icon: const Icon(Icons.sync_rounded, size: 17),
-                      label: Text(strings.text('Đồng bộ dữ liệu ra Widget ngay', 'Sync data to Widget now')),
+                      label: Text(strings.text('Cập nhật trạng thái ngay', 'Refresh status now')),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -281,7 +281,7 @@ Future<void> showSettingsHomeWidgetSheet(BuildContext context) async {
                       strings.text(
                         'Cách thêm thủ công:\n'
                         '1. Ra màn hình chính điện thoại, nhấn giữ vào khoảng trống.\n'
-                        '2. Chọn mục "Tiện ích" (Widgets).\n'
+                        '2. Chọn mục "Tiện ích".\n'
                         '3. Tìm "SafeSolo" và kéo thả ra màn hình chính.',
                         'Manual guide:\n'
                         '1. Long-press an empty space on your phone Home Screen.\n'

@@ -97,13 +97,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(tester.takeException(), isNull);
 
-      // Search for Widget Màn hình chính and open consolidated Widget sheet
+      // Search for Home screen shortcut (supports 'widget' keyword alias) and open sheet
       await tester.enterText(find.byKey(const Key('settings_search_field')), 'widget');
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byKey(const Key('settings_home_widget_tile')), findsOneWidget);
       await tester.tap(find.byKey(const Key('settings_home_widget_tile')));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.textContaining('Widget Màn hình chính'), findsWidgets);
+      expect(find.textContaining('Tiện ích ngoài màn hình chính'), findsWidgets);
     });
 
     test('[30C] SoloCareAiService DrugShield multi-class conflicts & deterministic action matcher', () {

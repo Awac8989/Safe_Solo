@@ -59,7 +59,7 @@ class SettingsBentoGrid extends StatelessWidget {
                 cardKey: const Key('settings_bento_schedule'),
                 icon: Icons.event_repeat_rounded,
                 accentColor: const Color(0xFF0284C7),
-                title: strings.text('Lịch điểm danh', 'Schedule'),
+                title: strings.text('Lịch nhắc', 'Schedule'),
                 statusText: scheduleLabel,
                 isActive: u?.checkinEnabled != false && !provider.isVacation,
                 onTap: onOpenSchedule,
@@ -77,8 +77,8 @@ class SettingsBentoGrid extends StatelessWidget {
                 accentColor: const Color(0xFF8B5CF6),
                 title: strings.text('Giao diện', 'Theme'),
                 statusText: provider.isDarkMode
-                    ? strings.text('Nền tối OLED', 'Dark OLED')
-                    : strings.text('Nền sáng', 'Light Mode'),
+                    ? strings.text('Nền tối', 'Dark')
+                    : strings.text('Nền sáng', 'Light'),
                 isActive: provider.isDarkMode,
                 onTap: onToggleDarkMode,
               ),
@@ -89,9 +89,9 @@ class SettingsBentoGrid extends StatelessWidget {
                 cardKey: const Key('settings_bento_nightshield'),
                 icon: Icons.bedtime_rounded,
                 accentColor: const Color(0xFF6366F1),
-                title: strings.text('Khiên Đêm', 'Night Shield'),
+                title: strings.text('Bảo vệ đêm', 'Night care'),
                 statusText: provider.isNightShieldActive
-                    ? strings.text('Đang bảo vệ', 'Protected')
+                    ? strings.text('Đang bật', 'Active')
                     : strings.text('Đang tắt', 'Off'),
                 isActive: provider.isNightShieldActive,
                 onTap: onToggleNightShield,

@@ -14,6 +14,7 @@ import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../services/ai_solocare_service.dart';
+import '../../services/blood_type_guide.dart';
 import '../../services/native_alarm_bridge.dart';
 import '../../services/offline_sos_service.dart';
 import '../../services/push_notification_service.dart';
@@ -35,7 +36,6 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   double? _graceHoursDraft;
-  double? _autoWipeDaysDraft;
   bool _devModeEnabled = false;
   int _versionTapCount = 0;
   String _searchQuery = '';
@@ -172,32 +172,51 @@ class _SettingsPageState extends State<SettingsPage> {
     final automation = provider.automation;
     final security = provider.security;
     final graceValue = _graceHoursDraft ?? provider.graceHours.toDouble();
-    final autoWipeValue = _autoWipeDaysDraft ?? security.autoWipeDays.toDouble();
     final isSearching = _searchQuery.trim().isNotEmpty;
 
     final quietStart = provider.user?.quietHoursStart ?? '23:00';
     final quietEnd = provider.user?.quietHoursEnd ?? '06:00';
 
-    // --- Group 1: Điểm danh & Nhạc chuông (đã gom từ Home) ---
+    final bloodLabel = BloodTypeGuide.displayCode(provider.medical.bloodType);
+    final medCount = provider.medical.structuredMedications.isNotEmpty
+        ? provider.medical.structuredMedications.length
+        : (provider.medical.medications.trim().isEmpty
+            ? 0
+            : provider.medical.medications.split(',').where((e) => e.trim().isNotEmpty).length);
+    final medicalSummary = bloodLabel != 'Chưa rõ'
+        ? (medCount > 0
+            ? strings.text('Nhóm $bloodLabel · $medCount thuốc', '$bloodLabel · $medCount meds')
+            : strings.text('Nhóm máu $bloodLabel', 'Blood $bloodLabel'))
+        : strings.text('Chưa cập nhật', 'Not set');
+
+    final guardianCount = provider.orbitMembers.isNotEmpty
+        ? provider.orbitMembers.length
+        : (provider.user?.emergencyContacts.length ?? 0);
+
+    // --- Group 1: Điểm danh & Giấc ngủ (đã gộp nhắc nhở trùng lặp) ---
     final group1Items = <Widget>[
       if (_matchesQuery('nhac chuong giong noi am thanh ringtone mp3 bao thuc'))
         SettingsActionTile(
           tileKey: const Key('settings_ringtone_tile'),
           icon: Icons.music_note_rounded,
           accentColor: const Color(0xFF10B981),
-          title: strings.text('Nhạc chuông & Giọng nói nhắc', 'Check-in ringtone & voice'),
+          title: strings.text('Nhạc chuông & giọng nói nhắc', 'Check-in ringtone & voice'),
           valueText: checkinSoundStyleDisplayLabel(
             provider.user?.checkinSoundStyle ?? 'GENTLE_CHIME',
             customTitle: provider.customRingtoneTitle,
           ),
           onTap: () => showCheckinRingtoneSheet(context, runGuarded: _runGuarded),
         ),
-      if (_matchesQuery('lich co dinh ho so mau diem danh schedule preset'))
+      if (_matchesQuery('lich co dinh ho so mau diem danh nhac nho moi ngay schedule preset reminder'))
         SettingsActionTile(
           tileKey: const Key('settings_schedule_tile'),
           icon: Icons.event_repeat_rounded,
           accentColor: const Color(0xFF0284C7),
-          title: strings.text('Lịch cố định & Hồ sơ mẫu', 'Fixed schedule & Presets'),
+          title: strings.text('Lịch điểm danh hằng ngày', 'Daily check-in schedule'),
+          subtitle: strings.text(
+            'Chọn khung giờ quen thuộc & giờ nhắc mỗi ngày',
+            'Pick routine check-in slots and daily reminder',
+          ),
           valueText: (provider.user?.checkinEnabled == false)
               ? strings.text('Đang tắt', 'Off')
               : provider.isVacation
@@ -230,78 +249,141 @@ class _SettingsPageState extends State<SettingsPage> {
             if (mounted) setState(() => _graceHoursDraft = null);
           },
         ),
-      if (_matchesQuery('nhac nho moi ngay daily reminder'))
-        SettingsActionTile(
-          icon: Icons.notifications_active_outlined,
-          title: strings.text('Nhắc nhở mỗi ngày', 'Daily reminder'),
-          valueText: automation.dailyReminderTime,
-          onTap: () => _pickReminderTime(context),
-        ),
-      if (_matchesQuery('gio yen tinh khong lam phien ngu quiet hours'))
+      if (_matchesQuery('gio ngu yen tinh khong lam phien quiet hours'))
         SettingsActionTile(
           tileKey: const Key('settings_quiet_hours_tile'),
           icon: Icons.bedtime_outlined,
           accentColor: const Color(0xFF6366F1),
-          title: strings.text('Giờ yên tĩnh (Không làm phiền)', 'Quiet hours'),
+          title: strings.text('Giờ ngủ yên tĩnh', 'Quiet sleep hours'),
+          subtitle: strings.text(
+            'Không đổ chuông nhắc điểm danh trong khung giờ nghỉ ngơi',
+            'Silence routine reminders while you sleep',
+          ),
           valueText: '$quietStart – $quietEnd',
           onTap: () => _showQuietHoursSheet(context),
         ),
-      if (_matchesQuery('khien dem bao ve giac ngu night shield'))
+      if (_matchesQuery('bao ve giac ngu ban dem khien dem night shield'))
         SettingsSwitchTile(
           tileKey: const Key('settings_night_shield_switch'),
           icon: Icons.nightlight_round,
           accentColor: const Color(0xFF6366F1),
-          title: strings.text('Khiên Đêm (Night Shield)', 'Night Shield'),
-          subtitle: strings.text('Giám sát giấc ngủ thụ động & bảo vệ ban đêm', 'Passive sleep & overnight protection'),
+          title: strings.text('Bảo vệ giấc ngủ ban đêm', 'Overnight safety care'),
+          subtitle: strings.text(
+            'Theo dõi an toàn nhẹ nhàng suốt đêm, không làm phiền giấc ngủ',
+            'Gentle overnight safety monitoring without disturbing sleep',
+          ),
           value: provider.isNightShieldActive,
           onChanged: (val) => _runGuarded(() => provider.setNightShieldEnabled(val)),
         ),
-      if (_matchesQuery('che do nghi phep tam dung vacation pause'))
+      if (_matchesQuery('che do tam nghi nghi phep ve que vacation pause'))
         SettingsActionTile(
           icon: Icons.flight_takeoff_rounded,
           accentColor: const Color(0xFFF59E0B),
-          title: strings.text('Chế độ nghỉ phép', 'Vacation mode'),
+          title: strings.text('Chế độ tạm nghỉ', 'Pause check-ins'),
+          subtitle: strings.text(
+            'Tạm ngưng nhắc khi bạn đi du lịch hoặc ở cùng gia đình',
+            'Temporarily pause reminders while traveling or with family',
+          ),
           valueText: provider.isVacation
-              ? strings.text('Đang bật', 'On')
+              ? strings.text('Đang nghỉ', 'Paused')
               : strings.text('Đang tắt', 'Off'),
           onTap: () => _showVacationDialog(context),
         ),
-      if (_matchesQuery('dem buoc chan calo step tracking'))
-        SettingsSwitchTile(
-          icon: Icons.directions_walk_rounded,
-          title: strings.text('Đếm bước chân & calo', 'Steps & calories'),
-          value: automation.stepTrackingEnabled,
-          onChanged: (value) => _toggleStepTracking(provider, value),
-        ),
     ];
 
-    // --- Group 2: Thiết bị, Hồ sơ & Cảm biến ---
+    // --- Group 2: Sức khỏe, Người thân & An toàn tự động ---
     final group2Items = <Widget>[
+      if (_matchesQuery('ho so y te khan cap nhom mau di ung thuoc medical'))
+        SettingsActionTile(
+          tileKey: const Key('settings_medical_profile_tile'),
+          icon: Icons.favorite_rounded,
+          accentColor: const Color(0xFFEF4444),
+          title: strings.text('Hồ sơ y tế & nhóm máu', 'Medical profile & blood type'),
+          subtitle: strings.text(
+            'Nhóm máu, dị ứng, bệnh nền, tủ thuốc & thẻ cấp cứu',
+            'Blood type, allergies, conditions, meds & emergency card',
+          ),
+          valueText: medicalSummary,
+          onTap: () => Navigator.pushNamed(context, '/medical'),
+        ),
+      if (_matchesQuery('nguoi than nhan canh bao nguoi bao ho guardians circle'))
+        SettingsActionTile(
+          icon: Icons.groups_2_rounded,
+          accentColor: const Color(0xFF0EA5E9),
+          title: strings.text('Người thân nhận cảnh báo', 'Emergency family contacts'),
+          valueText: guardianCount > 0
+              ? strings.text('$guardianCount người', '$guardianCount contacts')
+              : strings.text('Chưa thêm', 'None yet'),
+          onTap: () => Navigator.pushNamed(context, '/network'),
+        ),
+      if (_matchesQuery('tu thuoc nhac uong thuoc lich gio uong thuoc pill medication'))
+        SettingsActionTile(
+          tileKey: const Key('settings_medications_tile'),
+          icon: Icons.medication_liquid_rounded,
+          accentColor: const Color(0xFF0D9488),
+          title: strings.text('Tủ thuốc & nhắc uống thuốc hằng ngày', 'Medications & daily reminders'),
+          subtitle: strings.text(
+            medCount > 0
+                ? 'Đang theo dõi $medCount loại thuốc — bấm để xem giờ uống & kiểm tra kỵ thuốc'
+                : 'Lưu thuốc đang dùng để nhắc đúng giờ và tránh uống nhầm thuốc kỵ',
+            medCount > 0
+                ? 'Tracking $medCount medications — tap to manage times and safety'
+                : 'Track daily medications with timely reminders and safety checks',
+          ),
+          valueText: automation.pillReminder || medCount > 0
+              ? strings.text('Đang bật', 'Active')
+              : strings.text('Thiết lập', 'Set up'),
+          onTap: () => Navigator.pushNamed(context, '/medical'),
+        ),
       if (_matchesQuery('thiet bi deo dong ho thong minh smartwatch galaxy watch'))
         SettingsActionTile(
           icon: Icons.watch_rounded,
           accentColor: const Color(0xFF4F46E5),
-          title: strings.text('Thiết bị đeo & Đồng hồ thông minh', 'Wearable & Smartwatch'),
+          title: strings.text('Đồng hồ thông minh', 'Smartwatch'),
           valueText: WatchSyncManager.instance.isConnected
               ? '${WatchSyncManager.instance.deviceModel} · Đã kết nối'
               : strings.text('Chưa kết nối thiết bị', 'Not connected'),
           onTap: () => Navigator.pushNamed(context, '/smartwatch'),
         ),
-      if (_matchesQuery('ho so y te khan cap nhom mau di ung medical'))
-        SettingsActionTile(
-          icon: Icons.favorite_border_rounded,
+      if (_matchesQuery('phat hien te nga fall detection cam bien'))
+        SettingsSwitchTile(
+          icon: Icons.monitor_heart_outlined,
           accentColor: const Color(0xFFEF4444),
-          title: strings.text('Hồ sơ y tế khẩn cấp', 'Emergency medical profile'),
-          onTap: () => Navigator.pushNamed(context, '/medical'),
+          title: strings.text('Phát hiện té ngã tự động', 'Automatic fall detection'),
+          subtitle: strings.text(
+            'Hỏi thăm ngay khi có cú ngã mạnh và báo người thân nếu bạn không phản hồi',
+            'Checks on you after a hard fall and alerts family if unresponsive',
+          ),
+          value: automation.fallDetection,
+          onChanged: (value) => _saveAutomation(provider, fallDetection: value),
         ),
-      if (_matchesQuery('nguoi bao ho nguoi than guardians circle'))
-        SettingsActionTile(
-          icon: Icons.groups_2_outlined,
-          accentColor: const Color(0xFF0EA5E9),
-          title: strings.text('Người bảo hộ', 'Guardians'),
-          onTap: () => Navigator.pushNamed(context, '/network'),
+      if (_matchesQuery('lac dien thoai cau cuu lac may tao sos shake sos'))
+        SettingsSwitchTile(
+          icon: Icons.vibration_rounded,
+          accentColor: const Color(0xFFEA580C),
+          title: strings.text('Lắc điện thoại để cầu cứu', 'Shake phone for help'),
+          subtitle: strings.text(
+            'Lắc mạnh liên tiếp khi gặp nguy để mở màn hình cầu cứu nhanh',
+            'Shake firmly in an emergency to trigger quick help',
+          ),
+          value: automation.shakeSos,
+          onChanged: (value) => _saveAutomation(provider, shakeSos: value),
         ),
-      if (_matchesQuery('lich su suc khoe health history'))
+      if (_matchesQuery('tu dong diem danh khi ve nha geofence auto checkin'))
+        SettingsSwitchTile(
+          icon: Icons.home_work_outlined,
+          title: strings.text('Tự điểm danh khi về tới nhà', 'Auto check-in at home'),
+          value: automation.geofenceAutoCheckin,
+          onChanged: (value) => _saveAutomation(provider, geofenceAutoCheckin: value),
+        ),
+      if (_matchesQuery('dem buoc chan calo van dong step tracking'))
+        SettingsSwitchTile(
+          icon: Icons.directions_walk_rounded,
+          title: strings.text('Đếm bước chân mỗi ngày', 'Daily step counter'),
+          value: automation.stepTrackingEnabled,
+          onChanged: (value) => _toggleStepTracking(provider, value),
+        ),
+      if (_matchesQuery('lich su suc khoe nhip tim health history'))
         SettingsActionTile(
           icon: Icons.query_stats_rounded,
           title: strings.text('Lịch sử sức khỏe', 'Health history'),
@@ -312,63 +394,17 @@ class _SettingsPageState extends State<SettingsPage> {
             );
           },
         ),
-      if (_matchesQuery('huy hieu cua toi thanh tuu achievements badges'))
-        SettingsActionTile(
-          icon: Icons.workspace_premium_outlined,
-          accentColor: const Color(0xFFF59E0B),
-          title: strings.text('Huy hiệu của tôi', 'My achievements'),
-          onTap: () => Navigator.pushNamed(context, '/achievements'),
-        ),
-      if (_matchesQuery('phat hien te nga fall detection cam bien'))
-        SettingsSwitchTile(
-          icon: Icons.monitor_heart_outlined,
-          accentColor: const Color(0xFFEF4444),
-          title: strings.text('Phát hiện té ngã', 'Fall detection'),
-          value: automation.fallDetection,
-          onChanged: (value) => _saveAutomation(provider, fallDetection: value),
-        ),
-      if (_matchesQuery('lac may tao sos shake sos'))
-        SettingsSwitchTile(
-          icon: Icons.vibration_rounded,
-          accentColor: const Color(0xFFEA580C),
-          title: strings.text('Lắc máy tạo SOS', 'Shake for SOS'),
-          value: automation.shakeSos,
-          onChanged: (value) => _saveAutomation(provider, shakeSos: value),
-        ),
-      if (_matchesQuery('tu dong diem danh khi ve nha geofence auto checkin'))
-        SettingsSwitchTile(
-          icon: Icons.home_work_outlined,
-          title: strings.text('Tự động điểm danh khi về nhà', 'Auto check-in at home'),
-          value: automation.geofenceAutoCheckin,
-          onChanged: (value) => _saveAutomation(provider, geofenceAutoCheckin: value),
-        ),
-      if (_matchesQuery('nhac uong thuoc lich thuoc pill medication'))
-        SettingsSwitchTile(
-          icon: Icons.medication_liquid_outlined,
-          accentColor: const Color(0xFF0D9488),
-          title: strings.text('Nhắc uống thuốc', 'Medication reminder'),
-          value: automation.pillReminder,
-          onChanged: (value) => _saveAutomation(provider, pillReminder: value),
-        ),
-      if (_matchesQuery('lich gio uong thuoc hang ngay daily medication schedule'))
-        SettingsActionTile(
-          icon: Icons.alarm_rounded,
-          accentColor: const Color(0xFF0D9488),
-          title: strings.text('Lịch & giờ uống thuốc hằng ngày', 'Daily medication schedule'),
-          valueText: strings.text('Cài đặt giờ', 'Set times'),
-          onTap: () => Navigator.pushNamed(context, '/medical'),
-        ),
     ];
 
-    // --- Group 3: Trợ giúp & Hướng dẫn (đặt trước 2200px cho test nhom16 & app_user_guide) ---
+    // --- Group 3: Trợ giúp & Hướng dẫn (giữ trước 2200px cho test nhom16 & app_user_guide) ---
     final group3Items = <Widget>[
       if (_matchesQuery('huong dan su dung safesolo user guide'))
         SettingsActionTile(
           icon: Icons.menu_book_rounded,
           accentColor: const Color(0xFF10B981),
           title: strings.text('Hướng dẫn sử dụng SafeSolo', 'SafeSolo User Guide'),
-          subtitle: strings.text('Làm chủ 6 tính năng bảo vệ sự sống cá nhân', 'Master 6 personal life-protection features'),
-          valueText: strings.text('Chi tiết', 'Details'),
+          subtitle: strings.text('Làm quen nhanh với 6 tính năng bảo vệ hằng ngày', 'Quick walkthrough of 6 everyday safety tools'),
+          valueText: strings.text('Chi tiết', 'Read'),
           onTap: () => Navigator.pushNamed(context, '/user-guide'),
         ),
       if (_matchesQuery('cam nang an toan tinh huong safety guides camera taxi'))
@@ -376,7 +412,7 @@ class _SettingsPageState extends State<SettingsPage> {
           icon: Icons.shield_outlined,
           accentColor: const Color(0xFF0284C7),
           title: strings.text('Cẩm nang an toàn tình huống', 'Situational safety guides'),
-          subtitle: strings.text('Dò camera, bám đuôi, taxi đêm, hỏa hoạn', 'Hidden cameras, stalking, night taxi, fire exit'),
+          subtitle: strings.text('Đi taxi đêm, bị bám đuôi, phòng cháy, kiểm tra phòng trọ', 'Night rides, stalking, fire safety, room check'),
           valueText: strings.text('12 mẹo', '12 tips'),
           onTap: () => Navigator.pushNamed(context, '/safety-guides'),
         ),
@@ -389,31 +425,34 @@ class _SettingsPageState extends State<SettingsPage> {
           valueText: strings.text('Hội đồng', 'Demo'),
           onTap: () => Navigator.pushNamed(context, '/demo-sandbox'),
         ),
-      if (_matchesQuery('cam nang so cuu khan cap cpr fast heimlich first aid'))
+      if (_matchesQuery('cam nang so cuu khan cap ep tim dot quy hoc di vat cpr fast heimlich first aid'))
         SettingsActionTile(
           icon: Icons.medical_services_outlined,
           accentColor: const Color(0xFFEF4444),
           title: strings.text('Cẩm nang sơ cứu khẩn cấp', 'Emergency first aid guide'),
-          subtitle: strings.text('Ép tim CPR Metronome, đột quỵ FAST, Heimlich', 'CPR Metronome, stroke FAST, Heimlich choking'),
-          valueText: strings.text('Chuẩn y tế', 'Medical'),
+          subtitle: strings.text(
+            'Hướng dẫn ép tim, nhận biết đột quỵ & xử lý hóc dị vật',
+            'Chest compressions, stroke signs & choking rescue steps',
+          ),
+          valueText: strings.text('Dễ làm', 'Guide'),
           onTap: () => Navigator.pushNamed(context, '/first-aid'),
         ),
     ];
 
-    // --- Group 4: SoloCare AI & Hiển thị (gom Widget + AI Controls) ---
+    // --- Group 4: Giao diện & Trợ lý sức khỏe ---
     final group4Items = <Widget>[
-      if (_matchesQuery('che do nen toi dark mode light giao dien theme'))
+      if (_matchesQuery('giao dien toi sang che do nen toi dark mode light theme'))
         SettingsSwitchTile(
           icon: provider.isDarkMode ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
           accentColor: const Color(0xFF8B5CF6),
-          title: strings.text('Chế độ nền tối (Dark Mode)', 'Dark Mode (OLED)'),
+          title: strings.text('Giao diện tối', 'Dark appearance'),
           subtitle: strings.text(
             provider.isDarkMode
-                ? 'Nền đen sâu OLED · Giảm mỏi mắt & tiết kiệm pin'
-                : 'Nền sáng chuẩn thanh lịch · Dễ nhìn ban ngày',
+                ? 'Dịu mắt vào ban đêm và tiết kiệm pin'
+                : 'Nền sáng rõ nét, dễ đọc ban ngày',
             provider.isDarkMode
-                ? 'Deep black OLED · Eye comfort & battery saving'
-                : 'Clean bright light mode · Crisp daytime reading',
+                ? 'Easier on the eyes at night and saves battery'
+                : 'Bright and clear for daytime reading',
           ),
           value: provider.isDarkMode,
           onChanged: (value) => _runGuarded(
@@ -428,69 +467,102 @@ class _SettingsPageState extends State<SettingsPage> {
           valueText: provider.language == AppLanguage.vi ? 'Tiếng Việt' : 'English',
           onTap: () => _showLanguageDialog(context),
         ),
-      if (_matchesQuery('widget man hinh chinh tien ich ghim home screen widget'))
+      if (_matchesQuery('tien ich ngoai man hinh chinh widget ghim home screen'))
         SettingsActionTile(
           tileKey: const Key('settings_home_widget_tile'),
           icon: Icons.widgets_rounded,
           accentColor: const Color(0xFF10B981),
-          title: strings.text('Widget Màn hình chính', 'Home Screen Widget'),
-          subtitle: strings.text('4 mẫu widget, ghim nhanh & đồng bộ trạng thái 1 chạm', '4 templates, quick pin & 1-tap sync'),
+          title: strings.text('Tiện ích ngoài màn hình chính', 'Home screen shortcut'),
+          subtitle: strings.text(
+            'Xem nhanh trạng thái & bấm an toàn không cần mở ứng dụng',
+            'See status and check in right from your home screen',
+          ),
           valueText: strings.text('Tùy chỉnh', 'Customize'),
           onTap: () => showSettingsHomeWidgetSheet(context),
         ),
-      if (_matchesQuery('nut noi tro ly solocare ai floating orb chatbot'))
+      if (_matchesQuery('nut noi tro ly suc khoe solocare ai floating orb chatbot'))
         SettingsSwitchTile(
           tileKey: const Key('settings_ai_orb_switch'),
           icon: Icons.auto_awesome_rounded,
           accentColor: const Color(0xFF8B5CF6),
-          title: strings.text('Nút nổi Trợ lý SoloCare AI', 'SoloCare AI Floating Orb'),
-          subtitle: strings.text('Hiển thị bóng trợ lý thông minh theo ngữ cảnh mọi màn hình', 'Show context-aware AI assistant orb across screens'),
+          title: strings.text('Nút trợ lý sức khỏe nổi', 'Floating assistant button'),
+          subtitle: strings.text(
+            'Hiện nút tròn nhỏ để hỏi nhanh cách xử lý ở mọi màn hình',
+            'Show a floating helper button across screens',
+          ),
           value: provider.aiFloatingOrbEnabled,
           onChanged: (val) => _runGuarded(() => provider.setAiFloatingOrbEnabled(val)),
         ),
-      if (_matchesQuery('tu dong doc huong dan ai tts giong noi speak voice'))
+      if (_matchesQuery('tu dong doc to huong dan bang giong noi ai tts speak voice'))
         SettingsSwitchTile(
           tileKey: const Key('settings_ai_tts_switch'),
           icon: Icons.record_voice_over_rounded,
           accentColor: const Color(0xFF8B5CF6),
-          title: strings.text('Tự động đọc hướng dẫn AI (TTS)', 'Auto-speak AI replies (TTS)'),
-          subtitle: strings.text('Đọc to hướng dẫn sơ cứu & trả lời AI bằng giọng tiếng Việt', 'Read first-aid guidance and AI replies aloud'),
+          title: strings.text('Đọc to hướng dẫn bằng giọng nói', 'Read guidance aloud'),
+          subtitle: strings.text(
+            'Tự động đọc hướng dẫn sơ cứu và câu trả lời bằng tiếng Việt',
+            'Speak first-aid steps and assistant replies aloud',
+          ),
           value: provider.aiAutoSpeakEnabled,
           onChanged: (val) => _runGuarded(() => provider.setAiAutoSpeakEnabled(val)),
         ),
-      if (_matchesQuery('xoa lich su tro chuyen ai clear chat history'))
+      if (_matchesQuery('xoa lich su tro chuyen tro ly ai clear chat history'))
         SettingsActionTile(
           tileKey: const Key('settings_clear_ai_history_tile'),
           icon: Icons.cleaning_services_rounded,
           accentColor: const Color(0xFF64748B),
-          title: strings.text('Xóa lịch sử trò chuyện AI', 'Clear AI chat history'),
+          title: strings.text('Xóa lịch sử trò chuyện trợ lý', 'Clear assistant chat history'),
           valueText: strings.text('Làm mới', 'Clear'),
           onTap: () => _confirmClearAiHistory(context),
         ),
     ];
 
-    // --- Group 5: Bảo mật nâng cao ---
+    // --- Group 5: Riêng tư, Bảo mật & Tin cậy khi khẩn cấp (đã gộp 2 nhóm trùng lặp) ---
     final group5Items = <Widget>[
-      if (_matchesQuery('bao mat tai khoan phien dang nhap mat khau 2fa security'))
+      if (_matchesQuery('tai khoan mat khau ma pin an toan bao mat phien dang nhap 2fa duress security'))
         SettingsActionTile(
           icon: Icons.phonelink_lock_rounded,
           accentColor: const Color(0xFF0284C7),
-          title: strings.text('Bảo mật tài khoản & Phiên đăng nhập', 'Account security & Active sessions'),
-          subtitle: strings.text('Đổi mật khẩu, 2FA, quản lý thiết bị đang đăng nhập', 'Password, 2FA, session management'),
+          title: strings.text('Tài khoản, mật khẩu & mã PIN an toàn', 'Account, password & safety PIN'),
+          subtitle: strings.text(
+            'Đổi mật khẩu, xác minh 2 bước, mã khóa và mã PIN báo động kín',
+            'Password, 2-step verification, unlock PIN & silent alarm PIN',
+          ),
           onTap: () => Navigator.pushNamed(context, '/security'),
         ),
-      if (_matchesQuery('ma pin that pin gia cuong ep duress pin'))
+      if (_matchesQuery('ket sat thong tin rieng tu sinh tu ma hoa life vault'))
         SettingsActionTile(
-          icon: Icons.key_rounded,
-          accentColor: const Color(0xFFF59E0B),
-          title: strings.text('Mã PIN thật và PIN giả', 'Real PIN & duress PIN'),
-          onTap: () => Navigator.pushNamed(context, '/security'),
+          icon: Icons.inventory_2_outlined,
+          accentColor: const Color(0xFF0D9488),
+          title: strings.text('Két sắt thông tin riêng tư', 'Private safety vault'),
+          subtitle: strings.text(
+            'Lưu mã cửa, giấy tờ quan trọng — được khóa bảo mật riêng',
+            'Store door codes and vital notes privately',
+          ),
+          valueText: provider.security.encryptionEnabled
+              ? strings.text('Đang khóa', 'Locked')
+              : strings.text('Mở xem', 'Open'),
+          onTap: () => Navigator.pushNamed(context, '/vault'),
         ),
-      if (_matchesQuery('che do an danh may tinh stealth mode calculator'))
+      if (_matchesQuery('tu xoa ket sat lau khong dung tu huy auto wipe vault'))
+        SettingsActionTile(
+          icon: Icons.delete_sweep_outlined,
+          accentColor: const Color(0xFFEF4444),
+          title: strings.text('Tự xóa két sắt nếu lâu không dùng', 'Auto-clear vault after inactivity'),
+          valueText: security.autoWipeDays == 0
+              ? strings.text('Đang tắt', 'Off')
+              : strings.text('${security.autoWipeDays} ngày', '${security.autoWipeDays} days'),
+          onTap: () => _showAutoWipeSheet(context),
+        ),
+      if (_matchesQuery('nguy trang ung dung thanh may tinh che do an danh stealth calculator'))
         SettingsSwitchTile(
           icon: Icons.calculate_rounded,
           accentColor: const Color(0xFF64748B),
-          title: strings.text('Chế độ ẩn danh (Calculator)', 'Stealth mode (Calculator)'),
+          title: strings.text('Ngụy trang thành máy tính', 'Disguise app as calculator'),
+          subtitle: strings.text(
+            'Hiển thị màn hình máy tính bỏ túi khi cần giữ kín ứng dụng',
+            'Show a normal calculator screen for extra privacy',
+          ),
           value: security.stealthMode,
           onChanged: (value) async {
             await _saveSecurity(provider, stealthMode: value);
@@ -499,74 +571,32 @@ class _SettingsPageState extends State<SettingsPage> {
             }
           },
         ),
-      if (_matchesQuery('tu huy ket sat auto wipe vault'))
-        SettingsSliderTile(
-          icon: Icons.delete_sweep_outlined,
-          accentColor: const Color(0xFFEF4444),
-          title: strings.text('Tự hủy Két sắt', 'Vault auto-wipe'),
-          valueText: autoWipeValue.round() == 0
-              ? strings.text('Tắt', 'Off')
-              : strings.text('${autoWipeValue.round()} ngày', '${autoWipeValue.round()} days'),
-          minLabel: strings.text('Tắt', 'Off'),
-          maxLabel: strings.text('60 ngày', '60 days'),
-          min: 0,
-          max: 60,
-          divisions: 60,
-          value: autoWipeValue.clamp(0, 60),
-          presets: const [
-            SettingsSliderPreset(0, 'Tắt'),
-            SettingsSliderPreset(7, '7n'),
-            SettingsSliderPreset(30, '30n'),
-            SettingsSliderPreset(60, '60n'),
-          ],
-          onChanged: (value) => setState(() => _autoWipeDaysDraft = value),
-          onChangeEnd: (value) async {
-            await _saveSecurity(provider, autoWipeDays: value.round());
-            if (mounted) setState(() => _autoWipeDaysDraft = null);
-          },
-        ),
-      if (_matchesQuery('ma hoa aes 256 e2e encryption'))
-        SettingsActionTile(
-          icon: Icons.lock_person_outlined,
-          title: strings.text('Mã hóa AES-256 E2E', 'AES-256 E2E encryption'),
-          valueText: provider.security.encryptionEnabled
-              ? strings.text('Đang bật', 'Enabled')
-              : strings.text('Đang tắt', 'Disabled'),
-          onTap: () => Navigator.pushNamed(context, '/vault'),
-        ),
-      if (_matchesQuery('ket sat sinh tu life vault'))
-        SettingsActionTile(
-          icon: Icons.inventory_2_outlined,
-          title: strings.text('Két sắt sinh tử', 'Life vault'),
-          onTap: () => Navigator.pushNamed(context, '/vault'),
-        ),
-    ];
-
-    // --- Group 6: Thông báo & chạy ngầm 24/7 ---
-    final group6Items = <Widget>[
-      if (_matchesQuery('thong bao day khan cap fcm push notifications'))
+      if (_matchesQuery('thong bao day khan cap canh bao push notifications'))
         SettingsSwitchTile(
           icon: Icons.notifications_active_outlined,
           title: strings.text('Thông báo đẩy khẩn cấp', 'Emergency push notifications'),
           subtitle: PushNotificationService.instance.isConfigured
-              ? strings.text('Firebase FCM + Socket Realtime đang hoạt động', 'Firebase FCM + Realtime Socket active')
+              ? strings.text(
+                  'Đang hoạt động bình thường — báo tức thì khi có sự cố',
+                  'Active — instant alerts when an incident occurs',
+                )
               : strings.text(
-                  'Chưa cấu hình FCM — đang bảo vệ qua Socket Realtime, Gmail SMTP & SMS Native',
-                  'FCM unconfigured — protected via Realtime Socket, Gmail & Native SMS',
+                  'Đang bảo vệ dự phòng qua tin nhắn điện thoại & email',
+                  'Protected via backup text messages & email alerts',
                 ),
           value: provider.fcmPushEnabled && PushNotificationService.instance.isConfigured,
           onChanged: (value) => _runGuarded(
             () => context.read<AppProvider>().setFcmPushEnabled(value),
           ),
         ),
-      if (_matchesQuery('tu dong goi thang khan cap call phone 115'))
+      if (_matchesQuery('tu dong goi cap cuu khan cap 115 nguoi than call phone'))
         SettingsSwitchTile(
           icon: Icons.phone_forwarded_rounded,
           accentColor: const Color(0xFFEF4444),
-          title: strings.text('Tự động gọi thẳng khẩn cấp (CALL_PHONE)', 'Direct Auto-Call Emergency (CALL_PHONE)'),
+          title: strings.text('Tự động gọi cấp cứu khi gặp nạn', 'Auto-call emergency contacts'),
           subtitle: strings.text(
-            'Gọi thẳng 115 / người bảo hộ không cần chạm khi bất tỉnh. Mặc định mở màn hình quay số.',
-            'Zero-touch direct call to 115 / guardians when incapacitated.',
+            'Tự quay số gọi 115 hoặc người thân ngay khi bạn không thể chạm điện thoại',
+            'Automatically calls 115 or family when you cannot touch your phone',
           ),
           value: provider.directCallEmergencyEnabled,
           onChanged: (value) async {
@@ -580,8 +610,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   SnackBar(
                     content: Text(
                       strings.text(
-                        'Chưa cấp quyền gọi điện (CALL_PHONE). Hệ thống giữ chế độ mở màn hình quay số an toàn.',
-                        'CALL_PHONE permission denied. Keeping safe dialer mode.',
+                        'Chưa được cấp quyền gọi điện tự động. Ứng dụng sẽ mở sẵn màn hình gọi số khi cần.',
+                        'Direct calling permission not granted. The app will open the dialer instead.',
                       ),
                     ),
                   ),
@@ -592,49 +622,16 @@ class _SettingsPageState extends State<SettingsPage> {
             }
           },
         ),
-      if (_matchesQuery('giam sat an toan chay ngam background monitor'))
-        SettingsSwitchTile(
-          icon: Icons.layers_outlined,
-          title: strings.text('Giám sát an toàn chạy ngầm', 'Background safety monitor'),
-          value: provider.backgroundMonitorEnabled,
-          onChanged: (value) => _runGuarded(
-            () => context.read<AppProvider>().setBackgroundMonitorEnabled(value),
-          ),
-        ),
-      if (_matchesQuery('toi uu pin nen 24/7 battery optimization'))
-        SettingsActionTile(
-          icon: Icons.battery_saver_rounded,
-          accentColor: const Color(0xFF10B981),
-          title: strings.text('Tối ưu pin nền 24/7', '24/7 Battery Optimization'),
-          valueText: strings.text('Kiểm tra', 'Check'),
-          onTap: () async {
-            final status = await Permission.ignoreBatteryOptimizations.status;
-            if (!status.isGranted) {
-              await Permission.ignoreBatteryOptimizations.request();
-            } else if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    strings.text(
-                      'SafeSolo đã được cấp quyền chạy ngầm không giới hạn 24/7.',
-                      'SafeSolo is already granted unrestricted 24/7 background execution.',
-                    ),
-                  ),
-                ),
-              );
-            }
-          },
-        ),
-      if (_matchesQuery('sms khan cap tu dong send sms offline'))
+      if (_matchesQuery('tu gui tin nhan cau cuu qua sim mat mang sms khan cap offline'))
         SettingsActionTile(
           icon: Icons.sms_failed_outlined,
           accentColor: const Color(0xFFEA580C),
-          title: strings.text('SMS khẩn cấp tự động (SEND_SMS)', 'Auto Emergency SMS (SEND_SMS)'),
+          title: strings.text('Tự gửi tin nhắn cầu cứu qua SIM', 'Auto emergency SMS via SIM'),
           subtitle: strings.text(
-            'Tự gửi tin nhắn offline qua SmsManager khi Duress PIN, quá hạn hoặc ngất xỉu',
-            'Auto offline SMS via SmsManager on Duress PIN, Dead-Man expiry or fall',
+            'Tự nhắn vị trí cho người thân ngay cả khi không có Wi-Fi hay mạng di động',
+            'Automatically texts your location to family even without internet',
           ),
-          valueText: strings.text('Cấp quyền', 'Check'),
+          valueText: strings.text('Kiểm tra quyền', 'Check'),
           onTap: () async {
             final hasPerm = await OfflineSosService.instance.hasDirectSmsPermission();
             if (!hasPerm) {
@@ -645,12 +642,12 @@ class _SettingsPageState extends State<SettingsPage> {
                     content: Text(
                       granted
                           ? strings.text(
-                              'Đã cấp quyền SEND_SMS! SafeSolo có thể tự gửi SMS khi ngoại tuyến/Duress.',
-                              'SEND_SMS permission granted! Auto emergency SMS is ready.',
+                              'Đã bật gửi tin nhắn cầu cứu qua SIM khi mất mạng.',
+                              'Automatic emergency SMS via SIM is now enabled.',
                             )
                           : strings.text(
-                              'Hãy chọn Cho phép quyền SMS trong hộp thoại hệ thống để bật gửi tự động.',
-                              'Please grant SMS permission in system dialog to enable automatic offline SOS.',
+                              'Hãy chọn Cho phép quyền tin nhắn để điện thoại có thể tự báo người thân khi mất mạng.',
+                              'Please allow SMS permission so your phone can alert family without internet.',
                             ),
                     ),
                   ),
@@ -661,8 +658,49 @@ class _SettingsPageState extends State<SettingsPage> {
                 SnackBar(
                   content: Text(
                     strings.text(
-                      'Quyền SEND_SMS đã sẵn sàng — chế độ tự gửi không cần chạm đang hoạt động.',
-                      'SEND_SMS permission is active — zero-touch emergency SMS is ready.',
+                      'Đã sẵn sàng — điện thoại sẽ tự gửi tin nhắn cầu cứu qua SIM khi mất mạng.',
+                      'Ready — automatic emergency SMS via SIM is active.',
+                    ),
+                  ),
+                ),
+              );
+            }
+          },
+        ),
+      if (_matchesQuery('giam sat an toan chay ngam background monitor'))
+        SettingsSwitchTile(
+          icon: Icons.layers_outlined,
+          title: strings.text('Giám sát an toàn chạy ngầm', 'Background safety monitor'),
+          subtitle: strings.text(
+            'Giữ lớp bảo vệ luôn thức ngay cả khi bạn đóng ứng dụng',
+            'Keeps protection active even when the app is closed',
+          ),
+          value: provider.backgroundMonitorEnabled,
+          onChanged: (value) => _runGuarded(
+            () => context.read<AppProvider>().setBackgroundMonitorEnabled(value),
+          ),
+        ),
+      if (_matchesQuery('toi uu pin nen 24/7 battery optimization'))
+        SettingsActionTile(
+          icon: Icons.battery_saver_rounded,
+          accentColor: const Color(0xFF10B981),
+          title: strings.text('Tối ưu pin nền 24/7', '24/7 Battery Optimization'),
+          subtitle: strings.text(
+            'Tránh để điện thoại tự tắt cảnh báo khẩn cấp khi tiết kiệm pin',
+            'Prevent the phone from pausing safety alerts to save battery',
+          ),
+          valueText: strings.text('Kiểm tra', 'Check'),
+          onTap: () async {
+            final status = await Permission.ignoreBatteryOptimizations.status;
+            if (!status.isGranted) {
+              await Permission.ignoreBatteryOptimizations.request();
+            } else if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    strings.text(
+                      'SafeSolo đã được cấp quyền hoạt động ổn định 24/7.',
+                      'SafeSolo is already allowed to run reliably 24/7.',
                     ),
                   ),
                 ),
@@ -676,8 +714,7 @@ class _SettingsPageState extends State<SettingsPage> {
         group2Items.length +
         group3Items.length +
         group4Items.length +
-        group5Items.length +
-        group6Items.length;
+        group5Items.length;
 
     return AppPage(
       safeBottom: true,
@@ -773,8 +810,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
                 hintText: strings.text(
-                  'Tìm cài đặt: nhạc chuông, khiên đêm, widget, PIN...',
-                  'Search: ringtone, night shield, widget, PIN...',
+                  'Tìm nhanh: nhạc chuông, nhóm máu, thuốc, bảo mật...',
+                  'Search: ringtone, blood type, meds, security...',
                 ),
                 hintStyle: TextStyle(
                   fontSize: 13,
@@ -863,14 +900,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
           if (group1Items.isNotEmpty) ...[
             const SizedBox(height: 16),
-            AppSectionLabel(strings.text('Điểm danh & Nhạc chuông', 'Check-in & Ringtone')),
+            AppSectionLabel(strings.text('Điểm danh & Giấc ngủ', 'Check-in & Sleep')),
             const SizedBox(height: 8),
             _buildGroupWithDividers(group1Items),
           ],
 
           if (group2Items.isNotEmpty) ...[
             const SizedBox(height: 16),
-            AppSectionLabel(strings.text('Thiết bị, Hồ sơ & Cảm biến', 'Devices, Profile & Sensors')),
+            AppSectionLabel(strings.text('Sức khỏe, Người thân & An toàn', 'Health, Family & Safety')),
             const SizedBox(height: 8),
             _buildGroupWithDividers(group2Items),
           ],
@@ -884,23 +921,16 @@ class _SettingsPageState extends State<SettingsPage> {
 
           if (group4Items.isNotEmpty) ...[
             const SizedBox(height: 16),
-            AppSectionLabel(strings.text('SoloCare AI & Hiển thị', 'SoloCare AI & Display')),
+            AppSectionLabel(strings.text('Giao diện & Trợ lý sức khỏe', 'Appearance & Assistant')),
             const SizedBox(height: 8),
             _buildGroupWithDividers(group4Items),
           ],
 
           if (group5Items.isNotEmpty) ...[
             const SizedBox(height: 16),
-            AppSectionLabel(strings.text('Bảo mật nâng cao', 'Advanced security')),
+            AppSectionLabel(strings.text('Riêng tư, Bảo mật & Tin cậy 24/7', 'Privacy, Security & Reliability')),
             const SizedBox(height: 8),
             _buildGroupWithDividers(group5Items),
-          ],
-
-          if (group6Items.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            AppSectionLabel(strings.text('Thông báo & chạy ngầm 24/7', 'Notifications & background 24/7')),
-            const SizedBox(height: 8),
-            _buildGroupWithDividers(group6Items),
           ],
 
           if (_devModeEnabled) ...[
@@ -1236,6 +1266,25 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                     const SizedBox(height: 16),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.notifications_active_outlined, color: Color(0xFF0284C7)),
+                      title: const Text('Giờ nhắc nhẹ mỗi ngày', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                      subtitle: const Text('Gửi thông báo nhắc điểm danh êm dịu mỗi ngày', style: TextStyle(fontSize: 12)),
+                      trailing: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0284C7).withValues(alpha: dark ? 0.2 : 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          provider.automation.dailyReminderTime,
+                          style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF0284C7)),
+                        ),
+                      ),
+                      onTap: () => _pickReminderTime(ctx),
+                    ),
+                    const SizedBox(height: 10),
                     Text(
                       '3. Tạm nghỉ nhanh (Về quê / Ở cùng gia đình)',
                       style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: titleColor),
@@ -1362,6 +1411,101 @@ class _SettingsPageState extends State<SettingsPage> {
     await _saveAutomation(provider, dailyReminderTime: _formatTimeOfDay(picked));
   }
 
+  Future<void> _showAutoWipeSheet(BuildContext context) async {
+    final provider = context.read<AppProvider>();
+    final strings = _snapshotStrings();
+    double draftDays = provider.security.autoWipeDays.toDouble();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? AppDarkColors.surface
+          : AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final isDark = Theme.of(ctx).brightness == Brightness.dark;
+            final rounded = draftDays.round();
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.text('Tự xóa két sắt nếu lâu không dùng', 'Auto-clear vault after inactivity'),
+                      style: AppTextStyles.h3.copyWith(
+                        color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      strings.text(
+                        'Nếu bạn không mở ứng dụng quá số ngày đã chọn, thông tin trong két sắt sẽ tự động xóa để bảo vệ quyền riêng tư.',
+                        'If you do not open the app for the selected number of days, vault notes are cleared automatically.',
+                      ),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      rounded == 0
+                          ? strings.text('Đang tắt (Khuyên dùng)', 'Off (Recommended)')
+                          : strings.text('Tự xóa sau $rounded ngày không mở máy', 'Clear after $rounded inactive days'),
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: rounded == 0
+                            ? (isDark ? AppDarkColors.primaryGlow : AppColors.primary)
+                            : AppColors.destructive,
+                      ),
+                    ),
+                    Slider(
+                      value: draftDays.clamp(0, 60),
+                      min: 0,
+                      max: 60,
+                      divisions: 60,
+                      onChanged: (v) => setSheetState(() => draftDays = v),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final preset in const [(0, 'Tắt'), (7, '7 ngày'), (30, '30 ngày'), (60, '60 ngày')])
+                          ChoiceChip(
+                            label: Text(preset.$2),
+                            selected: rounded == preset.$1,
+                            onSelected: (_) => setSheetState(() => draftDays = preset.$1.toDouble()),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: () async {
+                          Navigator.pop(sheetCtx);
+                          await _saveSecurity(provider, autoWipeDays: rounded);
+                        },
+                        child: Text(strings.text('Lưu thiết lập', 'Save setting')),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _showVacationDialog(BuildContext context) async {
     final provider = context.read<AppProvider>();
     final strings = _snapshotStrings();
@@ -1376,8 +1520,8 @@ class _SettingsPageState extends State<SettingsPage> {
             return AlertDialog(
               title: Text(
                 provider.isVacation
-                    ? strings.text('Chế độ nghỉ phép', 'Vacation mode')
-                    : strings.text('Bật nghỉ phép', 'Turn on vacation mode'),
+                    ? strings.text('Chế độ tạm nghỉ', 'Pause check-ins')
+                    : strings.text('Bật chế độ tạm nghỉ', 'Pause check-ins'),
               ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1386,8 +1530,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   if (provider.isVacation) ...[
                     Text(
                       strings.text(
-                        'Đang tạm dừng cảnh báo đến ${_formatDateTime(provider.user?.sleepModeUntil)}.',
-                        'Alerts are paused until ${_formatDateTime(provider.user?.sleepModeUntil)}.',
+                        'Đang tạm dừng nhắc điểm danh đến ${_formatDateTime(provider.user?.sleepModeUntil)}.',
+                        'Reminders are paused until ${_formatDateTime(provider.user?.sleepModeUntil)}.',
                       ),
                       style: AppTextStyles.body.copyWith(
                         color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
@@ -1404,14 +1548,14 @@ class _SettingsPageState extends State<SettingsPage> {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.destructive,
                         ),
-                        child: Text(strings.text('Tắt nghỉ phép', 'Turn off')),
+                        child: Text(strings.text('Bật lại bảo vệ', 'Resume protection')),
                       ),
                     ),
                   ] else ...[
                     Text(
                       strings.text(
-                        'Tạm dừng countdown và escalation trong khoảng thời gian bạn chọn.',
-                        'Pause countdown and escalation for the selected duration.',
+                        'Tạm dừng nhắc điểm danh và không báo động cho người thân trong khoảng thời gian bạn chọn.',
+                        'Pause check-in reminders and family alerts for the selected duration.',
                       ),
                       style: AppTextStyles.body.copyWith(
                         color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,

@@ -158,7 +158,7 @@ Future<void> showCheckinRingtoneSheet(
                         },
                       ),
                       ChoiceChip(
-                        label: const Text('🎶 Tự chọn bài nhạc MP3 trong máy', style: TextStyle(fontSize: 12)),
+                        label: const Text('🎶 Chọn bài nhạc có sẵn trong máy', style: TextStyle(fontSize: 12)),
                         selected: activeStyle == 'CUSTOM_SYSTEM_RINGTONE' &&
                             (u?.checkinSoundUri ?? '').contains('safesolo_checkin_custom_music'),
                         onSelected: (_) async {
@@ -269,9 +269,9 @@ Future<void> showCheckinRingtoneSheet(
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Vượt chế độ Im lặng khi quá hạn Cấp 3'),
+                    title: const Text('Vẫn đổ chuông khi máy im lặng'),
                     subtitle: const Text(
-                      'Phát qua kênh Báo thức (STREAM_ALARM) để chắc chắn nghe thấy chuông.',
+                      'Tự động phát chuông báo thức to rõ dù điện thoại đang im lặng để bạn luôn nghe thấy.',
                     ),
                     value: u?.checkinBypassSilentOnOverdue ?? true,
                     onChanged: (val) => execute(

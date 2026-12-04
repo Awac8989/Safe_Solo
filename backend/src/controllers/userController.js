@@ -1393,12 +1393,32 @@ async function updateMedicalProfile(req, res) {
         citizenId: String(req.body.citizenId || '').trim(),
         permanentAddress: String(req.body.permanentAddress || '').trim(),
         bloodType: rawBloodType,
+        bloodTypeVerified: Boolean(req.body.bloodTypeVerified),
+        gender: String(req.body.gender || '').trim(),
+        heightCm: req.body.heightCm,
+        weightKg: req.body.weightKg,
+        isPregnantOrNursing: Boolean(req.body.isPregnantOrNursing),
+        organDonor: Boolean(req.body.organDonor),
+        carriesEpiPen: Boolean(req.body.carriesEpiPen),
+        implants: Array.isArray(req.body.implants) ? req.body.implants : [],
         allergies: String(req.body.allergies || '').trim(),
         conditions: String(req.body.conditions || '').trim(),
         medications: String(req.body.medications || '').trim(),
+        structuredAllergies: Array.isArray(req.body.structuredAllergies)
+          ? req.body.structuredAllergies
+          : [],
+        structuredConditions: Array.isArray(req.body.structuredConditions)
+          ? req.body.structuredConditions
+          : [],
+        structuredMedications: Array.isArray(req.body.structuredMedications)
+          ? req.body.structuredMedications
+          : [],
         emergencyPhone: String(req.body.emergencyPhone || '').trim(),
         insuranceProvider: String(req.body.insuranceProvider || '').trim(),
         insuranceNumber: String(req.body.insuranceNumber || '').trim(),
+        doctorName: String(req.body.doctorName || '').trim(),
+        doctorPhone: String(req.body.doctorPhone || '').trim(),
+        preferredHospital: String(req.body.preferredHospital || '').trim(),
       }),
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
