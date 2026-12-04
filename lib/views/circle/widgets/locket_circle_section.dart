@@ -8,6 +8,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/app_theme.dart';
 import '../../../core/constants.dart';
 import '../../../core/providers/app_provider.dart';
 import '../../../core/widgets/top_toast.dart';
@@ -236,9 +237,15 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
     AppProvider appProvider, {
     String initialMomentType = 'NORMAL_SAFE',
   }) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sheetBg = isDark ? AppDarkColors.surface : AppColors.surface;
+    final textPrimary = isDark ? AppDarkColors.textPrimary : AppColors.textPrimary;
+    final textSecondary = isDark ? AppDarkColors.textSecondary : AppColors.textSecondary;
+    final handleColor = isDark ? Colors.white24 : AppColors.border;
+
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
-      backgroundColor: const Color(0xFF0F172A),
+      backgroundColor: sheetBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
@@ -251,36 +258,41 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
               Container(
                 width: 40,
                 height: 4,
-                decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(999)),
+                decoration: BoxDecoration(color: handleColor, borderRadius: BorderRadius.circular(999)),
               ),
               const SizedBox(height: 14),
-              const Text(
+              Text(
                 'Chụp Khoảnh khắc An Toàn gửi gia đình',
-                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
+                style: TextStyle(color: textPrimary, fontSize: 16, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 'Ảnh chụp trực tiếp sẽ gắn tem "✓ Camera thật", % pin, vị trí & gia hạn đồng hồ bình an',
-                style: TextStyle(color: Colors.white54, fontSize: 12),
+                style: TextStyle(color: textSecondary, fontSize: 12),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 14),
               ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                tileColor: isDark ? AppDarkColors.cardSoft : AppColors.cardSoft,
                 leading: const CircleAvatar(
-                  backgroundColor: Color(0xFF10B981),
+                  backgroundColor: AppColors.primary,
                   child: Icon(Icons.camera_alt_rounded, color: Colors.white),
                 ),
-                title: const Text('Chụp trực tiếp (Xác thực Camera thật)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-                subtitle: const Text('Đính tem sống thật & cập nhật Widget nhà tức thì', style: TextStyle(color: Colors.white54, fontSize: 11.5)),
+                title: Text('Chụp trực tiếp (Xác thực Camera thật)', style: TextStyle(color: textPrimary, fontWeight: FontWeight.w700, fontSize: 14)),
+                subtitle: Text('Đính tem sống thật & cập nhật Widget nhà tức thì', style: TextStyle(color: textSecondary, fontSize: 11.5)),
                 onTap: () => Navigator.pop(ctx, ImageSource.camera),
               ),
+              const SizedBox(height: 8),
               ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                tileColor: isDark ? AppDarkColors.cardSoft : AppColors.cardSoft,
                 leading: const CircleAvatar(
-                  backgroundColor: Color(0xFF3B82F6),
+                  backgroundColor: Color(0xFF0284C7),
                   child: Icon(Icons.photo_library_rounded, color: Colors.white),
                 ),
-                title: const Text('Chọn từ thư viện ảnh', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-                subtitle: const Text('Chia sẻ khoảnh khắc vừa chụp trong ngày', style: TextStyle(color: Colors.white54, fontSize: 11.5)),
+                title: Text('Chọn từ thư viện ảnh', style: TextStyle(color: textPrimary, fontWeight: FontWeight.w700, fontSize: 14)),
+                subtitle: Text('Chia sẻ khoảnh khắc vừa chụp trong ngày', style: TextStyle(color: textSecondary, fontSize: 11.5)),
                 onTap: () => Navigator.pop(ctx, ImageSource.gallery),
               ),
             ],
@@ -477,10 +489,16 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
   }
 
   void _openGridHistory(List<SafeMoment> visibleList) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sheetBg = isDark ? AppDarkColors.surface : AppColors.surface;
+    final textPrimary = isDark ? AppDarkColors.textPrimary : AppColors.textPrimary;
+    final textSecondary = isDark ? AppDarkColors.textSecondary : AppColors.textSecondary;
+    final placeholderBg = isDark ? AppDarkColors.cardSoft : AppColors.cardSoft;
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF0B1120),
+      backgroundColor: sheetBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
@@ -494,25 +512,31 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
             Container(
               width: 44,
               height: 4,
-              decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(999)),
+              decoration: BoxDecoration(
+                color: isDark ? Colors.white24 : AppColors.border,
+                borderRadius: BorderRadius.circular(999),
+              ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
               child: Row(
                 children: [
-                  const Icon(Icons.grid_view_rounded, color: Color(0xFFF59E0B), size: 20),
+                  const Icon(Icons.grid_view_rounded, color: AppColors.primary, size: 20),
                   const SizedBox(width: 8),
-                  Text(
-                    'Lịch sử Khoảnh khắc 7 ngày (${visibleList.length} ảnh)',
-                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
+                  Expanded(
+                    child: Text(
+                      'Lịch sử Khoảnh khắc 7 ngày (${visibleList.length} ảnh)',
+                      style: TextStyle(color: textPrimary, fontSize: 16, fontWeight: FontWeight.w800),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
               ),
             ),
             Expanded(
               child: visibleList.isEmpty
-                  ? const Center(
-                      child: Text('Chưa có ảnh nào trong 7 ngày qua.', style: TextStyle(color: Colors.white54)),
+                  ? Center(
+                      child: Text('Chưa có ảnh nào trong 7 ngày qua.', style: TextStyle(color: textSecondary)),
                     )
                   : GridView.builder(
                       controller: scrollCtrl,
@@ -548,10 +572,10 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                                   Image.network(
                                     url,
                                     fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) => Container(color: const Color(0xFF1E293B)),
+                                    errorBuilder: (_, __, ___) => Container(color: placeholderBg),
                                   )
                                 else
-                                  Container(color: const Color(0xFF1E293B)),
+                                  Container(color: placeholderBg),
                                 if (m.isNeedCheckIn || m.isSafeArrival)
                                   Positioned(
                                     top: 5,
@@ -646,6 +670,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
   @override
   Widget build(BuildContext context) {
     final appProvider = context.watch<AppProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final currentUserId = appProvider.user?.id ?? '';
     final visibleMoments = _filteredMoments(currentUserId);
     final activeMoment = visibleMoments.isNotEmpty
@@ -663,58 +688,58 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
       }
     }
 
+    final cardBg = isDark ? AppDarkColors.card : AppColors.surface;
+    final softBg = isDark ? AppDarkColors.cardSoft : AppColors.cardSoft;
+    final borderColor = activeMoment?.isNeedCheckIn == true
+        ? const Color(0xFFF59E0B)
+        : (isDark ? AppDarkColors.border : AppColors.border);
+    final textPrimary = isDark ? AppDarkColors.textPrimary : AppColors.textPrimary;
+    final textSecondary = isDark ? AppDarkColors.textSecondary : AppColors.textSecondary;
+    final primaryAccent = isDark ? AppDarkColors.primary : AppColors.primary;
+    final primarySoft = isDark ? AppDarkColors.primarySoft : AppColors.primarySoft;
+
     return Container(
       key: const Key('locket_circle_section'),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF0F172A), Color(0xFF172033)],
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-        ),
-        borderRadius: BorderRadius.circular(28),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(26),
         border: Border.all(
-          color: activeMoment?.isNeedCheckIn == true
-              ? const Color(0xFFF59E0B)
-              : const Color(0xFFF59E0B).withValues(alpha: 0.35),
-          width: activeMoment?.isNeedCheckIn == true ? 2 : 1.4,
+          color: borderColor,
+          width: activeMoment?.isNeedCheckIn == true ? 1.8 : 1.1,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.16),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
-        ],
+        boxShadow: isDark ? const [] : AppShadows.card,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Top Locket Header: Title + Streak + Grid + Pin Widget
+          // Compact SafeSolo Locket Toolbar (no duplicate big heading!)
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(7),
+                padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF59E0B).withValues(alpha: 0.2),
-                  shape: BoxShape.circle,
+                  color: primarySoft,
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Icon(Icons.photo_camera_front_rounded, color: Color(0xFFFBBF24), size: 18),
+                child: Icon(Icons.photo_camera_front_rounded, color: primaryAccent, size: 16),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Khoảnh khắc Locket',
-                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900),
+                      style: TextStyle(color: textPrimary, fontSize: 14, fontWeight: FontWeight.w800),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     Text(
                       _streakDays > 0
                           ? '🔥 Chuỗi $_streakDays ngày gửi ảnh bình an'
-                          : 'Chụp 1 ảnh = Check-in sống & gửi Widget người thân',
-                      style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                          : 'Chụp 1 ảnh = Xác nhận an toàn & cập nhật Widget',
+                      style: TextStyle(color: textSecondary, fontSize: 11),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -724,50 +749,47 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
               IconButton(
                 key: const Key('locket_grid_btn'),
                 tooltip: 'Lịch sử Khoảnh khắc 7 ngày',
-                icon: const Icon(Icons.grid_view_rounded, color: Colors.white70, size: 20),
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.grid_view_rounded, color: textSecondary, size: 20),
                 onPressed: () => _openGridHistory(visibleMoments),
               ),
               TextButton.icon(
                 key: const Key('locket_pin_widget_btn'),
                 onPressed: _handlePinLocketWidget,
                 style: TextButton.styleFrom(
-                  backgroundColor: const Color(0xFFF59E0B).withValues(alpha: 0.18),
-                  foregroundColor: const Color(0xFFFBBF24),
+                  backgroundColor: primarySoft,
+                  foregroundColor: primaryAccent,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                 ),
-                icon: const Icon(Icons.push_pin_rounded, size: 14),
+                icon: const Icon(Icons.push_pin_rounded, size: 13),
                 label: const Text('Ghim', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
               ),
             ],
           ),
           const SizedBox(height: 10),
 
-          // Quick SafeSolo Moment Mode Presets (1-tap camera launch)
+          // Row 1: Clean Family / Author Filter Pills (separated from quick capture presets!)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
             child: Row(
               children: [
-                _quickPresetPill(
-                  key: const Key('locket_preset_arrival'),
-                  label: '🏠 Báo đã về nhà',
-                  color: const Color(0xFF10B981),
-                  onTap: () => _openCaptureFlow(appProvider, initialMomentType: 'SAFE_ARRIVAL'),
-                ),
+                _filterPill('ALL', 'Mọi người (${_moments.length})', isDark: isDark),
                 const SizedBox(width: 6),
-                _quickPresetPill(
-                  key: const Key('locket_preset_need_checkin'),
-                  label: '💛 Hơi mệt · Cần để ý',
-                  color: const Color(0xFFF59E0B),
-                  onTap: () => _openCaptureFlow(appProvider, initialMomentType: 'NEED_CHECK_IN'),
-                ),
+                _filterPill('MINE', 'Của bạn', isDark: isDark),
+                for (final entry in authorsMap.entries) ...[
+                  const SizedBox(width: 6),
+                  _filterPill(entry.key, entry.value, isDark: isDark),
+                ],
                 const SizedBox(width: 6),
                 _quickPresetPill(
                   key: const Key('locket_add_friend_qr_pill'),
                   label: '📷 + Bạn QR',
-                  color: const Color(0xFF10B981),
+                  color: primaryAccent,
+                  isDark: isDark,
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
@@ -776,27 +798,25 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                     );
                   },
                 ),
-                const SizedBox(width: 6),
-                _filterPill('ALL', 'Mọi người (${_moments.length})'),
-                const SizedBox(width: 6),
-                _filterPill('MINE', 'Của bạn'),
-                for (final entry in authorsMap.entries) ...[
-                  const SizedBox(width: 6),
-                  _filterPill(entry.key, entry.value),
-                ],
               ],
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
 
           // Main 1:1 Rounded Square Locket Frame
           if (_isLoading)
             Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 420),
-                child: const AspectRatio(
+                child: AspectRatio(
                   aspectRatio: 1.0,
-                  child: Center(child: CircularProgressIndicator(color: Color(0xFFFBBF24))),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: softBg,
+                      borderRadius: BorderRadius.circular(28),
+                    ),
+                    child: Center(child: CircularProgressIndicator(color: primaryAccent)),
+                  ),
                 ),
               ),
             )
@@ -808,45 +828,48 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                   aspectRatio: 1.0,
                   child: InkWell(
                     key: const Key('locket_empty_shutter_area'),
-                    borderRadius: BorderRadius.circular(32),
+                    borderRadius: BorderRadius.circular(28),
                     onTap: _isUploading ? null : () => _openCaptureFlow(appProvider),
                     child: Container(
                       decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(32),
-                        border: Border.all(color: Colors.white12, width: 1.5),
+                        color: softBg,
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: isDark ? AppDarkColors.border : AppColors.border,
+                          width: 1.4,
+                        ),
                       ),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Container(
-                            width: 78,
-                            height: 78,
+                            width: 74,
+                            height: 74,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              border: Border.all(color: const Color(0xFFFBBF24), width: 4),
+                              border: Border.all(color: primaryAccent, width: 3.5),
                             ),
                             padding: const EdgeInsets.all(5),
                             child: Container(
                               decoration: const BoxDecoration(
                                 shape: BoxShape.circle,
-                                color: Colors.white,
+                                gradient: AppColors.safeGradient,
                               ),
-                              child: const Icon(Icons.camera_alt_rounded, color: Color(0xFF0F172A), size: 32),
+                              child: const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 30),
                             ),
                           ),
                           const SizedBox(height: 14),
-                          const Text(
+                          Text(
                             'Chụp Khoảnh khắc An Toàn đầu tiên',
-                            style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800),
+                            style: TextStyle(color: textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
                           ),
                           const SizedBox(height: 6),
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 24),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 24),
                             child: Text(
                               'Ảnh đính tem Camera thật + % pin + gia hạn đồng hồ bình an và hiển thị ngay trên máy người thân ✨',
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.white60, fontSize: 12, height: 1.35),
+                              style: TextStyle(color: textSecondary, fontSize: 12, height: 1.35),
                             ),
                           ),
                         ],
@@ -883,18 +906,18 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                             ),
                             child: Container(
                               decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(34),
+                                borderRadius: BorderRadius.circular(28),
                                 border: Border.all(
                                   color: m.isNeedCheckIn
                                       ? const Color(0xFFF59E0B)
                                       : m.isSafeArrival
-                                          ? const Color(0xFF10B981)
-                                          : Colors.white12,
-                                  width: m.isNeedCheckIn || m.isSafeArrival ? 2.5 : 1,
+                                          ? primaryAccent
+                                          : (isDark ? AppDarkColors.border : AppColors.border),
+                                  width: m.isNeedCheckIn || m.isSafeArrival ? 2.2 : 1,
                                 ),
                               ),
                               child: ClipRRect(
-                                borderRadius: BorderRadius.circular(32),
+                                borderRadius: BorderRadius.circular(26.5),
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: [
@@ -903,15 +926,33 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                                         url,
                                         fit: BoxFit.cover,
                                         errorBuilder: (_, __, ___) => Container(
-                                          color: const Color(0xFF1E293B),
-                                          child: const Icon(Icons.broken_image_rounded, color: Colors.white38, size: 54),
+                                          color: softBg,
+                                          child: Icon(Icons.broken_image_rounded, color: textSecondary, size: 50),
                                         ),
                                       )
                                     else
                                       Container(
-                                        color: const Color(0xFF1E293B),
-                                        child: const Icon(Icons.photo_rounded, color: Colors.white38, size: 54),
+                                        color: softBg,
+                                        child: Icon(Icons.photo_rounded, color: textSecondary, size: 50),
                                       ),
+                                    // Subtle top & bottom readability gradient (keeps photo crisp!)
+                                    Positioned.fill(
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          gradient: LinearGradient(
+                                            begin: Alignment.topCenter,
+                                            end: Alignment.bottomCenter,
+                                            colors: [
+                                              Colors.black.withValues(alpha: 0.42),
+                                              Colors.transparent,
+                                              Colors.transparent,
+                                              Colors.black.withValues(alpha: 0.55),
+                                            ],
+                                            stops: const [0.0, 0.28, 0.68, 1.0],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                     // Top Author + Time + Location
                                     Positioned(
                                       top: 12,
@@ -925,7 +966,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                                               Container(
                                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                                 decoration: BoxDecoration(
-                                                  color: Colors.black.withValues(alpha: 0.62),
+                                                  color: Colors.black.withValues(alpha: 0.48),
                                                   borderRadius: BorderRadius.circular(999),
                                                 ),
                                                 child: Row(
@@ -949,7 +990,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                                                   child: Container(
                                                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                                                     decoration: BoxDecoration(
-                                                      color: const Color(0xFF10B981).withValues(alpha: 0.85),
+                                                      color: AppColors.primary.withValues(alpha: 0.9),
                                                       borderRadius: BorderRadius.circular(999),
                                                     ),
                                                     child: Text(
@@ -967,7 +1008,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                                         ],
                                       ),
                                     ),
-                                    // Frosted Caption Pill
+                                    // Clean Frosted Caption Pill
                                     Positioned(
                                       left: 14,
                                       right: 14,
@@ -975,8 +1016,8 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                                         decoration: BoxDecoration(
-                                          color: Colors.black.withValues(alpha: 0.62),
-                                          borderRadius: BorderRadius.circular(20),
+                                          color: Colors.black.withValues(alpha: 0.50),
+                                          borderRadius: BorderRadius.circular(18),
                                           border: Border.all(color: Colors.white12),
                                         ),
                                         child: Text(
@@ -1013,7 +1054,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
               ),
             ),
 
-          // Pager indicator dots
+          // Pager indicator dots (SafeSolo Emerald)
           if (visibleMoments.length > 1) ...[
             const SizedBox(height: 10),
             Row(
@@ -1026,7 +1067,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                   width: active ? 18 : 6,
                   height: 6,
                   decoration: BoxDecoration(
-                    color: active ? const Color(0xFFFBBF24) : Colors.white24,
+                    color: active ? primaryAccent : (isDark ? Colors.white24 : AppColors.border),
                     borderRadius: BorderRadius.circular(999),
                   ),
                 );
@@ -1034,20 +1075,20 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
             ),
           ],
 
-          // Direct Safety Action Bar when viewing another person's Moment (especially NEED_CHECK_IN!)
+          // Direct Safety Action Bar when viewing another person's Moment
           if (isViewingOtherPerson) ...[
             const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 color: activeMoment.isNeedCheckIn
-                    ? const Color(0xFFD97706).withValues(alpha: 0.22)
-                    : Colors.white.withValues(alpha: 0.06),
+                    ? const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.20 : 0.14)
+                    : softBg,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: activeMoment.isNeedCheckIn
-                      ? const Color(0xFFF59E0B).withValues(alpha: 0.6)
-                      : Colors.white10,
+                      ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                      : (isDark ? AppDarkColors.border : AppColors.border),
                 ),
               ),
               child: Row(
@@ -1057,7 +1098,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                       key: const Key('locket_call_author_btn'),
                       onPressed: () => _callMomentAuthor(activeMoment, SafeCallType.voice),
                       style: TextButton.styleFrom(
-                        foregroundColor: const Color(0xFF34D399),
+                        foregroundColor: isDark ? const Color(0xFF34D399) : const Color(0xFF059669),
                         padding: const EdgeInsets.symmetric(vertical: 6),
                         minimumSize: Size.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1074,7 +1115,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                       key: const Key('locket_video_author_btn'),
                       onPressed: () => _callMomentAuthor(activeMoment, SafeCallType.video),
                       style: TextButton.styleFrom(
-                        foregroundColor: const Color(0xFF60A5FA),
+                        foregroundColor: isDark ? const Color(0xFF60A5FA) : const Color(0xFF0284C7),
                         padding: const EdgeInsets.symmetric(vertical: 6),
                         minimumSize: Size.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1091,7 +1132,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                       key: const Key('locket_dm_author_btn'),
                       onPressed: () => _openDirectChatForMoment(activeMoment),
                       style: TextButton.styleFrom(
-                        foregroundColor: const Color(0xFFFBBF24),
+                        foregroundColor: isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
                         padding: const EdgeInsets.symmetric(vertical: 6),
                         minimumSize: Size.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1108,9 +1149,9 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
             ),
           ],
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
 
-          // Locket Reaction Emoji Row + Recent Reply
+          // Reaction Emoji Row + Recent Reply (Light & Dark Adaptive)
           if (activeMoment != null) ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1123,12 +1164,17 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.09),
+                      color: count > 0 ? primarySoft : softBg,
                       borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: count > 0
+                            ? primaryAccent.withValues(alpha: 0.4)
+                            : (isDark ? AppDarkColors.border : AppColors.border),
+                      ),
                     ),
                     child: Text(
                       count > 0 ? '$emoji $count' : emoji,
-                      style: const TextStyle(fontSize: 15, color: Colors.white),
+                      style: TextStyle(fontSize: 14.5, color: textPrimary, fontWeight: FontWeight.w600),
                     ),
                   ),
                 );
@@ -1140,10 +1186,11 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                 borderRadius: BorderRadius.circular(12),
                 onTap: () => _openDirectChatForMoment(activeMoment),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.06),
+                    color: softBg,
                     borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: isDark ? AppDarkColors.border : AppColors.border),
                   ),
                   child: Row(
                     children: [
@@ -1152,13 +1199,13 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                           '💬 ${activeMoment.replies.last.userName}: ${activeMoment.replies.last.message}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                          style: TextStyle(color: textSecondary, fontSize: 12),
                         ),
                       ),
                       const SizedBox(width: 6),
-                      const Text(
+                      Text(
                         'Mở chat →',
-                        style: TextStyle(color: Color(0xFFFBBF24), fontSize: 11, fontWeight: FontWeight.w700),
+                        style: TextStyle(color: primaryAccent, fontSize: 11.5, fontWeight: FontWeight.w700),
                       ),
                     ],
                   ),
@@ -1168,7 +1215,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
             ],
           ],
 
-          // Bottom Action Row: Quick Story Reply Input (mirrors to Tin nhắn!) + Iconic Locket Shutter Button
+          // Bottom Action Row: Quick Story Reply Input + Iconic SafeSolo Emerald Shutter Button
           Row(
             children: [
               Expanded(
@@ -1176,22 +1223,30 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                   key: const Key('locket_reply_field'),
                   controller: _replyController,
                   enabled: activeMoment != null,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  style: TextStyle(color: textPrimary, fontSize: 13),
                   decoration: InputDecoration(
                     hintText: activeMoment != null
                         ? 'Trả lời Khoảnh khắc của ${activeMoment.authorName}...'
                         : 'Chụp Khoảnh khắc đầu tiên để bắt đầu...',
-                    hintStyle: const TextStyle(color: Colors.white38, fontSize: 12.5),
+                    hintStyle: TextStyle(color: textSecondary.withValues(alpha: 0.75), fontSize: 12.5),
                     filled: true,
-                    fillColor: const Color(0xFF1E293B),
+                    fillColor: isDark ? AppDarkColors.input : AppColors.input,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: isDark ? AppDarkColors.border : AppColors.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: primaryAccent, width: 1.5),
+                    ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide.none,
+                      borderSide: BorderSide(color: isDark ? AppDarkColors.border : AppColors.border),
                     ),
                     suffixIcon: activeMoment != null
                         ? IconButton(
-                            icon: const Icon(Icons.send_rounded, color: Color(0xFFFBBF24), size: 18),
+                            icon: Icon(Icons.send_rounded, color: primaryAccent, size: 18),
                             onPressed: () {
                               final txt = _replyController.text.trim();
                               if (txt.isEmpty) return;
@@ -1214,7 +1269,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                 ),
               ),
               const SizedBox(width: 10),
-              // Iconic Locket Shutter Button
+              // SafeSolo Emerald Shutter Button
               GestureDetector(
                 key: const Key('locket_capture_btn'),
                 onTap: _isUploading ? null : () => _openCaptureFlow(appProvider),
@@ -1223,21 +1278,50 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
                   height: 52,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFFFBBF24), width: 3),
+                    border: Border.all(color: primaryAccent, width: 2.8),
                   ),
                   padding: const EdgeInsets.all(3),
                   child: Container(
                     decoration: const BoxDecoration(
                       shape: BoxShape.circle,
-                      color: Colors.white,
+                      gradient: AppColors.safeGradient,
                     ),
                     child: _isUploading
                         ? const Padding(
                             padding: EdgeInsets.all(10),
-                            child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFF0F172A)),
+                            child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
                           )
-                        : const Icon(Icons.camera_alt_rounded, color: Color(0xFF0F172A), size: 24),
+                        : const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 23),
                   ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 10),
+
+          // Row 2: Dedicated Quick Safety Capture Presets (visually distinct from author filters)
+          Row(
+            children: [
+              Expanded(
+                child: _quickPresetPill(
+                  key: const Key('locket_preset_arrival'),
+                  label: '🏠 Báo đã về nhà',
+                  color: const Color(0xFF10B981),
+                  isDark: isDark,
+                  centered: true,
+                  onTap: () => _openCaptureFlow(appProvider, initialMomentType: 'SAFE_ARRIVAL'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _quickPresetPill(
+                  key: const Key('locket_preset_need_checkin'),
+                  label: '💛 Hơi mệt · Cần để ý',
+                  color: const Color(0xFFF59E0B),
+                  isDark: isDark,
+                  centered: true,
+                  onTap: () => _openCaptureFlow(appProvider, initialMomentType: 'NEED_CHECK_IN'),
                 ),
               ),
             ],
@@ -1251,24 +1335,31 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
     Key? key,
     required String label,
     required Color color,
+    required bool isDark,
+    bool centered = false,
     required VoidCallback onTap,
   }) {
+    final isEmerald = color == const Color(0xFF10B981) || color == AppColors.primary;
+    final fg = isEmerald
+        ? (isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857))
+        : (isDark ? const Color(0xFFFDE68A) : const Color(0xFFB45309));
     return GestureDetector(
       key: key,
       onTap: _isUploading ? null : onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
         decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.2),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: color.withValues(alpha: 0.65)),
+          color: color.withValues(alpha: isDark ? 0.18 : 0.11),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: color.withValues(alpha: isDark ? 0.5 : 0.35)),
         ),
+        alignment: centered ? Alignment.center : null,
         child: Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            color: color == const Color(0xFF10B981)
-                ? const Color(0xFF6EE7B7)
-                : const Color(0xFFFDE68A),
+            color: fg,
             fontSize: 11.5,
             fontWeight: FontWeight.w800,
           ),
@@ -1277,8 +1368,9 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
     );
   }
 
-  Widget _filterPill(String id, String label) {
+  Widget _filterPill(String id, String label, {required bool isDark}) {
     final selected = _selectedAuthorFilter == id;
+    final primaryAccent = isDark ? AppDarkColors.primary : AppColors.primary;
     return GestureDetector(
       onTap: () => setState(() {
         _selectedAuthorFilter = id;
@@ -1287,13 +1379,16 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFFFBBF24) : Colors.white.withValues(alpha: 0.08),
+          color: selected ? primaryAccent : (isDark ? AppDarkColors.cardSoft : AppColors.cardSoft),
           borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected ? primaryAccent : (isDark ? AppDarkColors.border : AppColors.border),
+          ),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: selected ? const Color(0xFF0F172A) : Colors.white70,
+            color: selected ? Colors.white : (isDark ? AppDarkColors.textSecondary : AppColors.textSecondary),
             fontSize: 11.5,
             fontWeight: FontWeight.w700,
           ),
@@ -1369,14 +1464,20 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sheetBg = isDark ? AppDarkColors.surface : AppColors.surface;
+    final softBg = isDark ? AppDarkColors.cardSoft : AppColors.cardSoft;
+    final borderColor = isDark ? AppDarkColors.border : AppColors.border;
+    final textPrimary = isDark ? AppDarkColors.textPrimary : AppColors.textPrimary;
+    final textSecondary = isDark ? AppDarkColors.textSecondary : AppColors.textSecondary;
     final badgeColor = _momentType == 'NEED_CHECK_IN'
         ? const Color(0xFFD97706)
-        : const Color(0xFF10B981);
+        : AppColors.primary;
 
     return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF0F172A),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      decoration: BoxDecoration(
+        color: sheetBg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       ),
       padding: EdgeInsets.fromLTRB(
         20,
@@ -1391,22 +1492,25 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
             Container(
               width: 44,
               height: 4,
-              decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(999)),
+              decoration: BoxDecoration(
+                color: isDark ? Colors.white24 : AppColors.border,
+                borderRadius: BorderRadius.circular(999),
+              ),
             ),
             const SizedBox(height: 14),
-            const Text(
+            Text(
               'Gửi Khoảnh khắc An Toàn',
-              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
+              style: TextStyle(color: textPrimary, fontSize: 17, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 12),
             // 3 SafeSolo Safety Moment Mode Selector
             Row(
               children: [
-                _modeChip('NORMAL_SAFE', '🟢 Bình an', const Color(0xFF10B981)),
+                _modeChip('NORMAL_SAFE', '🟢 Bình an', AppColors.primary, isDark),
                 const SizedBox(width: 6),
-                _modeChip('SAFE_ARRIVAL', '🏠 Đã về nhà', const Color(0xFF059669)),
+                _modeChip('SAFE_ARRIVAL', '🏠 Đã về nhà', const Color(0xFF059669), isDark),
                 const SizedBox(width: 6),
-                _modeChip('NEED_CHECK_IN', '💛 Cần để ý', const Color(0xFFF59E0B)),
+                _modeChip('NEED_CHECK_IN', '💛 Cần để ý', const Color(0xFFF59E0B), isDark),
               ],
             ),
             const SizedBox(height: 12),
@@ -1414,14 +1518,14 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
             AspectRatio(
               aspectRatio: 1.0,
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(30),
+                borderRadius: BorderRadius.circular(28),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     if (!kIsWeb)
                       Image.file(File(widget.photoPath), fit: BoxFit.cover)
                     else
-                      Container(color: const Color(0xFF1E293B)),
+                      Container(color: softBg),
                     Positioned(
                       top: 12,
                       left: 12,
@@ -1445,7 +1549,7 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                               decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.65),
+                                color: Colors.black.withValues(alpha: 0.6),
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: const Text(
@@ -1468,7 +1572,7 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
                           hintText: 'Thêm lời nhắn bình an...',
                           hintStyle: const TextStyle(color: Colors.white60),
                           filled: true,
-                          fillColor: Colors.black.withValues(alpha: 0.62),
+                          fillColor: Colors.black.withValues(alpha: 0.56),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(20),
                             borderSide: BorderSide.none,
@@ -1487,10 +1591,18 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
               children: _safetyTags.map((tag) {
                 final selected = _selectedTag == tag;
                 return ChoiceChip(
-                  label: Text(tag, style: TextStyle(fontSize: 11.5, color: selected ? Colors.black : Colors.white70)),
+                  label: Text(
+                    tag,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: selected ? Colors.white : textSecondary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                   selected: selected,
-                  selectedColor: const Color(0xFFFBBF24),
-                  backgroundColor: const Color(0xFF1E293B),
+                  selectedColor: AppColors.primary,
+                  backgroundColor: softBg,
+                  side: BorderSide(color: selected ? AppColors.primary : borderColor),
                   onSelected: (_) => setState(() => _selectedTag = tag),
                 );
               }).toList(),
@@ -1502,6 +1614,7 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
                   child: ChoiceChip(
                     label: const Text('Tất cả người bảo hộ'),
                     selected: _visibility == 'ALL_GUARDIANS',
+                    selectedColor: isDark ? AppDarkColors.primarySoft : AppColors.primarySoft,
                     onSelected: (_) => setState(() => _visibility = 'ALL_GUARDIANS'),
                   ),
                 ),
@@ -1510,6 +1623,7 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
                   child: ChoiceChip(
                     label: const Text('Chỉ gia đình'),
                     selected: _visibility == 'FAMILY_ONLY',
+                    selectedColor: isDark ? AppDarkColors.primarySoft : AppColors.primarySoft,
                     onSelected: (_) => setState(() => _visibility = 'FAMILY_ONLY'),
                   ),
                 ),
@@ -1523,8 +1637,8 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
                 style: ElevatedButton.styleFrom(
                   backgroundColor: _momentType == 'NEED_CHECK_IN'
                       ? const Color(0xFFF59E0B)
-                      : const Color(0xFFFBBF24),
-                  foregroundColor: const Color(0xFF0F172A),
+                      : AppColors.primary,
+                  foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                 ),
                 onPressed: () {
@@ -1542,7 +1656,7 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
                   _momentType == 'NEED_CHECK_IN'
                       ? 'Gửi tín hiệu Cần để ý tới người thân'
                       : 'Gửi Khoảnh khắc & Gia hạn điểm danh',
-                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5),
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
                 ),
               ),
             ),
@@ -1552,7 +1666,7 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
     );
   }
 
-  Widget _modeChip(String type, String label, Color accent) {
+  Widget _modeChip(String type, String label, Color accent, bool isDark) {
     final selected = _momentType == type;
     return Expanded(
       child: GestureDetector(
@@ -1560,9 +1674,11 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
-            color: selected ? accent : const Color(0xFF1E293B),
+            color: selected ? accent : (isDark ? AppDarkColors.cardSoft : AppColors.cardSoft),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: selected ? accent : Colors.white12),
+            border: Border.all(
+              color: selected ? accent : (isDark ? AppDarkColors.border : AppColors.border),
+            ),
           ),
           alignment: Alignment.center,
           child: Text(
@@ -1570,7 +1686,7 @@ class _LocketCaptureComposerSheetState extends State<_LocketCaptureComposerSheet
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: selected ? Colors.white : Colors.white70,
+              color: selected ? Colors.white : (isDark ? AppDarkColors.textSecondary : AppColors.textSecondary),
               fontSize: 11.5,
               fontWeight: FontWeight.w800,
             ),

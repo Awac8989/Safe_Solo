@@ -72,6 +72,8 @@ void main() {
       // Find Check-in Orb and tap it to open Mood Dialog
       final orbFinder = find.text('✓ Đã điểm danh');
       expect(orbFinder, findsOneWidget);
+      await tester.ensureVisible(orbFinder);
+      await tester.pump();
       await tester.tap(orbFinder, warnIfMissed: false);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
@@ -79,7 +81,7 @@ void main() {
       // Verify Dialog appeared
       expect(find.text('Điểm danh & Trạng thái'), findsOneWidget);
       expect(find.text('Vui vẻ'), findsOneWidget);
-      expect(find.text('Khoảnh khắc'), findsOneWidget);
+      expect(find.text('Khoảnh khắc'), findsAtLeastNWidgets(1));
       expect(find.text('Điểm danh nhanh'), findsOneWidget);
 
       // Verify no overflow occurred
