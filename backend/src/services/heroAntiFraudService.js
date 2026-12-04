@@ -5,6 +5,7 @@ const RescueIncident = require('../models/RescueIncident');
 const VolunteerResponse = require('../models/VolunteerResponse');
 const User = require('../models/User');
 const { haversineKm } = require('../lib/utils');
+const mlRuntime = require('../ml/mlRuntime');
 
 // ============================================================================
 // NHÓM 35 — ĐỘNG CƠ PHÒNG CHỐNG KẺ GIAN 2 CHIỀU & AN NINH ZERO-TRUST
@@ -241,9 +242,10 @@ async function evaluateSosAmbushRisk(victimDoc, incidentContext = {}) {
   }
 
   // 6. Bật-Hủy SOS lặp lại trong 60 phút (Baiting pattern)
+  let recentCancelledCount = 0;
   if (victimDoc?._id) {
     const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
-    const recentCancelledCount = await RescueIncident.countDocuments({
+    recentCancelledCount = await RescueIncident.countDocuments({
       victimId: String(victimDoc._id),
       status: { $in: ['CANCELLED_FALSE_ALARM', 'RECONCILED_TIMEOUT'] },
       createdAt: { $gte: oneHourAgo },
@@ -265,7 +267,62 @@ async function evaluateSosAmbushRisk(victimDoc, incidentContext = {}) {
     signals.push('WATCH_CALM_HR_CONFLICT');
   }
 
-  const clampedScore = Math.min(100, Math.max(0, Math.round(score)));
+  const hardFloorScore = Math.min(100, Math.max(0, Math.round(score)));
+
+  // 8. Nhóm 37 (ML-5): Hybrid Safety Floor + Explainable Ambush & Fraud ML Classifier (XAI)
+  // Tuyệt đối không hạ thấp ngưỡng sàn an toàn từ 7 quy tắc cứng ở trên.
+  const accountAgeHours = victimDoc?.createdAt
+    ? Math.max(0.5, (now.getTime() - new Date(victimDoc.createdAt).getTime()) / (3600 * 1000))
+    : 720;
+  const verifiedContactsCount = Array.isArray(victimDoc?.emergencyContacts)
+    ? victimDoc.emergencyContacts.filter((c) => c.verificationStatus === 'VERIFIED').length
+    : Number(incidentContext.verifiedContactsCount ?? 1);
+  const derivedCancelRate =
+    incidentContext.cancelRate30d != null
+      ? Number(incidentContext.cancelRate30d)
+      : Math.min(1.0, strikes * 0.25 + recentCancelledCount * 0.2 + (onWatchlist ? 0.2 : 0));
+  const gpsJitterAnomaly =
+    incidentContext.gpsJitterAnomaly != null
+      ? Number(incidentContext.gpsJitterAnomaly)
+      : signals.includes('MOCK_GPS_DETECTED_ON_VICTIM') || signals.includes('IMPOSSIBLE_LOCATION_JUMP')
+        ? 0.92
+        : 0.08;
+  const maxVelocityKmh =
+    incidentContext.maxVelocityKmh != null
+      ? Number(incidentContext.maxVelocityKmh)
+      : signals.includes('IMPOSSIBLE_LOCATION_JUMP')
+        ? 320
+        : 22;
+
+  const mlResult = mlRuntime.inferAmbushFraudWithXai({
+    accountAgeHours,
+    cancelRate30d: derivedCancelRate,
+    isNightWindow: isNight,
+    isolatedAreaScore:
+      incidentContext.isolatedAreaScore ??
+      (isNight && signals.includes('HIGH_RISK_SECURITY_CATEGORY') ? 0.72 : 0.22),
+    gpsJitterAnomaly,
+    maxVelocityKmh,
+    priorColocationFlag: Boolean(incidentContext.priorColocationFlag),
+    repeatPairCount30d: Number(incidentContext.repeatPairCount30d || 0),
+    textBaitingScore: Number(
+      incidentContext.textBaitingScore ?? (signals.includes('WATCH_CALM_HR_CONFLICT') ? 0.55 : 0.05),
+    ),
+    deviceSwitchCount: Number(incidentContext.deviceSwitchCount || 0),
+    avgResolveSeconds: Number(
+      incidentContext.avgResolveSeconds ?? (recentCancelledCount >= 2 ? 120 : 1200),
+    ),
+    verifiedContactsCount,
+  });
+
+  // Chỉ cho phép ML nâng điểm lên khi xác suất rõ ràng (>= 0.45) để giữ ổn định ca sạch ban ngày,
+  // và tuyệt đối không bao giờ hạ thấp hơn hardFloorScore.
+  const mlContributionScore = mlResult.probability >= 0.45 ? mlResult.riskScore : 0;
+  const clampedScore = Math.min(100, Math.max(hardFloorScore, mlContributionScore));
+  if (mlContributionScore > hardFloorScore && mlResult.probability >= 0.6) {
+    signals.push('ML5_EXPLAINABLE_FRAUD_ELEVATION');
+  }
+
   let level = 'LOW';
   if (clampedScore >= 80) level = 'AMBUSH_SUSPECT';
   else if (clampedScore >= 60) level = 'HIGH_RISK';
@@ -277,6 +334,11 @@ async function evaluateSosAmbushRisk(victimDoc, incidentContext = {}) {
 
   return {
     score: clampedScore,
+    hardFloorScore,
+    mlFraudProbability: mlResult.probability,
+    mlRiskScore: mlResult.riskScore,
+    mlModelVersion: mlResult.modelVersion,
+    xaiTopDrivers: mlResult.topRiskDrivers,
     level,
     signals,
     enforceBuddyPair,

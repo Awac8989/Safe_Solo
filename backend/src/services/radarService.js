@@ -38,6 +38,9 @@ const {
 const {
   recompute360AndSettleRewards,
 } = require('./heroEvaluationRewardService');
+const {
+  scoreHeroCandidateWithMl,
+} = require('./mlIntelligenceService');
 
 const HERO_GPS_FRESHNESS_MS = Number(process.env.HERO_GPS_FRESHNESS_MS || 15 * 60 * 1000);
 const SBAR_HMAC_SECRET =
@@ -1003,7 +1006,7 @@ class RadarService {
 
         const rescuesScore = Math.min(100, Number(item.rescuesCount || 0) * 10);
 
-        const dispatchScore = Math.min(
+        const baseDispatchScore = Math.min(
           100,
           Math.round(
             distScore * 0.35 +
@@ -1016,11 +1019,40 @@ class RadarService {
           ),
         );
 
+        // Nhóm 37 (ML-4): Kết hợp dự đoán ETA thực tế + xác suất Hiệp sĩ nhận & hoàn thành ca
+        const mlDispatch = scoreHeroCandidateWithMl(
+          {
+            distanceKm,
+            heroVehicleType: vehicle,
+            rescuesCount: item.rescuesCount || 0,
+            lastKnownLocation: item.lastKnownLocation,
+            skillMatchScore,
+            professionBonus,
+            equipmentScore,
+            trustScore,
+          },
+          {
+            isRainOrFloodNearby: Boolean(options.isRainOrFloodNearby),
+            urbanDensityFactor: options.urbanDensityFactor ?? 0.65,
+          },
+        );
+
+        // Hòa trộn có kiểm soát: 65% khung điểm nghiệp vụ chuẩn + 35% ML-4 ETA/Accept Ranker
+        const dispatchScore = Math.min(
+          100,
+          Math.round(baseDispatchScore * 0.65 + mlDispatch.mlDispatchScore * 0.35),
+        );
+
         return {
           ...sanitizeCrossPartyUser(item),
           distanceKm,
           dutyRadiusKm: heroDutyRadiusKm,
           dispatchScore,
+          baseDispatchScore,
+          predictedEtaMin: mlDispatch.predictedEtaMin,
+          acceptProbability: mlDispatch.acceptProbability,
+          mlDispatchScore: mlDispatch.mlDispatchScore,
+          dispatchReasonVi: mlDispatch.dispatchReasonVi,
           skillMatchScore,
           equipmentScore,
           professionBonus,
@@ -1036,7 +1068,7 @@ class RadarService {
         };
       })
       .filter((item) => item !== null)
-      .sort((a, b) => b.dispatchScore - a.dispatchScore || a.distanceKm - b.distanceKm);
+      .sort((a, b) => b.dispatchScore - a.dispatchScore || a.predictedEtaMin - b.predictedEtaMin || a.distanceKm - b.distanceKm);
   }
 
   async getNearbyIncidents(volunteerLat, volunteerLng, volunteerId, radiusKm = 4.5) {

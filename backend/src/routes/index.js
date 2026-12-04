@@ -79,6 +79,7 @@ const safetyTimerRoutes = require('./safetyTimerRoutes');
 const soloCareAiRoutes = require('./soloCareAiRoutes');
 const friendRoutes = require('./friendRoutes');
 const heroProRoutes = require('./heroProRoutes');
+const mlRoutes = require('./mlRoutes');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 
 const apiRouter = express.Router();
@@ -111,6 +112,7 @@ apiRouter.use('/safety-timers', safetyTimerRoutes);
 apiRouter.use('/ai/solocare', soloCareAiRoutes);
 apiRouter.use('/friends', friendRoutes);
 apiRouter.use('/hero-pro', heroProRoutes);
+apiRouter.use('/ml', mlRoutes);
 
 // Legacy/Admin Routes (SQLite)
 apiRouter.post('/users/register', registerUser);

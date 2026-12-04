@@ -44,6 +44,7 @@ import 'views/emergency/cpr_coach_screen.dart';
 import 'views/circle/family_circle_hub_page.dart';
 import 'services/widget_service.dart';
 import 'services/tflite_ai_engine.dart';
+import 'services/edge_ml_suite_service.dart';
 import 'services/offline_sync_engine.dart';
 import 'core/widgets/app_shell.dart';
 import 'core/widgets/main_navigation.dart';
@@ -52,6 +53,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppConstants.loadPersistedBaseUrl();
   unawaited(TfLiteAiEngine.instance.initialize());
+  unawaited(EdgeMlSuiteService.instance.initialize());
   unawaited(OfflineSyncEngine.instance.initialize());
   if (!kIsWeb) {
     unawaited(

@@ -21,6 +21,7 @@ import {
   X,
   Flame,
   ShieldCheck,
+  BrainCircuit,
 } from "lucide-react";
 import {
   AreaChart,
@@ -42,6 +43,7 @@ import {
 import { Topbar } from "@/components/Topbar";
 import { fetchAnalyticsDashboard } from "@/lib/api";
 import { exportWorkbook } from "@/lib/excel";
+import { MlIntelligenceCenterSection } from "@/components/MlIntelligenceCenterSection";
 
 export const Route = createFileRoute("/analytics")({
   head: () => ({
@@ -142,6 +144,7 @@ function ChartCard({
 
 function AnalyticsDashboard() {
   const [days, setDays] = useState(30);
+  const [activeTab, setActiveTab] = useState<"overview" | "ml_ops">("overview");
   const [showReportModal, setShowReportModal] = useState(false);
 
   const { data, isLoading, error } = useQuery({
@@ -227,11 +230,10 @@ function AnalyticsDashboard() {
                 <button
                   key={d}
                   onClick={() => setDays(d)}
-                  className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
-                    days === d
+                  className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${days === d
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground"
-                  }`}
+                    }`}
                 >
                   {d} ngày
                 </button>
@@ -254,20 +256,46 @@ function AnalyticsDashboard() {
           </div>
         </div>
 
-        {isLoading && (
+        {/* Nhóm 37: Tab chuyển đổi giữa Tổng quan 115 & Trung tâm AI / Học máy 6 Mô hình */}
+        <div className="flex items-center gap-2 border-b border-border pb-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("overview")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${activeTab === "overview"
+                ? "bg-primary text-primary-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent"
+              }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" /> Tổng quan 115 &amp; SLA
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("ml_ops")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${activeTab === "ml_ops"
+                ? "bg-primary text-primary-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent"
+              }`}
+          >
+            <BrainCircuit className="h-3.5 w-3.5" /> AI &amp; Học máy (6 Mô hình)
+          </button>
+        </div>
+
+        {activeTab === "ml_ops" && <MlIntelligenceCenterSection />}
+
+        {activeTab === "overview" && isLoading && (
           <div className="flex items-center justify-center py-20">
             <div className="animate-spin rounded-full h-8 w-8 border-2 border-primary border-t-transparent" />
           </div>
         )}
 
-        {error && (
+        {activeTab === "overview" && error && (
           <div className="text-center text-destructive py-10">
             <AlertTriangle className="h-8 w-8 mx-auto mb-2" />
             <p className="text-sm">Không thể tải dữ liệu analytics.</p>
           </div>
         )}
 
-        {analytics && (
+        {activeTab === "overview" && analytics && (
           <>
             {/* KPI Cards: 8 thẻ chia 2 hàng cân đối 4x2 để hiển thị đầy đủ tiêu đề */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -469,11 +497,11 @@ function AnalyticsDashboard() {
                   {(analytics.escalationBreakdown.length > 0
                     ? analytics.escalationBreakdown
                     : [
-                        { level: "LEVEL_1", count: 0 },
-                        { level: "LEVEL_2", count: 0 },
-                        { level: "LEVEL_3", count: 0 },
-                        { level: "LEVEL_4", count: 0 },
-                      ]
+                      { level: "LEVEL_1", count: 0 },
+                      { level: "LEVEL_2", count: 0 },
+                      { level: "LEVEL_3", count: 0 },
+                      { level: "LEVEL_4", count: 0 },
+                    ]
                   ).map((item, i) => {
                     const maxCount = Math.max(
                       ...analytics.escalationBreakdown.map((e) => e.count),
@@ -600,11 +628,10 @@ function AnalyticsDashboard() {
                 <div className="mt-2 flex items-center justify-between rounded-lg bg-muted/20 border border-border px-3 py-2">
                   <span className="text-xs text-muted-foreground">Tỷ lệ báo động giả</span>
                   <span
-                    className={`text-sm font-bold tabular-nums ${
-                      analytics.falseAlarmRate.falseAlarmRatePercent > 10
+                    className={`text-sm font-bold tabular-nums ${analytics.falseAlarmRate.falseAlarmRatePercent > 10
                         ? "text-destructive"
                         : "text-success"
-                    }`}
+                      }`}
                   >
                     {analytics.falseAlarmRate.falseAlarmRatePercent}%
                   </span>

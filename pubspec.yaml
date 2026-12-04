@@ -87,6 +87,10 @@ flutter:
   assets:
     - assets/models/safesolo_ai.tflite
     - assets/models/safesolo_ai_metadata.json
+    - assets/models/safesolo_fall_multiclass.tflite
+    - assets/models/safesolo_fall_multiclass_metadata.json
+    - assets/models/safesolo_journey_anomaly.tflite
+    - assets/models/safesolo_journey_anomaly_metadata.json
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

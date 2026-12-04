@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'edge_ml_suite_service.dart';
 
 enum JourneyAnomalyPhase {
   monitoring,
@@ -57,6 +58,9 @@ class JourneyAnomalyService extends ChangeNotifier {
   double _lastDeviationMeters = 0;
   int _lastStationarySeconds = 0;
   int _confirmRemainingSeconds = 0;
+  double _lastMlRiskScore = 0.0;
+  JourneyMlRiskLevel _lastMlRiskLevel = JourneyMlRiskLevel.low;
+  List<String> _lastMlReasonsVi = const [];
   Timer? _countdownTimer;
 
   void Function({
@@ -85,6 +89,9 @@ class JourneyAnomalyService extends ChangeNotifier {
   int get lastStationarySeconds => _lastStationarySeconds;
   int get confirmRemainingSeconds => _confirmRemainingSeconds;
   bool get isAwaitingConfirm => _phase == JourneyAnomalyPhase.awaitingWatchConfirm;
+  double get lastMlRiskScore => _lastMlRiskScore;
+  JourneyMlRiskLevel get lastMlRiskLevel => _lastMlRiskLevel;
+  List<String> get lastMlReasonsVi => List.unmodifiable(_lastMlReasonsVi);
 
   void startMonitoring({
     required String journeyId,
@@ -173,11 +180,19 @@ class JourneyAnomalyService extends ChangeNotifier {
   }
 
   /// Nạp tọa độ GPS mới trong hành trình và kiểm tra 2 điều kiện bất thường
+  /// Nhóm 37 (ML-2): Tích hợp đánh giá rủi ro hành trình theo ngữ cảnh (.tflite)
   void ingestPosition({
     required double lat,
     required double lng,
     DateTime? timestamp,
     bool startCountdownTimer = true,
+    double? speedKmh,
+    double speedDeltaKmh = 0.0,
+    double headingChangeDeg = 10.0,
+    double heartRateDelta = 4.0,
+    double batteryPct = 70.0,
+    int nearbyHazardCount = 0,
+    bool useMlContextualFilter = false,
   }) {
     final jId = _journeyId;
     if (jId == null || _phase == JourneyAnomalyPhase.escalated) return;
@@ -207,7 +222,6 @@ class JourneyAnomalyService extends ChangeNotifier {
         ? haversineMeters(lat, lng, _destLat!, _destLng!)
         : 99999.0;
 
-    // 1. Kiểm tra Lệch tuyến đường > 300m
     if (hasDest) {
       _lastDeviationMeters = crossTrackDistanceMeters(
         lat: lat,
@@ -217,12 +231,91 @@ class JourneyAnomalyService extends ChangeNotifier {
         destLat: _destLat!,
         destLng: _destLng!,
       );
+    }
+
+    // Đánh giá thời gian đứng yên dự kiến trước khi chạy ML-2 ngữ cảnh
+    int currentStationarySec = _lastStationarySeconds;
+    if (_stationaryAnchorLat != null && _stationaryAnchorLng != null) {
+      final movedCheck = haversineMeters(
+        _stationaryAnchorLat!,
+        _stationaryAnchorLng!,
+        lat,
+        lng,
+      );
+      if (movedCheck <= defaultStationaryRadiusMeters &&
+          distToDest > defaultSafeDestRadiusMeters) {
+        currentStationarySec = now.difference(_stationarySince ?? now).inSeconds;
+      } else {
+        currentStationarySec = 0;
+      }
+    }
+
+    // Chạy ML-2 Edge TinyML (nếu đã nạp) để theo dõi điểm rủi ro ngữ cảnh & Top-2 lý do thân thiện
+    JourneyMlPrediction? mlPred;
+    if (EdgeMlSuiteService.instance.isJourneyModelReady) {
+      final isNight = now.hour >= 22 || now.hour < 5;
+      final isEvening = now.hour >= 19 && now.hour < 22;
+      final nightRisk = isNight ? 0.90 : (isEvening ? 0.55 : 0.15);
+      final totalTripMeters = (hasDest && _startLat != null && _startLng != null)
+          ? math.max(100.0, haversineMeters(_startLat!, _startLng!, _destLat!, _destLng!))
+          : 2000.0;
+      final progressRatio =
+          (1.0 - (distToDest / totalTripMeters)).clamp(0.0, 1.0);
+
+      mlPred = EdgeMlSuiteService.instance.evaluateJourneyRisk(
+        crossTrackMeters: _lastDeviationMeters,
+        stationarySeconds: currentStationarySec.toDouble(),
+        speedKmh: speedKmh ?? (currentStationarySec > 30 ? 0.0 : 24.0),
+        speedDeltaKmh: speedDeltaKmh,
+        headingChangeDeg: headingChangeDeg,
+        nightRiskFactor: nightRisk,
+        progressRatio: progressRatio,
+        nearbyHazardCount: nearbyHazardCount,
+        heartRateDelta: heartRateDelta,
+        batteryPct: batteryPct,
+      );
+      _lastMlRiskScore = mlPred.riskProbability;
+      _lastMlRiskLevel = mlPred.riskLevel;
+      _lastMlReasonsVi = mlPred.topReasonsVi;
+
+      // Khi bật bộ lọc ngữ cảnh ML-2: bắt sớm bất thường đêm khuya dù chưa vượt ngưỡng cứng
+      if (useMlContextualFilter && mlPred.riskProbability >= 0.75) {
+        final friendlyWhy = mlPred.topReasonsVi.isNotEmpty
+            ? mlPred.topReasonsVi.join(' · ')
+            : 'Phát hiện dấu hiệu bất thường trên hành trình';
+        _triggerWatchPrompt(
+          journeyId: jId,
+          kind: _lastDeviationMeters >= 200
+              ? JourneyAnomalyKind.routeDeviation
+              : JourneyAnomalyKind.stationaryOutsideSafeZone,
+          reason: friendlyWhy,
+          deviationMeters: _lastDeviationMeters,
+          stationarySeconds: currentStationarySec,
+          startCountdownTimer: startCountdownTimer,
+        );
+        return;
+      }
+    }
+
+    // 1. Kiểm tra Lệch tuyến đường > 300m
+    if (hasDest) {
       if (_lastDeviationMeters > deviationThresholdMeters) {
+        // Nếu bật bộ lọc ngữ cảnh ML-2 và xác suất rất thấp (rẽ đổ xăng / đường vòng ban ngày), không làm phiền
+        if (useMlContextualFilter &&
+            mlPred != null &&
+            mlPred.riskProbability < 0.35 &&
+            _lastDeviationMeters < 650) {
+          notifyListeners();
+          return;
+        }
+        final mlSuffix = (mlPred != null && mlPred.topReasonsVi.isNotEmpty)
+            ? ' (${mlPred.topReasonsVi.first})'
+            : '';
         _triggerWatchPrompt(
           journeyId: jId,
           kind: JourneyAnomalyKind.routeDeviation,
           reason:
-              'Lệch khỏi lộ trình dự kiến ${_lastDeviationMeters.round()}m (> ${deviationThresholdMeters.round()}m)',
+              'Lệch khỏi lộ trình dự kiến ${_lastDeviationMeters.round()}m (> ${deviationThresholdMeters.round()}m)$mlSuffix',
           deviationMeters: _lastDeviationMeters,
           stationarySeconds: 0,
           startCountdownTimer: startCountdownTimer,
@@ -250,6 +343,14 @@ class JourneyAnomalyService extends ChangeNotifier {
       final elapsed = now.difference(_stationarySince ?? now).inSeconds;
       _lastStationarySeconds = elapsed;
       if (elapsed >= stationaryThresholdSeconds) {
+        // Nếu bật bộ lọc ML-2: ban ngày kẹt xe nhẹ có xác suất rủi ro rất thấp -> giảm báo giả
+        if (useMlContextualFilter &&
+            mlPred != null &&
+            mlPred.riskProbability < 0.35 &&
+            elapsed < 420) {
+          notifyListeners();
+          return;
+        }
         _triggerWatchPrompt(
           journeyId: jId,
           kind: JourneyAnomalyKind.stationaryOutsideSafeZone,

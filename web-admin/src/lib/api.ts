@@ -4517,3 +4517,70 @@ export const submitTocClinicalAuditApi = async (
     },
   );
 };
+
+// ===== Nhóm 37: Full-Stack Domain Machine Learning Suite (6 Models) =====
+export type MlRegistryResponse = {
+  success: true;
+  loadedAt: string;
+  runtimeStatus: {
+    ml3RoutineDriftLoaded: boolean;
+    ml4DispatchEtaLoaded: boolean;
+    ml4DispatchRankerLoaded: boolean;
+    ml5AmbushFraudLoaded: boolean;
+    benchmarkReportLoaded: boolean;
+  };
+  benchmarkReport: {
+    generatedAt: string;
+    suiteVersion: string;
+    totalModels: number;
+    edgeTfliteModels: number;
+    serverMlModels: number;
+    methodology: {
+      splitStrategy: string;
+      leakagePrevention: string;
+      uncertainty: string;
+      explainability: string;
+    };
+    models: Record<string, Record<string, unknown>>;
+  } | null;
+};
+
+export type MlEarlyWarningItem = {
+  userId: string;
+  fullName: string;
+  phoneMasked?: string | null;
+  accountStatus: string;
+  riskProbability: number;
+  riskPercent: number;
+  riskLevel: "STABLE" | "WATCH" | "ATTENTION" | string;
+  personaLabelVi: string;
+  personaCode: string;
+  friendlySummary: string;
+  topSignals: Array<{
+    feature: string;
+    labelVi: string;
+    value: number;
+    contribution: number;
+    direction: string;
+  }>;
+  evaluatedAt: string;
+};
+
+export type MlEarlyWarningResponse = {
+  success: true;
+  scannedUsers: number;
+  attentionCount: number;
+  watchCount: number;
+  stableCount: number;
+  watchlist: MlEarlyWarningItem[];
+  generatedAt: string;
+};
+
+export const fetchMlRegistry = async () => {
+  return request<MlRegistryResponse>("/ml/registry");
+};
+
+export const fetchMlEarlyWarning = async (limit = 20) => {
+  return request<MlEarlyWarningResponse>(`/ml/early-warning?limit=${limit}`);
+};
+

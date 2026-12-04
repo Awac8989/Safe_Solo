@@ -36,6 +36,7 @@ import '../../services/native_alarm_bridge.dart';
 import 'widgets/disaster_alert_card.dart';
 import 'widgets/disaster_live_feed_section.dart';
 import 'widgets/quick_safety_convenience_dock.dart';
+import 'widgets/smart_wellness_insight_card.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -1073,6 +1074,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           _buildSafetyReadinessCompactCard(context, appProvider, strings),
           const SizedBox(height: 12),
           _buildWatchHealthGlanceCard(context, strings),
+          SmartWellnessInsightCard(
+            onCheckInNow: () => _handleCheckIn(null),
+          ),
           const HomeJourneyCard(),
           const SizedBox(height: 10),
           _buildSoloCareAiCard(context, strings),

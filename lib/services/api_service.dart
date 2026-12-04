@@ -3813,4 +3813,28 @@ class ApiService {
     final raw = (jsonDecode(response.body) as Map<String, dynamic>)['data'] as List? ?? [];
     return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
+
+  /// Nhóm 37 (ML-3): Lấy gợi ý chăm sóc sức khỏe & nhịp sinh hoạt 7 ngày bằng tiếng Việt thân thiện
+  Future<Map<String, dynamic>?> fetchWellnessInsight(String userId) async {
+    final cleanId = userId.trim();
+    if (cleanId.isEmpty) return null;
+    try {
+      final uri = Uri.parse(
+        '${AppConstants.backendBaseUrl}/ml/users/$cleanId/wellness-insight',
+      );
+      final response = await _safeRequest(
+        _client.get(uri, headers: _userHeaders(cleanId)),
+      );
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        final insight = body['insight'];
+        if (insight is Map) {
+          return Map<String, dynamic>.from(insight);
+        }
+      }
+    } catch (_) {
+      // Không chặn màn hình Home khi offline
+    }
+    return null;
+  }
 }

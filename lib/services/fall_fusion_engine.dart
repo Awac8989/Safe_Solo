@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'edge_ml_suite_service.dart';
 
 /// Các mức độ nhạy té ngã trên Galaxy Watch 5
 enum FallSensitivityProfile {
@@ -159,6 +160,9 @@ class FallFusionEngine extends ChangeNotifier {
   String? _rejectedReason;
   String _ppgAnomalyReason = 'Đang chờ tín hiệu PPG thật';
   double _fusionConfidence = 0.0;
+  FallMlClass? _lastMlFallClass;
+  double _lastMlFallConfidence = 0.0;
+  int _mlFalseAlarmsSuppressedCount = 0;
   Timer? _countdownTimer;
 
   // Rolling 32-sample waveforms for Phone & Web Admin TOC Drawer (chỉ chứa mẫu thật)
@@ -218,6 +222,9 @@ class FallFusionEngine extends ChangeNotifier {
   String? get rejectedReason => _rejectedReason;
   String get ppgAnomalyReason => _ppgAnomalyReason;
   double get fusionConfidence => _fusionConfidence;
+  FallMlClass? get lastMlFallClass => _lastMlFallClass;
+  double get lastMlFallConfidence => _lastMlFallConfidence;
+  int get mlFalseAlarmsSuppressedCount => _mlFalseAlarmsSuppressedCount;
   List<double> get gForceWaveform => List.unmodifiable(_gForceWaveform);
   List<double> get ppgWaveform => List.unmodifiable(_ppgWaveform);
 
@@ -675,6 +682,45 @@ class FallFusionEngine extends ChangeNotifier {
 
     if (_detectedFallType == DetectedFallType.softSlumpStrokeSuspect) {
       reasons.insert(0, 'Ngã khuỵu mềm nghi đột quỵ');
+    }
+
+    // Nhóm 37 (ML-1): Phân loại 5 lớp vận động & té ngã trên thiết bị (.tflite)
+    // Giữ nguyên khóa vật lý Off-Body và tự động nhận diện ngã khuỵu mềm / va chạm xe mạnh.
+    if (EdgeMlSuiteService.instance.isFallModelReady) {
+      final now = _clock();
+      final hrDelta = (_heartRate > 0 && _baselineHrBeforeImpact > 0)
+          ? (_heartRate - _baselineHrBeforeImpact).toDouble()
+          : null;
+      final spo2Drop = _spO2 > 0 ? (98.0 - _spO2).clamp(0.0, 20.0) : null;
+      final pred = EdgeMlSuiteService.instance.classifyFallEvent(
+        peakSvmG: _peakSvmG,
+        freeFallMinG: _hadFreeFallBeforeImpact ? 0.35 : 0.85,
+        peakGyroDegPerSec: _hasGyroSamples ? _impactPeakGyroDegPerSec : null,
+        baroAltitudeDeltaM: _hasBarometerSamples ? _impactBaroDeltaM : null,
+        orientationDeltaDeg: _hasOrientationSamples ? _orientationDeltaDeg : _impactTiltAngle,
+        stillnessRatio: _stillnessRatio,
+        postImpactSteps: _recoveryStepsInCountdown,
+        hrDeltaBpm: hrDelta,
+        spo2Drop: spo2Drop,
+        isOffWrist: _isOffWrist,
+        isNightFlag: now.hour >= 22 || now.hour < 5,
+      );
+      _lastMlFallClass = pred.predictedClass;
+      _lastMlFallConfidence = pred.confidence;
+      if (pred.isSoftSlumpStroke && pred.confidence >= 0.72) {
+        _detectedFallType = DetectedFallType.softSlumpStrokeSuspect;
+        if (!reasons.any((r) => r.contains('đột quỵ'))) {
+          reasons.insert(0, 'Nghi ngã khuỵu đột quỵ cần kiểm tra');
+        }
+        conf = math.max(conf, pred.confidence);
+      } else if (pred.isVehicularCrash && pred.confidence >= 0.75) {
+        reasons.insert(0, 'Nghi va chạm giao thông mạnh');
+        conf = math.max(conf, pred.confidence);
+      } else if (pred.isEmergency) {
+        conf = (conf * 0.6 + pred.confidence * 0.4).clamp(0.0, 0.99);
+      } else if (pred.isFalseAlarm && pred.confidence >= 0.85) {
+        _mlFalseAlarmsSuppressedCount++;
+      }
     }
 
     if (_ppgAnomalyReason.isEmpty && _heartRate == 0) {
