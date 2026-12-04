@@ -101,6 +101,8 @@ class RadarController {
           message: 'Successfully accepted rescue mission',
           incident: result.incident,
           response: result.response,
+          heroCard: result.heroCard,
+          tacticalMissionPacket: result.tacticalMissionPacket,
         },
       });
     } catch (error) {
@@ -145,15 +147,91 @@ class RadarController {
       const resolvedIncident = await radarService.resolveIncident(incidentId, req.user.id, {
         isFalseAlarm: Boolean(req.body?.isFalseAlarm),
         notes: String(req.body?.notes || '').trim(),
+        pin: req.body?.pin !== undefined ? String(req.body.pin) : '',
       });
 
       res.status(200).json({
         success: true,
         data: {
-          message: 'Incident resolved successfully',
+          message: resolvedIncident?.message || 'Incident resolved successfully',
           incident: resolvedIncident,
         },
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Hero declines dispatch with reason (0 penalty, instant pass to next hero)
+  // @route   POST /api/radar/:incidentId/decline
+  async declineIncident(req, res, next) {
+    try {
+      const { incidentId } = req.params;
+      const reason = String(req.body?.reason || 'BUSY').trim();
+      const result = await radarService.declineRescueIncident(incidentId, req.user.id, reason);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Hero safely aborts accepted mission (instant re-dispatch, resets ring2StartedAt)
+  // @route   POST /api/radar/:incidentId/abort
+  async abortIncident(req, res, next) {
+    try {
+      const { incidentId } = req.params;
+      const reason = String(req.body?.reason || 'VEHICLE_ISSUE').trim();
+      const result = await radarService.abortRescueIncident(incidentId, req.user.id, reason);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Verify 4-digit Mutual Safety Handshake between Hero and Victim
+  // @route   POST /api/radar/:incidentId/handshake-verify
+  async verifyHandshake(req, res, next) {
+    try {
+      const { incidentId } = req.params;
+      const code = String(req.body?.code || '').trim();
+      const result = await radarService.verifyRescueHandshake(incidentId, req.user.id, code);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Unlock Break-Glass doorCode & full Medical Profile (victim unconscious, GPS <= 80m)
+  // @route   POST /api/radar/:incidentId/break-glass
+  async unlockBreakGlass(req, res, next) {
+    try {
+      const { incidentId } = req.params;
+      const result = await radarService.unlockRescueBreakGlass(incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Victim updates live moving GPS telemetry for assigned Heroes & TOC
+  // @route   POST /api/radar/:incidentId/victim-telemetry
+  async updateVictimTelemetry(req, res, next) {
+    try {
+      const { incidentId } = req.params;
+      const result = await radarService.updateVictimTelemetry(incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Hero on scene requests real backup responder (CPR relief / AED / Security)
+  // @route   POST /api/radar/:incidentId/request-backup
+  async requestBackup(req, res, next) {
+    try {
+      const { incidentId } = req.params;
+      const result = await radarService.requestBackupResponder(incidentId, req.user.id, req.body || {});
+      res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
     }
@@ -374,7 +452,10 @@ class RadarController {
   async connectDoctorTeleConsultation(req, res, next) {
     try {
       const { incidentId, doctorProfile } = req.body;
-      const result = await radarService.connectDoctorTeleConsultation(incidentId, doctorProfile);
+      const result = await radarService.connectDoctorTeleConsultation(incidentId, {
+        ...(doctorProfile || {}),
+        requesterId: req.user?.id,
+      });
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -387,7 +468,10 @@ class RadarController {
   async issueVerbalMedicalOrder(req, res, next) {
     try {
       const { incidentId, orderData } = req.body;
-      const result = await radarService.issueVerbalMedicalOrder(incidentId, orderData);
+      const result = await radarService.issueVerbalMedicalOrder(incidentId, {
+        ...(orderData || {}),
+        requesterId: req.user?.id,
+      });
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);

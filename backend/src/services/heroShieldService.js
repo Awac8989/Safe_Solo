@@ -748,22 +748,29 @@ class HeroShieldService {
       consumedSuppliesNote: consumedSuppliesNote || 'Sơ cứu chấn thương & Bàn giao Kíp 115',
     });
 
-    // 3. Cập nhật User trong DB (+20 Trust Score, +200.000đ Quỹ Hiệp sĩ)
-    try {
-      const user = await User.findById(volunteerId);
-      if (user) {
-        user.trustScore = Math.min(5.0, (user.trustScore || 4.8) + 0.2);
-        user.rescuesCount = (user.rescuesCount || 0) + 1;
-        user.walletBalance = (user.walletBalance || 0) + 200000;
-        await user.save();
-      }
-    } catch (_) {}
+    // 3. Cập nhật User trong DB theo đúng thang chuẩn 0-100 (+20 Trust Score, +200.000đ Quỹ Hiệp sĩ, chống cộng đúp nếu đã thưởng)
+    const alreadyRewarded = Boolean(policy?.metadata?.bountyAwarded);
+    if (!alreadyRewarded) {
+      try {
+        const user = await User.findById(volunteerId);
+        if (user) {
+          const baseTrust = Number(user.trustScore || 70);
+          user.trustScore = Math.min(100, baseTrust + 20);
+          user.walletBalance = Number(user.walletBalance || 0) + 200000;
+          await user.save();
+        }
+        if (policy) {
+          policy.metadata = { ...(policy.metadata || {}), bountyAwarded: true };
+          await policy.save().catch(() => null);
+        }
+      } catch (_) {}
+    }
 
-    // 4. Phát socket thời gian thực sang Web Admin TOC
+    // 4. Phát socket có phạm vi rõ ràng tới Web Admin TOC và Hiệp sĩ (KHÔNG io.emit toàn mạng)
     try {
       const { getIo } = require('../sockets/socketServer');
       const io = getIo();
-      io.emit('heroshield:mission_completed', {
+      const completedPayload = {
         incidentId,
         volunteerId,
         ambulancePlate,
@@ -771,7 +778,9 @@ class HeroShieldService {
         verificationHash,
         voucherCode: voucher.voucherCode,
         completedAt: new Date().toISOString(),
-      });
+      };
+      io.to('admin_toc').emit('heroshield:mission_completed', completedPayload);
+      io.to(`user:${volunteerId}`).emit('heroshield:mission_completed', completedPayload);
     } catch (_) {}
 
     return {

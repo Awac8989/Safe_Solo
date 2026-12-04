@@ -2,9 +2,11 @@ const adminPortalService = require('../services/adminPortalService');
 const adminRealOpsService = require('../services/adminRealOpsService');
 const analyticsService = require('../services/analyticsService');
 
-async function getOverview(_req, res, next) {
+async function getOverview(req, res, next) {
   try {
-    const data = await adminPortalService.getOverview();
+    const data = await adminPortalService.getOverview({
+      demo: String(req.query?.demo || '').toLowerCase() === 'true',
+    });
     res.json({ success: true, data });
   } catch (error) {
     next(error);
@@ -609,6 +611,68 @@ async function adminEscalateCheckinSos(req, res, next) {
   }
 }
 
+async function dispatchHeroesToIncident(req, res, next) {
+  try {
+    const data = await adminPortalService.dispatchHeroesToIncident(req.params.id, {
+      ...(req.body || {}),
+      adminUser: req.adminUser || {},
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function expandIncidentRing(req, res, next) {
+  try {
+    const data = await adminPortalService.dispatchHeroesToIncident(req.params.id, {
+      ...(req.body || {}),
+      expandToRing2: true,
+      adminUser: req.adminUser || {},
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function reassignHeroForIncident(req, res, next) {
+  try {
+    const data = await adminPortalService.reassignHeroForIncident(req.params.id, {
+      ...(req.body || {}),
+      adminUser: req.adminUser || {},
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function escalateIncidentTo115(req, res, next) {
+  try {
+    const data = await adminPortalService.escalateIncidentTo115(req.params.id, {
+      ...(req.body || {}),
+      adminUser: req.adminUser || {},
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateHeroGovernance(req, res, next) {
+  try {
+    const data = await adminPortalService.updateHeroGovernance(
+      req.params.id,
+      req.body || {},
+      req.adminUser || {},
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getOverview,
   listUsers,
@@ -671,4 +735,9 @@ module.exports = {
   updateUserAccountStatus,
   adminVerifyUserSafe,
   adminEscalateCheckinSos,
+  dispatchHeroesToIncident,
+  expandIncidentRing,
+  reassignHeroForIncident,
+  escalateIncidentTo115,
+  updateHeroGovernance,
 };

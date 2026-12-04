@@ -10,8 +10,8 @@ const KYCDocumentSchema = new mongoose.Schema(
     frontImageUrl: { type: String, required: true },
     backImageUrl: { type: String, required: true },
     selfieImageUrl: { type: String, default: null },
-    faceMatchPercentage: { type: Number, default: 92 },
-    livenessVerified: { type: Boolean, default: true },
+    faceMatchPercentage: { type: Number, default: 0 },
+    livenessVerified: { type: Boolean, default: false },
 
     // Lớp 2: Bằng cấp & Thẻ ngành Chuyên môn bắt buộc (Y tá, Công an, Cứu hỏa, Thám hiểm)
     professionCategory: {
@@ -84,9 +84,9 @@ const KYCDocumentSchema = new mongoose.Schema(
     expiryDate: { type: Date, default: () => new Date(Date.now() + 365 * 24 * 3600 * 1000 * 2), index: true },
 
     // Lớp 3: Sát hạch kiến thức lý thuyết & tình huống thực địa (AHA / CNCH / Pháp lý)
-    theoryExamScore: { type: Number, default: 19 }, // Thang điểm 20
-    theoryExamPassed: { type: Boolean, default: true },
-    theoryExamTakenAt: { type: Date, default: Date.now },
+    theoryExamScore: { type: Number, default: 0 }, // Thang điểm 20 — chỉ chấm phía server
+    theoryExamPassed: { type: Boolean, default: false },
+    theoryExamTakenAt: { type: Date, default: null },
 
     // Cam kết tuân thủ Điều 87 Luật Khám chữa bệnh 2023 & Giới hạn thẩm quyền
     scopeOfPracticeAgreed: { type: Boolean, default: true },

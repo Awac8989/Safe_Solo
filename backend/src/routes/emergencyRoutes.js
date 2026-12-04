@@ -1,7 +1,7 @@
 const express = require('express');
 const emergencyController = require('../controllers/emergencyController');
 const radarController = require('../controllers/radarController');
-const auth = require('../middleware/auth');
+const authOrAdmin = require('../middleware/authOrAdmin');
 
 const router = express.Router();
 
@@ -9,21 +9,14 @@ const router = express.Router();
 router.post('/sms-inbound-relay', emergencyController.smsInboundRelay);
 router.get('/track/:shareToken', emergencyController.getPublicTracking);
 router.post('/track/:shareToken/ack', emergencyController.submitGuardianAck);
+
+// Tất cả các tuyến lâm sàng & SOS phía dưới bắt buộc xác thực JWT (User / Hero / Admin TOC)
+router.use(authOrAdmin);
+
 router.post('/:id/news2-triage', emergencyController.applyNews2Triage);
 router.post('/:id/mci-declare', emergencyController.declareMci);
 router.post('/:id/start-triage', emergencyController.applyStartTriage);
 router.post('/:id/hypothermia-care', emergencyController.recordHypothermiaShock);
-
-router.use((req, _res, next) => {
-  if (!req.headers['x-user-id']) {
-    const uid = (req.body && req.body.userId) || (req.query && req.query.userId);
-    if (uid) {
-      req.headers['x-user-id'] = String(uid);
-    }
-  }
-  next();
-});
-router.use(auth);
 
 router.post('/silent-sos', emergencyController.silentSos);
 router.post('/evidence/upload', emergencyController.uploadEvidence);

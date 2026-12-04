@@ -164,7 +164,7 @@ class KYCController {
     });
   }
 
-  // Sát hạch Trắc nghiệm & Tình huống Lâm sàng Trực tuyến (Clinical Exam)
+  // Sát hạch Trắc nghiệm & Tình huống Lâm sàng Trực tuyến (Server-side grading — chống gian lận score!)
   async submitClinicalExam(req, res, next) {
     try {
       const userId = req.user?.id || req.user?._id;
@@ -172,8 +172,34 @@ class KYCController {
         return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
 
-      const { score = 0, answers = [] } = req.body;
-      const finalScore = Number(score) || Math.min(20, (Array.isArray(answers) ? answers.filter(a => a.isCorrect).length : 18));
+      // Đáp án chuẩn 20 câu sát hạch AHA / PHTLS / Điều 87 Luật KCB 2023 (khớp 100% với ngân hàng đề SafeSolo)
+      const CLINICAL_EXAM_ANSWER_KEY = [
+        1, 2, 1, 1, 1, 2, 1, 1, 1, 1,
+        0, 1, 2, 0, 1, 1, 2, 0, 1, 0,
+      ];
+
+      const { answers } = req.body || {};
+      if (!Array.isArray(answers) || answers.length < CLINICAL_EXAM_ANSWER_KEY.length) {
+        return res.status(400).json({
+          success: false,
+          error: `Vui lòng gửi đầy đủ đáp án của cả ${CLINICAL_EXAM_ANSWER_KEY.length} câu hỏi sát hạch để hệ thống chấm điểm.`,
+        });
+      }
+
+      let finalScore = 0;
+      for (let i = 0; i < CLINICAL_EXAM_ANSWER_KEY.length; i += 1) {
+        const rawAns = answers[i];
+        const selected =
+          typeof rawAns === 'number'
+            ? rawAns
+            : typeof rawAns === 'object' && rawAns !== null
+              ? Number(rawAns.selectedIndex ?? rawAns.answer ?? -1)
+              : Number(rawAns);
+        if (selected === CLINICAL_EXAM_ANSWER_KEY[i]) {
+          finalScore += 1;
+        }
+      }
+
       const isPassed = finalScore >= 18; // Chuẩn >= 90% (18/20 câu)
 
       const document = await KYCDocument.findOneAndUpdate(
@@ -193,6 +219,7 @@ class KYCController {
           : `Rất tiếc bạn chưa đạt điểm tối thiểu (${finalScore}/20 điểm - Yêu cầu >= 18/20). Vui lòng ôn luyện và thi lại!`,
         data: {
           score: finalScore,
+          totalQuestions: CLINICAL_EXAM_ANSWER_KEY.length,
           isPassed,
           documentId: document._id,
         },

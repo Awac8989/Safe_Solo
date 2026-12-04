@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -58,9 +60,22 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
   GoogleMapController? _mapController;
   Timer? _elapsedTicker;
   Timer? _backendSyncTicker;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  bool _isOffline = false;
   int _elapsedSeconds = 0;
   Map<String, dynamic>? _realNearbyAed;
   bool _aedLookupDone = false;
+  double? _lastSentVictimLat;
+  double? _lastSentVictimLng;
+  bool _verifyingHandshake = false;
+  String? _joinedChatRoomId;
+  AppProvider? _appProviderRef;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _appProviderRef = context.read<AppProvider>();
+  }
 
   final SurvivalSirenService _sirenService = SurvivalSirenService.instance;
 
@@ -88,14 +103,84 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
       }
     });
 
-    // Định kỳ đồng bộ trạng thái sự cố từ Backend mỗi 6 giây
+    // Định kỳ đồng bộ trạng thái sự cố + đẩy GPS sống của nạn nhân lên server mỗi 6 giây
     _backendSyncTicker = Timer.periodic(const Duration(seconds: 6), (_) {
       if (mounted) {
         context.read<AppProvider>().syncActiveIncidentFromBackend();
+        unawaited(_pushVictimLiveGpsIfMoved());
       }
     });
 
+    if (!WatchSyncManager.kIsTesting) {
+      ChatService.instance.addMessageListener(_onIncomingChatMessage);
+      _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+        final offline = results.isEmpty || results.every((r) => r == ConnectivityResult.none);
+        if (mounted && offline != _isOffline) {
+          setState(() => _isOffline = offline);
+        }
+      });
+    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) => _initRealIncidentContext());
+  }
+
+  void _onIncomingChatMessage(Map<String, dynamic> msg) {
+    if (!mounted) return;
+    final roomId = (msg['roomId'] ?? '').toString();
+    if (_joinedChatRoomId != null && roomId.isNotEmpty && roomId != _joinedChatRoomId) {
+      return;
+    }
+    final provider = context.read<AppProvider>();
+    final senderId = (msg['senderId'] ?? '').toString();
+    if (senderId.isNotEmpty && senderId == provider.user?.id) {
+      return; // đã append cục bộ khi gửi
+    }
+    final senderName = (msg['senderName'] ??
+            (msg['sender'] is Map ? msg['sender']['fullName'] : null) ??
+            'Hiệp sĩ / Người thân')
+        .toString();
+    final content = (msg['content'] ?? '').toString();
+    final type = (msg['messageType'] ?? 'TEXT').toString().toUpperCase();
+    final text = content.isNotEmpty
+        ? content
+        : (type == 'VOICE' ? '🎤 Tin nhắn thoại hiện trường' : 'Tin nhắn khẩn cấp');
+    setState(() {
+      _messages.add(_EmergencyMessage(author: senderName, text: text));
+    });
+  }
+
+  Future<void> _pushVictimLiveGpsIfMoved() async {
+    if (!mounted || WatchSyncManager.kIsTesting || _isOffline) return;
+    final provider = context.read<AppProvider>();
+    final incident = provider.activeRescueIncident ?? widget.incident;
+    if (incident == null ||
+        !incident.isActive ||
+        incident.id.startsWith('INC-') ||
+        incident.id.startsWith('OFFLINE-')) {
+      return;
+    }
+    try {
+      final pos = await Geolocator.getLastKnownPosition();
+      if (pos == null) return;
+      if (_lastSentVictimLat != null && _lastSentVictimLng != null) {
+        final movedM = Geolocator.distanceBetween(
+          _lastSentVictimLat!,
+          _lastSentVictimLng!,
+          pos.latitude,
+          pos.longitude,
+        );
+        if (movedM < 10) return;
+      }
+      _lastSentVictimLat = pos.latitude;
+      _lastSentVictimLng = pos.longitude;
+      await ApiService.instance.updateVictimLiveTelemetry(
+        incident.id,
+        lat: pos.latitude,
+        lng: pos.longitude,
+        accuracyMeters: pos.accuracy,
+        userId: provider.user?.id,
+      );
+    } catch (_) {}
   }
 
   Future<void> _initRealIncidentContext() async {
@@ -105,7 +190,29 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     if (incident != null && !incident.id.startsWith('INC-') && !incident.id.startsWith('OFFLINE-')) {
       ChatService.instance.joinIncidentRoom(incident.id);
       if (incident.chatRoomId != null && incident.chatRoomId!.isNotEmpty) {
+        _joinedChatRoomId = incident.chatRoomId;
         ChatService.instance.joinRoom(incident.chatRoomId!);
+        try {
+          final history = await ChatService.instance.getMessages(
+            incident.chatRoomId!,
+            provider.authToken,
+            userId: provider.user?.id,
+          );
+          if (mounted && history.isNotEmpty) {
+            setState(() {
+              for (final item in history) {
+                final sName = (item['senderName'] ??
+                        (item['sender'] is Map ? item['sender']['fullName'] : null) ??
+                        'Thành viên')
+                    .toString();
+                final content = (item['content'] ?? '').toString();
+                if (content.isNotEmpty) {
+                  _messages.add(_EmergencyMessage(author: sName, text: content));
+                }
+              }
+            });
+          }
+        } catch (_) {}
       }
     }
     final lat = incident?.exactLat ?? provider.user?.lastKnownLocation?.lat;
@@ -129,9 +236,15 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     _radarWave.dispose();
     _elapsedTicker?.cancel();
     _backendSyncTicker?.cancel();
+    _connectivitySub?.cancel();
+    ChatService.instance.removeMessageListener(_onIncomingChatMessage);
     _chatController.dispose();
-    _sirenService.stopAll();
-    NativeAlarmBridge.instance.setEmergencyLockScreenMode(false);
+    // Nhóm 29: KHÔNG tắt còi hú khi thu nhỏ về Home nếu ca SOS vẫn đang hoạt động!
+    final stillActive = _appProviderRef?.activeRescueIncident?.isActive ?? false;
+    if (!stillActive) {
+      _sirenService.stopAll();
+      NativeAlarmBridge.instance.setEmergencyLockScreenMode(false);
+    }
     super.dispose();
   }
 
@@ -760,7 +873,36 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
 
           const SizedBox(height: 16),
 
-          // THÔNG TIN HIỆP SĨ TIẾP CẬN (HERO STATUS CARD)
+          if (_isOffline) ...[
+            Container(
+              key: const Key('sos_offline_fallback_banner'),
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF59E0B).withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFF59E0B)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.wifi_off_rounded, color: Color(0xFFFBBF24), size: 20),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Mất Internet — Dùng SMS GPS ngoại tuyến & phát sóng BLE Mesh ngay!',
+                      style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => OfflineEmergencySheet.show(context),
+                    child: const Text('MỞ NGAY', style: TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.w900)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          // THÔNG TIN HIỆP SĨ TIẾP CẬN (HERO STATUS CARD + HANDSHAKE 4 SỐ + TỔ 2 HIỆP SĨ)
           _buildHeroDispatchCard(incident),
 
           const SizedBox(height: 16),
@@ -840,11 +982,27 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                       _messages.add(
                         _EmergencyMessage(
                           author: 'Bạn (Nạn nhân)',
-                          text: 'Đã gửi ghi âm hiện trường (${note.durationSeconds}s)',
+                          text: '🎤 Đã gửi ghi âm hiện trường (${note.durationSeconds}s)',
                           voiceSeconds: note.durationSeconds,
                         ),
                       );
                     });
+                    // Nhóm 29: Tải thật file voice note lên War Room Chat để Hiệp sĩ & Người thân nghe trực tiếp!
+                    final provider = context.read<AppProvider>();
+                    final roomId = _joinedChatRoomId ?? provider.activeRescueIncident?.chatRoomId;
+                    if (roomId != null && roomId.isNotEmpty && note.path.isNotEmpty) {
+                      unawaited(
+                        ChatService.instance
+                            .uploadVoice(
+                              roomId: roomId,
+                              filePath: note.path,
+                              durationSeconds: note.durationSeconds,
+                              token: provider.authToken,
+                              userId: provider.user?.id,
+                            )
+                            .catchError((_) => <String, dynamic>{}),
+                      );
+                    }
                   },
                 ),
               ],
@@ -1039,120 +1197,269 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     );
   }
 
-  /// Thẻ thông tin Hiệp sĩ thật (chỉ hiện danh tính khi có Hiệp sĩ thật bấm nhận ca)
+  /// Thẻ thông tin Hiệp sĩ thật minh bạch + Hỗ trợ Tổ 2 Hiệp sĩ + Mã Xác Thực Tiếp Xúc 4 số
   Widget _buildHeroDispatchCard(RescueIncidentModel? incident) {
-    final hasRealHero =
-        incident?.assignedVolunteerName != null && incident!.assignedVolunteerName!.trim().isNotEmpty;
-    final heroName = hasRealHero
-        ? incident.assignedVolunteerName!.trim()
-        : 'Đang quét Hiệp sĩ đang trực gần bạn...';
-    final heroPhone = hasRealHero ? (incident.assignedVolunteerPhone ?? '').trim() : '';
-    final heroSkill = incident?.assignedVolunteerSkillTier ?? '';
-    final distMeters = incident?.heroDistanceMeters;
-    final etaMin = incident?.heroEtaMinutes;
-    final statusSubtitle = hasRealHero
-        ? (incident.status == RescueIncidentStatus.onScene
-            ? 'Hiệp sĩ đã tới hiện trường!'
-            : (distMeters != null
-                ? 'Đang di chuyển tiếp cận · Cách ${distMeters.round()}m${etaMin != null ? " (ETA ~$etaMin phút)" : ""}'
-                : 'Hiệp sĩ đã nhận ca cứu hộ và đang di chuyển tới bạn'))
-        : 'Đã phát cảnh báo tới Người bảo hộ & đang mở rộng bán kính 1.2km → 4.5km';
+    final team = incident?.teamResponders ?? const <RescueTeamHeroCard>[];
+    final hasRealHero = team.isNotEmpty ||
+        (incident?.assignedVolunteerName != null && incident!.assignedVolunteerName!.trim().isNotEmpty);
+    final isHazardHold = incident?.status == RescueIncidentStatus.sceneHazardHold;
+    final handshakeCode = incident?.handshakeCode;
+    final isVerified = incident?.handshakeVerified == true;
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            (hasRealHero ? const Color(0xFF0284C7) : const Color(0xFFB45309)).withValues(alpha: 0.16),
-            const Color(0xFF1E293B),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: (hasRealHero ? const Color(0xFF38BDF8) : const Color(0xFFF59E0B)).withValues(alpha: 0.35),
-        ),
-      ),
-      child: Row(
-        children: [
-          CircleAvatar(
-            radius: 24,
-            backgroundColor: hasRealHero ? const Color(0xFF0284C7) : const Color(0xFFD97706),
-            child: Icon(
-              hasRealHero ? Icons.shield_rounded : Icons.radar_rounded,
-              color: Colors.white,
-              size: 26,
+    final heroName = team.isNotEmpty
+        ? team.first.fullName
+        : (hasRealHero
+            ? incident!.assignedVolunteerName!.trim()
+            : 'Đang quét Hiệp sĩ đang trực gần bạn...');
+    final heroPhone = team.isNotEmpty
+        ? (team.first.phoneNumber ?? '').trim()
+        : (hasRealHero ? (incident!.assignedVolunteerPhone ?? '').trim() : '');
+    final heroSkill = team.isNotEmpty ? team.first.heroTier : (incident?.assignedVolunteerSkillTier ?? '');
+    final distMeters = team.isNotEmpty ? (team.first.distanceMeters ?? incident?.heroDistanceMeters) : incident?.heroDistanceMeters;
+    final etaMin = team.isNotEmpty ? (team.first.etaMinutes ?? incident?.heroEtaMinutes) : incident?.heroEtaMinutes;
+
+    final statusSubtitle = isHazardHold
+        ? '⚠️ Hiện trường có nguy cơ 3S — Hiệp sĩ đang phối hợp 113/114/115 tiếp ứng!'
+        : hasRealHero
+            ? (incident!.status == RescueIncidentStatus.onScene
+                ? 'Hiệp sĩ đã tới hiện trường!'
+                : (distMeters != null
+                    ? 'Đang tiếp cận · Cách ${distMeters.round()}m${etaMin != null ? " (ETA ~$etaMin phút)" : ""}'
+                    : 'Hiệp sĩ đã nhận ca cứu hộ và đang di chuyển tới bạn'))
+            : 'Đã phát cảnh báo tới Người bảo hộ & đang mở rộng bán kính 1.5km → 5.0km';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                (isHazardHold
+                        ? const Color(0xFFDC2626)
+                        : (hasRealHero ? const Color(0xFF0284C7) : const Color(0xFFB45309)))
+                    .withValues(alpha: 0.18),
+                const Color(0xFF1E293B),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: (isHazardHold
+                      ? const Color(0xFFEF4444)
+                      : (hasRealHero ? const Color(0xFF38BDF8) : const Color(0xFFF59E0B)))
+                  .withValues(alpha: 0.4),
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        heroName,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.bold,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor: hasRealHero ? const Color(0xFF0284C7) : const Color(0xFFD97706),
+                    backgroundImage: (team.isNotEmpty && (team.first.avatar?.startsWith('http') ?? false))
+                        ? NetworkImage(team.first.avatar!)
+                        : null,
+                    child: (team.isEmpty || !(team.first.avatar?.startsWith('http') ?? false))
+                        ? Icon(
+                            hasRealHero ? Icons.verified_user_rounded : Icons.radar_rounded,
+                            color: Colors.white,
+                            size: 25,
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                heroName,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (hasRealHero && heroSkill.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  heroSkill.replaceAll('TIER_', 'T'),
+                                  style: const TextStyle(
+                                    color: Color(0xFF34D399),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (hasRealHero && heroSkill.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          heroSkill.replaceAll('TIER_', 'T'),
-                          style: const TextStyle(
-                            color: Color(0xFF34D399),
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
+                        if (team.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            '${team.first.roleLabelVi} · Uy tín ${team.first.trustScore.round()}/100 · ${team.first.rescuesCount} ca cứu${team.first.credentialNumber.isNotEmpty ? " · CC: ${team.first.credentialNumber}" : ""}',
+                            style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 10.5),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                        const SizedBox(height: 2),
+                        Text(
+                          statusSubtitle,
+                          style: TextStyle(
+                            color: isHazardHold
+                                ? const Color(0xFFFCA5A5)
+                                : (hasRealHero ? const Color(0xFF38BDF8) : const Color(0xFFFDE68A)),
+                            fontSize: 11.5,
                           ),
                         ),
+                      ],
+                    ),
+                  ),
+                  IconButton.filled(
+                    style: IconButton.styleFrom(
+                      backgroundColor: hasRealHero ? const Color(0xFF10B981) : const Color(0xFFDC2626),
+                      foregroundColor: Colors.white,
+                    ),
+                    tooltip: hasRealHero && heroPhone.isNotEmpty ? 'Gọi Hiệp sĩ' : 'Gọi cấp cứu 115',
+                    icon: const Icon(Icons.phone_in_talk_rounded, size: 20),
+                    onPressed: () {
+                      final target = (hasRealHero && heroPhone.isNotEmpty) ? heroPhone : '115';
+                      final direct = context.read<AppProvider>().directCallEmergencyEnabled;
+                      NativeAlarmBridge.instance
+                          .placeEmergencyCall(target, directIfAllowed: direct)
+                          .then((res) {
+                        if (res['started'] != true) {
+                          launchUrl(Uri.parse('tel:$target'));
+                        }
+                      });
+                    },
+                  ),
+                ],
+              ),
+
+              // Nếu là Tổ 2 Hiệp sĩ (Hiệp sĩ 2 đi lấy AED / dẫn đường 115)
+              if (team.length > 1) ...[
+                const SizedBox(height: 10),
+                const Divider(color: Colors.white12, height: 1),
+                const SizedBox(height: 8),
+                for (final support in team.skip(1))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.medical_services_rounded, color: Color(0xFF34D399), size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${support.fullName} · ${support.roleLabelVi}',
+                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+
+        // KHUNG MÃ XÁC THỰC TIẾP XÚC 4 SỐ (MUTUAL SAFETY HANDSHAKE — CHỐNG GIẢ DANH HIỆP SĨ)
+        if (hasRealHero && handshakeCode != null && handshakeCode.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const Key('victim_handshake_card'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: (isVerified ? const Color(0xFF10B981) : const Color(0xFF3B82F6)).withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: (isVerified ? const Color(0xFF10B981) : const Color(0xFF60A5FA)).withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  isVerified ? Icons.verified_rounded : Icons.pin_rounded,
+                  color: isVerified ? const Color(0xFF34D399) : const Color(0xFF60A5FA),
+                  size: 22,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isVerified
+                            ? '✓ ĐÃ XÁC THỰC ĐÚNG HIỆP SĨ AN TOÀN'
+                            : 'MÃ XÁC THỰC TIẾP XÚC: ${handshakeCode.split('').join(' ')}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        isVerified
+                            ? 'Hiệp sĩ đã được xác nhận danh tính và đang hỗ trợ bạn.'
+                            : 'Chỉ mở cửa khi Hiệp sĩ đọc đúng 4 số này (chống người lạ giả danh).',
+                        style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
                       ),
                     ],
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  statusSubtitle,
-                  style: TextStyle(
-                    color: hasRealHero ? const Color(0xFF38BDF8) : const Color(0xFFFDE68A),
-                    fontSize: 11.5,
                   ),
                 ),
+                if (!isVerified && incident != null)
+                  ElevatedButton(
+                    key: const Key('victim_confirm_handshake_btn'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF10B981),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      minimumSize: Size.zero,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: _verifyingHandshake
+                        ? null
+                        : () async {
+                            final provider = context.read<AppProvider>();
+                            setState(() => _verifyingHandshake = true);
+                            try {
+                              await ApiService.instance.verifyRescueHandshake(
+                                incident.id,
+                                code: handshakeCode,
+                                userId: provider.user?.id,
+                              );
+                              await provider.syncActiveIncidentFromBackend();
+                              if (mounted) {
+                                TopToast.show(context, message: '✓ Đã xác thực tiếp xúc an toàn với Hiệp sĩ!');
+                              }
+                            } catch (_) {}
+                            if (mounted) setState(() => _verifyingHandshake = false);
+                          },
+                    child: const Text('Đúng người', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                  ),
               ],
             ),
           ),
-          IconButton.filled(
-            style: IconButton.styleFrom(
-              backgroundColor: hasRealHero ? const Color(0xFF10B981) : const Color(0xFFDC2626),
-              foregroundColor: Colors.white,
-            ),
-            tooltip: hasRealHero && heroPhone.isNotEmpty ? 'Gọi Hiệp sĩ' : 'Gọi cấp cứu 115',
-            icon: const Icon(Icons.phone_in_talk_rounded, size: 20),
-            onPressed: () {
-              final target = (hasRealHero && heroPhone.isNotEmpty) ? heroPhone : '115';
-              final direct = context.read<AppProvider>().directCallEmergencyEnabled;
-              NativeAlarmBridge.instance
-                  .placeEmergencyCall(target, directIfAllowed: direct)
-                  .then((res) {
-                if (res['started'] != true) {
-                  launchUrl(Uri.parse('tel:$target'));
-                }
-              });
-            },
-          ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1187,8 +1494,6 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
   /// Hộp thoại nhập mã PIN giải trừ an toàn (Real PIN vs Duress PIN)
   void _showPinDeescalationModal(BuildContext context) {
     final pinController = TextEditingController();
-    final appProvider = context.read<AppProvider>();
-    final duressPin = appProvider.security.duressPin.trim();
 
     showDialog<void>(
       context: context,
@@ -1258,35 +1563,31 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
                 final input = pinController.text.trim();
                 Navigator.of(dialogCtx).pop();
 
-                // 1. KỊCH BẢN DURESS PIN (MÃ CƯỠNG BỨC): Bị kẻ xấu ép tắt
-                if (duressPin.isNotEmpty && input == duressPin) {
-                  unawaited(context.read<AppProvider>().triggerSilentSos());
-                  unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
-                  await _sirenService.stopAll();
-
-                  if (!context.mounted) return;
-                  TopToast.show(
-                    context,
-                    message: 'Đã hủy báo động an toàn.',
-                    icon: Icons.check_circle_outline_rounded,
-                  );
-                  Navigator.of(context).pop();
-                  return;
-                }
-
-                // 2. GIẢI TRỪ THẬT VỚI REAL PIN
+                // Nhóm 29: Giao toàn bộ kiểm tra Real PIN & Duress PIN (kể cả server bcrypt) cho resolveActiveRescueIncident!
                 try {
-                  final success = await context.read<AppProvider>().resolveActiveRescueIncident(pin: input);
-                  if (success) {
-                    await _sirenService.stopAll();
+                  final isSafeRealCancel =
+                      await context.read<AppProvider>().resolveActiveRescueIncident(pin: input);
+                  await _sirenService.stopAll();
+                  await NativeAlarmBridge.instance.setEmergencyLockScreenMode(false);
+                  if (!isSafeRealCancel) {
+                    // Duress PIN đã kích hoạt P0_SILENT ngầm + rút Hiệp sĩ dân sự an toàn!
+                    unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
                     if (!context.mounted) return;
                     TopToast.show(
                       context,
-                      message: 'Đã hoàn tất ca cứu hộ. Trạng thái người dùng chuyển về AN TOÀN!',
-                      icon: Icons.verified_user_rounded,
+                      message: 'Đã hủy báo động an toàn.',
+                      icon: Icons.check_circle_outline_rounded,
                     );
                     Navigator.of(context).pop();
+                    return;
                   }
+                  if (!context.mounted) return;
+                  TopToast.show(
+                    context,
+                    message: 'Đã hoàn tất ca cứu hộ. Trạng thái người dùng chuyển về AN TOÀN!',
+                    icon: Icons.verified_user_rounded,
+                  );
+                  Navigator.of(context).pop();
                 } catch (e) {
                   if (!context.mounted) return;
                   TopToast.show(

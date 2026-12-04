@@ -133,6 +133,33 @@ class CommunityController {
       const radiusKm = Math.max(1, Math.min(15, Number(req.body?.dutyRadiusKm || user.dutyRadiusKm || 3)));
       const overrideCooldown = Boolean(req.body?.overrideCooldown);
       const cooldownMs = user.heroCooldownUntil ? new Date(user.heroCooldownUntil).getTime() : 0;
+      const suspendedMs = user.heroSuspendedUntil ? new Date(user.heroSuspendedUntil).getTime() : 0;
+      const certExpired = user.certificateExpiry && new Date(user.certificateExpiry).getTime() <= Date.now();
+
+      // Nguyên tắc Zero Unqualified Responder: Bắt buộc KYC + chứng chỉ còn hạn + không bị đình chỉ mới được bật trực!
+      if (nextOnline) {
+        if (!user.isKycVerified || !user.isHero) {
+          return res.status(403).json({
+            success: false,
+            code: 'KYC_REQUIRED_FOR_DUTY',
+            error: 'Bạn cần hoàn tất xác thực KYC & Chứng chỉ Sơ cấp cứu (được TOC phê duyệt) trước khi bật trực chiến Hiệp sĩ.',
+          });
+        }
+        if (suspendedMs > Date.now()) {
+          return res.status(403).json({
+            success: false,
+            code: 'HERO_SUSPENDED',
+            error: `Quyền trực chiến Hiệp sĩ của bạn đang tạm đình chỉ${user.heroSuspensionReason ? `: ${user.heroSuspensionReason}` : ''}.`,
+          });
+        }
+        if (certExpired) {
+          return res.status(403).json({
+            success: false,
+            code: 'HERO_CERT_EXPIRED',
+            error: 'Chứng chỉ chuyên môn của bạn đã hết hạn. Vui lòng cập nhật chứng chỉ mới để tiếp tục trực chiến.',
+          });
+        }
+      }
 
       if (nextOnline && cooldownMs > Date.now() && !overrideCooldown) {
         return res.status(200).json({
@@ -145,21 +172,24 @@ class CommunityController {
 
       user.isOnlineForRescue = nextOnline;
       user.dutyRadiusKm = radiusKm;
-      if (nextOnline) {
-        user.isHero = true;
-        if (overrideCooldown) {
-          user.heroCooldownUntil = null;
-          user.heroCooldownReason = '';
-        }
+      if (nextOnline && overrideCooldown) {
+        user.heroCooldownUntil = null;
+        user.heroCooldownReason = '';
       }
       if (typeof req.body?.heroBio === 'string') {
         user.heroBio = req.body.heroBio.trim().slice(0, 220);
       }
       if (Number.isFinite(Number(req.body?.lat)) && Number.isFinite(Number(req.body?.lng))) {
+        const lat = Number(req.body.lat);
+        const lng = Number(req.body.lng);
         user.lastKnownLocation = {
-          lat: Number(req.body.lat),
-          lng: Number(req.body.lng),
+          lat,
+          lng,
           updatedAt: new Date(),
+        };
+        user.lastDutyLocation = {
+          type: 'Point',
+          coordinates: [lng, lat],
         };
       }
       await user.save();
@@ -167,7 +197,7 @@ class CommunityController {
       try {
         const io = getIo();
         if (io) {
-          io.emit('hero:duty_updated', {
+          io.to('admin_toc').emit('hero:duty_updated', {
             heroId: String(user._id),
             fullName: user.fullName,
             isOnlineForRescue: user.isOnlineForRescue,
@@ -261,14 +291,37 @@ class CommunityController {
         }
       }
 
+      // Chặn spam cày điểm Trust Score: chỉ cho phép đánh giá sao khi tác giả thực sự từng được Hiệp sĩ này cứu hộ
+      const RescueIncident = require('../models/RescueIncident');
+      const existingRescue = await RescueIncident.findOne({
+        victimId: userId,
+        $or: [
+          { assignedVolunteerId: volunteerId },
+          { backupVolunteerIds: volunteerId },
+        ],
+        status: { $in: ['HANDED_OVER_115', 'RESOLVED_SAFE', 'RESOLVED'] },
+      }).lean();
+
+      const recentDuplicate = await ThankYouNote.findOne({
+        volunteerId,
+        authorId: userId,
+        createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+      }).lean();
+      if (recentDuplicate) {
+        return res.status(429).json({
+          success: false,
+          error: 'Bạn đã gửi lời cảm ơn cho Hiệp sĩ này trong 24 giờ qua.',
+        });
+      }
+
       const note = await ThankYouNote.create({
         volunteerId,
         authorId: userId,
         content: content.trim(),
-        rating: parsedRating,
+        rating: existingRescue ? parsedRating : null,
       });
 
-      if (parsedRating !== null) {
+      if (existingRescue && parsedRating !== null) {
         await trustService.calculateAndUpdateTrustScore(volunteerId, parsedRating);
       }
 

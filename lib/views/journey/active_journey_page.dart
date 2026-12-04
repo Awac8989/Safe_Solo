@@ -532,6 +532,15 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
                   Expanded(
                     child: ElevatedButton.icon(
                       onPressed: () {
+                        final provider = context.read<AppProvider>();
+                        unawaited(
+                          provider.triggerUnifiedSos(
+                            incidentType: 'LIVE_JOURNEY_SOS_P1',
+                            severityLevel: 'P1_CRITICAL',
+                            details: 'Kích hoạt SOS khẩn cấp ngay trong hành trình Safe Ride',
+                            openSosMap: false,
+                          ),
+                        );
                         Navigator.push(
                           context,
                           MaterialPageRoute<void>(

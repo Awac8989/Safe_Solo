@@ -17,6 +17,12 @@ router.get('/nearby', validate(radarSchemas.nearby, 'query'), radarController.ge
 
 // Incident-specific routes
 router.post('/:incidentId/accept', radarController.acceptIncident);
+router.post('/:incidentId/decline', radarController.declineIncident);
+router.post('/:incidentId/abort', radarController.abortIncident);
+router.post('/:incidentId/handshake-verify', radarController.verifyHandshake);
+router.post('/:incidentId/break-glass', radarController.unlockBreakGlass);
+router.post('/:incidentId/victim-telemetry', radarController.updateVictimTelemetry);
+router.post('/:incidentId/request-backup', radarController.requestBackup);
 router.get('/:incidentId', radarController.getIncidentDetails);
 router.put('/:incidentId/resolve', radarController.resolveIncident);
 

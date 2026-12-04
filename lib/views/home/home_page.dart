@@ -587,6 +587,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               ),
             ),
           ],
+          _buildActiveSosReturnBanner(context, appProvider),
           _buildFamilyPingBanner(context, appProvider, strings),
           _buildWelfareCheckBanner(context, appProvider, strings, isDark),
           if (appProvider.isVacation) ...[
@@ -4734,7 +4735,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        'Đang trực thám ca SOS bán kính 3km · Chạm mở Bàn Tác Chiến',
+                        context.watch<AppProvider>().isHeroOnDuty
+                            ? 'Đang trực ca SOS bán kính ${context.watch<AppProvider>().heroDutyRadiusKm.round()}km · Chạm mở Bàn Tác Chiến'
+                            : 'Đang tắt trực ca · Chạm để bật trực hoặc mở Bàn Tác Chiến',
                         style: TextStyle(
                           color: isDark ? const Color(0xFFD1FAE5) : AppColors.textSecondary,
                           fontSize: 11.5,
@@ -4755,6 +4758,62 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   ),
                   child: const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 16),
                 ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  /// Nhóm 29: Thanh Banner SOS đỏ nổi cố định khi nạn nhân thu nhỏ màn hình SOS về Home
+  Widget _buildActiveSosReturnBanner(BuildContext context, AppProvider appProvider) {
+    final active = appProvider.activeRescueIncident;
+    if (active == null || !active.isActive || active.duressEscalated) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Material(
+        color: const Color(0xFFDC2626),
+        borderRadius: BorderRadius.circular(16),
+        elevation: 4,
+        child: InkWell(
+          key: const Key('home_active_sos_return_banner'),
+          borderRadius: BorderRadius.circular(16),
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const SosMapPage()),
+            );
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                const Icon(Icons.emergency_rounded, color: Colors.white, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'SOS ĐANG HOẠT ĐỘNG · CHẠM QUAY LẠI NGAY',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        active.statusTitleVi,
+                        style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white, size: 16),
               ],
             ),
           ),

@@ -54,6 +54,7 @@ const peopleAndFleetItems = [
   { title: "Người dùng & Bảo hộ", url: "/users", icon: Smartphone },
   { title: "Đội ngũ hiệp sĩ", url: "/heroes", icon: ShieldCheck },
   { title: "Thẩm định KYC", url: "/kyc", icon: Users },
+  { title: "Phúc lợi HeroShield", url: "/heroshield", icon: Scale },
   { title: "Bản đồ hiểm họa", url: "/hazards", icon: AlertTriangle },
 ];
 
@@ -68,7 +69,6 @@ const extendedDemoItems = [
   { title: "Thảm họa Đa nạn nhân", url: "/mci", icon: Layers },
   { title: "Kênh cảnh báo & Test", url: "/omnichannel", icon: Network },
   { title: "Ngân hàng máu SafeBlood", url: "/bloodrelay", icon: Droplets },
-  { title: "Phúc lợi HeroShield", url: "/heroshield", icon: Scale },
   { title: "Cổng doanh nghiệp B2B", url: "/b2b", icon: Briefcase },
   { title: "Doanh thu & Đối tác", url: "/revenue", icon: DollarSign },
 ];

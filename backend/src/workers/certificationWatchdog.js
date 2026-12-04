@@ -25,6 +25,7 @@ class CertificationWatchdog {
         await User.findByIdAndUpdate(doc.userId, {
           heroTier: 'NONE',
           isKycVerified: false,
+          isOnlineForRescue: false,
         });
 
         console.log(

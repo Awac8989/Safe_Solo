@@ -1758,6 +1758,259 @@ class ApiService {
     return json['data'] as Map<String, dynamic>? ?? {};
   }
 
+  /// Nhóm 29: Hiệp sĩ từ chối ca có lý do (0 phạt điểm -> chuyển lượt ngay cho người tiếp theo)
+  Future<Map<String, dynamic>> declineRadarIncident(
+    String incidentId, {
+    String reason = 'BUSY',
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/decline');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({'reason': reason}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Hiệp sĩ hủy ca an toàn trên đường đi (Safe Abort -> tái điều phối tức thì)
+  Future<Map<String, dynamic>> abortRadarIncident(
+    String incidentId, {
+    String reason = 'VEHICLE_ISSUE',
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/abort');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({'reason': reason}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Xác thực tiếp xúc 2 chiều (Mã 4 số Handshake từ Hiệp sĩ hoặc xác nhận 1 chạm từ Nạn nhân)
+  Future<Map<String, dynamic>> verifyRescueHandshake(
+    String incidentId, {
+    String code = '',
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/handshake-verify');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({'code': code}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Mở khóa Break-Glass (mã cửa & hồ sơ y tế đầy đủ) khi nạn nhân bất tỉnh (GPS <= 80m)
+  Future<Map<String, dynamic>> unlockRescueBreakGlass(
+    String incidentId, {
+    String reason = 'VICTIM_UNCONSCIOUS',
+    double? lat,
+    double? lng,
+    bool legalConfirmed = true,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/break-glass');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({
+          'reason': reason,
+          if (lat != null) 'lat': lat,
+          if (lng != null) 'lng': lng,
+          'legalConfirmed': legalConfirmed,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Telemetry 2 chiều — Nạn nhân cập nhật GPS sống khi di chuyển
+  Future<Map<String, dynamic>> updateVictimLiveTelemetry(
+    String incidentId, {
+    required double lat,
+    required double lng,
+    double? accuracyMeters,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/victim-telemetry');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({
+          'lat': lat,
+          'lng': lng,
+          if (accuracyMeters != null) 'accuracyMeters': accuracyMeters,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Hiệp sĩ hiện trường gọi chi viện thật (CPR / AED / An ninh)
+  Future<Map<String, dynamic>> requestHeroBackup(
+    String incidentId, {
+    String backupType = 'CPR_RELIEF',
+    String note = '',
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/request-backup');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({'backupType': backupType, 'note': note}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Đánh giá An toàn Hiện trường 3S (Scene Safety)
+  Future<Map<String, dynamic>> submitSceneSafetyAssessment(
+    String incidentId, {
+    required bool isSafeToEnter,
+    List<String> hazardFlags = const [],
+    String escalatedToService = 'NONE',
+    String safetyNotes = '',
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/scene-safety');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({
+          'isSafeToEnter': isSafeToEnter,
+          'hazardFlags': hazardFlags,
+          'escalatedToService': escalatedToService,
+          'safetyNotes': safetyNotes,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Lưu đánh giá Lâm sàng Ngoại viện (AVPU, Garô Time-Lock, C-Spine, CPR)
+  Future<Map<String, dynamic>> submitClinicalAssessment(
+    String incidentId, {
+    String? avpuLevel,
+    Map<String, dynamic>? tourniquet,
+    bool? cSpineStabilized,
+    Map<String, dynamic>? cprDetails,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/radar/$incidentId/clinical-assessment');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+        body: jsonEncode({
+          if (avpuLevel != null) 'avpuLevel': avpuLevel,
+          if (tourniquet != null) 'tourniquet': tourniquet,
+          if (cSpineStabilized != null) 'cSpineStabilized': cSpineStabilized,
+          if (cprDetails != null) 'cprDetails': cprDetails,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  /// Nhóm 29: Gợi ý bệnh viện đích gần và phù hợp nhất từ hospitalDispatchService thật
+  Future<Map<String, dynamic>> getRecommendedHospital(
+    String incidentId, {
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hospitals/recommend/$incidentId');
+    final response = await _safeRequest(
+      _client.get(
+        uri,
+        headers: {
+          'x-api-key': 'android-app-key-abc',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
+        },
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] as Map<String, dynamic>? ?? json;
+  }
+
   /// Hiệp sĩ cập nhật tọa độ di chuyển theo thời gian thực (Watchdog Telemetry)
   Future<Map<String, dynamic>> updateHeroTelemetry(
     String incidentId, {
@@ -2457,22 +2710,27 @@ class ApiService {
     return json['data'] as Map<String, dynamic>? ?? {};
   }
 
-  /// Giải tỏa sự cố khẩn cấp (hoặc hủy báo động nhầm)
+  /// Giải tỏa sự cố khẩn cấp (hoặc hủy báo động nhầm, hỗ trợ xác thực Real PIN / Duress PIN trên server)
   Future<Map<String, dynamic>> resolveIncident(
     String incidentId,
     String userId, {
     bool isFalseAlarm = false,
     String notes = '',
+    String pin = '',
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/$incidentId/resolve');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: const {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          if (userId.isNotEmpty) 'x-user-id': userId,
+        },
         body: jsonEncode({
           'userId': userId,
           'isFalseAlarm': isFalseAlarm,
           if (notes.isNotEmpty) 'notes': notes,
+          if (pin.isNotEmpty) 'pin': pin,
         }),
       ),
     );

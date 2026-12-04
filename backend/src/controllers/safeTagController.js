@@ -3,7 +3,8 @@ const safeTagService = require('../services/safeTagService');
 class SafeTagController {
   async issueTag(req, res, next) {
     try {
-      const { userId, tagType, customCode } = req.body;
+      const { tagType, customCode } = req.body;
+      const userId = req.adminUser ? (req.body.userId || req.user?.id) : req.user?.id;
       const tag = await safeTagService.issueSafeTag(userId, tagType, customCode);
       const nfcUrl = safeTagService.generateNfcCompactPayload(tag);
       res.status(201).json({ success: true, data: tag, nfcUrl });
@@ -53,8 +54,10 @@ class SafeTagController {
   async resolveMedical(req, res, next) {
     try {
       const { code } = req.params;
-      const { doctorOrHeroUserId, incidentId } = req.body;
-      const result = await safeTagService.resolveMedicalTier2Data(code, doctorOrHeroUserId, incidentId);
+      const { incidentId } = req.body;
+      // Dùng danh tính thật từ JWT thay vì tin req.body.doctorOrHeroUserId!
+      const actorId = req.adminUser ? (req.body.doctorOrHeroUserId || req.user?.id) : req.user?.id;
+      const result = await safeTagService.resolveMedicalTier2Data(code, actorId, incidentId);
       res.json({ success: true, data: result });
     } catch (err) {
       next(err);
@@ -104,7 +107,7 @@ class SafeTagController {
   async reportLost(req, res, next) {
     try {
       const { code } = req.params;
-      const { userId } = req.body;
+      const userId = req.adminUser ? (req.body.userId || req.user?.id) : req.user?.id;
       const result = await safeTagService.reportLostTag(code, userId);
       res.json({ success: true, data: result });
     } catch (err) {
@@ -115,7 +118,7 @@ class SafeTagController {
   async reactivate(req, res, next) {
     try {
       const { code } = req.params;
-      const { userId } = req.body;
+      const userId = req.adminUser ? (req.body.userId || req.user?.id) : req.user?.id;
       const result = await safeTagService.reactivateTag(code, userId);
       res.json({ success: true, data: result });
     } catch (err) {

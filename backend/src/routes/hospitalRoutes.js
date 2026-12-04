@@ -1,12 +1,13 @@
 const express = require('express');
 const hospitalDispatchController = require('../controllers/hospitalDispatchController');
+const authOrAdmin = require('../middleware/authOrAdmin');
 
 const router = express.Router();
 
 router.get('/', (req, res, next) => hospitalDispatchController.listHospitals(req, res, next));
-router.get('/recommend/:id', (req, res, next) => hospitalDispatchController.recommendHospital(req, res, next));
-router.post('/pre-arrival/:id', (req, res, next) => hospitalDispatchController.sendPreArrival(req, res, next));
-router.post('/acknowledge/:code', (req, res, next) => hospitalDispatchController.acknowledgePreArrival(req, res, next));
+router.get('/recommend/:id', authOrAdmin, (req, res, next) => hospitalDispatchController.recommendHospital(req, res, next));
+router.post('/pre-arrival/:id', authOrAdmin, (req, res, next) => hospitalDispatchController.sendPreArrival(req, res, next));
+router.post('/acknowledge/:code', authOrAdmin, (req, res, next) => hospitalDispatchController.acknowledgePreArrival(req, res, next));
 router.post('/antivenom/locate', (req, res, next) => hospitalDispatchController.locateAntivenom(req, res, next));
 router.post('/burn-center/locate', (req, res, next) => hospitalDispatchController.locateBurnCenter(req, res, next));
 router.post('/thoracic-center/locate', (req, res, next) => hospitalDispatchController.locateThoracicCenter(req, res, next));

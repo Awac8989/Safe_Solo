@@ -77,6 +77,7 @@ class MainActivity : FlutterActivity() {
     private var alarmMethodChannel: MethodChannel? = null
     private var pendingAuthMagicLink: Map<String, String>? = null
     private var pendingCheckinAlarmPayload: Map<String, Any?>? = null
+    private var pendingEmergencyLaunchPayload: Map<String, Any?>? = null
 
     private val REQ_CODE_PICK_RINGTONE = 2027
     private val REQ_CODE_PICK_MUSIC_FILE = 2028
@@ -245,6 +246,20 @@ class MainActivity : FlutterActivity() {
                 "timestamp" to System.currentTimeMillis()
             )
         )
+        // Nhóm 29: Chuyển tiếp đáng tin cậy HERO_DISPATCH_ALERT & GUARDIAN_SOS_ALERT qua alarmMethodChannel (hỗ trợ cả cold start!)
+        if (action == "HERO_DISPATCH_ALERT" || action == "GUARDIAN_SOS_ALERT") {
+            val payload = mapOf(
+                "action" to action,
+                "payloadJson" to packet,
+                "timestamp" to System.currentTimeMillis()
+            )
+            pendingEmergencyLaunchPayload = payload
+            mainHandler.post {
+                try {
+                    alarmMethodChannel?.invokeMethod("onEmergencyLaunchAction", payload)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     override fun getRenderMode(): RenderMode {
@@ -797,6 +812,17 @@ class MainActivity : FlutterActivity() {
                         EmergencyAlarmHelper.showEmergencyFullScreenNotification(this, title, body, action, payloadJson)
                         result.success(true)
                     }
+                    "showHeroDispatchFullScreenAlarm" -> {
+                        val title = call.argument<String>("title") ?: "🆘 ĐIỀU PHỐI HIỆP SĨ KHẨN CẤP"
+                        val body = call.argument<String>("body") ?: "Có người gặp nạn gần bạn — Mở ngay để nhận ca!"
+                        val payloadJson = call.argument<String>("payloadJson") ?: "{}"
+                        EmergencyAlarmHelper.showHeroDispatchFullScreenAlarm(this, title, body, payloadJson)
+                        result.success(true)
+                    }
+                    "stopHeroDispatchChime" -> {
+                        EmergencyAlarmHelper.stopHeroDispatchChime(this)
+                        result.success(true)
+                    }
                     "hasCallPermission" -> {
                         val granted = ContextCompat.checkSelfPermission(
                             this,
@@ -958,6 +984,11 @@ class MainActivity : FlutterActivity() {
                     "consumePendingCheckinAlarm" -> {
                         val payload = pendingCheckinAlarmPayload
                         pendingCheckinAlarmPayload = null
+                        result.success(payload)
+                    }
+                    "consumePendingEmergencyAction" -> {
+                        val payload = pendingEmergencyLaunchPayload
+                        pendingEmergencyLaunchPayload = null
                         result.success(payload)
                     }
                     else -> result.notImplemented()

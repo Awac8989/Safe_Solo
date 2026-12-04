@@ -1,6 +1,10 @@
 const jwt = require('jsonwebtoken');
 const chatService = require('../services/chatService');
 const User = require('../models/User');
+const RescueIncident = require('../models/RescueIncident');
+const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+
+const VALID_ADMIN_SOCKET_ROLES = new Set(['superadmin', 'dispatcher', 'moderator', 'admin']);
 
 const VALID_SOCKET_API_KEYS = new Set([
   process.env.PUBLIC_API_KEY || 'default-public-api-key-123',
@@ -63,11 +67,16 @@ function initializeChatSocket(io) {
         return next(new Error('Authentication token required'));
       }
 
-      // Verify JWT token
+      // Verify JWT token (supports both User JWT and Admin TOC JWT)
       try {
         const decoded = jwt.verify(token, SOCKET_JWT_SECRET);
         socket.userId = decoded.id;
         socket.userEmail = decoded.email;
+        if (decoded.tokenType === 'admin_toc' && VALID_ADMIN_SOCKET_ROLES.has(decoded.role)) {
+          socket.isAdminToc = true;
+          socket.adminRole = decoded.role;
+          socket.adminName = decoded.name || 'Điều phối viên TOC';
+        }
         return next();
       } catch (jwtErr) {
         if (
@@ -96,16 +105,57 @@ function initializeChatSocket(io) {
       socket.join(`user:${socket.userId}`);
     }
 
-    // Join Admin TOC room (for Web Admin monitoring)
-    socket.on('join_admin_toc', () => {
+    // Join Admin TOC room (BẢO MẬT P0: Chỉ cho phép phiên Admin TOC đã xác thực JWT!)
+    socket.on('join_admin_toc', async () => {
+      if (socket.isWatchSync) {
+        return socket.emit('error', { message: 'Watch socket cannot join Admin TOC' });
+      }
+      let allowed = Boolean(socket.isAdminToc);
+      if (!allowed && socket.userId) {
+        const userDoc = await User.findById(socket.userId).select('role isActive').lean().catch(() => null);
+        allowed = Boolean(userDoc && userDoc.isActive !== false && userDoc.role === 'admin');
+      }
+      if (!allowed) {
+        return socket.emit('error', { message: 'Unauthorized: Admin TOC privileges required' });
+      }
+      socket.isAdminToc = true;
       socket.join('admin_toc');
+      socket.emit('admin_toc_joined', { ok: true, joinedAt: new Date().toISOString() });
     });
 
-    // Join incident live room (receives HERO_ACCEPTED, HERO_LOCATION_UPDATE, HERO_ARRIVED, RADAR_INCIDENT_RESOLVED)
-    socket.on('incident:join', (incidentId) => {
+    // Join incident live room (BẢO MẬT P0: Chỉ Nạn nhân, Hiệp sĩ được phân công, Người thân liên kết hoặc Admin TOC!)
+    socket.on('incident:join', async (incidentId) => {
       const cleanId = String(incidentId || '').trim();
-      if (cleanId) {
+      if (!cleanId || socket.isWatchSync) return;
+      try {
+        if (socket.isAdminToc) {
+          socket.join(`incident:${cleanId}`);
+          return;
+        }
+        if (!socket.userId) {
+          return socket.emit('error', { message: 'Authentication required for incident room' });
+        }
+        const incident = await RescueIncident.findById(cleanId)
+          .select('victimId assignedVolunteerId backupVolunteerIds')
+          .lean();
+        if (!incident) {
+          return socket.emit('error', { message: 'Incident not found' });
+        }
+        const isVictim = incident.victimId === socket.userId;
+        const isHero =
+          incident.assignedVolunteerId === socket.userId ||
+          (Array.isArray(incident.backupVolunteerIds) && incident.backupVolunteerIds.includes(socket.userId));
+        let isGuardian = false;
+        if (!isVictim && !isHero) {
+          const guardians = await resolveGuardiansForUser(incident.victimId).catch(() => []);
+          isGuardian = guardians.some((g) => g.userId === socket.userId);
+        }
+        if (!isVictim && !isHero && !isGuardian) {
+          return socket.emit('error', { message: 'Unauthorized to join incident room' });
+        }
         socket.join(`incident:${cleanId}`);
+      } catch (_err) {
+        socket.emit('error', { message: 'Failed to join incident room' });
       }
     });
 

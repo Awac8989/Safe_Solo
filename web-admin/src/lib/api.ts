@@ -227,6 +227,54 @@ export type AdminOverviewResponse = {
       guardianResponsesCount?: number;
       victimFalseAlarmStrikes?: number;
       victimPrankWatchlisted?: boolean;
+      rescueStatus?: string;
+      severityLevel?: string;
+      duressEscalated?: boolean;
+      sceneSafety?: {
+        isSafe?: boolean;
+        hazardType?: string;
+        notes?: string;
+        assessedAt?: string;
+        assessedBy?: string;
+      } | null;
+      handshake?: {
+        code?: string | null;
+        verified?: boolean;
+        verifiedAt?: string | null;
+        breakGlassUnlocked?: boolean;
+        breakGlassReason?: string | null;
+        breakGlassUnlockedAt?: string | null;
+      } | null;
+      hospitalPreArrival?: {
+        hospitalName?: string;
+        hospitalId?: string;
+        etaMinutes?: number;
+        alertStatus?: string;
+        dispatchedAt?: string;
+      } | null;
+      maxResponders?: number;
+      teamResponders?: Array<{
+        volunteerId: string;
+        name: string;
+        phone?: string;
+        heroTier?: string;
+        trustScore?: number;
+        responderRole: string;
+        status: string;
+        distanceMeters?: number | null;
+        etaMinutes?: number | null;
+      }>;
+      assignedHero?: {
+        volunteerId: string;
+        name: string;
+        phone?: string;
+        heroTier?: string;
+        trustScore?: number;
+        responderRole: string;
+        status: string;
+        distanceMeters?: number | null;
+        etaMinutes?: number | null;
+      } | null;
     }>;
   };
 };
@@ -321,7 +369,8 @@ export type KycApplicant = {
   userId: string;
   name: string;
   applied: string;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "expired";
+  isExpiringSoon?: boolean;
   match: number;
   region: string;
   phone: string;
@@ -1012,9 +1061,19 @@ export type HeroFleetItem = {
   id: string;
   name: string;
   phone: string;
+  heroTier?: string;
+  credentialNumber?: string;
+  certificateExpiry?: string | null;
   trustScore: number;
   rescuesCount: number;
-  status: "ON_DUTY" | "AVAILABLE" | "ON_MISSION" | "RESTING" | "COOLING_DOWN";
+  status: "ON_DUTY" | "AVAILABLE" | "ON_MISSION" | "RESTING" | "COOLING_DOWN" | "OFF_DUTY" | "SUSPENDED";
+  isOnlineForRescue?: boolean;
+  dutyRadiusKm?: number;
+  isSuspended?: boolean;
+  heroSuspendedUntil?: string | null;
+  heroSuspensionReason?: string;
+  heroStrikes?: number;
+  activeIncidentId?: string | null;
   heroCooldownUntil?: string | null;
   heroCooldownReason?: string;
   lastDebriefStressScore?: number | null;
@@ -1035,6 +1094,7 @@ export type HeroFleetResponse = {
       totalHeroes: number;
       onDutyCount: number;
       onMissionCount: number;
+      suspendedCount?: number;
       totalRescuesThisMonth: number;
       averageResponseTimeMinutes: number;
       bountyFundPoolVND: number;
@@ -4092,4 +4152,108 @@ export const acceptPublicGuardianInviteApi = async (
       totalVerifiedGuardians: number;
     };
   };
+};
+
+// ============================================================================
+// Nhóm 29: Real-Ops TOC Rescue Dispatch & Hero Governance APIs
+// ============================================================================
+export const dispatchHeroesToIncidentApi = async (
+  incidentId: string,
+  payload: { heroIds?: string[]; expandToRing2?: boolean } = {},
+) => {
+  return request<{
+    success: true;
+    data: {
+      incidentId: string;
+      dispatchedCount: number;
+      candidates: Array<{ id: string; name?: string; distanceMeters?: number }>;
+      status: string;
+    };
+  }>(`/admin/incidents/${encodeURIComponent(incidentId)}/dispatch-hero`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
+export const expandIncidentRingApi = async (incidentId: string) => {
+  return request<{
+    success: true;
+    data: {
+      incidentId: string;
+      dispatchedCount: number;
+      status: string;
+    };
+  }>(`/admin/incidents/${encodeURIComponent(incidentId)}/expand-ring`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+};
+
+export const reassignHeroApi = async (
+  incidentId: string,
+  payload: { volunteerId?: string; reason?: string } = {},
+) => {
+  return request<{
+    success: true;
+    data: {
+      incidentId: string;
+      reassignedVolunteerId?: string | null;
+      redispatchedCount: number;
+      status: string;
+    };
+  }>(`/admin/incidents/${encodeURIComponent(incidentId)}/reassign-hero`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
+export const escalateIncident115Api = async (
+  incidentId: string,
+  payload: { reason?: string; supervisorCode?: string } = {},
+) => {
+  return request<{
+    success: true;
+    data: {
+      incidentId: string;
+      status: string;
+      recommendedHospital?: { name?: string; distanceKm?: number; phone?: string } | null;
+      preArrival?: any;
+    };
+  }>(`/admin/incidents/${encodeURIComponent(incidentId)}/escalate-115`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
+export type HeroGovernanceAction =
+  | "SUSPEND_HERO"
+  | "UNSUSPEND_HERO"
+  | "FORCE_OFFLINE"
+  | "CLEAR_COOLDOWN"
+  | "UPDATE_TIER";
+
+export const updateHeroGovernanceApi = async (
+  heroId: string,
+  payload: {
+    action: HeroGovernanceAction;
+    reason?: string;
+    days?: number;
+    heroTier?: string;
+  },
+) => {
+  return request<{
+    success: true;
+    data: {
+      heroId: string;
+      action: string;
+      isOnlineForRescue: boolean;
+      heroSuspendedUntil: string | null;
+      heroSuspensionReason: string;
+      heroStrikes: number;
+      heroCooldownUntil: string | null;
+    };
+  }>(`/admin/heroes/${encodeURIComponent(heroId)}/governance`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 };

@@ -55,6 +55,8 @@ class _FalseAlarmVerificationDialogState
 
   String _lastVoiceTranscript = '';
 
+  bool _hasHandledEscalation = false;
+
   @override
   void initState() {
     super.initState();
@@ -79,7 +81,9 @@ class _FalseAlarmVerificationDialogState
   void _onServiceUpdate() {
     if (!mounted) return;
     if (_service.state == VerificationState.suppressed) {
-      Navigator.of(context, rootNavigator: true).pop(false);
+      if (Navigator.of(context, rootNavigator: true).canPop()) {
+        Navigator.of(context, rootNavigator: true).pop(false);
+      }
       TopToast.show(
         context,
         message: 'Đã hủy cảnh báo. Báo động giả được triệt tiêu thành công!',
@@ -93,19 +97,24 @@ class _FalseAlarmVerificationDialogState
   }
 
   void _handleEscalation() {
-    if (!mounted) return;
+    // Chống bắn đúp 2-3 lần & double Navigator.pop()!
+    if (!mounted || _hasHandledEscalation) return;
+    _hasHandledEscalation = true;
     unawaited(
-      context.read<AppProvider>().triggerEmergencyIncident(
+      context.read<AppProvider>().triggerUnifiedSos(
         incidentType: widget.incidentType,
         details: widget.details,
         severity: 2,
         severityLevel: 'P1_CRITICAL',
+        openSosMap: false,
       ),
     );
-    Navigator.of(context, rootNavigator: true).pop(true);
+    if (Navigator.of(context, rootNavigator: true).canPop()) {
+      Navigator.of(context, rootNavigator: true).pop(true);
+    }
     TopToast.show(
       context,
-      message: 'Hết thời gian chờ: Đã tự động kích hoạt Cứu hộ Khẩn cấp Cấp 3 và điều phối Hiệp sĩ!',
+      message: 'Hết thời gian chờ: Đã tự động kích hoạt Cứu hộ Khẩn cấp và điều phối Hiệp sĩ!',
       icon: Icons.emergency_rounded,
     );
   }
@@ -242,6 +251,15 @@ class _FalseAlarmVerificationDialogState
     setState(() {
       _lastVoiceTranscript = spokenText;
     });
+
+    // Chống vượt rào PIN/Duress bằng chip mô phỏng giọng nói: nếu đã cài PIN và chọn câu hủy -> bắt buộc xác thực PIN!
+    final lower = spokenText.toLowerCase();
+    final isCancelPhrase = lower.contains('ổn') || lower.contains('nhầm');
+    final sec = context.read<AppProvider>().security;
+    if (isCancelPhrase && (sec.realPin.trim().isNotEmpty || sec.duressPin.trim().isNotEmpty)) {
+      _handleCancelAttempt();
+      return;
+    }
 
     final handled = _service.evaluateVoiceResponse(spokenText);
     if (!handled && mounted) {

@@ -454,6 +454,74 @@ async function sendDirectToUser(userId, event) {
   return sendMulticast(tokens, event, 'victim');
 }
 
+/**
+ * Nhóm 29: Đẩy thông báo ưu tiên cao nhất (Data-Only High Priority) tới Hiệp sĩ.
+ * CHỈ chứa dữ liệu Tầng 1 đã làm mờ (tọa độ fuzzed, khoảng cách, loại sự cố, mức độ)
+ * để Android Native Wake/Full-Screen Alarm hoạt động ngay cả khi tắt màn hình mà không lộ PII.
+ */
+async function sendHeroDispatchPush(volunteerId, fuzzedPayload = {}) {
+  try {
+    const { tokens } = await getVictimTokens(volunteerId);
+    const safeTokens = normalizeTokens(tokens);
+    if (!safeTokens.length || !isConfigured() || !ensureInitialized()) {
+      return {
+        skipped: true,
+        reason: safeTokens.length ? 'FCM not configured' : 'No hero push tokens',
+        tokens: safeTokens.length,
+      };
+    }
+
+    const dataPayload = {
+      type: 'HERO_DISPATCH_REQUEST',
+      channelId: 'safesolo_hero_dispatch_alarm_v29',
+      incidentId: String(fuzzedPayload.incidentId || fuzzedPayload.id || ''),
+      incidentType: String(fuzzedPayload.incidentType || 'MANUAL_SOS_P1'),
+      severityLevel: String(fuzzedPayload.severityLevel || 'P1_CRITICAL'),
+      responderRoleOffered: String(fuzzedPayload.responderRoleOffered || 'PRIMARY_RESPONDER'),
+      distanceKm: String(fuzzedPayload.distanceKm ?? ''),
+      distanceMeters: String(fuzzedPayload.distanceMeters ?? ''),
+      fuzzedLat: String(fuzzedPayload.fuzzedLat ?? ''),
+      fuzzedLng: String(fuzzedPayload.fuzzedLng ?? ''),
+      approxAddress: String(fuzzedPayload.approxAddress || 'Khu vực lân cận'),
+      isRingExpanded: String(Boolean(fuzzedPayload.isRingExpanded)),
+      isReassigned: String(Boolean(fuzzedPayload.isReassigned)),
+      expiresAt: String(fuzzedPayload.expiresAt || new Date(Date.now() + 30000).toISOString()),
+    };
+
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens: safeTokens,
+      data: dataPayload,
+      android: {
+        priority: 'high',
+        ttl: 30 * 1000,
+      },
+      apns: {
+        headers: {
+          'apns-priority': '10',
+        },
+        payload: {
+          aps: {
+            alert: {
+              title: '🆘 ĐIỀU PHỐI HIỆP SĨ KHẨN CẤP',
+              body: `${dataPayload.incidentType} (${dataPayload.severityLevel}) cách ~${dataPayload.distanceMeters || '500'}m`,
+            },
+            sound: 'default',
+            'content-available': 1,
+          },
+        },
+      },
+    });
+
+    return {
+      skipped: false,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+    };
+  } catch (err) {
+    return { skipped: true, reason: err.message };
+  }
+}
+
 module.exports = {
   ensureInitialized,
   isConfigured,
@@ -461,4 +529,5 @@ module.exports = {
   removePushToken,
   sendAlertFanout,
   sendDirectToUser,
+  sendHeroDispatchPush,
 };

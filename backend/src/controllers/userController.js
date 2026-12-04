@@ -467,7 +467,19 @@ async function checkin(req, res) {
 
     const now = new Date();
     const normalizedType = String(type || 'HARD_TAP').toUpperCase();
-    const isDuressCheckin = Boolean(isDuress || req.body.isDuressCoercion || normalizedType === 'DURESS_FAKE' || (metadata?.pin && userDoc.duressPin && String(metadata.pin) === String(userDoc.duressPin)));
+    const { verifyPin } = require('../lib/securityCrypto');
+    const enteredPin = String(metadata?.pin || '').trim();
+    const hasConfiguredDuressPin = Boolean(String(userDoc.duressPin || '').trim());
+    const pinMatchesDuress =
+      enteredPin.length > 0 && hasConfiguredDuressPin
+        ? await verifyPin(enteredPin, userDoc.duressPin)
+        : false;
+    const isDuressCheckin = Boolean(
+      isDuress ||
+      req.body.isDuressCoercion ||
+      normalizedType === 'DURESS_FAKE' ||
+      pinMatchesDuress,
+    );
 
     const validRoutineTypes = [
       'MEDICINE',
@@ -549,13 +561,20 @@ async function checkin(req, res) {
 
       const io = safeGetIo();
       try {
-        await triggerSosForUser(io, mapUserDoc(userDoc));
+        await triggerSosForUser(io, mapUserDoc(userDoc), {
+          covert: true,
+          source: 'SILENT_SOS',
+          severityLevel: 'P0_SILENT',
+          incidentType: 'DURESS_CHECKIN_COVERT',
+          location: checkinLocation,
+        });
       } catch (err) {
         console.error('[Duress] Failed to trigger silent SOS:', err);
       }
 
+      // BẢO MẬT P0: Chỉ gửi cảnh báo cưỡng bức tới admin_toc — TUYỆT ĐỐI KHÔNG io.emit toàn mạng!
       if (io) {
-        io.emit('emergency:duress', {
+        io.to('admin_toc').emit('emergency:duress', {
           userId: id,
           user: mapUserDoc(userDoc),
           location: checkinLocation,
@@ -564,9 +583,10 @@ async function checkin(req, res) {
         });
       }
 
+      // Trả về trạng thái bình thường để đánh lừa kẻ xấu nếu nhìn thấy phản hồi
       return res.status(200).json({
         message: 'Check-in successful',
-        user: mapUserDoc(userDoc),
+        user: { ...mapUserDoc(userDoc), currentStatus: 'SAFE' },
         duressActivated: true,
       });
     }
@@ -637,16 +657,16 @@ async function checkin(req, res) {
       const enabledSources = Array.isArray(automation.enabledPassiveSources) && automation.enabledPassiveSources.length > 0
         ? automation.enabledPassiveSources
         : [
-            'SCREEN_UNLOCK',
-            'CHARGER_PLUGGED',
-            'CHARGER_UNPLUGGED',
-            'PEDOMETER_BURST',
-            'GEOFENCE_ENTER',
-            'SAFE_GEOFENCE',
-            'HOME_WIFI',
-            'DEVICE_ACTIVITY',
-            'WAKE_UP_PULSE',
-          ];
+          'SCREEN_UNLOCK',
+          'CHARGER_PLUGGED',
+          'CHARGER_UNPLUGGED',
+          'PEDOMETER_BURST',
+          'GEOFENCE_ENTER',
+          'SAFE_GEOFENCE',
+          'HOME_WIFI',
+          'DEVICE_ACTIVITY',
+          'WAKE_UP_PULSE',
+        ];
 
       // Check if single passive source is disabled in settings
       if (normalizedType !== 'MULTI_FACTOR_PASSIVE' && normalizedPassiveSource !== 'NONE' && !enabledSources.includes(normalizedPassiveSource)) {
@@ -1591,7 +1611,7 @@ async function createDeviceSignal(req, res) {
   try {
     io = getIo();
   } catch (_) {
-    io = { emit() {} };
+    io = { emit() { } };
   }
 
   // Real-time targeted broadcast to Owner, Guardians & Admin TOC (never leak to strangers)
@@ -1614,7 +1634,7 @@ async function createDeviceSignal(req, res) {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 
   const automation = await ensureAutomationSettings(id);
@@ -1685,10 +1705,10 @@ async function createDeviceSignal(req, res) {
       title: signalType === 'WATCH_FALL_DETECTED'
         ? 'Samsung Watch 5: Phat hien te nga'
         : signalType === 'WATCH_CRITICAL_SPO2'
-        ? 'Samsung Watch 5: SpO2 tut nguy cap'
-        : signalType === 'WATCH_EMERGENCY_SOS'
-        ? 'Samsung Watch 5: SOS Khan cap'
-        : (signalType === 'FALL_DETECTED' ? 'Phat hien te nga' : 'Lac may tao SOS'),
+          ? 'Samsung Watch 5: SpO2 tut nguy cap'
+          : signalType === 'WATCH_EMERGENCY_SOS'
+            ? 'Samsung Watch 5: SOS Khan cap'
+            : (signalType === 'FALL_DETECTED' ? 'Phat hien te nga' : 'Lac may tao SOS'),
       message: signalType.startsWith('WATCH_')
         ? `Tin hieu tu Samsung Galaxy Watch 5 (BioActive). SpO2: ${payload.spO2 ?? 'N/A'}%, Tim: ${payload.heartRate ?? 'N/A'} BPM`
         : (signalType === 'FALL_DETECTED'
@@ -1874,11 +1894,11 @@ async function respondFamilyPing(req, res) {
     const templates = Array.isArray(automation.familyPingTemplates) && automation.familyPingTemplates.length > 0
       ? automation.familyPingTemplates
       : [
-          'Con đang lái xe, về đến nơi sẽ gọi lại.',
-          'Đang làm việc, mọi thứ vẫn ổn.',
-          'Đang tụ tập với bạn bè.',
-          'Hơi mệt một chút, đang nằm nghỉ.',
-        ];
+        'Con đang lái xe, về đến nơi sẽ gọi lại.',
+        'Đang làm việc, mọi thứ vẫn ổn.',
+        'Đang tụ tập với bạn bè.',
+        'Hơi mệt một chút, đang nằm nghỉ.',
+      ];
     if (idx >= 0 && idx < templates.length) {
       finalResponseMessage = templates[idx];
     }

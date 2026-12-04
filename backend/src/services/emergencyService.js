@@ -262,7 +262,9 @@ class EmergencyService {
   }
 
   async listActiveIncidents() {
-    const incidents = await RescueIncident.find({ status: 'ACTIVE' }).sort({ createdAt: -1 }).lean();
+    const incidents = await RescueIncident.find({
+      status: { $in: RescueIncident.ACTIVE_STATUSES },
+    }).sort({ createdAt: -1 }).lean();
     const victimIds = [...new Set(incidents.map((item) => item.victimId))];
     const victims = victimIds.length ? await User.find({ _id: { $in: victimIds } }).lean() : [];
     const victimMap = new Map(victims.map((item) => [item._id, sanitizeUser(item)]));
@@ -291,6 +293,15 @@ class EmergencyService {
     const responses = await VolunteerResponse.find({ incidentId }).lean();
     const volunteerIds = responses.map((r) => r.volunteerId).filter(Boolean);
 
+    // Giải phóng toàn bộ Hiệp sĩ đang giữ ca để không bị kẹt trạng thái bận sau khi TOC đóng sự cố!
+    await VolunteerResponse.updateMany(
+      {
+        incidentId,
+        status: { $in: ['ALERTED', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'ON_SCENE'] },
+      },
+      { $set: { status: isFalseAlarm ? 'CANCELLED' : 'COMPLETED' } },
+    ).catch(() => null);
+
     await chatService.closeChatRoom(incidentId).catch(() => null);
     const { dispatchSosCancelledNotifications } = require('./sosService');
     await dispatchSosCancelledNotifications(null, {
@@ -315,7 +326,10 @@ class EmergencyService {
 
     let incidentId = payload.incidentId;
     if (!incidentId) {
-      const active = await RescueIncident.findOne({ victimId: userId, status: 'ACTIVE' }).sort({ createdAt: -1 });
+      const active = await RescueIncident.findOne({
+        victimId: userId,
+        status: { $in: RescueIncident.ACTIVE_STATUSES },
+      }).sort({ createdAt: -1 });
       incidentId = active ? active._id : null;
     }
 

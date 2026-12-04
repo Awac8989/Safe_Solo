@@ -3,15 +3,18 @@ import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import '../core/constants.dart';
 import 'api_service.dart';
+import 'native_alarm_bridge.dart';
 import 'notification_service.dart';
 
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
-    if (AppConstants.hasFirebaseConfig) {
+    WidgetsFlutterBinding.ensureInitialized();
+    if (AppConstants.hasFirebaseConfig && Firebase.apps.isEmpty) {
       await Firebase.initializeApp(
         options: FirebaseOptions(
           apiKey: AppConstants.firebaseApiKey,
@@ -24,8 +27,33 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         ),
       );
     }
+
+    final data = message.data;
+    final type = (data['type'] ?? data['eventType'] ?? '').toString().toUpperCase();
+    if (type == 'HERO_DISPATCH_REQUEST') {
+      final dist = data['distanceMeters']?.toString() ?? '500';
+      final incidentType = data['incidentType']?.toString() ?? 'KHẨN CẤP';
+      final severity = data['severityLevel']?.toString() ?? 'P1_CRITICAL';
+      final area = data['approxAddress']?.toString() ?? 'Khu vực lân cận';
+      await NativeAlarmBridge.instance.showHeroDispatchFullScreenAlarm(
+        title: '🆘 ĐIỀU PHỐI HIỆP SĨ ($severity)',
+        body: '$incidentType cách ~${dist}m · $area. Mở ngay để nhận ca!',
+        payload: Map<String, dynamic>.from(data),
+      );
+    } else if (type == 'GUARDIAN_SOS_ALERT' || type == 'SOS_ALERT') {
+      final victimName = data['victimName']?.toString() ?? 'Người thân SafeSolo';
+      await NativeAlarmBridge.instance.showEmergencyFullScreenNotification(
+        title: '🚨 CẢNH BÁO SOS KHẨN CẤP',
+        body: '$victimName vừa kích hoạt tín hiệu cứu nạn khẩn cấp!',
+        action: 'GUARDIAN_SOS_ALERT',
+        payload: Map<String, dynamic>.from(data),
+      );
+    } else {
+      await NotificationService.instance.initialize();
+      await NotificationService.instance.showRemoteMessage(message);
+    }
   } catch (_) {
-    // No-op. Background handler should never crash the isolate.
+    // Background handler must never crash the isolate.
   }
 }
 
@@ -37,12 +65,40 @@ class PushNotificationService {
   final ApiService _api = ApiService();
   StreamSubscription<String>? _tokenRefreshSubscription;
   StreamSubscription<RemoteMessage>? _foregroundMessageSubscription;
+  StreamSubscription<RemoteMessage>? _openedAppSubscription;
+  void Function(String type, Map<String, dynamic> data)? _rescuePushHandler;
   String? _currentToken;
   bool _initialized = false;
 
   FirebaseMessaging get _messaging => FirebaseMessaging.instance;
 
   bool get isConfigured => AppConstants.firebasePushEnabled;
+
+  void setRescuePushHandler(void Function(String type, Map<String, dynamic> data)? handler) {
+    _rescuePushHandler = handler;
+  }
+
+  void _routeIncomingRemoteMessage(RemoteMessage message, {bool fromUserTap = false}) {
+    final data = Map<String, dynamic>.from(message.data);
+    final type = (data['type'] ?? data['eventType'] ?? '').toString().toUpperCase();
+    if (type == 'HERO_DISPATCH_REQUEST' || type == 'GUARDIAN_SOS_ALERT' || type == 'SOS_ALERT') {
+      _rescuePushHandler?.call(type, data);
+      if (!fromUserTap && type == 'HERO_DISPATCH_REQUEST') {
+        final dist = data['distanceMeters']?.toString() ?? '500';
+        final incidentType = data['incidentType']?.toString() ?? 'KHẨN CẤP';
+        final area = data['approxAddress']?.toString() ?? 'Khu vực lân cận';
+        unawaited(NativeAlarmBridge.instance.showHeroDispatchFullScreenAlarm(
+          title: '🆘 ĐIỀU PHỐI HIỆP SĨ KHẨN CẤP',
+          body: '$incidentType cách ~${dist}m · $area',
+          payload: data,
+        ));
+      }
+      return;
+    }
+    if (!fromUserTap) {
+      unawaited(NotificationService.instance.showRemoteMessage(message));
+    }
+  }
 
   Future<bool> initialize() async {
     if (!isConfigured) {
@@ -51,24 +107,26 @@ class PushNotificationService {
 
     try {
       if (!_initialized) {
-        await Firebase.initializeApp(
-          options: FirebaseOptions(
-            apiKey: AppConstants.firebaseApiKey,
-            appId: AppConstants.firebaseAppId,
-            messagingSenderId: AppConstants.firebaseMessagingSenderId,
-            projectId: AppConstants.firebaseProjectId,
-            storageBucket: AppConstants.firebaseStorageBucket.isNotEmpty
-                ? AppConstants.firebaseStorageBucket
-                : null,
-          ),
-        );
+        if (Firebase.apps.isEmpty) {
+          await Firebase.initializeApp(
+            options: FirebaseOptions(
+              apiKey: AppConstants.firebaseApiKey,
+              appId: AppConstants.firebaseAppId,
+              messagingSenderId: AppConstants.firebaseMessagingSenderId,
+              projectId: AppConstants.firebaseProjectId,
+              storageBucket: AppConstants.firebaseStorageBucket.isNotEmpty
+                  ? AppConstants.firebaseStorageBucket
+                  : null,
+            ),
+          );
+        }
 
         await _messaging.requestPermission(
           alert: true,
           announcement: false,
           badge: true,
           carPlay: false,
-          criticalAlert: false,
+          criticalAlert: true,
           provisional: false,
           sound: true,
         );
@@ -76,10 +134,17 @@ class PushNotificationService {
         await NotificationService.instance.initialize();
 
         _foregroundMessageSubscription ??= FirebaseMessaging.onMessage.listen(
-          (message) {
-            unawaited(NotificationService.instance.showRemoteMessage(message));
-          },
+          (message) => _routeIncomingRemoteMessage(message, fromUserTap: false),
         );
+
+        _openedAppSubscription ??= FirebaseMessaging.onMessageOpenedApp.listen(
+          (message) => _routeIncomingRemoteMessage(message, fromUserTap: true),
+        );
+
+        final initialMsg = await _messaging.getInitialMessage();
+        if (initialMsg != null) {
+          _routeIncomingRemoteMessage(initialMsg, fromUserTap: true);
+        }
 
         _tokenRefreshSubscription ??= _messaging.onTokenRefresh.listen((token) {
           _currentToken = token;
@@ -152,5 +217,7 @@ class PushNotificationService {
     _tokenRefreshSubscription = null;
     await _foregroundMessageSubscription?.cancel();
     _foregroundMessageSubscription = null;
+    await _openedAppSubscription?.cancel();
+    _openedAppSubscription = null;
   }
 }

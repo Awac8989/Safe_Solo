@@ -246,14 +246,16 @@ class SafetyTimerService {
       throw err;
     }
 
+    const { verifyPin } = require('../lib/securityCrypto');
     const user = await User.findById(String(userId));
     const enteredPin = String(payload.pin || '').trim();
     const configuredDuressPin = String(user?.duressPin || '').trim();
     const forceDuress = Boolean(payload.forceDuress);
-    const isDuressMatch = forceDuress || (
-      enteredPin.length >= 4 &&
-      ((configuredDuressPin.length >= 4 && enteredPin === configuredDuressPin) || enteredPin === '9999')
-    );
+    const pinMatchesDuress =
+      enteredPin.length >= 4 && configuredDuressPin.length > 0
+        ? await verifyPin(enteredPin, configuredDuressPin)
+        : false;
+    const isDuressMatch = forceDuress || pinMatchesDuress;
 
     if (isDuressMatch) {
       const escalated = await this._escalateToSosIncident(session, { isDuress: true });

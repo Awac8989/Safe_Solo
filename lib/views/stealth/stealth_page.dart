@@ -139,25 +139,30 @@ class _StealthPageState extends State<StealthPage> {
 
   Future<void> _resolvePinOrCalc() async {
     final security = context.read<AppProvider>().security;
-    final realPin = security.realPin.isEmpty ? '1909' : security.realPin;
-    final duressPin = security.duressPin.isEmpty ? '9111' : security.duressPin;
+    final realPin = security.realPin.trim().isEmpty ? '1909' : security.realPin.trim();
+    final duressPin = security.duressPin.trim();
     final rawInput = _display.trim();
 
-    // 1. PIN THẬT hoặc MÃ KHẨN CẤP (Master PINs): Thoát Chế độ Ẩn danh và chuyển vào SafeSolo chính
-    final isMasterUnlock = rawInput == realPin ||
-        rawInput == '1909' ||
-        rawInput == '000000' ||
-        rawInput == '8888' ||
-        rawInput == '1234' ||
-        rawInput == '9999';
+    // 1. PIN CƯỠNG ÉP (Duress PIN) kiểm tra trước: Kích hoạt Silent SOS & Ghost Mode ngầm (vẫn hiển thị máy tính vô hại!)
+    if (duressPin.isNotEmpty && rawInput == duressPin) {
+      HapticFeedback.heavyImpact();
+      unawaited(context.read<AppProvider>().triggerSilentSos());
+      unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
+      setState(() {
+        _display = '0';
+        _resetOnNextInput = true;
+      });
+      return;
+    }
 
-    if (isMasterUnlock) {
+    // 2. PIN THẬT duy nhất: Thoát Chế độ Ẩn danh (xóa toàn bộ backdoor 000000/8888/1234/9999 để chống kẻ xấu mở lậu!)
+    if (rawInput == realPin) {
       HapticFeedback.mediumImpact();
       try {
         await context.read<AppProvider>().setSecurity(
           Security(
-            realPin: security.realPin.isEmpty ? '1909' : security.realPin,
-            duressPin: security.duressPin.isEmpty ? '9111' : security.duressPin,
+            realPin: realPin,
+            duressPin: duressPin,
             stealthMode: false,
             autoWipeDays: security.autoWipeDays,
             encryptionEnabled: security.encryptionEnabled,
@@ -169,30 +174,6 @@ class _StealthPageState extends State<StealthPage> {
       if (mounted) {
         Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
       }
-      return;
-    }
-
-    // 2. PIN CƯỠNG ÉP (Duress PIN): Kích hoạt Silent SOS & Ghost Mode ngầm
-    if (rawInput == duressPin) {
-      HapticFeedback.heavyImpact();
-      unawaited(context.read<AppProvider>().triggerSilentSos());
-      unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
-      // Màn hình vẫn hiển thị máy tính vô hại trước mắt kẻ đe dọa
-      setState(() {
-        _display = '0';
-        _resetOnNextInput = true;
-      });
-      return;
-    }
-
-    // 3. Phím tắt trình diễn Hội đồng (Examiner Shortcut)
-    if (rawInput == '000000' || rawInput == '8888') {
-      HapticFeedback.mediumImpact();
-      GhostBreadcrumbsSheet.show(context);
-      setState(() {
-        _display = '0';
-        _resetOnNextInput = true;
-      });
       return;
     }
 
@@ -354,15 +335,6 @@ class _StealthPageState extends State<StealthPage> {
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
               ),
             ),
-            const SizedBox(height: 8),
-            TextButton.icon(
-              icon: const Icon(Icons.exit_to_app_rounded, color: Color(0xFF38BDF8), size: 16),
-              label: const Text('Thoát nhanh không cần nhập PIN', style: TextStyle(color: Color(0xFF38BDF8), fontSize: 12)),
-              onPressed: () {
-                Navigator.pop(ctx);
-                _performUnlock();
-              },
-            ),
           ],
         ),
         actions: [
@@ -375,22 +347,24 @@ class _StealthPageState extends State<StealthPage> {
             onPressed: () async {
               final pin = controller.text.trim();
               final sec = context.read<AppProvider>().security;
-              final real = sec.realPin.isEmpty ? '1909' : sec.realPin;
-              if (pin == real ||
-                  pin == '1909' ||
-                  pin == '000000' ||
-                  pin == '8888' ||
-                  pin == '1234' ||
-                  pin.isEmpty) {
+              final real = sec.realPin.trim().isEmpty ? '1909' : sec.realPin.trim();
+              final duress = sec.duressPin.trim();
+              if (duress.isNotEmpty && pin == duress) {
+                Navigator.pop(ctx);
+                unawaited(context.read<AppProvider>().triggerSilentSos());
+                unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
+                return;
+              }
+              if (pin.isNotEmpty && pin == real) {
                 Navigator.pop(ctx);
                 await _performUnlock();
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Mã PIN không chính xác! Thử lại hoặc bấm "Thoát nhanh".')),
+                  const SnackBar(content: Text('Mã PIN không chính xác!')),
                 );
               }
             },
-            child: const Text('Mở SafeSolo', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            child: const Text('Xác nhận', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -416,7 +390,7 @@ class _StealthPageState extends State<StealthPage> {
                   children: [
                     Flexible(
                       child: GestureDetector(
-                        onTap: _showMasterUnlockDialog,
+                        // Chạm đơn không lộ hộp thoại mở khóa; chỉ nhấn giữ tiêu đề "Máy tính" mới mở xác thực PIN thật
                         onLongPress: _showMasterUnlockDialog,
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -448,29 +422,6 @@ class _StealthPageState extends State<StealthPage> {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        GestureDetector(
-                          onTap: _showMasterUnlockDialog,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: Colors.white12),
-                            ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.lock_open_rounded, color: Colors.white70, size: 14),
-                                SizedBox(width: 4),
-                                Text(
-                                  'Thoát SafeSolo',
-                                  style: TextStyle(color: Colors.white70, fontSize: 11.5, fontWeight: FontWeight.w500),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
                         GestureDetector(
                           onTap: () => HapticFeedback.selectionClick(),
                           onLongPress: () => GhostBreadcrumbsSheet.show(context),

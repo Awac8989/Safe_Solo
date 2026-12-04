@@ -97,8 +97,20 @@ class _CheckinAlarmPageState extends State<CheckinAlarmPage>
     }
   }
 
-  void _openRealSos() {
+  Future<void> _openRealSos() async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
     unawaited(NativeAlarmBridge.instance.stopCheckinSound());
+    final provider = context.read<AppProvider>();
+    unawaited(
+      provider.triggerUnifiedSos(
+        incidentType: 'CHECKIN_ALARM_SOS_P1',
+        severityLevel: 'P1_CRITICAL',
+        details: 'Người dùng bấm SOS khẩn cấp ngay từ màn hình báo thức điểm danh',
+        openSosMap: false,
+      ),
+    );
+    if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(builder: (_) => const SosMapPage()),
     );

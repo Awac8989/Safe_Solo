@@ -105,4 +105,11 @@ router.patch('/users/:id/status', allowDispatchRoles, controller.updateUserAccou
 router.post('/users/:id/verify-safe', allowDispatchRoles, controller.adminVerifyUserSafe);
 router.post('/users/:id/escalate-sos', allowDispatchRoles, controller.adminEscalateCheckinSos);
 
+// Nhóm 29: Điều phối Hiệp sĩ thực chiến từ TOC & Quản trị riêng quyền Hiệp sĩ
+router.post('/incidents/:id/dispatch-hero', allowDispatchRoles, controller.dispatchHeroesToIncident);
+router.post('/incidents/:id/expand-ring', allowDispatchRoles, controller.expandIncidentRing);
+router.post('/incidents/:id/reassign-hero', allowDispatchRoles, controller.reassignHeroForIncident);
+router.post('/incidents/:id/escalate-115', allowDispatchRoles, controller.escalateIncidentTo115);
+router.patch('/heroes/:id/governance', allowDispatchRoles, controller.updateHeroGovernance);
+
 module.exports = router;

@@ -34,16 +34,18 @@ async function processDispatchLifecycle() {
     }
 
     // =========================================================================
-    // 1. GIAI ĐOẠN DÃN BÁN KÍNH: VÒNG 1 (1.2km) -> VÒNG 2 (4.5km)
-    // Bao gồm cả ca ban đêm đang chờ Hiệp sĩ thứ 2 (WAITING_BUDDY)
+    // 1. GIAI ĐOẠN DÃN BÁN KÍNH: VÒNG 1 (1.5km) -> VÒNG 2 (5.0km)
+    // Bao gồm cả ca ban đêm / P1 đang chờ Hiệp sĩ thứ 2 (backupVolunteerIds rỗng)
     // =========================================================================
     const ring1Candidates = await RescueIncident.find({
       status: 'DISPATCHING_R1',
+      severityLevel: { $ne: 'P0_SILENT' },
+      duressEscalated: { $ne: true },
       $and: [
         {
           $or: [
             { assignedVolunteerId: null },
-            { buddyStatus: 'WAITING_BUDDY', buddyVolunteerId: null },
+            { buddyStatus: 'WAITING_BUDDY', backupVolunteerIds: { $size: 0 } },
           ],
         },
         {
@@ -63,13 +65,14 @@ async function processDispatchLifecycle() {
     for (const incident of ring1Candidates) {
       try {
         incident.status = 'DISPATCHING_R2';
-        incident.dispatchRadiusKm = 4.5;
-        incident.auditTrail.push({
+        incident.dispatchRadiusKm = 5.0;
+        incident.ring2StartedAt = now;
+        RescueIncident.appendHashedAudit(incident, {
           action: 'DISPATCH_RING_EXPANDED',
-          timestamp: new Date(),
+          details: 'Mở rộng bán kính điều phối từ Vòng 1 sang Vòng 2 (5.0km)',
           metadata: {
-            previousRadiusKm: 1.2,
-            newRadiusKm: 4.5,
+            previousRadiusKm: 1.5,
+            newRadiusKm: 5.0,
             elapsedSeconds: Math.round(
               (now.getTime() - incident.createdAt.getTime()) / 1000,
             ),
@@ -77,86 +80,45 @@ async function processDispatchLifecycle() {
         });
         await incident.save();
 
-        // Tìm thêm hiệp sĩ trong bán kính mở rộng 4.5km theo năng lực chuyên môn
+        // Tìm thêm hiệp sĩ trong bán kính mở rộng 5.0km theo năng lực chuyên môn
+        const existingResponses = await VolunteerResponse.find({
+          incidentId: incident._id,
+        }).lean();
+        const existingVolunteerIds = existingResponses.map((r) => r.volunteerId);
+
         const nearbyVolunteers = await radarService.findNearbyVolunteers(
           incident.exactLat,
           incident.exactLng,
           incident.victimId,
-          4.5,
+          5.0,
           {
             requiredSkillTier: incident.requiredSkillTier,
             requiredSkills: incident.requiredSkills,
+            excludeVolunteerIds: existingVolunteerIds,
           },
         );
 
-        // Lấy danh sách đã được alert từ trước
-        const existingResponses = await VolunteerResponse.find({
-          incidentId: incident._id,
-        }).lean();
-        const existingVolunteerIds = new Set(
-          existingResponses.map((r) => r.volunteerId),
-        );
-
-        const newCandidates = nearbyVolunteers
-          .filter((v) => !existingVolunteerIds.has(v.id))
-          .slice(0, 5);
-        const victim = await User.findById(incident.victimId).lean();
-
-        await Promise.allSettled(
-          newCandidates.map(async (volunteer) => {
-            try {
-              await VolunteerResponse.findOneAndUpdate(
-                { incidentId: incident._id, volunteerId: volunteer.id },
-                {
-                  $setOnInsert: {
-                    incidentId: incident._id,
-                    volunteerId: volunteer.id,
-                    status: 'ALERTED',
-                    heroTierAtDispatch: volunteer.heroTier || 'TIER_1_BLS',
-                    skillMatchScore: volunteer.skillMatchScore ?? 100,
-                    goodSamaritanAgreementSigned: true,
-                    distanceMeters: Math.round(volunteer.distanceKm * 1000),
-                  },
-                },
-                { upsert: true, new: true },
-              );
-
-              if (io) {
-                const heroPayload = {
-                  incidentId: incident._id,
-                  victimId: incident.victimId,
-                  victimName: victim
-                    ? sanitizeUser(victim).fullName
-                    : 'Nạn nhân SafeSolo',
-                  incidentType: incident.incidentType,
-                  severity: incident.severity,
-                  severityLevel: incident.severityLevel,
-                  distanceKm: volunteer.distanceKm,
-                  approxAddress: incident.approxAddress,
-                  medicalSnapshot: incident.medicalSnapshot,
-                  isRingExpanded: true,
-                  createdAt: incident.createdAt,
-                };
-
-                io.to(`user:${volunteer.id}`).emit('HERO_DISPATCH_REQUEST', heroPayload);
-                io.to(volunteer.id).emit('HERO_DISPATCH_REQUEST', heroPayload);
-              }
-            } catch (_candErr) {
-              // non-blocking
-            }
-          }),
-        );
+        const newCandidates = nearbyVolunteers.slice(0, 5);
+        await radarService.dispatchCandidates(incident, newCandidates, {
+          responderRoleOffered: incident.assignedVolunteerId
+            ? 'SUPPORT_AED_GUIDE'
+            : 'PRIMARY_RESPONDER',
+          isRingExpanded: true,
+        });
 
         if (io) {
-          io.to(`incident:${incident._id}`).emit('INCIDENT_RING_EXPANDED', {
+          const expandPayload = {
             incidentId: incident._id,
-            newRadiusKm: 4.5,
+            newRadiusKm: 5.0,
             newCandidatesCount: newCandidates.length,
-          });
+          };
+          io.to(`incident:${incident._id}`).emit('INCIDENT_RING_EXPANDED', expandPayload);
+          io.to(`user:${incident.victimId}`).emit('INCIDENT_RING_EXPANDED', expandPayload);
+          io.to('admin_toc').emit('INCIDENT_RING_EXPANDED', expandPayload);
         }
 
         console.log(
-          `[DispatchWorker] Incident ${incident._id} expanded to Ring 2 (4.5km), alerted ${newCandidates.length} new heroes`,
+          `[DispatchWorker] Incident ${incident._id} expanded to Ring 2 (5.0km), alerted ${newCandidates.length} new heroes`,
         );
       } catch (incErr) {
         console.error(
@@ -167,30 +129,52 @@ async function processDispatchLifecycle() {
     }
 
     // =========================================================================
-    // 2. GIAI ĐOẠN KHẨN CẤP 115: VÒNG 2 HẾT HẠN KHÔNG CÓ HIỆP SĨ (35s P1 / 60s STANDARD)
+    // 2. GIAI ĐOẠN KHẨN CẤP 115: VÒNG 2 HẾT HẠN KHÔNG CÓ HIỆP SĨ
+    // So sánh dựa trên ring2StartedAt (fallback createdAt) -> KHÔNG kill nhầm ca tái điều phối sau 3s!
     // =========================================================================
-    const ring2Timeouts = await RescueIncident.find({
+    const ring2Candidates = await RescueIncident.find({
       status: 'DISPATCHING_R2',
       assignedVolunteerId: null,
-      $or: [
-        {
-          severityLevel: 'P1_CRITICAL',
-          createdAt: { $lte: new Date(now.getTime() - P1_RING_2_TIMEOUT_MS) },
-        },
-        {
-          createdAt: { $lte: new Date(now.getTime() - RING_2_TIMEOUT_MS) },
-        },
-      ],
+      severityLevel: { $ne: 'P0_SILENT' },
+    });
+
+    const ring2Timeouts = ring2Candidates.filter((incident) => {
+      const clockBase = incident.ring2StartedAt || incident.createdAt;
+      const elapsedMs = now.getTime() - new Date(clockBase).getTime();
+      const threshold =
+        incident.severityLevel === 'P1_CRITICAL'
+          ? P1_RING_2_TIMEOUT_MS
+          : RING_2_TIMEOUT_MS;
+      return elapsedMs >= threshold;
     });
 
     for (const incident of ring2Timeouts) {
       try {
         incident.status = 'ESCALATED_115';
-        incident.auditTrail.push({
+
+        // Gợi ý bệnh viện đích thật từ hospitalDispatchService khi tự động leo thang 115
+        let recommendedHospital = null;
+        try {
+          const hospitalDispatchService = require('../services/hospitalDispatchService');
+          if (typeof hospitalDispatchService.recommendDestinationHospital === 'function') {
+            const rec = await hospitalDispatchService.recommendDestinationHospital({
+              lat: incident.exactLat,
+              lng: incident.exactLng,
+              incidentType: incident.incidentType,
+              severityLevel: incident.severityLevel,
+            });
+            recommendedHospital = rec?.recommended || rec?.hospitals?.[0] || null;
+          }
+        } catch (_hospErr) {
+          // optional hospital lookup
+        }
+
+        RescueIncident.appendHashedAudit(incident, {
           action: 'ESCALATED_115_NO_VOLUNTEERS',
-          timestamp: new Date(),
+          details: 'Không có Hiệp sĩ tiếp nhận sau Vòng 2 — tự động chuyển tổng đài 115 & báo TOC',
           metadata: {
             reason: 'Không có hiệp sĩ phản hồi trong thời gian vàng',
+            recommendedHospital: recommendedHospital?.name || null,
             elapsedSeconds: Math.round(
               (now.getTime() - incident.createdAt.getTime()) / 1000,
             ),
@@ -206,18 +190,24 @@ async function processDispatchLifecycle() {
           title: 'Đã tự động kết nối Cấp cứu 115',
           message:
             'Không tìm thấy hiệp sĩ rảnh trong khu vực. Hệ thống tự động chuyển hồ sơ tới trung tâm cấp cứu 115 và báo động người nhà!',
-          metadata: { incidentId: incident._id },
+          metadata: {
+            incidentId: incident._id,
+            recommendedHospital: recommendedHospital?.name || null,
+          },
         });
 
         if (io) {
-          io.to(`incident:${incident._id}`).emit('INCIDENT_ESCALATED_115', {
+          const escPayload = {
             incidentId: incident._id,
+            status: 'ESCALATED_115',
+            recommendedHospital,
             message:
-              'Đã kết nối Cấp cứu 115 tự động. Người nhà vui lòng theo dõi trực tiếp!',
-          });
-          io.to(incident.victimId).emit('INCIDENT_ESCALATED_115', {
-            incidentId: incident._id,
-          });
+              'Đã kết nối Cấp cứu 115 tự động. Trung tâm TOC và người nhà đang theo dõi trực tiếp!',
+          };
+          io.to(`incident:${incident._id}`).emit('INCIDENT_ESCALATED_115', escPayload);
+          io.to(`user:${incident.victimId}`).emit('INCIDENT_ESCALATED_115', escPayload);
+          io.to(incident.victimId).emit('INCIDENT_ESCALATED_115', escPayload);
+          io.to('admin_toc').emit('INCIDENT_ESCALATED_115', escPayload);
         }
 
         console.log(
@@ -233,6 +223,7 @@ async function processDispatchLifecycle() {
 
     // =========================================================================
     // 3. WATCHDOG PHÁT HIỆN HIỆP SĨ ĐỨNG IM / XE HỎNG / BỎ CUỘC (> 45s P1 / > 90s P2)
+    // Bỏ qua các ca SCENE_HAZARD_HOLD (Hiệp sĩ đã báo hiện trường nguy hiểm 3S)
     // =========================================================================
     const inProgressIncidents = await RescueIncident.find({
       status: { $in: ['ACCEPTED', 'EN_ROUTE'] },
@@ -251,6 +242,7 @@ async function processDispatchLifecycle() {
 
         const lastActivityTime =
           incident.telemetry?.lastHeroMovementAt ||
+          response.acceptedAt ||
           response.updatedAt ||
           response.createdAt;
 
@@ -272,16 +264,29 @@ async function processDispatchLifecycle() {
             'Hệ thống tự động thu hồi ca do không di chuyển trong thời gian vàng';
           await response.save();
 
-          // Trừ 20 điểm uy tín vì bỏ ca khẩn cấp
+          // Trừ 20 điểm uy tín (thang 0-100) vì bỏ ca khẩn cấp không báo Safe Abort
           await trustService.calculateAndUpdateTrustScore(volunteerId, -20);
 
-          // Gỡ bỏ hiệp sĩ và chuyển trạng thái về DISPATCHING_R2 để tái điều phối ngay
-          incident.assignedVolunteerId = null;
-          incident.status = 'DISPATCHING_R2';
-          incident.auditTrail.push({
+          // Nếu có Hiệp sĩ 2 đang tham gia -> đôn Hiệp sĩ 2 lên Chính; ngược lại mở lại Vòng 2 với ring2StartedAt = now!
+          const remainingBackups = (incident.backupVolunteerIds || []).filter((id) => id !== volunteerId);
+          if (remainingBackups.length > 0) {
+            incident.assignedVolunteerId = remainingBackups[0];
+            incident.backupVolunteerIds = remainingBackups.slice(1);
+            await VolunteerResponse.updateOne(
+              { incidentId: incident._id, volunteerId: remainingBackups[0] },
+              { $set: { responderRole: 'PRIMARY_RESPONDER' } },
+            );
+          } else {
+            incident.assignedVolunteerId = null;
+            incident.status = 'DISPATCHING_R2';
+            incident.dispatchRadiusKm = 5.0;
+            incident.ring2StartedAt = now; // FIX CHÍ MẠNG: Reset đồng hồ Vòng 2 để không bị kill 3s sau!
+          }
+
+          RescueIncident.appendHashedAudit(incident, {
             action: 'HERO_ABANDONED_TIMEOUT',
             actorId: volunteerId,
-            timestamp: new Date(),
+            details: `Watchdog thu hồi ca do Hiệp sĩ đứng yên ${Math.round(inactiveDurationMs / 1000)}s (-20 điểm) và tái điều phối`,
             metadata: {
               inactiveDurationSeconds: Math.round(inactiveDurationMs / 1000),
               penalizedScore: -20,
@@ -296,71 +301,40 @@ async function processDispatchLifecycle() {
                 'Bạn đã bị thu hồi nhiệm vụ do không di chuyển quá thời gian quy định (-20 điểm uy tín)',
             });
 
-            io.to(`incident:${incident._id}`).emit('HERO_REASSIGNED', {
+            const reassignPayload = {
               incidentId: incident._id,
               previousVolunteerId: volunteerId,
+              status: incident.status,
               message:
                 'Hiệp sĩ gặp sự cố di chuyển. Hệ thống đang tự động điều phối hiệp sĩ khác...',
-            });
+            };
+            io.to(`incident:${incident._id}`).emit('HERO_REASSIGNED', reassignPayload);
+            io.to(`user:${incident.victimId}`).emit('HERO_REASSIGNED', reassignPayload);
+            io.to('admin_toc').emit('HERO_REASSIGNED', reassignPayload);
           }
 
-          // Tự động quét và bắn nhiệm vụ cho các Hiệp sĩ khác ngay lập tức theo chuyên môn
+          // Tự động quét và bắn nhiệm vụ Tầng 1 (Socket + FCM) cho các Hiệp sĩ khác ngay lập tức
+          const existingResps = await VolunteerResponse.find({ incidentId: incident._id }).lean();
+          const excludeIds = existingResps
+            .filter((r) => ['REJECTED', 'ABORTED_SAFE', 'ABANDONED_TIMEOUT', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE'].includes(r.status))
+            .map((r) => r.volunteerId);
+
           const newNearbyVolunteers = await radarService.findNearbyVolunteers(
             incident.exactLat,
             incident.exactLng,
             incident.victimId,
-            4.5,
+            5.0,
             {
               requiredSkillTier: incident.requiredSkillTier,
               requiredSkills: incident.requiredSkills,
+              excludeVolunteerIds: [...excludeIds, volunteerId],
             },
           );
-          const candidateVolunteers = newNearbyVolunteers
-            .filter((v) => v.id !== volunteerId)
-            .slice(0, 3);
-          const victim = await User.findById(incident.victimId).lean();
-
-          await Promise.allSettled(
-            candidateVolunteers.map(async (newVol) => {
-              try {
-                await VolunteerResponse.findOneAndUpdate(
-                  { incidentId: incident._id, volunteerId: newVol.id },
-                  {
-                    $setOnInsert: {
-                      incidentId: incident._id,
-                      volunteerId: newVol.id,
-                      status: 'ALERTED',
-                      heroTierAtDispatch: newVol.heroTier || 'TIER_1_BLS',
-                      skillMatchScore: newVol.skillMatchScore ?? 100,
-                      goodSamaritanAgreementSigned: true,
-                      distanceMeters: Math.round(newVol.distanceKm * 1000),
-                    },
-                  },
-                  { upsert: true, new: true },
-                );
-
-                if (io) {
-                  io.to(`user:${newVol.id}`).emit('HERO_DISPATCH_REQUEST', {
-                    incidentId: incident._id,
-                    victimId: incident.victimId,
-                    victimName: victim
-                      ? sanitizeUser(victim).fullName
-                      : 'Nạn nhân SafeSolo',
-                    incidentType: incident.incidentType,
-                    severity: incident.severity,
-                    severityLevel: incident.severityLevel,
-                    distanceKm: newVol.distanceKm,
-                    approxAddress: incident.approxAddress,
-                    medicalSnapshot: incident.medicalSnapshot,
-                    isReassigned: true,
-                    createdAt: incident.createdAt,
-                  });
-                }
-              } catch (_redispatchErr) {
-                // non-blocking
-              }
-            }),
-          );
+          const candidateVolunteers = newNearbyVolunteers.slice(0, 3);
+          await radarService.dispatchCandidates(incident, candidateVolunteers, {
+            responderRoleOffered: incident.assignedVolunteerId ? 'SUPPORT_AED_GUIDE' : 'PRIMARY_RESPONDER',
+            isReassigned: true,
+          });
         }
       } catch (watchErr) {
         console.error(

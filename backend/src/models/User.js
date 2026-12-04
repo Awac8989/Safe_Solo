@@ -78,6 +78,7 @@ const UserSchema = new mongoose.Schema(
         'TIER_POLICE_SECURITY',
         'TIER_FIRE_RESCUE',
         'TIER_WILDERNESS_EXPLORER',
+        'TIER_BLS_FIRST_AID',
       ],
       default: 'NONE',
       index: true,
@@ -109,6 +110,32 @@ const UserSchema = new mongoose.Schema(
     heroBio: { type: String, default: '', maxlength: 220 },
     heroCooldownUntil: { type: Date, default: null, index: true },
     heroCooldownReason: { type: String, default: '' },
+    heroSuspendedUntil: { type: Date, default: null, index: true },
+    heroSuspensionReason: { type: String, default: '' },
+    heroStrikes: { type: Number, default: 0 },
+    heroAbuseReports: {
+      type: [
+        {
+          incidentId: { type: String, default: null },
+          reportedBy: { type: String, default: null },
+          reason: { type: String, default: '' },
+          severity: { type: String, default: 'MEDIUM' },
+          status: { type: String, enum: ['OPEN', 'REVIEWED', 'DISMISSED', 'ACTIONED'], default: 'OPEN' },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
+    lastDutyLocation: {
+      type: {
+        type: String,
+        enum: ['Point'],
+      },
+      coordinates: {
+        type: [Number],
+        default: undefined,
+      },
+    },
     lastDebriefStressScore: { type: Number, default: null },
     falseAlarmStrikes: { type: Number, default: 0 },
     prankWatchlistUntil: { type: Date, default: null },
@@ -174,7 +201,6 @@ const UserSchema = new mongoose.Schema(
     realPin: { type: String, default: '' },
     duressPin: { type: String, default: '' },
     trustScore: { type: Number, default: 0 },
-    rescuesCount: { type: Number, default: 0 },
     batteryLevel: { type: Number, default: null },
     approxAddress: { type: String, default: null },
     medicalNotes: { type: String, default: '' },
@@ -380,5 +406,7 @@ const UserSchema = new mongoose.Schema(
     versionKey: false,
   },
 );
+
+UserSchema.index({ lastDutyLocation: '2dsphere' }, { sparse: true });
 
 module.exports = mongoose.models.User || mongoose.model('User', UserSchema);

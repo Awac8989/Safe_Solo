@@ -277,7 +277,7 @@ class ChatController {
       const { roomId } = req.params;
       const userId = req.user.id;
 
-      await chatService.checkUserAccessToRoom(userId, roomId);
+      await chatService.checkUserAccessToRoom(userId, roomId, { allowReadOnly: true });
       const messages = await chatService.getMessagesByRoomId(roomId);
 
       res.json({

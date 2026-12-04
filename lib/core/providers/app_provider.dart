@@ -51,6 +51,8 @@ import '../../views/emergency/watch_accident_alert_dialog.dart';
 import '../../views/emergency/guardian_incoming_sos_page.dart';
 import '../../views/emergency/checkin_alarm_page.dart';
 import '../../views/emergency/false_alarm_verification_dialog.dart';
+import '../../views/heroes/hero_incoming_dispatch_page.dart';
+import '../../views/sos_map/sos_map_page.dart';
 import 'package:flutter/material.dart' show MaterialPageRoute, showDialog;
 
 enum Mood { calm, happy, tired, sick, focused }
@@ -1145,9 +1147,26 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     unawaited(syncNativeCheckinAlarms());
   }
 
+  final StreamController<Map<String, dynamic>> _heroDispatchController =
+      StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get heroDispatchStream => _heroDispatchController.stream;
+  Map<String, dynamic>? _latestIncomingHeroDispatch;
+  Map<String, dynamic>? get latestIncomingHeroDispatch => _latestIncomingHeroDispatch;
+  DateTime? _lastHeroDispatchOpenAt;
+  bool _isTriggeringUnifiedSos = false;
+  DateTime? _lastUnifiedSosAt;
+
   void _bindNativeCheckinAlarmListener() {
     if (kIsWeb || WatchSyncManager.kIsTesting) return;
     NativeAlarmBridge.instance.setCheckinAlarmListener(_openCheckinAlarmPage);
+    NativeAlarmBridge.instance.setEmergencyLaunchListener(_handleNativeEmergencyLaunch);
+    PushNotificationService.instance.setRescuePushHandler((type, data) {
+      if (type == 'HERO_DISPATCH_REQUEST') {
+        _openHeroIncomingDispatchPage(data);
+      } else if (type == 'GUARDIAN_SOS_ALERT' || type == 'SOS_ALERT') {
+        _openGuardianIncomingSosPage(data);
+      }
+    });
     unawaited(
       NativeAlarmBridge.instance.consumePendingCheckinAlarm().then((payload) {
         if (payload != null) {
@@ -1155,6 +1174,91 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         }
       }),
     );
+    unawaited(
+      NativeAlarmBridge.instance.consumePendingEmergencyAction().then((payload) {
+        if (payload != null) {
+          _handleNativeEmergencyLaunch(payload);
+        }
+      }),
+    );
+  }
+
+  void _handleNativeEmergencyLaunch(Map<String, dynamic> payload) {
+    final action = (payload['action'] ?? '').toString().toUpperCase();
+    if (action == 'HERO_DISPATCH_ALERT') {
+      _openHeroIncomingDispatchPage(payload);
+    } else if (action == 'GUARDIAN_SOS_ALERT') {
+      _openGuardianIncomingSosPage(payload);
+    }
+  }
+
+  void _openHeroIncomingDispatchPage(Map<String, dynamic> payload) {
+    _latestIncomingHeroDispatch = Map<String, dynamic>.from(payload);
+    _heroDispatchController.add(_latestIncomingHeroDispatch!);
+    final nav = AppConstants.navigatorKey.currentState;
+    if (nav == null || WatchSyncManager.kIsTesting) return;
+    final now = DateTime.now();
+    if (_lastHeroDispatchOpenAt != null &&
+        now.difference(_lastHeroDispatchOpenAt!).inSeconds < 4) {
+      return;
+    }
+    _lastHeroDispatchOpenAt = now;
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => HeroIncomingDispatchPage(dispatchPayload: payload),
+      ),
+    );
+  }
+
+  void _openGuardianIncomingSosPage(Map<String, dynamic> payload) {
+    final nav = AppConstants.navigatorKey.currentState;
+    if (nav == null || WatchSyncManager.kIsTesting) return;
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => GuardianIncomingSosPage(alertPayload: payload),
+      ),
+    );
+  }
+
+  /// Nhóm 29: Cổng phát SOS hợp nhất duy nhất cho mọi điểm kích hoạt (Home, Widget, CheckinAlarm, ActiveJourney, Fall/Shake).
+  /// Chống bắn đúp 2-3 lần và luôn đảm bảo có RescueIncident thật trước khi mở SosMapPage.
+  Future<RescueIncidentModel?> triggerUnifiedSos({
+    String incidentType = 'MANUAL_SOS_P1',
+    String? details,
+    int severity = 2,
+    String severityLevel = 'P1_CRITICAL',
+    bool openSosMap = true,
+  }) async {
+    final now = DateTime.now();
+    if (_isTriggeringUnifiedSos ||
+        (_lastUnifiedSosAt != null &&
+            now.difference(_lastUnifiedSosAt!).inSeconds < 5 &&
+            _activeRescueIncident != null &&
+            _activeRescueIncident!.isActive)) {
+      if (openSosMap && !WatchSyncManager.kIsTesting) {
+        final nav = AppConstants.navigatorKey.currentState;
+        nav?.push(MaterialPageRoute<void>(builder: (_) => const SosMapPage()));
+      }
+      return _activeRescueIncident;
+    }
+
+    _isTriggeringUnifiedSos = true;
+    _lastUnifiedSosAt = now;
+    try {
+      final incident = await triggerEmergencyIncident(
+        incidentType: incidentType,
+        details: details,
+        severity: severity,
+        severityLevel: severityLevel,
+      );
+      if (openSosMap && !WatchSyncManager.kIsTesting) {
+        final nav = AppConstants.navigatorKey.currentState;
+        nav?.push(MaterialPageRoute<void>(builder: (_) => const SosMapPage()));
+      }
+      return incident;
+    } finally {
+      _isTriggeringUnifiedSos = false;
+    }
   }
 
   void _openCheckinAlarmPage(Map<String, dynamic> payload) {
@@ -4242,13 +4346,26 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     final real = _security.realPin.trim();
 
     // 1. KỊCH BẢN MÃ PIN CƯỠNG BỨC (DURESS PIN): Bị kẻ xấu ép tắt
+    final incidentId = _activeRescueIncident?.id;
     if (duress.isNotEmpty && pin.trim() == duress) {
       debugPrint('[AppProvider] DURESS PIN entered! Switching to SILENT SOS P0');
-      await triggerSilentSos();
+      // Gửi pin lên Backend để chuyển ngầm sự cố hiện tại sang P0_SILENT & rút Hiệp sĩ dân sự an toàn!
+      if (incidentId != null &&
+          _user != null &&
+          !incidentId.startsWith('INC-') &&
+          !incidentId.startsWith('OFFLINE-')) {
+        try {
+          await _api.resolveIncident(incidentId, _user!.id, pin: pin.trim());
+        } catch (_) {
+          await triggerSilentSos();
+        }
+      } else {
+        await triggerSilentSos();
+      }
       if (_activeRescueIncident != null) {
         _activeRescueIncident = _activeRescueIncident!.copyWith(
           severityLevel: RescueSeverityLevel.p0Silent,
-          status: RescueIncidentStatus.dispatchingR1,
+          duressEscalated: true,
         );
         notifyListeners();
       }
@@ -4260,12 +4377,19 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       throw Exception('Mã PIN không đúng. Vui lòng nhập lại!');
     }
 
-    // 3. XÁC NHẬN AN TOÀN THẬT: Giải trừ sự cố trên Backend & Local
-    final incidentId = _activeRescueIncident?.id;
+    // 3. XÁC NHẬN AN TOÀN THẬT: Giải trừ sự cố trên Backend & Local (gửi kèm pin để Backend xác thực bcrypt nếu có)
     if (incidentId != null && _user != null && !incidentId.startsWith('INC-') && !incidentId.startsWith('OFFLINE-')) {
       try {
-        await _api.resolveIncident(incidentId, _user!.id);
+        final res = await _api.resolveIncident(incidentId, _user!.id, pin: pin.trim());
+        // Nếu server xác định là Duress PIN (trường hợp cấu hình từ máy khác) -> bật chế độ ngụy trang!
+        final incMap = res['incident'] is Map ? res['incident'] as Map : res;
+        if (incMap['deceptiveCancelSuccess'] == true) {
+          return false;
+        }
       } catch (err) {
+        if (err.toString().contains('403') || err.toString().contains('PIN')) {
+          rethrow;
+        }
         debugPrint('[AppProvider] API resolve error: $err');
       }
     }
@@ -5077,28 +5201,119 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       return;
     }
 
-    if (eventName == 'HERO_ACCEPTED') {
+    if (eventName == 'HERO_ACCEPTED' || eventName == 'BUDDY_PAIRED') {
       final incId = '${data['incidentId'] ?? ''}';
       final volunteer = data['volunteer'] is Map
           ? Map<String, dynamic>.from(data['volunteer'] as Map)
           : const <String, dynamic>{};
-      final heroName = '${volunteer['fullName'] ?? volunteer['name'] ?? 'Hiệp sĩ SafeSolo'}';
-      final heroPhone = '${volunteer['phoneNumber'] ?? volunteer['phone'] ?? ''}';
+      final heroCardMap = data['heroCard'] is Map
+          ? Map<String, dynamic>.from(data['heroCard'] as Map)
+          : null;
+      final heroName = '${heroCardMap?['fullName'] ?? volunteer['fullName'] ?? volunteer['name'] ?? 'Hiệp sĩ SafeSolo'}';
+      final heroPhone = '${heroCardMap?['phoneNumber'] ?? volunteer['phoneNumber'] ?? volunteer['phone'] ?? ''}';
+      final handshakeCode = data['handshakeCode']?.toString();
       if (_activeRescueIncident != null &&
           (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        final existingTeam = List<RescueTeamHeroCard>.from(_activeRescueIncident!.teamResponders);
+        if (heroCardMap != null) {
+          final parsedCard = RescueTeamHeroCard.fromJson(heroCardMap);
+          existingTeam.removeWhere((h) => h.id == parsedCard.id);
+          existingTeam.add(parsedCard);
+        }
         _activeRescueIncident = _activeRescueIncident!.copyWith(
           status: RescueIncidentStatus.accepted,
-          assignedVolunteerName: heroName,
-          assignedVolunteerPhone: heroPhone.isNotEmpty ? heroPhone : null,
+          assignedVolunteerName: eventName == 'HERO_ACCEPTED'
+              ? heroName
+              : (_activeRescueIncident!.assignedVolunteerName ?? heroName),
+          assignedVolunteerPhone: heroPhone.isNotEmpty
+              ? heroPhone
+              : _activeRescueIncident!.assignedVolunteerPhone,
+          handshakeCode: handshakeCode ?? _activeRescueIncident!.handshakeCode,
+          teamResponders: existingTeam,
         );
+        unawaited(syncActiveIncidentFromBackend());
       }
       unawaited(
         _notifications.showNotification(
-          title: '🦸 Hiệp sĩ đã nhận ca cứu hộ!',
+          title: eventName == 'BUDDY_PAIRED'
+              ? '🦸‍♂️🦸‍♀️ Hiệp sĩ 2 (AED/Hỗ trợ) đã tham gia!'
+              : '🦸 Hiệp sĩ đã nhận ca cứu hộ!',
           body: '$heroName đang di chuyển tới vị trí của bạn.',
         ),
       );
       unawaited(refreshDisasterAlerts());
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'HANDSHAKE_VERIFIED') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _activeRescueIncident = _activeRescueIncident!.copyWith(
+          handshakeVerified: true,
+          status: RescueIncidentStatus.onScene,
+        );
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'SCENE_HAZARD_ALERT' || eventName == 'SCENE_SAFETY_UPDATED') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        final ss = data['sceneSafety'] is Map
+            ? Map<String, dynamic>.from(data['sceneSafety'] as Map)
+            : _activeRescueIncident!.sceneSafety;
+        final isUnsafe = ss != null && ss['isSafeToEnter'] == false;
+        _activeRescueIncident = _activeRescueIncident!.copyWith(
+          status: isUnsafe ? RescueIncidentStatus.sceneHazardHold : _activeRescueIncident!.status,
+          sceneSafety: ss,
+        );
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'INCIDENT_ESCALATED_115') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _activeRescueIncident = _activeRescueIncident!.copyWith(
+          status: RescueIncidentStatus.escalated115,
+        );
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'INCIDENT_HANDED_OVER') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _activeRescueIncident = _activeRescueIncident!.copyWith(
+          status: RescueIncidentStatus.handedOver115,
+          handoffRecord: data['handoffRecord'] is Map
+              ? Map<String, dynamic>.from(data['handoffRecord'] as Map)
+              : null,
+        );
+        if (_user != null) {
+          _user = _user!.copyWith(currentStatus: 'SAFE');
+        }
+      }
+      unawaited(SurvivalSirenService.instance.stopAll());
+      notifyListeners();
+      return;
+    }
+
+    if (eventName == 'HERO_REASSIGNED') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        unawaited(syncActiveIncidentFromBackend());
+      }
+      _heroDispatchController.add({'_event': 'HERO_REASSIGNED', ...data});
       notifyListeners();
       return;
     }
@@ -5166,15 +5381,21 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (eventName == 'HERO_DISPATCH_REQUEST') {
       final victimId = '${data['victimId'] ?? ''}';
       if (victimId.isNotEmpty && victimId == myId) return;
-      final victimName = '${data['victimName'] ?? 'Nạn nhân SafeSolo'}';
-      final dist = data['distanceKm'] != null ? ' (~${data['distanceKm']}km)' : '';
+      final distM = data['distanceMeters'];
+      final distLabel = distM != null
+          ? ' (~${distM}m)'
+          : (data['distanceKm'] != null ? ' (~${data['distanceKm']}km)' : '');
+      final area = '${data['approxAddress'] ?? 'Khu vực lân cận'}';
+      final incType = '${data['incidentType'] ?? 'KHẨN CẤP'}';
       unawaited(refreshDisasterAlerts());
       unawaited(
-        _notifications.showNotification(
-          title: '🦸 Lệnh điều phối Hiệp sĩ khẩn cấp$dist',
-          body: '$victimName cần hỗ trợ khẩn cấp gần bạn! Mở app để nhận ca.',
+        NativeAlarmBridge.instance.showHeroDispatchFullScreenAlarm(
+          title: '🆘 ĐIỀU PHỐI HIỆP SĨ KHẨN CẤP$distLabel',
+          body: '$incType · $area. Mở ngay để nhận ca!',
+          payload: data,
         ),
       );
+      _openHeroIncomingDispatchPage(data);
       notifyListeners();
       return;
     }
@@ -5565,11 +5786,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         initialSeconds: 15,
       );
       if (confirmed == true) {
+        // Nhóm 29: Dùng triggerUnifiedSos chống bắn đúp & tự mở SosMapPage!
         unawaited(
-          triggerEmergencyIncident(
+          triggerUnifiedSos(
             incidentType: signalType == 'SHAKE_SOS' ? 'SHAKE_SOS' : 'FALL_DETECTED',
             severityLevel: 'P1_CRITICAL',
             details: 'Kích hoạt tự động sau đếm ngược $signalType (${magnitude.toStringAsFixed(1)} m/s²)',
+            openSosMap: true,
           ),
         );
       } else {

@@ -658,12 +658,7 @@ class _HeroesPageState extends State<HeroesPage> {
                             : () async {
                                 setModalState(() => isSubmitting = true);
                                 final appProvider = context.read<AppProvider>();
-                                if (examTaken) {
-                                  await appProvider.submitClinicalExam(
-                                        answers: List.filled(20, 1),
-                                        scopeOfPracticeAgreed: scopeAgreed,
-                                      );
-                                }
+                                // Nhóm 29: Đáp án thật của 20 câu thi đã được chấm phía server ngay khi nộp bài thi!
                                 final ok = await appProvider.submitKycDocuments(
                                       frontPath: frontImage!.path,
                                       backPath: backImage!.path,

@@ -13,6 +13,9 @@ class HeroShieldController {
   async getPolicies(req, res, next) {
     try {
       const { heroId } = req.params;
+      if (!req.adminUser && String(req.user?.id || '') !== String(heroId)) {
+        return res.status(403).json({ success: false, error: 'Unauthorized hero scope' });
+      }
       const policies = await heroShieldService.getPoliciesByHero(heroId);
       res.json({ success: true, count: policies.length, data: policies });
     } catch (err) {
@@ -23,6 +26,9 @@ class HeroShieldController {
   async getVouchers(req, res, next) {
     try {
       const { heroId } = req.params;
+      if (!req.adminUser && String(req.user?.id || '') !== String(heroId)) {
+        return res.status(403).json({ success: false, error: 'Unauthorized hero scope' });
+      }
       const vouchers = await heroShieldService.getVouchersByHero(heroId);
       res.json({ success: true, count: vouchers.length, data: vouchers });
     } catch (err) {
@@ -33,6 +39,9 @@ class HeroShieldController {
   async getClaims(req, res, next) {
     try {
       const heroId = req.params.heroId || req.query.heroId || 'ALL';
+      if (!req.adminUser && String(req.user?.id || '') !== String(heroId)) {
+        return res.status(403).json({ success: false, error: 'Unauthorized hero scope' });
+      }
       const claims = await heroShieldService.getClaims(heroId);
       res.json({ success: true, count: claims.length, data: claims });
     } catch (err) {
@@ -71,7 +80,11 @@ class HeroShieldController {
 
   async completeMission(req, res, next) {
     try {
-      const result = await heroShieldService.completeMissionFromApp(req.body);
+      const authenticatedHeroId = req.adminUser ? req.body?.volunteerId : req.user?.id;
+      const result = await heroShieldService.completeMissionFromApp({
+        ...(req.body || {}),
+        volunteerId: authenticatedHeroId,
+      });
       res.json(result);
     } catch (err) {
       next(err);
@@ -80,7 +93,14 @@ class HeroShieldController {
 
   async submitPostRescueDebrief(req, res, next) {
     try {
-      const result = await heroShieldService.submitPostRescueDebrief(req.body || {});
+      const authenticatedHeroId = req.adminUser
+        ? (req.body?.volunteerId || req.body?.heroId)
+        : req.user?.id;
+      const result = await heroShieldService.submitPostRescueDebrief({
+        ...(req.body || {}),
+        volunteerId: authenticatedHeroId,
+        heroId: authenticatedHeroId,
+      });
       res.status(201).json({
         success: true,
         message: 'Đã ghi nhận Biên bản Hậu Cứu Hộ 60s và đồng bộ bảo trì AED / PEP / Hồi phục Hiệp sĩ!',

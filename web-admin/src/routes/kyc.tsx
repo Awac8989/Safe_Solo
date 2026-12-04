@@ -54,11 +54,13 @@ const statusTone = {
   pending: "warning",
   approved: "success",
   rejected: "sos",
+  expired: "sos",
 } as const;
 
 function formatStatus(status: KycApplicant["status"]) {
   if (status === "pending") return "Chờ thẩm định";
   if (status === "approved") return "Đã phê duyệt";
+  if (status === "expired") return "Hết hạn chứng chỉ";
   return "Đã từ chối";
 }
 
@@ -149,6 +151,7 @@ function KycPage() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<"KYC" | "THANK_YOU">("KYC");
   const [professionFilter, setProfessionFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "pending" | "approved" | "expiring_soon" | "expired" | "rejected">("ALL");
   const [selected, setSelected] = useState<KycApplicant | null>(null);
   const [selectedTier, setSelectedTier] = useState<string>("TIER_PARAMEDIC_MEDIC");
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
@@ -176,8 +179,12 @@ function KycPage() {
   const thankYouNotes = thankYouQuery.data?.data ?? [];
 
   const filteredApplicants = applicants.filter((item) => {
-    if (professionFilter === "ALL") return true;
-    return item.professionCategory === professionFilter;
+    const matchesProfession =
+      professionFilter === "ALL" || item.professionCategory === professionFilter;
+    if (!matchesProfession) return false;
+    if (statusFilter === "ALL") return true;
+    if (statusFilter === "expiring_soon") return Boolean(item.isExpiringSoon) && item.status !== "expired";
+    return item.status === statusFilter;
   });
 
   useEffect(() => {
@@ -387,6 +394,33 @@ function KycPage() {
               </div>
             </div>
 
+            {/* Status & Certificate Expiry Filter Bar (Nhóm 29) */}
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-card/50 p-2 text-xs">
+              <span className="px-2 text-[11px] font-semibold uppercase text-muted-foreground">
+                Trạng thái chứng chỉ:
+              </span>
+              {[
+                { key: "ALL" as const, label: `Tất cả (${applicants.length})`, activeClass: "bg-primary text-primary-foreground" },
+                { key: "pending" as const, label: `Chờ duyệt (${applicants.filter((a) => a.status === "pending").length})`, activeClass: "bg-amber-600 text-white" },
+                { key: "approved" as const, label: `Đang hiệu lực (${applicants.filter((a) => a.status === "approved").length})`, activeClass: "bg-emerald-600 text-white" },
+                { key: "expiring_soon" as const, label: `Sắp hết hạn ≤30n (${applicants.filter((a) => a.isExpiringSoon && a.status !== "expired").length})`, activeClass: "bg-orange-600 text-white" },
+                { key: "expired" as const, label: `Đã hết hạn (${applicants.filter((a) => a.status === "expired").length})`, activeClass: "bg-rose-700 text-white" },
+                { key: "rejected" as const, label: `Đã từ chối (${applicants.filter((a) => a.status === "rejected").length})`, activeClass: "bg-slate-700 text-white" },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  onClick={() => setStatusFilter(tab.key)}
+                  className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                    statusFilter === tab.key
+                      ? `${tab.activeClass} shadow`
+                      : "text-muted-foreground hover:bg-accent"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             {/* Sector Category Filter Bar */}
             <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-card/50 p-2 text-xs">
               <span className="px-2 text-[11px] font-semibold uppercase text-muted-foreground">
@@ -548,8 +582,18 @@ function KycPage() {
                                 )}
                               </div>
                             </td>
-                            <td className="px-3 py-3">
-                              <Tag tone={statusTone[user.status]}>{formatStatus(user.status)}</Tag>
+                            <td className="px-3 py-3 space-y-1">
+                              <Tag tone={statusTone[user.status] || "warning"}>{formatStatus(user.status)}</Tag>
+                              {user.isExpiringSoon && user.status !== "expired" && (
+                                <div className="text-[10px] font-bold text-amber-400">
+                                  ⏰ Sắp hết hạn chứng chỉ
+                                </div>
+                              )}
+                              {user.expiryDate && (
+                                <div className="text-[9.5px] font-mono text-muted-foreground">
+                                  HSD: {new Date(user.expiryDate).toLocaleDateString("vi-VN")}
+                                </div>
+                              )}
                             </td>
                           </tr>
                         );

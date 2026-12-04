@@ -26,12 +26,12 @@ class ChatService {
     };
   }
 
-  async ensureRoomAccess(userId, roomId) {
+  async ensureRoomAccess(userId, roomId, { allowReadOnly = false } = {}) {
     const room = await ChatRoom.findById(roomId);
     if (!room) {
       throw new AppError('Chat room not found', 404);
     }
-    if (room.status === 'READ_ONLY') {
+    if (room.status === 'READ_ONLY' && !allowReadOnly) {
       throw new AppError('Chat room is closed', 403);
     }
 
@@ -70,8 +70,8 @@ class ChatService {
     return { room, incident };
   }
 
-  async checkUserAccessToRoom(userId, roomId) {
-    await this.ensureRoomAccess(userId, roomId);
+  async checkUserAccessToRoom(userId, roomId, options = {}) {
+    await this.ensureRoomAccess(userId, roomId, options);
     return true;
   }
 

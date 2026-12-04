@@ -14,13 +14,22 @@ const VolunteerResponseSchema = new mongoose.Schema(
         'EN_ROUTE', // Đang phóng xe tới hiện trường
         'ARRIVED', // Đã đến hiện trường (< 25m)
         'ON_SCENE', // Đang thực hiện sơ cứu tại hiện trường
-        'REJECTED', // Chủ động từ chối
+        'REJECTED', // Chủ động từ chối (0 phạt điểm)
+        'ABORTED_SAFE', // Hủy ca an toàn trên đường đi để tái điều phối ngay
+        'CANCELLED', // Sự cố bị hủy hoặc đóng bởi nạn nhân / TOC
         'TIMEOUT', // Hết 30s không phản hồi
-        'ABANDONED_TIMEOUT', // Bị thu hồi và phạt do đứng im > 90s
+        'ABANDONED_TIMEOUT', // Bị thu hồi và phạt do đứng im > 45s/75s
         'COMPLETED', // Hoàn thành bàn giao an toàn
       ],
       default: 'EN_ROUTE',
       index: true,
+    },
+
+    // Vai trò trong Tổ ứng cứu (Multi-Hero P1 Role Split)
+    responderRole: {
+      type: String,
+      enum: ['PRIMARY_RESPONDER', 'SUPPORT_AED_GUIDE', 'BACKUP_RESPONDER'],
+      default: 'PRIMARY_RESPONDER',
     },
 
     // Thông số Chuyên môn tại thời điểm điều phối
@@ -66,10 +75,29 @@ const VolunteerResponseSchema = new mongoose.Schema(
     },
 
     rejectionReason: { type: String, default: null },
+    abortReason: { type: String, default: null },
+    declinedAt: { type: Date, default: null },
+    acceptedAt: { type: Date, default: null },
+    arrivedAt: { type: Date, default: null },
   },
   {
     timestamps: true,
     versionKey: false,
+  },
+);
+
+// Chống trùng dòng phản hồi cho cùng (incidentId, volunteerId)
+VolunteerResponseSchema.index({ incidentId: 1, volunteerId: 1 }, { unique: true });
+
+// Chống Race Condition double-book 1 Hiệp sĩ vào 2 ca cứu hộ đang chạy cùng lúc
+VolunteerResponseSchema.index(
+  { volunteerId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: { $in: ['ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'ON_SCENE'] },
+    },
+    name: 'unique_active_mission_per_hero',
   },
 );
 

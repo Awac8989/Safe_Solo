@@ -10,6 +10,24 @@ class NativeAlarmBridge {
 
   static const MethodChannel _channel = MethodChannel('com.example.safesolo/alarm_native');
 
+  void Function(Map<String, dynamic> payload)? _checkinAlarmCallback;
+  void Function(Map<String, dynamic> payload)? _emergencyLaunchCallback;
+  bool _handlerBound = false;
+
+  void _ensureMethodCallHandler() {
+    if (kIsWeb || _handlerBound) return;
+    _handlerBound = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onCheckinAlarmTriggered') {
+        final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
+        _checkinAlarmCallback?.call(_decodeAlarmPayload(raw));
+      } else if (call.method == 'onEmergencyLaunchAction') {
+        final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
+        _emergencyLaunchCallback?.call(_decodeAlarmPayload(raw));
+      }
+    });
+  }
+
   Future<bool> startSiren({bool maxAlarmVolume = true}) async {
     if (kIsWeb) return false;
     try {
@@ -142,21 +160,58 @@ class NativeAlarmBridge {
     }
   }
 
+  /// Nhóm 29: Đánh thức toàn màn hình + phát chuông điều phối USAGE_ALARM cho Hiệp sĩ.
+  Future<void> showHeroDispatchFullScreenAlarm({
+    required String title,
+    required String body,
+    Map<String, dynamic> payload = const {},
+  }) async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod('showHeroDispatchFullScreenAlarm', {
+        'title': title,
+        'body': body,
+        'payloadJson': jsonEncode(payload),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> stopHeroDispatchChime() async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod('stopHeroDispatchChime');
+    } catch (_) {}
+  }
+
   /// Nhóm 27: Đăng ký listener khi Android mở app từ Full-Screen Check-in Alarm.
   void setCheckinAlarmListener(void Function(Map<String, dynamic> payload) onTriggered) {
     if (kIsWeb) return;
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onCheckinAlarmTriggered') {
-        final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
-        onTriggered(_decodeAlarmPayload(raw));
-      }
-    });
+    _checkinAlarmCallback = onTriggered;
+    _ensureMethodCallHandler();
+  }
+
+  /// Nhóm 29: Đăng ký listener khi Android mở app từ Hero Dispatch hoặc Guardian SOS Full-Screen Notification.
+  void setEmergencyLaunchListener(void Function(Map<String, dynamic> payload) onTriggered) {
+    if (kIsWeb) return;
+    _emergencyLaunchCallback = onTriggered;
+    _ensureMethodCallHandler();
   }
 
   Future<Map<String, dynamic>?> consumePendingCheckinAlarm() async {
     if (kIsWeb) return null;
     try {
       final res = await _channel.invokeMethod<Map>('consumePendingCheckinAlarm');
+      if (res == null) return null;
+      return _decodeAlarmPayload(Map<String, dynamic>.from(res));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>?> consumePendingEmergencyAction() async {
+    if (kIsWeb) return null;
+    try {
+      final res = await _channel.invokeMethod<Map>('consumePendingEmergencyAction');
       if (res == null) return null;
       return _decodeAlarmPayload(Map<String, dynamic>.from(res));
     } catch (_) {

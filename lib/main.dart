@@ -37,7 +37,6 @@ import 'views/medical/lockscreen_medical_card_page.dart';
 import 'views/medical/blood_relay_page.dart';
 import 'views/emergency/safepoints_map_page.dart';
 import 'views/notifications/notification_center_page.dart';
-import 'views/sos_map/sos_map_page.dart';
 import 'views/medical/vneid_nfc_scan_page.dart';
 import 'views/medical/drug_shield_page.dart';
 import 'views/emergency/cpr_coach_screen.dart';
@@ -70,9 +69,12 @@ Future<void> main() async {
         if (action == 'checkin') {
           provider.checkIn();
         } else if (action == 'sos') {
-          AppConstants.navigatorKey.currentState?.push(
-            MaterialPageRoute<void>(
-              builder: (_) => const SosMapPage(),
+          unawaited(
+            provider.triggerUnifiedSos(
+              incidentType: 'WIDGET_SOS_P1',
+              severityLevel: 'P1_CRITICAL',
+              details: 'Kích hoạt SOS khẩn cấp trực tiếp từ Home Screen Widget',
+              openSosMap: true,
             ),
           );
         } else if (action == 'circle' || action == 'ping_circle' || action == 'share_location') {

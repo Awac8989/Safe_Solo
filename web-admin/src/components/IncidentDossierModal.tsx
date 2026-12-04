@@ -292,9 +292,43 @@ export function IncidentDossierModal({ incidentId, onClose }: IncidentDossierMod
                     </div>
                   </div>
 
-                  <div className="text-[11px] text-muted-foreground bg-background/40 p-2.5 rounded-lg border border-border/40">
-                    <strong>Ghi chú chuyển tuyến:</strong> {dossier.handoffRecord.notes}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background/50 p-2.5 border border-emerald-500/25">
+                    <div className="text-[11px] text-muted-foreground">
+                      <strong>Ghi chú chuyển tuyến:</strong> {dossier.handoffRecord.notes}
+                    </div>
+                    {dossier.handoffRecord.qrVerificationHash && (
+                      <button
+                        type="button"
+                        disabled={isVerifyingSbar}
+                        onClick={() => handleVerifySbar(dossier.handoffRecord!.qrVerificationHash)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        {isVerifyingSbar ? "Đang kiểm tra chữ ký..." : "Xác thực chữ ký SBAR (HMAC-SHA256)"}
+                      </button>
+                    )}
                   </div>
+                  {sbarVerifyModalOpen && sbarVerifyResult && (
+                    <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/35 p-3 text-[11px] space-y-1">
+                      <div className="flex items-center justify-between font-bold text-emerald-300">
+                        <span>
+                          {sbarVerifyResult.hmacValid === false
+                            ? "⚠️ CẢNH BÁO: CHỮ KÝ HMAC KHÔNG KHỚP"
+                            : "✅ CHỮ KÝ SBAR ĐÃ ĐƯỢC XÁC THỰC HỢP LỆ TỪ SERVER"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSbarVerifyModalOpen(false)}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-300">
+                        Mã ca: {sbarVerifyResult.incidentId || incidentId} · Xe 115: {sbarVerifyResult.handoffRecord?.ambulancePlate || dossier.handoffRecord.ambulancePlate}
+                      </div>
+                    </div>
+                  )}
                   <div className="text-[10px] text-sky-400 italic">
                     ⚖️ Căn cứ Điều 87 Luật Khám bệnh, chữa bệnh 2023 & Điều 132 Bộ luật Hình sự: Người tham gia sơ cứu ngoài cơ sở y tế được pháp luật bảo vệ quyền miễn trừ trách nhiệm dân sự khi thực hiện đúng chức năng và khả năng.
                   </div>

@@ -41,9 +41,11 @@ import kotlin.math.sin
 object EmergencyAlarmHelper {
     private const val TAG = "EmergencyAlarmHelper"
     private const val FULLSCREEN_CHANNEL_ID = "safesolo_emergency_fullscreen_v22"
+    private const val HERO_DISPATCH_CHANNEL_ID = "safesolo_hero_dispatch_alarm_v29"
     private const val CHECKIN_GENTLE_CHANNEL_ID = "safesolo_checkin_gentle_v27"
     private const val CHECKIN_ALARM_CHANNEL_ID = "safesolo_checkin_alarm_v27"
     const val NOTIF_ID_CHECKIN = 9270
+    const val NOTIF_ID_HERO_DISPATCH = 9290
 
     @Volatile
     private var isSirenRunning = false
@@ -53,10 +55,13 @@ object EmergencyAlarmHelper {
     private var isBystanderSpeaking = false
     @Volatile
     private var isCheckinChimeRunning = false
+    @Volatile
+    private var isHeroDispatchChimeRunning = false
 
     private var sirenThread: Thread? = null
     private var strobeThread: Thread? = null
     private var checkinChimeThread: Thread? = null
+    private var heroDispatchChimeThread: Thread? = null
     private var audioTrack: AudioTrack? = null
     private var previousAlarmVolume: Int = -1
     private var previousCheckinAlarmVolume: Int = -1
@@ -372,6 +377,156 @@ object EmergencyAlarmHelper {
             .build()
 
         nm.notify(9220, notification)
+    }
+
+    /**
+     * Nhóm 29: Báo động đánh thức toàn màn hình dành riêng cho Hiệp sĩ khi nhận lệnh HERO_DISPATCH_REQUEST.
+     * Phát chuông điều phối 2 tông (C6-E6-G6) qua kênh USAGE_ALARM vượt chế độ im lặng + Full-Screen Intent.
+     */
+    fun showHeroDispatchFullScreenAlarm(
+        context: Context,
+        title: String,
+        body: String,
+        payloadJson: String = "{}"
+    ) {
+        val appCtx = context.applicationContext
+        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                HERO_DISPATCH_CHANNEL_ID,
+                "SafeSolo Điều Phối Hiệp Sĩ Khẩn Cấp",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Đánh thức màn hình khóa và đổ chuông khi có người gặp nạn gần Hiệp sĩ"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 400, 150, 400, 150, 600)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("safesolo_wear_action", "HERO_DISPATCH_ALERT")
+            putExtra("safesolo_wear_packet", payloadJson)
+        }
+        val pi = PendingIntent.getActivity(
+            appCtx,
+            NOTIF_ID_HERO_DISPATCH,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(appCtx, HERO_DISPATCH_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setTimeoutAfter(30_000L)
+            .setContentIntent(pi)
+            .setFullScreenIntent(pi, true)
+            .build()
+
+        nm.notify(NOTIF_ID_HERO_DISPATCH, notification)
+        playHeroDispatchChime(appCtx)
+    }
+
+    fun playHeroDispatchChime(context: Context) {
+        if (isHeroDispatchChimeRunning) return
+        val appCtx = context.applicationContext
+        isHeroDispatchChimeRunning = true
+
+        try {
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                val targetVol = (maxVol * 0.85).toInt().coerceAtLeast(1)
+                if (am.getStreamVolume(AudioManager.STREAM_ALARM) < targetVol) {
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
+                }
+            }
+        } catch (_: Exception) {}
+
+        startContinuousVibration(appCtx)
+
+        heroDispatchChimeThread = thread(start = true, name = "SafeSoloHeroDispatchChime") {
+            val sampleRate = 22050
+            val chunkSamples = sampleRate / 10 // 100ms
+            val buffer = ShortArray(chunkSamples)
+            val tones = doubleArrayOf(1046.5, 1318.5, 1568.0, 0.0, 1046.5, 1568.0, 0.0, 0.0)
+            var step = 0
+            var phase = 0.0
+            var track: AudioTrack? = null
+            try {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(chunkSamples * 2)
+
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                track.play()
+                val maxSteps = 300 // tự dừng sau 30 giây nếu Hiệp sĩ không phản hồi
+                while (isHeroDispatchChimeRunning && step < maxSteps) {
+                    val freq = tones[step % tones.size]
+                    if (freq <= 0.0) {
+                        buffer.fill(0)
+                    } else {
+                        val inc = 2.0 * PI * freq / sampleRate
+                        for (i in buffer.indices) {
+                            buffer[i] = (sin(phase) * 24000.0).toInt().toShort()
+                            phase += inc
+                            if (phase >= 2.0 * PI) phase -= 2.0 * PI
+                        }
+                    }
+                    track.write(buffer, 0, buffer.size)
+                    step++
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Hero dispatch chime error: ${e.message}")
+            } finally {
+                isHeroDispatchChimeRunning = false
+                try {
+                    track?.stop()
+                    track?.release()
+                } catch (_: Exception) {}
+                stopVibration(appCtx)
+            }
+        }
+    }
+
+    fun stopHeroDispatchChime(context: Context) {
+        isHeroDispatchChimeRunning = false
+        try {
+            heroDispatchChimeThread?.interrupt()
+        } catch (_: Exception) {}
+        heroDispatchChimeThread = null
+        stopVibration(context.applicationContext)
+        try {
+            val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(NOTIF_ID_HERO_DISPATCH)
+        } catch (_: Exception) {}
     }
 
     /**

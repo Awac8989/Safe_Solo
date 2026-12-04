@@ -7,7 +7,8 @@ enum RescueIncidentStatus {
   dispatchingR2, // Đang quét bán kính Vòng 2 (4.5km)
   accepted, // Hiệp sĩ đã nhận (Atomic lock)
   enRoute, // Hiệp sĩ đang di chuyển đến
-  onScene, // Hiệp sĩ đã có mặt (< 25m)
+  onScene, // Hiệp sĩ đã có mặt (< 50m)
+  sceneHazardHold, // Hiện trường nguy hiểm 3S — chờ 113/114/115
   handedOver115, // Đã bàn giao bác sĩ/công an
   resolvedSafe, // Nạn nhân an toàn, hoàn tất
   escalated115, // Hết thời gian chờ, chuyển tổng đài 115
@@ -22,6 +23,76 @@ enum RescueSeverityLevel {
   p1Critical, // Nguy kịch: ngưng tim, tai nạn nặng, bất tỉnh
   p2Urgent, // Khẩn cấp: té ngã, gãy xương, vết thương sâu
   p3Assist, // Trợ giúp: hỏng xe đêm, lạc đường, nghi vấn theo dõi
+}
+
+/// Thông tin công khai minh bạch của Hiệp sĩ đã nhận ca (hiển thị cho Nạn nhân để chống giả mạo)
+class RescueTeamHeroCard {
+  final String id;
+  final String fullName;
+  final String? avatar;
+  final String? phoneNumber;
+  final String heroTier;
+  final String? professionCategory;
+  final String credentialNumber;
+  final String workingUnit;
+  final int yearsOfExperience;
+  final double trustScore;
+  final int rescuesCount;
+  final String responderRole; // PRIMARY_RESPONDER | SUPPORT_AED_GUIDE | BACKUP_RESPONDER
+  final String responseStatus;
+  final double? distanceMeters;
+  final int? etaMinutes;
+
+  const RescueTeamHeroCard({
+    required this.id,
+    required this.fullName,
+    this.avatar,
+    this.phoneNumber,
+    this.heroTier = 'TIER_1_BLS',
+    this.professionCategory,
+    this.credentialNumber = '',
+    this.workingUnit = '',
+    this.yearsOfExperience = 0,
+    this.trustScore = 70,
+    this.rescuesCount = 0,
+    this.responderRole = 'PRIMARY_RESPONDER',
+    this.responseStatus = 'EN_ROUTE',
+    this.distanceMeters,
+    this.etaMinutes,
+  });
+
+  String get roleLabelVi {
+    switch (responderRole) {
+      case 'SUPPORT_AED_GUIDE':
+        return 'Hiệp sĩ 2 · Lấy AED & Dẫn 115';
+      case 'BACKUP_RESPONDER':
+        return 'Hiệp sĩ Chi viện';
+      default:
+        return 'Hiệp sĩ Chính · Sơ cứu';
+    }
+  }
+
+  factory RescueTeamHeroCard.fromJson(Map<String, dynamic> json) {
+    final etaSec = (json['etaSeconds'] as num?)?.toInt();
+    return RescueTeamHeroCard(
+      id: (json['id'] ?? json['_id'] ?? '').toString(),
+      fullName: (json['fullName'] ?? json['name'] ?? 'Hiệp sĩ SafeSolo').toString(),
+      avatar: json['avatar']?.toString(),
+      phoneNumber: (json['phoneNumber'] ?? json['phone'])?.toString(),
+      heroTier: (json['heroTier'] ?? 'TIER_1_BLS').toString(),
+      professionCategory: json['professionCategory']?.toString(),
+      credentialNumber: (json['credentialNumber'] ?? '').toString(),
+      workingUnit: (json['workingUnit'] ?? '').toString(),
+      yearsOfExperience: (json['yearsOfExperience'] as num?)?.toInt() ?? 0,
+      trustScore: (json['trustScore'] as num?)?.toDouble() ?? 70,
+      rescuesCount: (json['rescuesCount'] as num?)?.toInt() ?? 0,
+      responderRole: (json['responderRole'] ?? 'PRIMARY_RESPONDER').toString(),
+      responseStatus: (json['responseStatus'] ?? json['status'] ?? 'EN_ROUTE').toString(),
+      distanceMeters: (json['distanceMeters'] as num?)?.toDouble(),
+      etaMinutes: (json['etaMinutes'] as num?)?.toInt() ??
+          (etaSec != null ? (etaSec / 60).ceil().clamp(1, 99) : null),
+    );
+  }
 }
 
 /// Mô hình Sự cố Cứu nạn Thời gian thực SafeSolo
@@ -50,6 +121,16 @@ class RescueIncidentModel {
   final List<String> allergies;
   final List<String> chronicConditions;
   final String? chatRoomId;
+  final int maxResponders;
+  final bool duressEscalated;
+  final String? handshakeCode;
+  final bool handshakeVerified;
+  final bool breakGlassUnlocked;
+  final List<RescueTeamHeroCard> teamResponders;
+  final Map<String, dynamic>? microLocation;
+  final Map<String, dynamic>? sceneSafety;
+  final Map<String, dynamic>? clinicalAssessment;
+  final Map<String, dynamic>? handoffRecord;
   final DateTime createdAt;
   final DateTime? updatedAt;
 
@@ -78,6 +159,16 @@ class RescueIncidentModel {
     this.allergies = const [],
     this.chronicConditions = const [],
     this.chatRoomId,
+    this.maxResponders = 1,
+    this.duressEscalated = false,
+    this.handshakeCode,
+    this.handshakeVerified = false,
+    this.breakGlassUnlocked = false,
+    this.teamResponders = const [],
+    this.microLocation,
+    this.sceneSafety,
+    this.clinicalAssessment,
+    this.handoffRecord,
     required this.createdAt,
     this.updatedAt,
   });
@@ -89,14 +180,15 @@ class RescueIncidentModel {
       status == RescueIncidentStatus.accepted ||
       status == RescueIncidentStatus.enRoute ||
       status == RescueIncidentStatus.onScene ||
+      status == RescueIncidentStatus.sceneHazardHold ||
       status == RescueIncidentStatus.active;
 
   bool get isHeroAssigned =>
-      assignedVolunteerId != null &&
-      assignedVolunteerId!.isNotEmpty &&
+      (assignedVolunteerId != null && assignedVolunteerId!.isNotEmpty || teamResponders.isNotEmpty) &&
       (status == RescueIncidentStatus.accepted ||
           status == RescueIncidentStatus.enRoute ||
-          status == RescueIncidentStatus.onScene);
+          status == RescueIncidentStatus.onScene ||
+          status == RescueIncidentStatus.sceneHazardHold);
 
   bool get isOnScene => status == RescueIncidentStatus.onScene;
 
@@ -114,6 +206,8 @@ class RescueIncidentModel {
         return 'HIỆP SĨ ĐANG TIẾP CẬN';
       case RescueIncidentStatus.onScene:
         return 'HIỆP SĨ ĐÃ CÓ MẶT TẠI HIỆN TRƯỜNG';
+      case RescueIncidentStatus.sceneHazardHold:
+        return 'CẢNH BÁO HIỆN TRƯỜNG NGUY HIỂM (CHỜ 113/114)';
       case RescueIncidentStatus.handedOver115:
         return 'ĐÃ BÀN GIAO KÍP CẤP CỨU 115';
       case RescueIncidentStatus.resolvedSafe:
@@ -146,6 +240,8 @@ class RescueIncidentModel {
         return '${assignedVolunteerName ?? "Hiệp sĩ"} đang di chuyển đến bạn$dist$eta';
       case RescueIncidentStatus.onScene:
         return 'Hiệp sĩ đang tiến hành các biện pháp sơ cứu sinh tồn';
+      case RescueIncidentStatus.sceneHazardHold:
+        return 'Hiệp sĩ phát hiện nguy cơ mất an toàn 3S và đang phối hợp gọi 113/114/115';
       case RescueIncidentStatus.handedOver115:
         return 'Hồ sơ y tế SBAR số hóa đã được chuyển cho bác sĩ';
       case RescueIncidentStatus.resolvedSafe:
@@ -171,6 +267,8 @@ class RescueIncidentModel {
         return const Color(0xFFF59E0B); // Amber
       case RescueIncidentStatus.onScene:
         return const Color(0xFF3B82F6); // Blue
+      case RescueIncidentStatus.sceneHazardHold:
+        return const Color(0xFFDC2626); // Hazard Red
       case RescueIncidentStatus.handedOver115:
       case RescueIncidentStatus.resolvedSafe:
         return const Color(0xFF10B981); // Emerald Green
@@ -199,6 +297,8 @@ class RescueIncidentModel {
           return RescueIncidentStatus.enRoute;
         case 'ON_SCENE':
           return RescueIncidentStatus.onScene;
+        case 'SCENE_HAZARD_HOLD':
+          return RescueIncidentStatus.sceneHazardHold;
         case 'HANDED_OVER_115':
           return RescueIncidentStatus.handedOver115;
         case 'RESOLVED_SAFE':
@@ -231,12 +331,24 @@ class RescueIncidentModel {
     }
 
     final medSnapshot = json['medicalSnapshot'] is Map ? json['medicalSnapshot'] as Map : null;
+    final handshakeMap = json['handshake'] is Map ? Map<String, dynamic>.from(json['handshake'] as Map) : null;
+    final rawTeam = json['teamResponders'] is List ? (json['teamResponders'] as List) : const [];
+    final teamCards = rawTeam
+        .whereType<Map>()
+        .map((e) => RescueTeamHeroCard.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final primaryCard = teamCards.isNotEmpty ? teamCards.first : null;
 
     return RescueIncidentModel(
       id: (json['_id'] ?? json['id'] ?? '').toString(),
       victimId: (json['victimId'] ?? '').toString(),
-      victimName: (json['victimName'] ?? 'Nạn nhân SafeSolo').toString(),
-      victimPhone: json['victimPhone']?.toString(),
+      victimName: (json['victimName'] ??
+              (json['victim'] is Map ? json['victim']['fullName'] : null) ??
+              'Nạn nhân SafeSolo')
+          .toString(),
+      victimPhone: (json['victimPhone'] ??
+              (json['victim'] is Map ? json['victim']['phoneNumber'] : null))
+          ?.toString(),
       incidentType: (json['incidentType'] ?? 'SOS_KHAN_CAP').toString(),
       status: parseStatus(json['status']?.toString()),
       severityLevel: parseSeverity(json['severityLevel']?.toString()),
@@ -246,14 +358,16 @@ class RescueIncidentModel {
       fuzzedLng: (json['fuzzedLng'] as num?)?.toDouble() ?? (json['exactLng'] as num?)?.toDouble() ?? 106.7009,
       approxAddress: json['approxAddress']?.toString(),
       batteryLevel: (json['batteryLevel'] as num?)?.toInt(),
-      assignedVolunteerId: json['assignedVolunteerId']?.toString(),
-      assignedVolunteerName: json['assignedVolunteerName']?.toString(),
-      assignedVolunteerPhone: json['assignedVolunteerPhone']?.toString(),
-      assignedVolunteerSkillTier: json['assignedVolunteerSkillTier']?.toString(),
+      assignedVolunteerId: (json['assignedVolunteerId'] ?? primaryCard?.id)?.toString(),
+      assignedVolunteerName: (json['assignedVolunteerName'] ?? primaryCard?.fullName)?.toString(),
+      assignedVolunteerPhone: (json['assignedVolunteerPhone'] ?? primaryCard?.phoneNumber)?.toString(),
+      assignedVolunteerSkillTier: (json['assignedVolunteerSkillTier'] ?? primaryCard?.heroTier)?.toString(),
       heroDistanceMeters: (json['heroDistanceMeters'] as num?)?.toDouble() ??
+          primaryCard?.distanceMeters ??
           (json['telemetry'] is Map ? (json['telemetry']['distanceRemainingMeters'] as num?)?.toDouble() : null),
-      heroEtaMinutes: (json['heroEtaMinutes'] as num?)?.toInt(),
-      medicalNotes: json['medicalNotes']?.toString(),
+      heroEtaMinutes: (json['heroEtaMinutes'] as num?)?.toInt() ?? primaryCard?.etaMinutes,
+      medicalNotes: json['medicalNotes']?.toString() ??
+          (medSnapshot != null ? medSnapshot['emergencyNotes']?.toString() : null),
       bloodType: medSnapshot != null && medSnapshot['bloodType'] != null
           ? medSnapshot['bloodType'].toString()
           : (json['bloodType']?.toString() ?? 'UNKNOWN'),
@@ -267,6 +381,24 @@ class RescueIncidentModel {
               json['chatRoomId'] ??
               (json['chatRoom'] is Map ? json['chatRoom']['id'] : null))
           ?.toString(),
+      maxResponders: (json['maxResponders'] as num?)?.toInt() ?? 1,
+      duressEscalated: json['duressEscalated'] == true,
+      handshakeCode: (handshakeMap?['code'] ?? json['handshakeCode'])?.toString(),
+      handshakeVerified: handshakeMap?['verified'] == true || json['handshakeVerified'] == true,
+      breakGlassUnlocked: handshakeMap?['breakGlassUnlocked'] == true || json['breakGlassUnlocked'] == true,
+      teamResponders: teamCards,
+      microLocation: json['microLocation'] is Map
+          ? Map<String, dynamic>.from(json['microLocation'] as Map)
+          : null,
+      sceneSafety: json['sceneSafety'] is Map
+          ? Map<String, dynamic>.from(json['sceneSafety'] as Map)
+          : null,
+      clinicalAssessment: json['clinicalAssessment'] is Map
+          ? Map<String, dynamic>.from(json['clinicalAssessment'] as Map)
+          : null,
+      handoffRecord: json['handoffRecord'] is Map
+          ? Map<String, dynamic>.from(json['handoffRecord'] as Map)
+          : null,
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -332,6 +464,16 @@ class RescueIncidentModel {
     List<String>? allergies,
     List<String>? chronicConditions,
     String? chatRoomId,
+    int? maxResponders,
+    bool? duressEscalated,
+    String? handshakeCode,
+    bool? handshakeVerified,
+    bool? breakGlassUnlocked,
+    List<RescueTeamHeroCard>? teamResponders,
+    Map<String, dynamic>? microLocation,
+    Map<String, dynamic>? sceneSafety,
+    Map<String, dynamic>? clinicalAssessment,
+    Map<String, dynamic>? handoffRecord,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -360,6 +502,16 @@ class RescueIncidentModel {
       allergies: allergies ?? this.allergies,
       chronicConditions: chronicConditions ?? this.chronicConditions,
       chatRoomId: chatRoomId ?? this.chatRoomId,
+      maxResponders: maxResponders ?? this.maxResponders,
+      duressEscalated: duressEscalated ?? this.duressEscalated,
+      handshakeCode: handshakeCode ?? this.handshakeCode,
+      handshakeVerified: handshakeVerified ?? this.handshakeVerified,
+      breakGlassUnlocked: breakGlassUnlocked ?? this.breakGlassUnlocked,
+      teamResponders: teamResponders ?? this.teamResponders,
+      microLocation: microLocation ?? this.microLocation,
+      sceneSafety: sceneSafety ?? this.sceneSafety,
+      clinicalAssessment: clinicalAssessment ?? this.clinicalAssessment,
+      handoffRecord: handoffRecord ?? this.handoffRecord,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

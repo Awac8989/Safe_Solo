@@ -9,6 +9,12 @@ const ACTIVE_STATUSES = [
   'ACCEPTED',
   'EN_ROUTE',
   'ON_SCENE',
+  'SCENE_HAZARD_HOLD',
+];
+
+const TOC_VISIBLE_ACTIVE_STATUSES = [
+  ...ACTIVE_STATUSES,
+  'ESCALATED_115',
 ];
 
 const RescueIncidentSchema = new mongoose.Schema(
@@ -24,7 +30,8 @@ const RescueIncidentSchema = new mongoose.Schema(
         'DISPATCHING_R2', // Đang quét bán kính Vòng 2 (4.5km)
         'ACCEPTED', // Hiệp sĩ đã nhận (Atomic lock)
         'EN_ROUTE', // Hiệp sĩ đang di chuyển đến
-        'ON_SCENE', // Hiệp sĩ đã có mặt (< 25m)
+        'ON_SCENE', // Hiệp sĩ đã có mặt (< 50m)
+        'SCENE_HAZARD_HOLD', // Hiện trường nguy hiểm 3S — khóa chờ 113/114/115
         'HANDED_OVER_115', // Đã bàn giao bác sĩ/công an
         'RESOLVED_SAFE', // Nạn nhân an toàn, hoàn tất
         'ESCALATED_115', // Hết thời gian chờ, chuyển tổng đài 115
@@ -63,7 +70,45 @@ const RescueIncidentSchema = new mongoose.Schema(
     // Thông tin Hiệp sĩ được giao nhiệm vụ
     assignedVolunteerId: { type: String, default: null, index: true },
     backupVolunteerIds: [{ type: String }],
-    dispatchRadiusKm: { type: Number, default: 1.2 },
+    maxResponders: { type: Number, default: 1, min: 1, max: 4 },
+    dispatchRadiusKm: { type: Number, default: 1.5 },
+    ring2StartedAt: { type: Date, default: null },
+    duressEscalated: { type: Boolean, default: false },
+
+    // Xác thực tiếp xúc 2 chiều (Mutual Safety Handshake) & Mở khóa Break-Glass có kiểm soát
+    handshake: {
+      code: { type: String, default: null },
+      verified: { type: Boolean, default: false },
+      verifiedAt: { type: Date, default: null },
+      verifiedBy: { type: String, default: null },
+      breakGlassUnlocked: { type: Boolean, default: false },
+      breakGlassAt: { type: Date, default: null },
+      breakGlassBy: { type: String, default: null },
+      breakGlassReason: { type: String, default: null },
+    },
+
+    // Yêu cầu chi viện thật tại hiện trường
+    backupRequests: [
+      {
+        requestedBy: { type: String, required: true },
+        backupType: {
+          type: String,
+          enum: ['CPR_RELIEF', 'AED_RUNNER', 'TRAFFIC_SECURITY', 'MEDICAL_EXTRA'],
+          default: 'CPR_RELIEF',
+        },
+        note: { type: String, default: '' },
+        requestedAt: { type: Date, default: Date.now },
+        fulfilledBy: { type: String, default: null },
+      },
+    ],
+
+    // GPS sống của nạn nhân khi di chuyển
+    victimTelemetry: {
+      lat: { type: Number, default: null },
+      lng: { type: Number, default: null },
+      accuracyMeters: { type: Number, default: null },
+      updatedAt: { type: Date, default: null },
+    },
 
     // Kịch bản 15: Chống bẫy dàn cảnh cướp giật (Anti-Ambush & Buddy Dispatch)
     isBuddyDispatchRequired: { type: Boolean, default: false },
@@ -94,13 +139,16 @@ const RescueIncidentSchema = new mongoose.Schema(
       distanceRemainingMeters: { type: Number, default: null },
     },
 
-    // Lịch sử kiểm toán bất biến (Immutable Audit Trail) phục vụ pháp lý & tòa án
+    // Lịch sử kiểm toán bất biến (Immutable Hash-Chained Audit Trail) phục vụ pháp lý & tòa án
     auditTrail: [
       {
         action: { type: String, required: true },
         actorId: { type: String, default: null },
+        details: { type: String, default: '' },
         timestamp: { type: Date, default: Date.now },
         metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
+        prevHash: { type: String, default: null },
+        entryHash: { type: String, default: null },
       },
     ],
 
@@ -110,6 +158,8 @@ const RescueIncidentSchema = new mongoose.Schema(
       paramedicName: { type: String, default: null },
       handedOverAt: { type: Date, default: null },
       qrVerificationHash: { type: String, default: null },
+      sbarHmacSignature: { type: String, default: null },
+      proofEvidenceId: { type: String, default: null },
       notes: { type: String, default: '' },
       sbarSummary: {
         situation: { type: String, default: '' },
@@ -1973,6 +2023,43 @@ const RescueIncidentSchema = new mongoose.Schema(
 );
 
 RescueIncidentSchema.statics.ACTIVE_STATUSES = ACTIVE_STATUSES;
+RescueIncidentSchema.statics.TOC_VISIBLE_ACTIVE_STATUSES = TOC_VISIBLE_ACTIVE_STATUSES;
+
+RescueIncidentSchema.statics.appendHashedAudit = function appendHashedAudit(
+  incident,
+  { action, actorId = null, details = '', metadata = {} },
+) {
+  if (!incident) return null;
+  if (!Array.isArray(incident.auditTrail)) {
+    incident.auditTrail = [];
+  }
+  const prev = incident.auditTrail.length
+    ? incident.auditTrail[incident.auditTrail.length - 1]
+    : null;
+  const prevHash = prev?.entryHash || 'GENESIS';
+  const timestamp = new Date();
+  const payload = JSON.stringify({
+    incidentId: incident._id,
+    prevHash,
+    action,
+    actorId,
+    details,
+    timestamp: timestamp.toISOString(),
+    metadata,
+  });
+  const entryHash = crypto.createHash('sha256').update(payload).digest('hex');
+  const entry = {
+    action,
+    actorId,
+    details,
+    timestamp,
+    metadata,
+    prevHash,
+    entryHash,
+  };
+  incident.auditTrail.push(entry);
+  return entry;
+};
 
 module.exports =
   mongoose.models.RescueIncident || mongoose.model('RescueIncident', RescueIncidentSchema);

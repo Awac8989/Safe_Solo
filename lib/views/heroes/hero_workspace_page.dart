@@ -9,6 +9,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -17,8 +18,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../services/api_service.dart';
+import '../../services/chat_service.dart';
 import '../../services/field_webrtc_service.dart';
 import '../../services/watch_sync_manager.dart';
+import 'widgets/hero_mission_hud.dart';
 
 /// Trạng thái nhiệm vụ cứu nạn của Hiệp sĩ
 enum HeroMissionStage {
@@ -73,7 +76,14 @@ class HeroIncidentItem {
 
 /// Màn hình chính Bàn Tác Chiến Hiệp Sĩ (Chỉ mở khi KYC thành công)
 class HeroWorkspacePage extends StatefulWidget {
-  const HeroWorkspacePage({super.key});
+  final Map<String, dynamic>? initialAcceptedMissionPacket;
+  final int initialTabIndex;
+
+  const HeroWorkspacePage({
+    super.key,
+    this.initialAcceptedMissionPacket,
+    this.initialTabIndex = 0,
+  });
 
   @override
   State<HeroWorkspacePage> createState() => _HeroWorkspacePageState();
@@ -95,7 +105,10 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
 
   // Active mission state
   HeroIncidentItem? _activeMission;
+  Map<String, dynamic>? _activeMissionPacket;
+  String _activeResponderRole = 'PRIMARY_RESPONDER';
   HeroMissionStage _missionStage = HeroMissionStage.enRoute;
+  StreamSubscription<Map<String, dynamic>>? _dispatchSub;
 
   // Lâm sàng & CPR Metronome
   bool _isCprMetronomeActive = false;
@@ -185,22 +198,114 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
   @override
   void initState() {
     super.initState();
+    _activeTab = widget.initialTabIndex;
     _pulseAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
+    if (widget.initialAcceptedMissionPacket != null) {
+      _applyAcceptedMissionPacket(widget.initialAcceptedMissionPacket!);
+    }
     if (!WatchSyncManager.kIsTesting) {
       _fetchNearbyIncidents();
       _loadHeroShieldData();
+      ChatService.instance.addRadarListener(_onHeroRadarSocketEvent);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final provider = context.read<AppProvider>();
+      _dispatchSub = provider.heroDispatchStream.listen((_) {
+        if (mounted && !WatchSyncManager.kIsTesting) {
+          unawaited(_fetchNearbyIncidents());
+        }
+      });
       setState(() {
         _isOnDuty = provider.isHeroOnDuty;
-        _dutyRadius = '${provider.heroDutyRadiusKm} km';
+        _dutyRadius = '${provider.heroDutyRadiusKm.round()} km';
       });
     });
+  }
+
+  void _onHeroRadarSocketEvent(String eventName, Map<String, dynamic> data) {
+    if (!mounted) return;
+    if (eventName == 'HERO_DISPATCH_REQUEST' || eventName == 'INCIDENT_RING_EXPANDED') {
+      unawaited(_fetchNearbyIncidents());
+    } else if (eventName == 'RADAR_INCIDENT_RESOLVED' || eventName == 'HERO_MISSION_CANCELLED_TIMEOUT') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeMission != null && (incId.isEmpty || _activeMission!.id == incId)) {
+        _missionTimer?.cancel();
+        FieldWebRtcService.instance.leaveRoom();
+        setState(() {
+          _activeMission = null;
+          _activeMissionPacket = null;
+          _activeTab = 0;
+        });
+        TopToast.show(
+          context,
+          message: '${data['message'] ?? 'Sự cố đã đóng hoặc được điều phối lại.'}',
+        );
+      }
+      unawaited(_fetchNearbyIncidents());
+    }
+  }
+
+  void _applyAcceptedMissionPacket(Map<String, dynamic> acceptedResult) {
+    final inc = acceptedResult['incident'] is Map
+        ? Map<String, dynamic>.from(acceptedResult['incident'] as Map)
+        : acceptedResult;
+    final resp = acceptedResult['response'] is Map
+        ? Map<String, dynamic>.from(acceptedResult['response'] as Map)
+        : const <String, dynamic>{};
+    final packet = acceptedResult['tacticalMissionPacket'] is Map
+        ? Map<String, dynamic>.from(acceptedResult['tacticalMissionPacket'] as Map)
+        : const <String, dynamic>{};
+    final victim = inc['victim'] is Map
+        ? Map<String, dynamic>.from(inc['victim'] as Map)
+        : const <String, dynamic>{};
+    final med = inc['medicalSnapshot'] is Map
+        ? Map<String, dynamic>.from(inc['medicalSnapshot'] as Map)
+        : const <String, dynamic>{};
+    final micro = (packet['microLocation'] ?? inc['microLocation']) is Map
+        ? Map<String, dynamic>.from((packet['microLocation'] ?? inc['microLocation']) as Map)
+        : const <String, dynamic>{};
+
+    final item = HeroIncidentItem(
+      id: (inc['id'] ?? inc['_id'] ?? '').toString(),
+      victimName: (victim['fullName'] ?? inc['victimName'] ?? 'Nạn nhân SafeSolo').toString(),
+      victimAge: 0,
+      emergencyType: (inc['incidentType'] ?? 'Cấp cứu SOS').toString(),
+      address: (inc['approxAddress'] ?? 'Đang cập nhật địa chỉ').toString(),
+      distanceMeters: (resp['distanceMeters'] as num?)?.toDouble() ?? 0,
+      heartRateBpm: 0,
+      spO2Percent: 0,
+      triggerTime: 'Vừa nhận ca',
+      severity: (inc['severityLevel'] ?? 'P1_CRITICAL').toString(),
+      notes: (med['emergencyNotes'] ?? '').toString(),
+      lat: (inc['exactLat'] as num?)?.toDouble() ?? (inc['fuzzedLat'] as num?)?.toDouble() ?? 10.7769,
+      lng: (inc['exactLng'] as num?)?.toDouble() ?? (inc['fuzzedLng'] as num?)?.toDouble() ?? 106.7009,
+      buildingRoom: '${micro['buildingName'] ?? ''} ${micro['roomNumber'] ?? ''}'.trim(),
+      doorCode: micro['doorCode']?.toString(),
+      landlordPhone: micro['landlordPhone']?.toString(),
+      accessNotes: micro['accessNotes']?.toString(),
+    );
+
+    _activeMission = item;
+    _activeMissionPacket = acceptedResult;
+    _activeResponderRole = (resp['responderRole'] ?? packet['responderRole'] ?? 'PRIMARY_RESPONDER').toString();
+    _missionStage = HeroMissionStage.enRoute;
+    _activeTab = 1;
+    _activeCallSeconds = 0;
+    _startMissionTimer();
+
+    if (!WatchSyncManager.kIsTesting && item.id.isNotEmpty) {
+      ChatService.instance.joinIncidentRoom(item.id);
+      final user = mounted ? context.read<AppProvider>().user : null;
+      FieldWebRtcService.instance.joinIncidentRoom(
+        incidentId: item.id,
+        heroId: user?.id ?? 'hero',
+        heroName: user?.fullName ?? 'Hiệp sĩ SafeSolo',
+      );
+    }
   }
 
   void _loadDemoIncidentsForDefense() {
@@ -487,40 +592,56 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
 
   Future<void> _fetchNearbyIncidents() async {
     try {
-      final realData = await ApiService.instance.getNearbyRadarIncidents(
-        lat: 10.762622,
-        lng: 106.682276,
-        radiusKm: 5.0,
-      );
-      if (realData.isNotEmpty) {
-        final mapped = realData.map((e) {
-          final victim = e['victim'] as Map<String, dynamic>?;
-          return HeroIncidentItem(
-            id: e['id']?.toString() ?? 'INC-${DateTime.now().millisecondsSinceEpoch}',
-            victimName: victim?['fullName'] ?? 'Nạn nhân khẩn cấp',
-            victimAge: 67,
-            emergencyType: e['incidentType']?.toString() ?? 'Cấp cứu SOS',
-            address: e['approxAddress']?.toString() ?? '227 Nguyễn Văn Cừ, Quận 5, TP.HCM',
-            distanceMeters: (e['distanceMeters'] as num?)?.toDouble() ?? 380.0,
-            heartRateBpm: 124,
-            spO2Percent: 91,
-            triggerTime: 'Thời gian thực',
-            severity: e['severityLevel']?.toString() ?? 'P1',
-            notes: e['medicalSnapshot']?['emergencyNotes']?.toString() ?? 'Phát hiện rung nhĩ AFib & chấn thương ngoại viện',
-            lat: (e['fuzzedLat'] as num?)?.toDouble() ?? 10.762622,
-            lng: (e['fuzzedLng'] as num?)?.toDouble() ?? 106.682276,
-          );
-        }).toList();
-
-        if (mounted) {
-          setState(() {
-            _incidents.insertAll(0, mapped);
-            _activeMission = mapped.first;
-          });
+      final provider = context.read<AppProvider>();
+      double lat = provider.user?.lastKnownLocation?.lat ?? 10.7769;
+      double lng = provider.user?.lastKnownLocation?.lng ?? 106.7009;
+      try {
+        final pos = await Geolocator.getLastKnownPosition();
+        if (pos != null) {
+          lat = pos.latitude;
+          lng = pos.longitude;
         }
-      }
+      } catch (_) {}
+
+      final radius = double.tryParse(_dutyRadius.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 5.0;
+      final realData = await ApiService.instance.getNearbyRadarIncidents(
+        lat: lat,
+        lng: lng,
+        radiusKm: radius.clamp(1.0, 15.0),
+        userId: provider.user?.id,
+      );
+      if (!mounted) return;
+      final mapped = realData.map((e) {
+        final distM = (e['distanceMeters'] as num?)?.toDouble() ??
+            (((e['distanceKm'] as num?)?.toDouble() ?? 0.5) * 1000);
+        return HeroIncidentItem(
+          id: (e['id'] ?? e['incidentId'] ?? '').toString(),
+          victimName: e['hasAccepted'] == true
+              ? ((e['victim'] is Map ? e['victim']['fullName'] : null) ?? 'Nạn nhân SafeSolo').toString()
+              : 'Nạn nhân cần cứu (Bảo mật Tầng 1)',
+          victimAge: 0,
+          emergencyType: (e['incidentType'] ?? 'Cấp cứu SOS').toString(),
+          address: (e['approxAddress'] ?? 'Khu vực lân cận').toString(),
+          distanceMeters: distM,
+          heartRateBpm: 0,
+          spO2Percent: 0,
+          triggerTime: 'Thời gian thực',
+          severity: (e['severityLevel'] ?? 'P1').toString(),
+          notes: e['hasAccepted'] == true
+              ? ((e['medicalSnapshot'] is Map ? e['medicalSnapshot']['emergencyNotes'] : null) ?? '').toString()
+              : 'Nhấn NHẬN CA để mở khóa tọa độ thật, chỉ đường và hồ sơ y tế.',
+          lat: (e['exactLat'] as num?)?.toDouble() ?? (e['fuzzedLat'] as num?)?.toDouble() ?? lat,
+          lng: (e['exactLng'] as num?)?.toDouble() ?? (e['fuzzedLng'] as num?)?.toDouble() ?? lng,
+        );
+      }).toList();
+
+      setState(() {
+        _incidents
+          ..clear()
+          ..addAll(mapped);
+      });
     } catch (_) {
-      // Offline fallback
+      // Offline / network quiet fallback
     }
   }
 
@@ -529,21 +650,42 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     _missionTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (mounted && _activeMission != null) {
         setState(() => _activeCallSeconds++);
-        // Gửi telemetry Watchdog định kỳ mỗi 10 giây khi đang di chuyển tiếp cận
-        if (_activeCallSeconds % 10 == 0 && _missionStage == HeroMissionStage.enRoute) {
-          ApiService.instance.updateHeroTelemetry(
-            _activeMission!.id,
-            lat: _activeMission!.lat,
-            lng: _activeMission!.lng,
-            speedKmh: 28,
-          ).catchError((_) => <String, dynamic>{});
+        // Nhóm 29 FIX CHÍ MẠNG: Gửi GPS THẬT của Hiệp sĩ (không bao giờ gửi nhầm tọa độ nạn nhân!) mỗi 5 giây
+        if (_activeCallSeconds % 5 == 0 &&
+            _missionStage == HeroMissionStage.enRoute &&
+            !WatchSyncManager.kIsTesting &&
+            !_activeMission!.id.startsWith('SOS-HCM-')) {
+          unawaited(_sendRealHeroGpsTelemetry());
         }
       }
     });
   }
 
+  Future<void> _sendRealHeroGpsTelemetry() async {
+    if (!mounted || _activeMission == null) return;
+    try {
+      Position? pos = await Geolocator.getLastKnownPosition();
+      pos ??= await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 4),
+        ),
+      );
+      final speedKmh = (pos.speed >= 0 ? pos.speed * 3.6 : 0.0);
+      await ApiService.instance.updateHeroTelemetry(
+        _activeMission!.id,
+        lat: pos.latitude,
+        lng: pos.longitude,
+        speedKmh: speedKmh,
+        userId: context.read<AppProvider>().user?.id,
+      );
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    _dispatchSub?.cancel();
+    ChatService.instance.removeRadarListener(_onHeroRadarSocketEvent);
     FieldWebRtcService.instance.leaveRoom();
     _missionTimer?.cancel();
     _cprTimer?.cancel();
@@ -657,25 +799,16 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
               ),
               onPressed: () {
                 Navigator.pop(context);
-                TopToast.show(context, message: 'Vui lòng nhấn [Nộp KYC] tại mục Hiệp sĩ để gửi CCCD');
+                TopToast.show(context, message: 'Vui lòng nhấn [Nộp KYC] tại mục Hiệp sĩ để gửi CCCD & Chứng chỉ sơ cấp cứu');
               },
               icon: const Icon(Icons.badge_outlined),
               label: const Text('NỘP HỒ SƠ KYC NGAY', style: TextStyle(fontWeight: FontWeight.bold)),
             ),
-            const SizedBox(height: 16),
-            // Nút Kích hoạt Demo KYC nhanh dành cho hội đồng kiểm thử & đánh giá
-            TextButton.icon(
-              onPressed: () async {
-                await context.read<AppProvider>().setKycVerified(true);
-                if (context.mounted) {
-                  TopToast.show(context, message: 'Đã kích hoạt quyền Hiệp Sĩ KYC thành công!');
-                }
-              },
-              icon: const Icon(Icons.verified_user_rounded, color: Color(0xFF10B981), size: 16),
-              label: const Text(
-                'Mở Khóa Nhanh KYC (Dành Cho Giám Khảo & Test)',
-                style: TextStyle(color: Color(0xFF10B981), fontSize: 12, fontWeight: FontWeight.bold),
-              ),
+            const SizedBox(height: 12),
+            const Text(
+              'Hồ sơ sẽ được Trung tâm Điều phối TOC 115 thẩm định theo Điều 87 Luật KCB 15/2023 trước khi mở quyền nhận ca.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white54, fontSize: 11.5),
             ),
           ],
         ),
@@ -811,11 +944,18 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                   activeTrackColor: const Color(0xFF10B981).withValues(alpha: 0.3),
                   inactiveThumbColor: Colors.white38,
                   inactiveTrackColor: Colors.white12,
-                  onChanged: (val) {
+                  onChanged: (val) async {
                     setState(() => _isOnDuty = val);
+                    final km = int.tryParse(_dutyRadius.replaceAll(RegExp(r'[^0-9]'), '')) ?? 3;
+                    final res = await context.read<AppProvider>().setHeroDutyStatus(
+                      isOnline: val,
+                      dutyRadiusKm: km,
+                    );
+                    if (!context.mounted) return;
                     TopToast.show(
                       context,
-                      message: val ? 'Đã kích hoạt trạng thái SẴN SÀNG CỨU NẠN' : 'Đã chuyển sang chế độ TẠM NGHỈ',
+                      message: res['message']?.toString() ??
+                          (val ? 'Đã đồng bộ trạng thái TRỰC CHIẾN lên TOC 115' : 'Đã chuyển sang chế độ TẠM NGHỈ'),
                     );
                   },
                 ),
@@ -892,7 +1032,17 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                   return DropdownMenuItem(value: r, child: Text(r));
                 }).toList(),
                 onChanged: (val) {
-                  if (val != null) setState(() => _dutyRadius = val);
+                  if (val != null) {
+                    setState(() => _dutyRadius = val);
+                    final km = int.tryParse(val.replaceAll(RegExp(r'[^0-9]'), '')) ?? 3;
+                    unawaited(
+                      context.read<AppProvider>().setHeroDutyStatus(
+                        isOnline: _isOnDuty,
+                        dutyRadiusKm: km,
+                      ),
+                    );
+                    unawaited(_fetchNearbyIncidents());
+                  }
                 },
               ),
             ],
@@ -1221,18 +1371,37 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
                     onPressed: () async {
-                      setState(() {
-                        _activeMission = item;
-                        _missionStage = HeroMissionStage.enRoute;
-                        _activeTab = 1; // Switch to Active Mission Tab
-                        _activeCallSeconds = 0;
-                      });
-                      _startMissionTimer();
+                      if (item.id.startsWith('SOS-HCM-')) {
+                        setState(() {
+                          _activeMission = item;
+                          _activeMissionPacket = null;
+                          _missionStage = HeroMissionStage.enRoute;
+                          _activeTab = 1;
+                          _activeCallSeconds = 0;
+                        });
+                        _startMissionTimer();
+                        TopToast.show(context, message: 'ĐÃ NHẬN CA DIỄN TẬP: Đang bật HUD 5 pha!');
+                        return;
+                      }
                       try {
-                        await ApiService.instance.acceptRadarIncident(item.id);
-                      } catch (_) {}
-                      if (mounted) {
-                        TopToast.show(context, message: 'ĐÃ NHẬN CA: Đang bật HUD điều hướng tiếp cận nạn nhân');
+                        final provider = context.read<AppProvider>();
+                        final acceptedRes = await ApiService.instance.acceptRadarIncident(
+                          item.id,
+                          userId: provider.user?.id,
+                        );
+                        if (!mounted) return;
+                        setState(() => _applyAcceptedMissionPacket(acceptedRes));
+                        TopToast.show(context, message: 'ĐÃ KHÓA CA THÀNH CÔNG: Mở HUD tác chiến 5 pha!');
+                      } catch (e) {
+                        if (!mounted) return;
+                        final taken = e.toString().contains('409');
+                        TopToast.show(
+                          context,
+                          message: taken
+                              ? 'Ca này vừa có Hiệp sĩ khác tiếp nhận. Cảm ơn bạn đã sẵn sàng!'
+                              : 'Không thể nhận ca: $e',
+                        );
+                        unawaited(_fetchNearbyIncidents());
                       }
                     },
                     icon: const Icon(Icons.bolt_rounded, size: 16),
@@ -1288,6 +1457,73 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
         ),
       );
     }
+
+    // Nhóm 29: Dùng HUD Tác Chiến 5 Pha 1 Tay chuẩn nghiệp vụ cứu người thực tế!
+    final m = _activeMission!;
+    final incMap = _activeMissionPacket?['incident'] is Map
+        ? Map<String, dynamic>.from(_activeMissionPacket!['incident'] as Map)
+        : const <String, dynamic>{};
+    final packetMap = _activeMissionPacket?['tacticalMissionPacket'] is Map
+        ? Map<String, dynamic>.from(_activeMissionPacket!['tacticalMissionPacket'] as Map)
+        : const <String, dynamic>{};
+    final med = incMap['medicalSnapshot'] is Map
+        ? Map<String, dynamic>.from(incMap['medicalSnapshot'] as Map)
+        : const <String, dynamic>{};
+    final handshake = incMap['handshake'] is Map
+        ? Map<String, dynamic>.from(incMap['handshake'] as Map)
+        : const <String, dynamic>{};
+    final micro = (packetMap['microLocation'] ?? incMap['microLocation']) is Map
+        ? Map<String, dynamic>.from((packetMap['microLocation'] ?? incMap['microLocation']) as Map)
+        : <String, dynamic>{
+            if (m.buildingRoom != null) 'buildingName': m.buildingRoom,
+            if (m.doorCode != null) 'doorCode': m.doorCode,
+            if (m.landlordPhone != null) 'landlordPhone': m.landlordPhone,
+          };
+
+    return HeroMissionHud(
+      incidentId: m.id,
+      victimName: m.victimName,
+      victimPhone: incMap['victim'] is Map ? incMap['victim']['phoneNumber']?.toString() : null,
+      emergencyType: m.emergencyType,
+      severity: m.severity,
+      address: m.address,
+      victimLat: m.lat,
+      victimLng: m.lng,
+      distanceMeters: m.distanceMeters,
+      elapsedSeconds: _activeCallSeconds,
+      responderRole: _activeResponderRole,
+      bloodType: (med['bloodType'] ?? 'Chưa cập nhật').toString(),
+      allergies: med['allergies'] is List
+          ? List<String>.from((med['allergies'] as List).map((e) => e.toString()))
+          : const [],
+      chronicConditions: med['chronicConditions'] is List
+          ? List<String>.from((med['chronicConditions'] as List).map((e) => e.toString()))
+          : const [],
+      medicalNotes: (med['emergencyNotes'] ?? m.notes).toString(),
+      microLocation: micro,
+      optimalAedWaypoint: packetMap['optimalAEDWaypoint'] is Map
+          ? Map<String, dynamic>.from(packetMap['optimalAEDWaypoint'] as Map)
+          : null,
+      handshakeCodeHint: handshake['code']?.toString(),
+      initialHandshakeVerified: handshake['verified'] == true,
+      initialBreakGlassUnlocked: handshake['breakGlassUnlocked'] == true,
+      onOpenNavigation: _openNavigation,
+      onMissionEnded: () {
+        _missionTimer?.cancel();
+        FieldWebRtcService.instance.leaveRoom();
+        setState(() {
+          _activeMission = null;
+          _activeMissionPacket = null;
+          _activeTab = 0;
+        });
+        unawaited(_fetchNearbyIncidents());
+      },
+    );
+  }
+
+  // Legacy monolithic builder preserved only for unused reference cleanup below
+  // ignore: unused_element
+  Widget _buildLegacyActiveMissionUnused() {
 
     final mission = _activeMission!;
     final minutes = (_activeCallSeconds ~/ 60).toString().padLeft(2, '0');
