@@ -44,7 +44,7 @@ class _WatchCheckinAlarmOverlayState extends State<WatchCheckinAlarmOverlay> {
     return Container(
       key: const Key('watch_checkin_alarm_overlay'),
       color: isOverdue ? const Color(0xFF3B0A0A) : const Color(0xFF1F1606),
-      padding: EdgeInsets.symmetric(horizontal: widget.hPad, vertical: isCompact ? 10 : 14),
+      padding: EdgeInsets.symmetric(horizontal: widget.hPad + 4, vertical: isCompact ? 18 : 22),
       child: Center(
         child: SingleChildScrollView(
           child: Column(
@@ -233,7 +233,7 @@ class _WatchRouteDeviationOverlayState extends State<WatchRouteDeviationOverlay>
     return Container(
       key: const Key('watch_route_deviation_overlay'),
       color: const Color(0xFF1E1B4B),
-      padding: EdgeInsets.symmetric(horizontal: widget.hPad, vertical: isCompact ? 10 : 14),
+      padding: EdgeInsets.symmetric(horizontal: widget.hPad + 4, vertical: isCompact ? 18 : 22),
       child: Center(
         child: SingleChildScrollView(
           child: Column(
@@ -342,7 +342,7 @@ class WatchDisasterAlertOverlay extends StatelessWidget {
     return Container(
       key: const Key('watch_disaster_alert_overlay'),
       color: isCritical ? const Color(0xFF450A0A) : const Color(0xFF422006),
-      padding: EdgeInsets.symmetric(horizontal: hPad, vertical: isCompact ? 10 : 14),
+      padding: EdgeInsets.symmetric(horizontal: hPad + 4, vertical: isCompact ? 18 : 22),
       child: Center(
         child: SingleChildScrollView(
           child: Column(

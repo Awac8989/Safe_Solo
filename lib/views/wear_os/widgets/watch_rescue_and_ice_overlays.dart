@@ -68,7 +68,7 @@ class WatchVictimRescueHudOverlay extends StatelessWidget {
     return Container(
       key: const Key('watch_victim_rescue_hud_overlay'),
       color: bg,
-      padding: EdgeInsets.symmetric(horizontal: hPad, vertical: isCompact ? 10 : side * 0.08),
+      padding: EdgeInsets.symmetric(horizontal: hPad + 4, vertical: isCompact ? 18 : side * 0.11),
       child: Center(
         child: SingleChildScrollView(
           child: Column(
@@ -212,7 +212,7 @@ class WatchMedicalIceQrOverlay extends StatelessWidget {
     return Container(
       key: const Key('watch_medical_ice_qr_overlay'),
       color: const Color(0xFF090D16),
-      padding: EdgeInsets.symmetric(horizontal: hPad, vertical: isCompact ? 10 : 14),
+      padding: EdgeInsets.symmetric(horizontal: hPad + 4, vertical: isCompact ? 18 : 22),
       child: Center(
         child: SingleChildScrollView(
           child: Column(

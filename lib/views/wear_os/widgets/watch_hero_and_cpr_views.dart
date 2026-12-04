@@ -69,7 +69,7 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
     return Container(
       key: const Key('watch_hero_dispatch_overlay'),
       color: const Color(0xFF172554),
-      padding: EdgeInsets.symmetric(horizontal: widget.hPad, vertical: isCompact ? 10 : 14),
+      padding: EdgeInsets.symmetric(horizontal: widget.hPad + 4, vertical: isCompact ? 18 : 22),
       child: Center(
         child: SingleChildScrollView(
           child: Column(
@@ -589,7 +589,7 @@ class _WatchCprCoachOverlayState extends State<WatchCprCoachOverlay> {
     return Container(
       key: const Key('watch_cpr_coach_overlay'),
       color: _cpr.isBreathingPause ? const Color(0xFF0C4A6E) : const Color(0xFF1F0710),
-      padding: EdgeInsets.symmetric(horizontal: widget.hPad, vertical: isCompact ? 8 : 12),
+      padding: EdgeInsets.symmetric(horizontal: widget.hPad + 4, vertical: isCompact ? 18 : 22),
       child: Center(
         child: SingleChildScrollView(
           child: Column(
@@ -598,7 +598,7 @@ class _WatchCprCoachOverlayState extends State<WatchCprCoachOverlay> {
               Text(
                 _cpr.isBreathingPause
                     ? 'THỔI NGẠT 2 NHỊP'
-                    : 'CPR 110 BPM · 50HZ Z-AXIS',
+                    : 'CPR 110 · 50HZ',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
