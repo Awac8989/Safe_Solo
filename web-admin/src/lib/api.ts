@@ -615,6 +615,7 @@ export const updateKycStatus = async (
         tier?: string;
         reason?: string;
         enforceTierSChecklist?: boolean;
+        autoIssueDocument?: boolean;
         adminVerificationChecklist?: {
           idAndSelfieMatched: boolean;
           credentialVerified: boolean;
@@ -631,6 +632,7 @@ export const updateKycStatus = async (
           tier: options?.tier,
           reason: options?.reason,
           enforceTierSChecklist: options?.enforceTierSChecklist,
+          autoIssueDocument: options?.autoIssueDocument,
           adminVerificationChecklist: options?.adminVerificationChecklist,
         };
   return request<{ success: true; data: unknown }>(`/admin/kyc/${documentId}`, {
@@ -4583,4 +4585,399 @@ export const fetchMlRegistry = async () => {
 export const fetchMlEarlyWarning = async (limit = 20) => {
   return request<MlEarlyWarningResponse>(`/ml/early-warning?limit=${limit}`);
 };
+
+// ===== Nhóm 38: Data Ops & HITL Feature Store + Unified AI Decisions + Signed Official Documents =====
+export type MlTelemetryItem = {
+  id: string;
+  modelId: string;
+  modelVersion: string;
+  sourceRuntime: string;
+  entityType: string;
+  entityId: string;
+  userId?: string | null;
+  subjectName?: string;
+  rawFeatureSummary: Record<string, unknown>;
+  dataQuality: {
+    completenessPct: number;
+    imputedFields: string[];
+    guardsTriggered: string[];
+    sanitizedOk: boolean;
+  };
+  predictedLabel: string;
+  predictedScore: number;
+  xaiTopDrivers: Array<{ feature?: string; labelVi?: string; contribution?: number }>;
+  latencyMs: number;
+  actualOutcome?: Record<string, unknown> | null;
+  hitlStatus: "UNVERIFIED" | "CONFIRMED_TRUE" | "FALSE_POSITIVE" | "MISSED_NEGATIVE" | "ADMIN_OVERRIDE" | string;
+  hitlGroundTruthLabel?: string | null;
+  hitlNote?: string;
+  labeledByAdminName?: string | null;
+  labeledAt?: string | null;
+  createdAt: string;
+};
+
+export type MlPipelineHealthResponse = {
+  success: true;
+  data: {
+    windowDays: number;
+    summary: {
+      totalCollected: number;
+      avgCompletenessPct: number;
+      imputedRecordsCount: number;
+      safetyGuardsTriggeredCount: number;
+      verifiedHitlCount: number;
+      unverifiedQueueCount: number;
+      livePrecisionPct: number | null;
+      liveEtaMaeMin: number | null;
+    };
+    byModel: Array<{
+      modelId: string;
+      totalRecords: number;
+      verifiedCount: number;
+      confirmedTrue: number;
+      falsePositive: number;
+      missedNegative: number;
+      adminOverride: number;
+      avgCompletenessPct: number;
+      imputedCount: number;
+      guardsTriggeredCount: number;
+      avgLatencyMs: number;
+      livePrecisionPct: number | null;
+    }>;
+    dailyTrend: Array<{
+      date: string;
+      total: number;
+      verified: number;
+      edge: number;
+      server: number;
+    }>;
+    generatedAt: string;
+  };
+};
+
+export type DecisionQueueItem = {
+  queueId: string;
+  caseType:
+    | "SOS_DISPATCH"
+    | "AMBUSH_FRAUD_REVIEW"
+    | "KYC_APPROVAL"
+    | "ESCROW_COLLUSION"
+    | "WELFARE_INTERVENTION"
+    | "SAFETY_REPORT"
+    | string;
+  refEntityType: string;
+  refEntityId: string;
+  subjectUserId?: string | null;
+  subjectName: string;
+  urgencyScore: number;
+  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | string;
+  createdAt: string;
+  contextSummary: string;
+  aiAssessment: {
+    primaryModels: string[];
+    recommendedAction: string;
+    recommendedActionLabelVi: string;
+    confidence: number;
+    summaryVi: string;
+    xaiTopDrivers: Array<{ feature?: string; labelVi?: string; contribution?: number }>;
+    hardGuardrails: string[];
+    topHeroCandidates?: Array<{
+      id: string;
+      fullName: string;
+      predictedEtaMin: number;
+      acceptProbability: number;
+      mlDispatchScore: number;
+      dispatchReasonVi: string;
+      professionCategory?: string;
+      offeredRole?: string;
+    }>;
+  };
+  recommendedDocType: string;
+};
+
+export type OfficialDocumentItem = {
+  id: string;
+  docNumber: string;
+  docType:
+    | "BIEN_BAN_BAN_GIAO_115"
+    | "QUYET_DINH_PHE_DUYET_KYC"
+    | "GIAY_CHUNG_NHAN_NGHIA_HIEP"
+    | "BIEN_BAN_XU_LY_GIAN_LAN_SOS"
+    | "PHIEU_CANH_BAO_Y_TE_CONG_DONG"
+    | "BAO_CAO_TONG_HOP_CA_TRUC_TOC"
+    | string;
+  title: string;
+  legalBasis: string;
+  status: "DRAFT" | "ISSUED_SIGNED" | "DISPATCHED_TO_APP" | "ARCHIVED" | "REVOKED" | string;
+  refEntityType: string;
+  refEntityId: string;
+  decisionCaseId?: string | null;
+  recipientUserId?: string | null;
+  recipientName: string;
+  recipientMaskedPhone?: string;
+  structuredPayload: Record<string, unknown>;
+  aiEvidenceSnapshot?: Record<string, unknown> | null;
+  operatorNotes?: string;
+  prevHash?: string;
+  contentHash?: string | null;
+  signatureHmac?: string | null;
+  qrVerifyPath?: string;
+  signedBy?: {
+    adminId?: string | null;
+    name?: string;
+    role?: string;
+    roleTitle?: string;
+    badgeNumber?: string;
+    signedAt?: string | null;
+  };
+  retentionYears: number;
+  retentionUntil?: string | null;
+  deliveryLog?: Array<{
+    channel: string;
+    status: string;
+    deliveredAt: string;
+    note?: string;
+  }>;
+  revokedInfo?: {
+    revokedAt?: string | null;
+    revokedByName?: string | null;
+    reason?: string | null;
+  };
+  createdAt: string;
+};
+
+export const fetchMlPipelineHealth = async (days = 30) => {
+  return request<MlPipelineHealthResponse>(`/admin/ml-ops/pipeline-health?days=${days}`);
+};
+
+export const fetchMlTelemetryRecords = async (params?: {
+  modelId?: string;
+  hitlStatus?: string;
+  q?: string;
+  limit?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.modelId && params.modelId !== "ALL") qs.set("modelId", params.modelId);
+  if (params?.hitlStatus && params.hitlStatus !== "ALL") qs.set("hitlStatus", params.hitlStatus);
+  if (params?.q) qs.set("q", params.q);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  return request<{ success: true; count: number; data: MlTelemetryItem[] }>(
+    `/admin/ml-ops/records?${qs.toString()}`,
+  );
+};
+
+export const labelMlTelemetryApi = async (
+  recordId: string,
+  payload: { hitlStatus: string; hitlGroundTruthLabel?: string; hitlNote?: string },
+) => {
+  return request<{ success: true; data: MlTelemetryItem }>(
+    `/admin/ml-ops/records/${encodeURIComponent(recordId)}/label`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+};
+
+export const downloadMlDatasetExport = async (params: {
+  modelId?: string;
+  onlyVerified?: boolean;
+  format?: "jsonl" | "csv";
+}) => {
+  const token =
+    typeof window !== "undefined" ? window.localStorage.getItem("safesolo_admin_token") : null;
+  const qs = new URLSearchParams({
+    modelId: params.modelId || "ALL",
+    onlyVerified: String(Boolean(params.onlyVerified)),
+    format: params.format || "jsonl",
+  });
+  const res = await fetch(`${API_BASE_URL}/admin/ml-ops/export?${qs.toString()}`, {
+    headers: {
+      "x-api-key": "default-public-api-key-123",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!res.ok) throw new Error(`Xuất dataset thất bại (${res.status})`);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `safesolo-ml-dataset-${(params.modelId || "all").toLowerCase()}.${params.format || "jsonl"}`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+export const fetchDecisionQueue = async (type = "ALL") => {
+  return request<{
+    success: true;
+    data: {
+      totalPending: number;
+      criticalCount: number;
+      highCount: number;
+      items: DecisionQueueItem[];
+      generatedAt: string;
+    };
+  }>(`/admin/decisions/queue?type=${encodeURIComponent(type)}`);
+};
+
+export const fetchDecisionHistory = async (limit = 40) => {
+  return request<{
+    success: true;
+    data: {
+      agreementRatePct: number;
+      totalDecided: number;
+      items: Array<{
+        id: string;
+        caseCode: string;
+        caseType: string;
+        refEntityId: string;
+        subjectName: string;
+        adminDecision: {
+          status: string;
+          chosenAction: string;
+          justification: string;
+          decidedByName: string;
+          decidedAt: string;
+        };
+        executionResult: { executedOk: boolean; summaryVi: string };
+        officialDocumentNumber?: string | null;
+        createdAt: string;
+      }>;
+    };
+  }>(`/admin/decisions/history?limit=${limit}`);
+};
+
+export const executeAdminDecisionApi = async (payload: {
+  caseType: string;
+  refEntityId: string;
+  chosenAction: string;
+  acceptAiRecommendation?: boolean;
+  justification?: string;
+  autoIssueDocument?: boolean;
+  extraParams?: Record<string, unknown>;
+  aiAssessmentSnapshot?: Record<string, unknown>;
+  subjectUserId?: string | null;
+  subjectName?: string;
+}) => {
+  return request<{
+    success: true;
+    data: {
+      decisionCase: Record<string, unknown>;
+      issuedDocument: OfficialDocumentItem | null;
+    };
+  }>("/admin/decisions/execute", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
+export const fetchOfficialDocuments = async (params?: {
+  docType?: string;
+  status?: string;
+  q?: string;
+  refEntityId?: string;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.docType && params.docType !== "ALL") qs.set("docType", params.docType);
+  if (params?.status && params.status !== "ALL") qs.set("status", params.status);
+  if (params?.q) qs.set("q", params.q);
+  if (params?.refEntityId) qs.set("refEntityId", params.refEntityId);
+  return request<{ success: true; count: number; data: OfficialDocumentItem[] }>(
+    `/admin/documents?${qs.toString()}`,
+  );
+};
+
+export const fetchDocumentSources = async () => {
+  return request<{
+    success: true;
+    data: {
+      incidents: Array<{ id: string; label: string }>;
+      kycDocs: Array<{ id: string; label: string }>;
+      heroes: Array<{ id: string; label: string }>;
+      users: Array<{ id: string; label: string }>;
+    };
+  }>("/admin/documents/sources");
+};
+
+export const createOfficialDocumentApi = async (payload: {
+  docType: string;
+  refEntityId?: string;
+  title?: string;
+  operatorNotes?: string;
+  customPayload?: Record<string, unknown>;
+  autoSign?: boolean;
+  dispatchToApp?: boolean;
+}) => {
+  return request<{ success: true; data: OfficialDocumentItem }>("/admin/documents", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+};
+
+export const signOfficialDocumentApi = async (docId: string, dispatchToApp = true) => {
+  return request<{ success: true; data: OfficialDocumentItem }>(
+    `/admin/documents/${encodeURIComponent(docId)}/sign`,
+    {
+      method: "POST",
+      body: JSON.stringify({ dispatchToApp }),
+    },
+  );
+};
+
+export const revokeOfficialDocumentApi = async (docId: string, reason: string) => {
+  return request<{ success: true; data: OfficialDocumentItem }>(
+    `/admin/documents/${encodeURIComponent(docId)}/revoke`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    },
+  );
+};
+
+export const verifyDocumentChainApi = async () => {
+  return request<{
+    success: true;
+    data: {
+      valid: boolean;
+      totalSigned: number;
+      checkedCount: number;
+      brokenDocNumber: string | null;
+      reason: string;
+      checkedAt: string;
+    };
+  }>("/admin/documents/verify-chain");
+};
+
+export const verifyDocumentPublicApi = async (docNumber: string, sig = "") => {
+  const qs = sig ? `?sig=${encodeURIComponent(sig)}` : "";
+  const res = await fetch(
+    `${API_BASE_URL}/public/documents/verify/${encodeURIComponent(docNumber)}${qs}`,
+  );
+  if (!res.ok) throw new Error(`Không thể xác thực văn bản (${res.status})`);
+  return (await res.json()) as {
+    success: true;
+    data: {
+      found: boolean;
+      valid: boolean;
+      status: string;
+      messageVi: string;
+      documentSummary?: {
+        docNumber: string;
+        docType: string;
+        title: string;
+        legalBasis: string;
+        recipientName: string;
+        recipientMaskedPhone: string;
+        signedByName: string;
+        signedByRoleTitle: string;
+        signedByBadge: string;
+        signedAt: string | null;
+        contentHashShort: string;
+        retentionYears: number;
+        retentionUntil: string | null;
+      };
+    };
+  };
+};
+
 

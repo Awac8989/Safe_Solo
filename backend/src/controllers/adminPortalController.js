@@ -75,7 +75,7 @@ async function updateKycStatus(req, res, next) {
     const data = await adminPortalService.updateKycStatus(
       req.params.id,
       req.body?.action,
-      req.body,
+      { ...(req.body || {}), adminUser: req.adminUser },
     );
     res.json({ success: true, data });
   } catch (error) {

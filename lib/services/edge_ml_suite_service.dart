@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
+import 'api_service.dart';
+import 'watch_sync_manager.dart';
 
 /// 5 lớp phân loại vận động & té ngã (ML-1: On-Device TFLite Softmax)
 enum FallMlClass {
@@ -473,6 +476,41 @@ class EdgeMlSuiteService {
       return const [0.88, 0.10, 0.01, 0.005, 0.005];
     }
     return const [0.15, 0.80, 0.03, 0.01, 0.01];
+  }
+
+  /// Nhóm 38: Đẩy bất đồng bộ sự kiện suy luận Edge TinyML quan trọng lên Feature Store TOC
+  void reportEdgeTelemetryAsync({
+    required String modelId,
+    required String entityType,
+    required String entityId,
+    String? userId,
+    required String predictedLabel,
+    required double predictedScore,
+    required String backend,
+    required int latencyUs,
+    required Map<String, dynamic> features,
+    List<String> imputedFields = const [],
+    List<String> guardsTriggered = const [],
+  }) {
+    if (WatchSyncManager.kIsTesting) return;
+    final runtime = backend == 'TFLITE_C_NATIVE'
+        ? 'EDGE_TFLITE_C'
+        : 'EDGE_DART_MLP';
+    unawaited(
+      ApiService.instance.uploadEdgeMlTelemetry(
+        modelId: modelId,
+        sourceRuntime: runtime,
+        entityType: entityType,
+        entityId: entityId,
+        userId: userId,
+        predictedLabel: predictedLabel,
+        predictedScore: predictedScore,
+        rawFeatureSummary: features,
+        imputedFields: imputedFields,
+        guardsTriggered: guardsTriggered,
+        latencyMs: double.parse((latencyUs / 1000.0).toStringAsFixed(3)),
+      ),
+    );
   }
 
   Map<String, dynamic> getLoadedModelsSummary() => {

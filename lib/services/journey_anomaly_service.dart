@@ -278,6 +278,24 @@ class JourneyAnomalyService extends ChangeNotifier {
       _lastMlRiskLevel = mlPred.riskLevel;
       _lastMlReasonsVi = mlPred.topReasonsVi;
 
+      if (mlPred.riskProbability >= 0.45) {
+        EdgeMlSuiteService.instance.reportEdgeTelemetryAsync(
+          modelId: 'ML2_JOURNEY',
+          entityType: 'JOURNEY',
+          entityId: jId,
+          predictedLabel: mlPred.riskLevel.name.toUpperCase(),
+          predictedScore: mlPred.riskProbability,
+          backend: mlPred.backend,
+          latencyUs: mlPred.latencyUs,
+          features: {
+            'crossTrackMeters': _lastDeviationMeters,
+            'stationarySeconds': currentStationarySec,
+            'nightRiskFactor': nightRisk,
+            'heartRateDelta': heartRateDelta,
+          },
+        );
+      }
+
       // Khi bật bộ lọc ngữ cảnh ML-2: bắt sớm bất thường đêm khuya dù chưa vượt ngưỡng cứng
       if (useMlContextualFilter && mlPred.riskProbability >= 0.75) {
         final friendlyWhy = mlPred.topReasonsVi.isNotEmpty

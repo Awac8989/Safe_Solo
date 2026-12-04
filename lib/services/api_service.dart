@@ -3837,4 +3837,46 @@ class ApiService {
     }
     return null;
   }
+
+  /// Nhóm 38: Gửi telemetry suy luận Edge TinyML (ML-0/1/2) không chặn luồng về Feature Store TOC
+  Future<void> uploadEdgeMlTelemetry({
+    required String modelId,
+    required String sourceRuntime,
+    required String entityType,
+    required String entityId,
+    String? userId,
+    required String predictedLabel,
+    required double predictedScore,
+    required Map<String, dynamic> rawFeatureSummary,
+    List<String> imputedFields = const [],
+    List<String> guardsTriggered = const [],
+    double latencyMs = 0.0,
+  }) async {
+    try {
+      final uri = Uri.parse('${AppConstants.backendBaseUrl}/ml/telemetry');
+      await _safeRequest(
+        _client.post(
+          uri,
+          headers: _userHeaders(userId ?? entityId),
+          body: jsonEncode({
+            'modelId': modelId,
+            'sourceRuntime': sourceRuntime,
+            'entityType': entityType,
+            'entityId': entityId,
+            'userId': userId,
+            'predictedLabel': predictedLabel,
+            'predictedScore': predictedScore,
+            'rawFeatureSummary': rawFeatureSummary,
+            'dataQuality': {
+              'imputedFields': imputedFields,
+              'guardsTriggered': guardsTriggered,
+            },
+            'latencyMs': latencyMs,
+          }),
+        ),
+      );
+    } catch (_) {
+      // Im lặng bỏ qua khi mất mạng để không ảnh hưởng suy luận offline < 1ms
+    }
+  }
 }

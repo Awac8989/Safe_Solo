@@ -22,11 +22,14 @@ import { Route as IncidentsRouteImport } from './routes/incidents'
 import { Route as HeroshieldRouteImport } from './routes/heroshield'
 import { Route as HeroesRouteImport } from './routes/heroes'
 import { Route as HazardsRouteImport } from './routes/hazards'
+import { Route as DocumentsRouteImport } from './routes/documents'
+import { Route as DecisionsRouteImport } from './routes/decisions'
 import { Route as BloodrelayRouteImport } from './routes/bloodrelay'
 import { Route as B2bRouteImport } from './routes/b2b'
 import { Route as AuditRouteImport } from './routes/audit'
 import { Route as AnalyticsRouteImport } from './routes/analytics'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as VerifyDocDocNumberRouteImport } from './routes/verify-doc/$docNumber'
 import { Route as TrackTokenRouteImport } from './routes/track/$token'
 import { Route as JourneyTokenRouteImport } from './routes/journey/$token'
 import { Route as InviteCodeRouteImport } from './routes/invite/$code'
@@ -96,6 +99,16 @@ const HazardsRoute = HazardsRouteImport.update({
   path: '/hazards',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocumentsRoute = DocumentsRouteImport.update({
+  id: '/documents',
+  path: '/documents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DecisionsRoute = DecisionsRouteImport.update({
+  id: '/decisions',
+  path: '/decisions',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const BloodrelayRoute = BloodrelayRouteImport.update({
   id: '/bloodrelay',
   path: '/bloodrelay',
@@ -121,6 +134,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const VerifyDocDocNumberRoute = VerifyDocDocNumberRouteImport.update({
+  id: '/verify-doc/$docNumber',
+  path: '/verify-doc/$docNumber',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TrackTokenRoute = TrackTokenRouteImport.update({
   id: '/track/$token',
   path: '/track/$token',
@@ -143,6 +161,8 @@ export interface FileRoutesByFullPath {
   '/audit': typeof AuditRoute
   '/b2b': typeof B2bRoute
   '/bloodrelay': typeof BloodrelayRoute
+  '/decisions': typeof DecisionsRoute
+  '/documents': typeof DocumentsRoute
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
@@ -159,6 +179,7 @@ export interface FileRoutesByFullPath {
   '/invite/$code': typeof InviteCodeRoute
   '/journey/$token': typeof JourneyTokenRoute
   '/track/$token': typeof TrackTokenRoute
+  '/verify-doc/$docNumber': typeof VerifyDocDocNumberRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -166,6 +187,8 @@ export interface FileRoutesByTo {
   '/audit': typeof AuditRoute
   '/b2b': typeof B2bRoute
   '/bloodrelay': typeof BloodrelayRoute
+  '/decisions': typeof DecisionsRoute
+  '/documents': typeof DocumentsRoute
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
@@ -182,6 +205,7 @@ export interface FileRoutesByTo {
   '/invite/$code': typeof InviteCodeRoute
   '/journey/$token': typeof JourneyTokenRoute
   '/track/$token': typeof TrackTokenRoute
+  '/verify-doc/$docNumber': typeof VerifyDocDocNumberRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -190,6 +214,8 @@ export interface FileRoutesById {
   '/audit': typeof AuditRoute
   '/b2b': typeof B2bRoute
   '/bloodrelay': typeof BloodrelayRoute
+  '/decisions': typeof DecisionsRoute
+  '/documents': typeof DocumentsRoute
   '/hazards': typeof HazardsRoute
   '/heroes': typeof HeroesRoute
   '/heroshield': typeof HeroshieldRoute
@@ -206,6 +232,7 @@ export interface FileRoutesById {
   '/invite/$code': typeof InviteCodeRoute
   '/journey/$token': typeof JourneyTokenRoute
   '/track/$token': typeof TrackTokenRoute
+  '/verify-doc/$docNumber': typeof VerifyDocDocNumberRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -215,6 +242,8 @@ export interface FileRouteTypes {
     | '/audit'
     | '/b2b'
     | '/bloodrelay'
+    | '/decisions'
+    | '/documents'
     | '/hazards'
     | '/heroes'
     | '/heroshield'
@@ -231,6 +260,7 @@ export interface FileRouteTypes {
     | '/invite/$code'
     | '/journey/$token'
     | '/track/$token'
+    | '/verify-doc/$docNumber'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -238,6 +268,8 @@ export interface FileRouteTypes {
     | '/audit'
     | '/b2b'
     | '/bloodrelay'
+    | '/decisions'
+    | '/documents'
     | '/hazards'
     | '/heroes'
     | '/heroshield'
@@ -254,6 +286,7 @@ export interface FileRouteTypes {
     | '/invite/$code'
     | '/journey/$token'
     | '/track/$token'
+    | '/verify-doc/$docNumber'
   id:
     | '__root__'
     | '/'
@@ -261,6 +294,8 @@ export interface FileRouteTypes {
     | '/audit'
     | '/b2b'
     | '/bloodrelay'
+    | '/decisions'
+    | '/documents'
     | '/hazards'
     | '/heroes'
     | '/heroshield'
@@ -277,6 +312,7 @@ export interface FileRouteTypes {
     | '/invite/$code'
     | '/journey/$token'
     | '/track/$token'
+    | '/verify-doc/$docNumber'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -285,6 +321,8 @@ export interface RootRouteChildren {
   AuditRoute: typeof AuditRoute
   B2bRoute: typeof B2bRoute
   BloodrelayRoute: typeof BloodrelayRoute
+  DecisionsRoute: typeof DecisionsRoute
+  DocumentsRoute: typeof DocumentsRoute
   HazardsRoute: typeof HazardsRoute
   HeroesRoute: typeof HeroesRoute
   HeroshieldRoute: typeof HeroshieldRoute
@@ -301,6 +339,7 @@ export interface RootRouteChildren {
   InviteCodeRoute: typeof InviteCodeRoute
   JourneyTokenRoute: typeof JourneyTokenRoute
   TrackTokenRoute: typeof TrackTokenRoute
+  VerifyDocDocNumberRoute: typeof VerifyDocDocNumberRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -396,6 +435,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HazardsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/documents': {
+      id: '/documents'
+      path: '/documents'
+      fullPath: '/documents'
+      preLoaderRoute: typeof DocumentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/decisions': {
+      id: '/decisions'
+      path: '/decisions'
+      fullPath: '/decisions'
+      preLoaderRoute: typeof DecisionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/bloodrelay': {
       id: '/bloodrelay'
       path: '/bloodrelay'
@@ -431,6 +484,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/verify-doc/$docNumber': {
+      id: '/verify-doc/$docNumber'
+      path: '/verify-doc/$docNumber'
+      fullPath: '/verify-doc/$docNumber'
+      preLoaderRoute: typeof VerifyDocDocNumberRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/track/$token': {
       id: '/track/$token'
       path: '/track/$token'
@@ -461,6 +521,8 @@ const rootRouteChildren: RootRouteChildren = {
   AuditRoute: AuditRoute,
   B2bRoute: B2bRoute,
   BloodrelayRoute: BloodrelayRoute,
+  DecisionsRoute: DecisionsRoute,
+  DocumentsRoute: DocumentsRoute,
   HazardsRoute: HazardsRoute,
   HeroesRoute: HeroesRoute,
   HeroshieldRoute: HeroshieldRoute,
@@ -477,6 +539,7 @@ const rootRouteChildren: RootRouteChildren = {
   InviteCodeRoute: InviteCodeRoute,
   JourneyTokenRoute: JourneyTokenRoute,
   TrackTokenRoute: TrackTokenRoute,
+  VerifyDocDocNumberRoute: VerifyDocDocNumberRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

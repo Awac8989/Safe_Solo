@@ -23,7 +23,14 @@ import {
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
-import { escalateUserGuardian, pingUserCheckin } from "@/lib/api";
+import {
+  escalateUserGuardian,
+  pingUserCheckin,
+  fetchMlEarlyWarning,
+  createOfficialDocumentApi,
+  type OfficialDocumentItem,
+} from "@/lib/api";
+import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
 import {
   adminEscalateCheckinSosApi,
   adminVerifyUserSafeApi,
@@ -84,8 +91,31 @@ function formatDateTime(iso: string | null) {
 
 function ProactiveMonitorPage() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"journeys" | "timers" | "checkins">("journeys");
+  const [activeTab, setActiveTab] = useState<"journeys" | "timers" | "checkins" | "ml3_health">("journeys");
   const [notice, setNotice] = useState<string | null>(null);
+  const [issuedDoc, setIssuedDoc] = useState<OfficialDocumentItem | null>(null);
+
+  const ml3Query = useQuery({
+    queryKey: ["monitor-ml3-early-warning"],
+    queryFn: () => fetchMlEarlyWarning(25),
+    refetchInterval: 30_000,
+  });
+
+  const issueHealthSheetMutation = useMutation({
+    mutationFn: (userId: string) =>
+      createOfficialDocumentApi({
+        docType: "PHIEU_CANH_BAO_Y_TE_CONG_DONG",
+        refEntityId: userId,
+        operatorNotes: "Phát hiện dấu hiệu suy giảm sức khỏe 7 ngày từ mô hình ML-3 tại màn hình Giám sát chủ động.",
+        autoSign: true,
+        dispatchToApp: true,
+      }),
+    onSuccess: (res) => {
+      setIssuedDoc(res.data);
+      setNotice(`Đã lập & ký số Phiếu Can thiệp Y tế ${res.data.docNumber} và gửi về App!`);
+      setTimeout(() => setNotice(null), 5000);
+    },
+  });
 
   const monitorQuery = useQuery({
     queryKey: ["admin-proactive-monitor"],
@@ -215,6 +245,29 @@ function ProactiveMonitorPage() {
 
           <button
             type="button"
+            onClick={() => setActiveTab("ml3_health")}
+            className={`rounded-xl border p-3.5 text-left transition cursor-pointer ${
+              activeTab === "ml3_health" ? "border-emerald-500/50 bg-emerald-950/20" : "border-border bg-card hover:bg-accent/40"
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Cảnh báo Sức khỏe 7 ngày (ML-3)</span>
+              <ShieldAlert className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-2xl font-bold font-mono text-foreground">
+                {(ml3Query.data?.attentionCount ?? 0) + (ml3Query.data?.watchCount ?? 0)}
+              </span>
+              {(ml3Query.data?.attentionCount ?? 0) > 0 && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
+                  {ml3Query.data?.attentionCount} cần quan tâm
+                </span>
+              )}
+            </div>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("checkins")}
             className={`rounded-xl border p-3.5 text-left transition cursor-pointer ${
               activeTab === "checkins" ? "border-rose-500/50 bg-rose-950/20" : "border-border bg-card hover:bg-accent/40"
@@ -287,6 +340,29 @@ function ProactiveMonitorPage() {
             <Timer className="h-3.5 w-3.5" />
             Hẹn giờ An toàn ({safetyTimers.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("ml3_health")}
+            className={`rounded-xl border p-3.5 text-left transition cursor-pointer ${
+              activeTab === "ml3_health" ? "border-emerald-500/50 bg-emerald-950/20" : "border-border bg-card hover:bg-accent/40"
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Cảnh báo Sức khỏe 7 ngày (ML-3)</span>
+              <ShieldAlert className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-2xl font-bold font-mono text-foreground">
+                {(ml3Query.data?.attentionCount ?? 0) + (ml3Query.data?.watchCount ?? 0)}
+              </span>
+              {(ml3Query.data?.attentionCount ?? 0) > 0 && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
+                  {ml3Query.data?.attentionCount} cần quan tâm
+                </span>
+              )}
+            </div>
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveTab("checkins")}
@@ -649,7 +725,86 @@ function ProactiveMonitorPage() {
             )}
           </div>
         )}
+
+        {/* TAB 4 (NHÓM 38): CẢNH BÁO SỚM SUY GIẢM SỨC KHỎE 7 NGÀY (ML-3) */}
+        {activeTab === "ml3_health" && (
+          <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold">
+                  Danh sách Cảnh báo Sớm Người sống một mình (ML-3 K-Means &amp; 7-Day Drift)
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Chủ động gửi thăm hỏi, báo Người thân hoặc lập Phiếu Can thiệp Y tế ký số (P-YT) trước khi xảy ra sự cố khẩn cấp.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-muted-foreground">
+                Đã quét {ml3Query.data?.scannedUsers ?? 0} hồ sơ
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted-foreground">
+                    <th className="py-2 text-left">Người dùng</th>
+                    <th className="py-2 text-left">Cụm nhịp sinh hoạt</th>
+                    <th className="py-2 text-center">Mức ML-3</th>
+                    <th className="py-2 text-left">Dấu hiệu XAI</th>
+                    <th className="py-2 text-right">Can thiệp &amp; Giấy tờ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/50">
+                  {(ml3Query.data?.watchlist ?? []).map((u) => (
+                    <tr key={u.userId} className="hover:bg-accent/20">
+                      <td className="py-2.5 pr-2">
+                        <p className="font-semibold">{u.fullName}</p>
+                        <p className="text-[10px] font-mono text-muted-foreground">{u.phoneMasked || u.userId.slice(0, 8)}</p>
+                      </td>
+                      <td className="py-2.5 pr-2 text-muted-foreground">{u.personaLabelVi}</td>
+                      <td className="py-2.5 text-center">
+                        <span className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          u.riskLevel === "ATTENTION"
+                            ? "bg-amber-500/20 text-amber-400"
+                            : u.riskLevel === "WATCH"
+                              ? "bg-sky-500/20 text-sky-400"
+                              : "bg-emerald-500/15 text-emerald-400"
+                        }`}>
+                          {u.riskLevel} ({u.riskPercent}%)
+                        </span>
+                      </td>
+                      <td className="py-2.5 text-muted-foreground max-w-xs truncate">
+                        {u.topSignals.length > 0 ? u.topSignals.map((s) => s.labelVi).join(" · ") : u.friendlySummary}
+                      </td>
+                      <td className="py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => pingCheckinMutation.mutate(u.userId)}
+                            className="rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                          >
+                            Thăm hỏi
+                          </button>
+                          <button
+                            type="button"
+                            disabled={issueHealthSheetMutation.isPending}
+                            onClick={() => issueHealthSheetMutation.mutate(u.userId)}
+                            className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                          >
+                            Lập Phiếu P-YT
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
+      {issuedDoc && (
+        <OfficialDocumentA4Modal document={issuedDoc} onClose={() => setIssuedDoc(null)} />
+      )}
     </>
   );
 }

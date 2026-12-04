@@ -24,7 +24,16 @@ import {
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
-import { fetchAdminUsers, pingUserCheckin, escalateUserGuardian, resetUserStrikesApi, type AdminUser } from "@/lib/api";
+import {
+  fetchAdminUsers,
+  pingUserCheckin,
+  escalateUserGuardian,
+  resetUserStrikesApi,
+  createOfficialDocumentApi,
+  type AdminUser,
+  type OfficialDocumentItem,
+} from "@/lib/api";
+import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
 import {
   adminVerifyUserSafeApi,
   fetchUserDeepProfile,
@@ -46,6 +55,23 @@ function UsersPage() {
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [lockReason, setLockReason] = useState("");
+  const [issuedUserDoc, setIssuedUserDoc] = useState<OfficialDocumentItem | null>(null);
+
+  const issueUserWellnessDocMutation = useMutation({
+    mutationFn: (userId: string) =>
+      createOfficialDocumentApi({
+        docType: "PHIEU_CANH_BAO_Y_TE_CONG_DONG",
+        refEntityId: userId,
+        operatorNotes: "Lập từ Hồ sơ chuyên sâu người dùng (ML-3 & Hồ sơ Y tế Nhóm 36).",
+        autoSign: true,
+        dispatchToApp: true,
+      }),
+    onSuccess: (res) => {
+      setIssuedUserDoc(res.data);
+      setActionNotice(`Đã ký ban hành Phiếu Theo dõi Y tế ${res.data.docNumber} & đẩy về App!`);
+      setTimeout(() => setActionNotice(null), 5000);
+    },
+  });
 
   const usersQuery = useQuery({
     queryKey: ["admin-users"],
@@ -635,6 +661,23 @@ function UsersPage() {
                   </div>
                   {deepProfile?.medicalProfile ? (
                     <div className="grid gap-1.5 text-[11px]">
+                      <div className="flex flex-wrap gap-2">
+                        {(deepProfile.medicalProfile as Record<string, unknown>).bloodTypeVerified === true && (
+                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                            ✓ Nhóm máu đã xét nghiệm
+                          </span>
+                        )}
+                        {(deepProfile.medicalProfile as Record<string, unknown>).bmi != null && (
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-200">
+                            BMI: {String((deepProfile.medicalProfile as Record<string, unknown>).bmi)}
+                          </span>
+                        )}
+                        {(deepProfile.medicalProfile as Record<string, unknown>).hasEpinephrineAutoInjector === true && (
+                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-300">
+                            Có bút tiêm chống sốc (EpiPen)
+                          </span>
+                        )}
+                      </div>
                       <div>
                         <span className="text-muted-foreground">Dị ứng: </span>
                         <span className="font-medium text-foreground">{deepProfile.medicalProfile.allergies}</span>
@@ -649,11 +692,53 @@ function UsersPage() {
                           <span className="font-medium text-foreground">{deepProfile.medicalProfile.medications}</span>
                         </div>
                       )}
+                      {Boolean((deepProfile.medicalProfile as Record<string, unknown>).implantedDevices) && (
+                        <div>
+                          <span className="text-muted-foreground">Thiết bị cấy ghép: </span>
+                          <span className="font-medium text-amber-300">
+                            {String((deepProfile.medicalProfile as Record<string, unknown>).implantedDevices)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <p className="text-[11px] text-muted-foreground">Người dùng chưa khai báo hồ sơ y tế ICE.</p>
                   )}
                 </div>
+
+                {/* Nhóm 38: ML-3 Wellness Drift & 1-Click Paperwork */}
+                {Boolean((deepProfile as Record<string, unknown> | undefined)?.ml3WellnessInsight) && (() => {
+                  const ml3 = (deepProfile as Record<string, unknown>).ml3WellnessInsight as {
+                    riskLevel?: string;
+                    riskPercent?: number;
+                    friendlyMessage?: string;
+                    personaCluster?: { labelVi?: string };
+                  };
+                  return (
+                    <div className="rounded-xl border border-primary/30 bg-primary/10 p-3.5 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-primary">
+                          Đánh giá ML-3 (Thói quen &amp; Sức khỏe 7 ngày)
+                        </span>
+                        <span className="rounded-full bg-card px-2 py-0.5 font-mono text-[10px] font-bold">
+                          {ml3.riskLevel || "STABLE"} · {ml3.riskPercent ?? 0}%
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Cụm nhịp sinh hoạt: <b className="text-foreground">{ml3.personaCluster?.labelVi || "Tiêu chuẩn"}</b>
+                      </p>
+                      <p className="text-[11px] text-foreground/90">{ml3.friendlyMessage}</p>
+                      <button
+                        type="button"
+                        disabled={issueUserWellnessDocMutation.isPending}
+                        onClick={() => issueUserWellnessDocMutation.mutate(selected.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-bold text-primary-foreground hover:bg-primary/90 cursor-pointer"
+                      >
+                        Lập &amp; Ký Phiếu Can thiệp Y tế (P-YT)
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* Real Guardian Network (FriendConnection) */}
                 <div className="rounded-xl border border-border bg-background/40 p-3.5 space-y-2 text-xs">
@@ -789,6 +874,12 @@ function UsersPage() {
           )}
         </section>
       </div>
+      {issuedUserDoc && (
+        <OfficialDocumentA4Modal
+          document={issuedUserDoc}
+          onClose={() => setIssuedUserDoc(null)}
+        />
+      )}
     </>
   );
 }

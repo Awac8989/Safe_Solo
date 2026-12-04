@@ -40,7 +40,9 @@ import {
   resolveAssetUrl,
   updateKycStatus,
   type KycApplicant,
+  type OfficialDocumentItem,
 } from "@/lib/api";
+import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
 import { exportWorkbook } from "@/lib/excel";
 
 export const Route = createFileRoute("/kyc")({
@@ -158,6 +160,7 @@ function getProfessionInfo(category?: string) {
 
 function KycPage() {
   const queryClient = useQueryClient();
+  const [issuedKycDoc, setIssuedKycDoc] = useState<OfficialDocumentItem | null>(null);
   const [activeTab, setActiveTab] = useState<"KYC" | "THANK_YOU">("KYC");
   const [professionFilter, setProfessionFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "pending" | "approved" | "expiring_soon" | "expired" | "rejected">("ALL");
@@ -247,15 +250,20 @@ function KycPage() {
         tier,
         reason,
         enforceTierSChecklist,
+        autoIssueDocument: true,
         adminVerificationChecklist,
       }),
-    onSuccess: async (_, variables) => {
+    onSuccess: async (res, variables) => {
+      const issued = (res as unknown as { data?: { issuedDocument?: OfficialDocumentItem | null } })?.data?.issuedDocument || null;
+      if (issued) {
+        setIssuedKycDoc(issued);
+      }
       setActionNotice({
         type: "success",
         message:
           variables.action === "APPROVE"
-            ? `Đã phê duyệt thăng hạng Hiệp Sĩ thành công (${variables.tier || selectedTier})! Đã kích hoạt Telegram Bot @SFESOLOBot & gửi thư chúc mừng qua Gmail.`
-            : "Đã gửi quyết định từ chối hồ sơ kèm lý do chuyên môn chi tiết qua Email & Telegram!",
+            ? `Đã phê duyệt thăng hạng Hiệp Sĩ (${variables.tier || selectedTier}) & tự động ký ban hành Quyết định ${issued?.docNumber || "QĐ-KYC"}!`
+            : `Đã từ chối hồ sơ & lưu Quyết định ${issued?.docNumber || "QĐ-KYC"} vào Kho Văn bản!`,
       });
       setRejectModalOpen(false);
       await queryClient.invalidateQueries({ queryKey: ["kyc-queue"] });
@@ -1336,6 +1344,12 @@ function KycPage() {
             </div>
           </div>
         </div>
+      )}
+      {issuedKycDoc && (
+        <OfficialDocumentA4Modal
+          document={issuedKycDoc}
+          onClose={() => setIssuedKycDoc(null)}
+        />
       )}
     </>
   );

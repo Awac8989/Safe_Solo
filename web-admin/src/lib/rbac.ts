@@ -3,6 +3,8 @@ export type AdminRole = "superadmin" | "dispatcher" | "moderator";
 const ROLE_ROUTES: Record<AdminRole, string[]> = {
   superadmin: [
     "/",
+    "/decisions",
+    "/documents",
     "/monitor",
     "/incidents",
     "/system",
@@ -23,6 +25,8 @@ const ROLE_ROUTES: Record<AdminRole, string[]> = {
   ],
   dispatcher: [
     "/",
+    "/decisions",
+    "/documents",
     "/monitor",
     "/incidents",
     "/safepoints",
@@ -37,6 +41,8 @@ const ROLE_ROUTES: Record<AdminRole, string[]> = {
   ],
   moderator: [
     "/kyc",
+    "/decisions",
+    "/documents",
     "/incidents",
     "/heroshield",
     "/heroes",

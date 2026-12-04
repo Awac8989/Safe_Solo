@@ -1,8 +1,26 @@
 const express = require('express');
 const { requireAdminAuth } = require('../middleware/adminAuth');
 const mlIntelligenceService = require('../services/mlIntelligenceService');
+const mlDataOpsService = require('../services/mlDataOpsService');
 
 const router = express.Router();
+
+/**
+ * POST /api/ml/telemetry
+ * Nhóm 38: Nhận bản ghi suy luận Edge TinyML (ML-0, ML-1, ML-2) từ ứng dụng Mobile
+ * để làm sạch, theo dõi độ trễ/thiếu cảm biến và phục vụ gán nhãn HITL tại Web Admin TOC.
+ */
+router.post('/telemetry', async (req, res, next) => {
+  try {
+    const result = await mlDataOpsService.ingestMlTelemetry(req.body || {});
+    return res.status(201).json({
+      success: true,
+      ...result,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 /**
  * GET /api/ml/registry

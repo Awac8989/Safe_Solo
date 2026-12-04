@@ -851,15 +851,26 @@ class AdminRealOpsService {
         const dec = decryptMedicalPayload(medDoc);
         medical = {
           bloodType: dec.bloodType || 'Chưa cập nhật',
+          bloodTypeVerified: Boolean(dec.bloodTypeVerified),
+          gender: dec.gender || '',
+          heightCm: dec.heightCm ?? null,
+          weightKg: dec.weightKg ?? null,
+          bmi: dec.bmi ?? null,
+          pregnancyStatus: dec.pregnancyStatus || 'NONE',
+          hasEpinephrineAutoInjector: Boolean(dec.hasEpinephrineAutoInjector),
+          implantedDevices: dec.implantedDevices || '',
+          structuredAllergies: Array.isArray(dec.structuredAllergies) ? dec.structuredAllergies : [],
           allergies: dec.allergies || 'Không ghi nhận',
           medicalConditions: dec.medicalConditions || dec.chronicDiseases || 'Không ghi nhận',
           medications: dec.medications || '',
           emergencyNotes: dec.emergencyNotes || '',
-          hospitalPreference: dec.hospitalPreference || '',
+          hospitalPreference: dec.preferredHospital || dec.hospitalPreference || '',
+          primaryDoctor: dec.primaryDoctor || dec.doctor || '',
         };
       } catch (_) {
         medical = {
           bloodType: medDoc.bloodType || 'Chưa cập nhật',
+          bloodTypeVerified: false,
           allergies: 'Đã mã hóa',
           medicalConditions: 'Đã mã hóa',
           medications: '',
@@ -891,12 +902,21 @@ class AdminRealOpsService {
       };
     });
 
+    const mlIntelligenceService = require('./mlIntelligenceService');
+    const officialDocumentService = require('./officialDocumentService');
+    const [ml3WellnessInsight, issuedDocuments] = await Promise.all([
+      mlIntelligenceService.predictSoloWellnessDriftForUser(userDoc).catch(() => null),
+      officialDocumentService.listOfficialDocuments({ refEntityId: id, limit: 10 }).catch(() => []),
+    ]);
+
     return {
       userId: id,
       isActive: user.isActive !== false,
       sleepModeUntil: user.sleepModeUntil || null,
       dailyMedications: user.dailyMedications || [],
       medicalProfile: medical,
+      ml3WellnessInsight,
+      issuedDocuments,
       guardianNetwork,
       recentIncidents: recentSosLogs.map((l) => ({
         id: String(l._id),

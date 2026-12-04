@@ -80,6 +80,7 @@ const soloCareAiRoutes = require('./soloCareAiRoutes');
 const friendRoutes = require('./friendRoutes');
 const heroProRoutes = require('./heroProRoutes');
 const mlRoutes = require('./mlRoutes');
+const officialDocumentService = require('../services/officialDocumentService');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 
 const apiRouter = express.Router();
@@ -113,6 +114,19 @@ apiRouter.use('/ai/solocare', soloCareAiRoutes);
 apiRouter.use('/friends', friendRoutes);
 apiRouter.use('/hero-pro', heroProRoutes);
 apiRouter.use('/ml', mlRoutes);
+
+// Nhóm 38: Xác thực công khai Văn bản Điện tử qua QR (không yêu cầu đăng nhập, tự che PII)
+apiRouter.get('/public/documents/verify/:docNumber', async (req, res, next) => {
+  try {
+    const result = await officialDocumentService.verifyDocumentPublic(
+      req.params.docNumber,
+      req.query.sig || '',
+    );
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 // Legacy/Admin Routes (SQLite)
 apiRouter.post('/users/register', registerUser);

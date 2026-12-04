@@ -3,6 +3,7 @@ const CheckInHistory = require('../models/CheckInHistory');
 const DeviceSignal = require('../models/DeviceSignal');
 const MedicalProfile = require('../models/MedicalProfile');
 const mlRuntime = require('../ml/mlRuntime');
+const mlDataOpsService = require('./mlDataOpsService');
 
 function parseBirthYearToAgeBucket(birthYear) {
   const yr = Number(birthYear);
@@ -181,6 +182,24 @@ async function predictSoloWellnessDriftForUser(userOrId, options = {}) {
   const persona = mlRuntime.inferPersonaCluster(clusterFeatures);
   const driftResult = mlRuntime.inferRoutineDrift(driftFeatures);
   const friendlyCopy = buildFriendlyWellnessCopy(driftResult, persona);
+
+  // Nhóm 38: Ghi nhận không chặn luồng vào kho MlTelemetryRecord (Feature Store)
+  if (!options.skipTelemetry && userId && userId !== 'unknown') {
+    mlDataOpsService.recordBackendInferenceSafe({
+      modelId: 'ML3_WELLNESS_DRIFT',
+      modelVersion: driftResult.modelVersion,
+      sourceRuntime: 'SERVER_NODE_ML',
+      entityType: 'USER',
+      entityId: userId,
+      userId,
+      subjectName: userDoc?.fullName || '',
+      rawFeatureSummary: driftFeatures,
+      predictedLabel: driftResult.riskLevel,
+      predictedScore: driftResult.riskProbability,
+      xaiTopDrivers: driftResult.topDrivers,
+      latencyMs: driftResult.latencyMs,
+    });
+  }
 
   return {
     userId,

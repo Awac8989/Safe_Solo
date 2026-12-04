@@ -123,4 +123,8 @@ router.get('/rewards/escrow-queue', allowAllTocRoles, controller.listEscrowRewar
 router.post('/rewards/escrow/:ledgerId/resolve', allowKycRoles, controller.resolveEscrowReward);
 router.post('/heroes/:heroId/issue-certificate', allowKycRoles, controller.issueHeroCivicCertificate);
 
+// Nhóm 38: Kho Dữ liệu ML & HITL, Trung tâm Phán đoán AI & Kho Văn bản Ký số Pháp lý
+const adminDecisionDocRoutes = require('./adminDecisionDocRoutes');
+router.use('/', adminDecisionDocRoutes);
+
 module.exports = router;

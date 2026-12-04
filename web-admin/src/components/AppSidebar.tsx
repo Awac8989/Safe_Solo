@@ -24,6 +24,8 @@ import {
   Navigation,
   ClipboardList,
   Server,
+  BrainCircuit,
+  FileSignature,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { isCloudOrigin } from "@/lib/api";
@@ -45,6 +47,7 @@ import {
 
 const operationItems = [
   { title: "Trung tâm điều phối", url: "/", icon: Radio },
+  { title: "Phán đoán & Dữ liệu AI", url: "/decisions", icon: BrainCircuit },
   { title: "Hành trình & Hẹn giờ", url: "/monitor", icon: Navigation },
   { title: "Phân loại Y tế & 115", url: "/vitals", icon: HeartPulse },
   { title: "Kho sự cố & Hồ sơ", url: "/incidents", icon: ClipboardList },
@@ -59,6 +62,7 @@ const peopleAndFleetItems = [
 ];
 
 const reportAndAuditItems = [
+  { title: "Quyết định & Hồ sơ Pháp lý", url: "/documents", icon: FileSignature },
   { title: "Phân tích & Cấp cứu 115", url: "/analytics", icon: BarChart3 },
   { title: "Hạ tầng & Nhân sự", url: "/system", icon: Server },
   { title: "Nhật ký hệ thống", url: "/audit", icon: ScrollText },

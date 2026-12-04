@@ -707,6 +707,26 @@ class FallFusionEngine extends ChangeNotifier {
       );
       _lastMlFallClass = pred.predictedClass;
       _lastMlFallConfidence = pred.confidence;
+      EdgeMlSuiteService.instance.reportEdgeTelemetryAsync(
+        modelId: 'ML1_FALL_5CLASS',
+        entityType: 'INCIDENT',
+        entityId: 'fall_${now.millisecondsSinceEpoch}',
+        predictedLabel: pred.predictedClass.name.toUpperCase(),
+        predictedScore: pred.confidence,
+        backend: pred.backend,
+        latencyUs: pred.latencyUs,
+        features: {
+          'peakSvmG': _peakSvmG,
+          'stillnessRatio': _stillnessRatio,
+          'postImpactSteps': _recoveryStepsInCountdown,
+          'isNightFlag': now.hour >= 22 || now.hour < 5,
+        },
+        imputedFields: [
+          if (hrDelta == null) 'hrDeltaBpm',
+          if (spo2Drop == null) 'spo2Drop',
+        ],
+        guardsTriggered: _isOffWrist ? const ['OFF_WRIST_GUARD'] : const [],
+      );
       if (pred.isSoftSlumpStroke && pred.confidence >= 0.72) {
         _detectedFallType = DetectedFallType.softSlumpStrokeSuspect;
         if (!reasons.any((r) => r.contains('đột quỵ'))) {

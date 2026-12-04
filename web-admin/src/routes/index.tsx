@@ -52,7 +52,18 @@ import { IncidentPlaybackModal } from "@/components/IncidentPlaybackModal";
 import { AiIncidentCopilotDrawer } from "@/components/AiIncidentCopilotDrawer";
 import { News2ClinicalTriageModal } from "@/components/News2ClinicalTriageModal";
 import { OfflineQrCode } from "@/components/OfflineQrCode";
-import { fetchAdminOverview, fetchHealthInfo, openVaultBreakGlassApi, resolveIncident, resolvePublicWebOrigin, submitHitlAction, runClinicalSop } from "@/lib/api";
+import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
+import {
+  fetchAdminOverview,
+  fetchHealthInfo,
+  openVaultBreakGlassApi,
+  resolveIncident,
+  resolvePublicWebOrigin,
+  submitHitlAction,
+  runClinicalSop,
+  createOfficialDocumentApi,
+  type OfficialDocumentItem,
+} from "@/lib/api";
 import type { BreakGlassVaultResult, HitlActionPayload } from "@/lib/api";
 import { exportWorkbook } from "@/lib/excel";
 import { audioAlarm } from "@/lib/audioAlarm";
@@ -111,6 +122,21 @@ function DispatchCenter() {
   const [showNews2Modal, setShowNews2Modal] = useState(false);
   const [showDrawerShareQr, setShowDrawerShareQr] = useState(false);
   const [copiedTrackUrl, setCopiedTrackUrl] = useState(false);
+  const [issuedDispatchDoc, setIssuedDispatchDoc] = useState<OfficialDocumentItem | null>(null);
+
+  const issueDispatchDocMutation = useMutation({
+    mutationFn: ({ incidentId, docType }: { incidentId: string; docType: string }) =>
+      createOfficialDocumentApi({
+        docType,
+        refEntityId: incidentId,
+        operatorNotes: `Lập trực tiếp từ Bàn Tác chiến TOC bởi ${operatorName}.`,
+        autoSign: true,
+        dispatchToApp: true,
+      }),
+    onSuccess: (res) => {
+      setIssuedDispatchDoc(res.data);
+    },
+  });
 
   const healthQuery = useQuery({
     queryKey: ["backend-health-urls"],
@@ -635,13 +661,12 @@ function DispatchCenter() {
                     {/* Thông báo phản hồi lệnh TOC thời gian thực */}
                     {tocNotice && (
                       <div
-                        className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-[11px] font-medium ${
-                          tocNotice.type === "error"
-                            ? "border-rose-500/40 bg-rose-950/40 text-rose-200"
-                            : tocNotice.type === "warning"
+                        className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-[11px] font-medium ${tocNotice.type === "error"
+                          ? "border-rose-500/40 bg-rose-950/40 text-rose-200"
+                          : tocNotice.type === "warning"
                             ? "border-amber-500/40 bg-amber-950/40 text-amber-200"
                             : "border-emerald-500/40 bg-emerald-950/40 text-emerald-200"
-                        }`}
+                          }`}
                       >
                         <span>{tocNotice.message}</span>
                         <button
@@ -677,48 +702,48 @@ function DispatchCenter() {
                     {(selected.rescueStatus === "SCENE_HAZARD_HOLD" ||
                       selected.sceneSafety?.isSafeToEnter === false ||
                       selected.sceneSafety?.isSafe === false) && (
-                      <div
-                        data-testid="toc-scene-hazard-banner"
-                        className="rounded-xl border-2 border-orange-500 bg-orange-950/70 p-3 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs font-black text-orange-200 uppercase">
-                          <span className="flex items-center gap-1.5">
-                            <AlertTriangle className="h-4 w-4 text-orange-400 animate-pulse shrink-0" />
-                            <span>GIỮ KHOẢNG CÁCH AN TOÀN 3S (SCENE_HAZARD_HOLD)</span>
-                          </span>
-                          <span className="rounded bg-orange-500/20 px-1.5 py-0.5 text-[9px] font-mono">
-                            {selected.sceneSafety?.hazardFlags?.join(", ") || selected.sceneSafety?.hazardType || "HAZARD"}
-                          </span>
+                        <div
+                          data-testid="toc-scene-hazard-banner"
+                          className="rounded-xl border-2 border-orange-500 bg-orange-950/70 p-3 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs font-black text-orange-200 uppercase">
+                            <span className="flex items-center gap-1.5">
+                              <AlertTriangle className="h-4 w-4 text-orange-400 animate-pulse shrink-0" />
+                              <span>GIỮ KHOẢNG CÁCH AN TOÀN 3S (SCENE_HAZARD_HOLD)</span>
+                            </span>
+                            <span className="rounded bg-orange-500/20 px-1.5 py-0.5 text-[9px] font-mono">
+                              {selected.sceneSafety?.hazardFlags?.join(", ") || selected.sceneSafety?.hazardType || "HAZARD"}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-orange-100 leading-relaxed">
+                            Hiệp sĩ báo hiện trường có nguy cơ mất an toàn ({selected.sceneSafety?.safetyNotes || selected.sceneSafety?.notes || "Cháy nổ / Điện giật / Bạo lực"}). Yêu cầu điều động ngay 113 / 114 / 115 chuyên trách!
+                          </p>
                         </div>
-                        <p className="text-[11px] text-orange-100 leading-relaxed">
-                          Hiệp sĩ báo hiện trường có nguy cơ mất an toàn ({selected.sceneSafety?.safetyNotes || selected.sceneSafety?.notes || "Cháy nổ / Điện giật / Bạo lực"}). Yêu cầu điều động ngay 113 / 114 / 115 chuyên trách!
-                        </p>
-                      </div>
-                    )}
+                      )}
 
                     {/* CẢNH BÁO CA ĐÃ CHUYỂN 115 + PRE-ARRIVAL BỆNH VIỆN */}
                     {(selected.rescueStatus === "ESCALATED_115" ||
                       selected.hospitalPreArrival?.targetHospitalName ||
                       selected.hospitalPreArrival?.hospitalName) && (
-                      <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Ambulance className="h-4 w-4 text-amber-400 shrink-0" />
-                          <div>
-                            <div className="font-bold">ĐÃ LEO THANG 115 &amp; PRE-ARRIVAL BỆNH VIỆN</div>
-                            <div className="text-[10px] text-amber-300/90">
-                              {selected.hospitalPreArrival?.targetHospitalName ||
-                                selected.hospitalPreArrival?.hospitalName ||
-                                selected.nearestHospital?.name ||
-                                "Trung tâm Cấp cứu 115"}
-                              {selected.hospitalPreArrival?.etaMinutes ? ` · ETA ${selected.hospitalPreArrival.etaMinutes}p` : ""}
+                        <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Ambulance className="h-4 w-4 text-amber-400 shrink-0" />
+                            <div>
+                              <div className="font-bold">ĐÃ LEO THANG 115 &amp; PRE-ARRIVAL BỆNH VIỆN</div>
+                              <div className="text-[10px] text-amber-300/90">
+                                {selected.hospitalPreArrival?.targetHospitalName ||
+                                  selected.hospitalPreArrival?.hospitalName ||
+                                  selected.nearestHospital?.name ||
+                                  "Trung tâm Cấp cứu 115"}
+                                {selected.hospitalPreArrival?.etaMinutes ? ` · ETA ${selected.hospitalPreArrival.etaMinutes}p` : ""}
+                              </div>
                             </div>
                           </div>
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold">
+                            {selected.rescueStatus || "ESCALATED_115"}
+                          </span>
                         </div>
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold">
-                          {selected.rescueStatus || "ESCALATED_115"}
-                        </span>
-                      </div>
-                    )}
+                      )}
 
                     {/* Bảng điều khiển Thực chiến TOC (Điều động Hiệp sĩ / Mở Vòng 2 / Chuyển 115) */}
                     <div className="rounded-xl border border-sky-500/30 bg-slate-950/85 p-3 space-y-2">
@@ -769,19 +794,18 @@ function DispatchCenter() {
                             ĐỘI HÌNH HIỆP SĨ &amp; MÃ AN TOÀN 2 CHIỀU
                           </span>
                           <span
-                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold border ${
-                              selected.handshake?.verified
-                                ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300"
-                                : selected.handshake?.breakGlassUnlocked
+                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold border ${selected.handshake?.verified
+                              ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300"
+                              : selected.handshake?.breakGlassUnlocked
                                 ? "bg-amber-500/20 border-amber-500/40 text-amber-300"
                                 : "bg-slate-800 border-slate-700 text-slate-300"
-                            }`}
+                              }`}
                           >
                             {selected.handshake?.verified
                               ? "✓ ĐÃ KHỚP MÃ 4 SỐ"
                               : selected.handshake?.breakGlassUnlocked
-                              ? "🔓 BREAK-GLASS UNLOCKED"
-                              : "CHỜ KHỚP MÃ 4 SỐ"}
+                                ? "🔓 BREAK-GLASS UNLOCKED"
+                                : "CHỜ KHỚP MÃ 4 SỐ"}
                           </span>
                         </div>
 
@@ -790,47 +814,47 @@ function DispatchCenter() {
                             {selected.teamResponders.map((resp) => {
                               const respId = resp.volunteerId || resp.id || resp.name;
                               return (
-                              <div
-                                key={respId}
-                                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 p-2 text-[11px]"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-bold text-slate-100 flex items-center gap-1.5 truncate">
-                                    <span>{resp.name}</span>
-                                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-mono text-sky-300">
-                                      {resp.responderRole === "PRIMARY_RESPONDER"
-                                        ? "CHÍNH (SLOT 1)"
-                                        : resp.responderRole === "SUPPORT_AED_GUIDE"
-                                        ? "HỖ TRỢ / AED (SLOT 2)"
-                                        : "CHI VIỆN"}
-                                    </span>
-                                    {resp.heroPanicActive && (
-                                      <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white">
-                                        🆘 PANIC
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[10px] text-slate-400 font-mono">
-                                    {resp.status} · {resp.etaMinutes != null ? `ETA ${resp.etaMinutes}p` : "Đang cập nhật GPS"}
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={reassignHeroMutation.isPending}
-                                  onClick={() =>
-                                    reassignHeroMutation.mutate({
-                                      incidentId: selected.id,
-                                      volunteerId: respId,
-                                      reason: "TOC chủ động thu hồi & tái điều phối Hiệp sĩ dự phòng",
-                                    })
-                                  }
-                                  className="shrink-0 inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10px] font-bold text-rose-300 hover:bg-rose-500/25 cursor-pointer"
-                                  title="Thu hồi ca của Hiệp sĩ này và phát lệnh sang Hiệp sĩ khác"
+                                <div
+                                  key={respId}
+                                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 p-2 text-[11px]"
                                 >
-                                  <RefreshCw className="h-3 w-3" />
-                                  Thu hồi
-                                </button>
-                              </div>
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-100 flex items-center gap-1.5 truncate">
+                                      <span>{resp.name}</span>
+                                      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-mono text-sky-300">
+                                        {resp.responderRole === "PRIMARY_RESPONDER"
+                                          ? "CHÍNH (SLOT 1)"
+                                          : resp.responderRole === "SUPPORT_AED_GUIDE"
+                                            ? "HỖ TRỢ / AED (SLOT 2)"
+                                            : "CHI VIỆN"}
+                                      </span>
+                                      {resp.heroPanicActive && (
+                                        <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white">
+                                          🆘 PANIC
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400 font-mono">
+                                      {resp.status} · {resp.etaMinutes != null ? `ETA ${resp.etaMinutes}p` : "Đang cập nhật GPS"}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={reassignHeroMutation.isPending}
+                                    onClick={() =>
+                                      reassignHeroMutation.mutate({
+                                        incidentId: selected.id,
+                                        volunteerId: respId,
+                                        reason: "TOC chủ động thu hồi & tái điều phối Hiệp sĩ dự phòng",
+                                      })
+                                    }
+                                    className="shrink-0 inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10px] font-bold text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+                                    title="Thu hồi ca của Hiệp sĩ này và phát lệnh sang Hiệp sĩ khác"
+                                  >
+                                    <RefreshCw className="h-3 w-3" />
+                                    Thu hồi
+                                  </button>
+                                </div>
                               );
                             })}
                           </div>
@@ -1275,34 +1299,105 @@ function DispatchCenter() {
                   </div>
                 )}
 
-                {/* TAB 3: HIỆP SĨ & ĐÀM THOẠI */}
+                {/* TAB 3: HIỆP SĨ & ĐÀM THOẠI (NHÓM 38: ML-4 ETA/RANKER + ML-5 XAI + QUYẾT GIẤY TỜ) */}
                 {activeTab === "heroes" && (
                   <div className="space-y-3">
-                    {/* Danh sách Hiệp sĩ lân cận */}
+                    {/* Nhóm 38: Cảnh báo Nghi bẫy & Giải thích XAI (ML-5) */}
+                    {Boolean((selected as unknown as { mlAssessment?: { ambushRiskScore?: number; ambushLevel?: string; xaiTopDrivers?: Array<{ labelVi?: string }> } }).mlAssessment) && (() => {
+                      const ml = (selected as unknown as {
+                        mlAssessment?: {
+                          ambushRiskScore?: number;
+                          ambushLevel?: string;
+                          enforceBuddyPair?: boolean;
+                          xaiTopDrivers?: Array<{ labelVi?: string; feature?: string }>;
+                        };
+                      }).mlAssessment!;
+                      const score = Number(ml.ambushRiskScore || 0);
+                      const high = score >= 60;
+                      return (
+                        <div className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                          high
+                            ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
+                            : "border-emerald-500/30 bg-emerald-950/20 text-emerald-200"
+                        }`}>
+                          <div className="flex items-center justify-between font-bold">
+                            <span className="flex items-center gap-1.5">
+                              <Brain className="h-3.5 w-3.5" />
+                              ML-5 An ninh SOS &amp; Chống bẫy
+                            </span>
+                            <span className="font-mono">
+                              {score}/100 ({ml.ambushLevel || "LOW"})
+                            </span>
+                          </div>
+                          {ml.enforceBuddyPair && (
+                            <p className="text-[11px] font-semibold text-amber-300">
+                              🔒 Sàn An toàn cứng: Bắt buộc đi theo cặp Buddy-Pair 2 Hiệp sĩ, chặn Tier B đơn lẻ.
+                            </p>
+                          )}
+                          {Array.isArray(ml.xaiTopDrivers) && ml.xaiTopDrivers.length > 0 && (
+                            <p className="text-[10px] opacity-90">
+                              XAI: {ml.xaiTopDrivers.slice(0, 2).map((d) => d.labelVi || d.feature).join(" · ")}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Danh sách Hiệp sĩ lân cận xếp hạng bởi ML-4 */}
                     <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2 text-xs">
                       <div className="flex items-center justify-between font-bold text-slate-300 border-b border-slate-800 pb-1.5">
                         <span className="flex items-center gap-1.5">
                           <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                          HIỆP SĨ LÂN CẬN ({selected.nearbyHeroes?.length || 2})
+                          HIỆP SĨ LÂN CẬN XẾP HẠNG ML-4 ({selected.nearbyHeroes?.length || 0})
                         </span>
-                        <span className="text-[10px] text-slate-400 font-mono">ĐÃ KYC PHTLS</span>
+                        <span className="text-[10px] text-sky-400 font-mono">ETA &amp; ACCEPT RANKER</span>
                       </div>
                       <div className="space-y-2">
                         {selected.nearbyHeroes && selected.nearbyHeroes.length > 0 ? (
-                          selected.nearbyHeroes.map((hero, idx) => (
-                            <div key={idx} className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-slate-800 p-2.5 text-xs">
-                              <div>
-                                <div className="font-bold text-slate-200">{hero.name}</div>
-                                <div className="text-[10px] text-slate-400 mt-0.5">
-                                  📞 {hero.phone} · Cách: <strong className="text-slate-200">{hero.distance}</strong>
+                          selected.nearbyHeroes.map((hero, idx) => {
+                            const mlHero = hero as unknown as {
+                              name: string;
+                              phone: string;
+                              distance: string;
+                              eta: string;
+                              trustScore: number;
+                              predictedEtaMin?: number;
+                              acceptProbability?: number;
+                              mlDispatchScore?: number;
+                              dispatchReasonVi?: string;
+                            };
+                            return (
+                              <div key={idx} className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/80 border border-slate-800 p-2.5 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-200 flex items-center gap-1.5">
+                                    <span>{mlHero.name}</span>
+                                    {mlHero.mlDispatchScore != null && (
+                                      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-mono text-sky-300">
+                                        ML {mlHero.mlDispatchScore}/100
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 mt-0.5">
+                                    📞 {mlHero.phone || "Đã che"} · Cách: <strong className="text-slate-200">{mlHero.distance}</strong>
+                                    {mlHero.acceptProbability != null && (
+                                      <> · Sẵn sàng <strong className="text-emerald-300">{Math.round(mlHero.acceptProbability * 100)}%</strong></>
+                                    )}
+                                  </div>
+                                  {mlHero.dispatchReasonVi && (
+                                    <div className="text-[10px] text-sky-400/90 mt-0.5 truncate">
+                                      {mlHero.dispatchReasonVi}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className="text-xs font-bold text-emerald-400">
+                                    {mlHero.predictedEtaMin != null ? `~${mlHero.predictedEtaMin}p` : mlHero.eta}
+                                  </div>
+                                  <div className="text-[10px] text-amber-400 font-mono">⭐ {mlHero.trustScore}</div>
                                 </div>
                               </div>
-                              <div className="text-right">
-                                <div className="text-xs font-bold text-emerald-400">ETA: {hero.eta}</div>
-                                <div className="text-[10px] text-amber-400 font-mono">⭐ {hero.trustScore} điểm</div>
-                              </div>
-                            </div>
-                          ))
+                            );
+                          })
                         ) : (
                           <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-3 text-center text-xs text-slate-400">
                             Đang quét Radar tìm Hiệp sĩ KYC khả dụng trong bán kính 4.5 km...
@@ -1322,21 +1417,47 @@ function DispatchCenter() {
                       heroPhone={selected.nearbyHeroes?.[0]?.phone}
                     />
 
-                    {/* Nút mở các công cụ chuyên sâu */}
+                    {/* Nút mở các công cụ chuyên sâu & Quyết giấy tờ 1 chạm */}
                     <div className="grid grid-cols-2 gap-2 text-xs pt-1">
                       <button
                         onClick={() => setShowDossierModal(true)}
-                        className="rounded-lg border border-slate-800 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 font-medium text-center flex items-center justify-center gap-1.5"
+                        className="rounded-lg border border-slate-800 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 font-medium text-center flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <FileCheck className="h-3.5 w-3.5 text-sky-400" />
                         <span>Hồ sơ Bằng chứng</span>
                       </button>
                       <button
                         onClick={() => setShowPlaybackModal(true)}
-                        className="rounded-lg border border-slate-800 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 font-medium text-center flex items-center justify-center gap-1.5"
+                        className="rounded-lg border border-slate-800 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 font-medium text-center flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Compass className="h-3.5 w-3.5 text-emerald-400" />
                         <span>Phát lại Playback</span>
+                      </button>
+                      <button
+                        disabled={issueDispatchDocMutation.isPending}
+                        onClick={() =>
+                          issueDispatchDocMutation.mutate({
+                            incidentId: String(selected.id),
+                            docType: "BIEN_BAN_BAN_GIAO_115",
+                          })
+                        }
+                        className="rounded-lg border border-sky-500/40 bg-sky-500/15 p-2 text-sky-300 hover:bg-sky-500/25 font-semibold text-center flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>Ký Phiếu 115 (A4)</span>
+                      </button>
+                      <button
+                        disabled={issueDispatchDocMutation.isPending}
+                        onClick={() =>
+                          issueDispatchDocMutation.mutate({
+                            incidentId: String(selected.id),
+                            docType: "BIEN_BAN_XU_LY_GIAN_LAN_SOS",
+                          })
+                        }
+                        className="rounded-lg border border-rose-500/40 bg-rose-500/15 p-2 text-rose-300 hover:bg-rose-500/25 font-semibold text-center flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5" />
+                        <span>Biên bản Nghi bẫy</span>
                       </button>
                     </div>
                   </div>
@@ -1664,6 +1785,13 @@ function DispatchCenter() {
               },
             });
           }}
+        />
+      )}
+      {/* Nhóm 38: Bản in A4 Văn bản Ký số */}
+      {issuedDispatchDoc && (
+        <OfficialDocumentA4Modal
+          document={issuedDispatchDoc}
+          onClose={() => setIssuedDispatchDoc(null)}
         />
       )}
     </div>

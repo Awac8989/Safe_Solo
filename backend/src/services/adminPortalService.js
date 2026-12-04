@@ -382,29 +382,37 @@ function unifyUser(mongoUser) {
 }
 
 function selectRealNearbyHeroes(mongoUsers = []) {
+  const { rankHeroCandidatesWithMl } = require('./mlIntelligenceService');
   const verifiedHeroes = (mongoUsers || []).filter(
     (u) => Boolean(u.isKycVerified) || String(u.role).toLowerCase() === 'hero' || Number(u.rescuesCount || 0) > 0,
   );
 
-  const fallbackHeroes = [
-    { name: 'Đoàn Minh Quân', distance: '380m', phone: '0913843958', trustScore: 4.9, eta: '2 phút' },
-    { name: 'Minh Anh Hero', distance: '620m', phone: '0913843951', trustScore: 4.9, eta: '3 phút' },
-    { name: 'Bảo An Hero', distance: '850m', phone: '0913843952', trustScore: 4.8, eta: '4 phút' },
-  ];
-
   if (!verifiedHeroes.length) {
-    return fallbackHeroes;
+    return [];
   }
 
-  const distances = ['320m', '480m', '650m', '820m', '980m'];
-  const etas = ['1 phút', '2 phút', '3 phút', '4 phút', '5 phút'];
+  const distSamplesKm = [0.65, 1.15, 1.6, 2.2, 2.8];
+  const candidates = verifiedHeroes.slice(0, 6).map((hero, idx) => {
+    const distanceKm = distSamplesKm[idx % distSamplesKm.length];
+    return {
+      id: String(hero._id),
+      volunteerId: String(hero._id),
+      name: hero.fullName || 'Hiệp sĩ SafeSolo',
+      phone: hero.phoneNumber || hero.phone || '',
+      distanceKm,
+      distance: distanceKm < 1 ? `${Math.round(distanceKm * 1000)}m` : `${distanceKm.toFixed(1)}km`,
+      trustScore: Math.min(100, Number(hero.trustScore || 78)),
+      rescuesCount: Number(hero.rescuesCount || 0),
+      heroVehicleType: hero.heroVehicleType || 'MOTORBIKE',
+      professionCategory: hero.professionCategory || 'COMMUNITY_VOLUNTEER',
+      heroTier: hero.heroTier || 'TIER_BLS_FIRST_AID',
+    };
+  });
 
-  return verifiedHeroes.slice(0, 3).map((hero, idx) => ({
-    name: hero.fullName || 'Hiệp sĩ SafeSolo',
-    phone: hero.phoneNumber || hero.phone || '0913843958',
-    distance: distances[idx % distances.length],
-    trustScore: Number(hero.trustScore || 4.8),
-    eta: etas[idx % etas.length],
+  const ranked = rankHeroCandidatesWithMl(candidates, {});
+  return ranked.slice(0, 4).map((h) => ({
+    ...h,
+    eta: `~${h.predictedEtaMin} phút`,
   }));
 }
 
@@ -961,6 +969,14 @@ class AdminPortalService {
             severityLevel: item.severityLevel || 'P1_CRITICAL',
             duressEscalated: Boolean(item.duressEscalated || item.severityLevel === 'P0_SILENT'),
             riskFlag: item.riskFlag || null,
+            mlAssessment: {
+              ambushRiskScore: Number(item.ambushRisk?.score || 0),
+              ambushLevel: item.ambushRisk?.level || 'LOW',
+              mlFraudProbability: Number(item.ambushRisk?.mlFraudProbability || 0),
+              xaiTopDrivers: Array.isArray(item.ambushRisk?.xaiTopDrivers) ? item.ambushRisk.xaiTopDrivers : [],
+              enforceBuddyPair: Boolean(item.ambushRisk?.enforceBuddyPair || item.isBuddyDispatchRequired),
+              fallMlClass: item.fallMlClass || null,
+            },
             sceneSafety: normalizedSceneSafety,
             handshake: item.handshake || null,
             hospitalPreArrival: normalizedPreArrival,
@@ -1777,12 +1793,40 @@ class AdminPortalService {
       }
     }
 
+    let issuedDocument = null;
+    if (options?.autoIssueDocument) {
+      try {
+        const officialDocumentService = require('./officialDocumentService');
+        issuedDocument = await officialDocumentService.createOfficialDocument(
+          {
+            docType: 'QUYET_DINH_PHE_DUYET_KYC',
+            refEntityId: String(document._id),
+            operatorNotes:
+              nextStatus === 'APPROVED'
+                ? `Phê duyệt ngạch ${document.professionCategory || 'COMMUNITY_VOLUNTEER'} (${assignedTier})`
+                : options?.reason || 'Từ chối hồ sơ chưa đạt chuẩn an toàn',
+            customPayload: {
+              decisionResult: nextStatus,
+              recipientUserId: String(document.userId),
+              recipientName: user?.fullName || document.fullName || 'Ứng viên Hiệp sĩ',
+            },
+            autoSign: true,
+            dispatchToApp: true,
+          },
+          options?.adminUser || { name: 'Thẩm định viên KYC TOC', role: 'moderator' },
+        );
+      } catch (docErr) {
+        console.warn('[AdminPortalService] Không thể tự sinh Quyết định KYC:', docErr.message);
+      }
+    }
+
     return {
       document: {
         ...(document.toObject ? document.toObject() : document),
         id: document._id,
       },
       user: user ? sanitizeUser(user) : null,
+      issuedDocument,
     };
   }
 

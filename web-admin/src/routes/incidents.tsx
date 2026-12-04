@@ -20,7 +20,13 @@ import {
 } from "lucide-react";
 import { Topbar } from "@/components/Topbar";
 import { Tag } from "@/components/Badge";
-import { resolveAssetUrl, resolveIncident } from "@/lib/api";
+import {
+  resolveAssetUrl,
+  resolveIncident,
+  createOfficialDocumentApi,
+  type OfficialDocumentItem,
+} from "@/lib/api";
+import { OfficialDocumentA4Modal } from "@/components/OfficialDocumentA4Modal";
 import {
   fetchIncidentCaseDetail,
   fetchIncidentHistory,
@@ -67,6 +73,23 @@ function IncidentsArchivePage() {
   const [noteCategory, setNoteCategory] = useState("VERIFY_CALL");
   const [resolveReason, setResolveReason] = useState(RESOLUTION_TEMPLATES[0]);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [issuedCaseDoc, setIssuedCaseDoc] = useState<OfficialDocumentItem | null>(null);
+
+  const issueIncidentDocMutation = useMutation({
+    mutationFn: ({ incidentId, docType }: { incidentId: string; docType: string }) =>
+      createOfficialDocumentApi({
+        docType,
+        refEntityId: incidentId,
+        operatorNotes: noteText.trim() || `Lập trực tiếp từ Kho Sự cố & Hồ sơ (${selected?.type || "SOS"}).`,
+        autoSign: true,
+        dispatchToApp: true,
+      }),
+    onSuccess: (res) => {
+      setIssuedCaseDoc(res.data);
+      setFeedback(`Đã lập & ký số văn bản ${res.data.docNumber} thành công!`);
+      setTimeout(() => setFeedback(null), 5000);
+    },
+  });
 
   const historyQuery = useQuery({
     queryKey: ["admin-incidents-history", statusFilter, typeFilter, search],
@@ -442,6 +465,36 @@ function IncidentsArchivePage() {
                   )}
                 </div>
 
+                {/* Nhóm 38: Lập & Ký Văn bản Pháp lý 1 chạm trực tiếp từ Hồ sơ vụ việc */}
+                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                  <button
+                    type="button"
+                    disabled={issueIncidentDocMutation.isPending}
+                    onClick={() =>
+                      issueIncidentDocMutation.mutate({
+                        incidentId: selected.id,
+                        docType: "BIEN_BAN_BAN_GIAO_115",
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-bold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                  >
+                    <FileCheck2 className="h-3.5 w-3.5" /> Lập &amp; Ký Phiếu Bàn giao 115 (BB-115)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={issueIncidentDocMutation.isPending}
+                    onClick={() =>
+                      issueIncidentDocMutation.mutate({
+                        incidentId: selected.id,
+                        docType: "BIEN_BAN_XU_LY_GIAN_LAN_SOS",
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-[11px] font-bold text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" /> Lập Biên bản Báo giả / Phục kích (BB-GL)
+                  </button>
+                </div>
+
                 {/* Operator Case Notes (MongoDB Persisted) */}
                 <div className="space-y-2.5 border-t border-border pt-3">
                   <div className="flex items-center justify-between text-xs font-bold text-foreground">
@@ -516,6 +569,12 @@ function IncidentsArchivePage() {
           </div>
         </div>
       </div>
+      {issuedCaseDoc && (
+        <OfficialDocumentA4Modal
+          document={issuedCaseDoc}
+          onClose={() => setIssuedCaseDoc(null)}
+        />
+      )}
     </>
   );
 }

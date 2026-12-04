@@ -103,7 +103,8 @@ function AdminRootLayout() {
   if (
     pathname.startsWith("/track/") ||
     pathname.startsWith("/journey/") ||
-    pathname.startsWith("/invite/")
+    pathname.startsWith("/invite/") ||
+    pathname.startsWith("/verify-doc/")
   ) {
     return <Outlet />;
   }

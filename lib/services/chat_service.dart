@@ -234,6 +234,7 @@ class ChatService {
       'friend:request_accepted',
       'family:ping_received',
       'family:ping_responded',
+      'toc:official_document_issued',
     ];
     for (final event in socialEvents) {
       _socket!.on(event, (data) {
