@@ -196,7 +196,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     // --- Group 1: Điểm danh & Giấc ngủ (đã gộp nhắc nhở trùng lặp) ---
     final group1Items = <Widget>[
-      if (_matchesQuery('nhac chuong giong noi am thanh ringtone mp3 bao thuc'))
+      if (_matchesQuery('nhac chuong giong noi am thanh ringtone mp3 bao thuc jazz piano classic co dien'))
         SettingsActionTile(
           tileKey: const Key('settings_ringtone_tile'),
           icon: Icons.music_note_rounded,
@@ -205,6 +205,7 @@ class _SettingsPageState extends State<SettingsPage> {
           valueText: checkinSoundStyleDisplayLabel(
             provider.user?.checkinSoundStyle ?? 'GENTLE_CHIME',
             customTitle: provider.customRingtoneTitle,
+            soundUri: provider.user?.checkinSoundUri,
           ),
           onTap: () => showCheckinRingtoneSheet(context, runGuarded: _runGuarded),
         ),

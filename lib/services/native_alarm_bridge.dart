@@ -119,6 +119,29 @@ class NativeAlarmBridge {
     } catch (_) {}
   }
 
+  /// Đặt nhạc chuông cuộc gọi SafeCall (hỗ trợ `builtin://ringtone_*` hoặc file/URI tùy chọn; truyền null/rỗng để về mặc định máy).
+  Future<bool> setCallRingtone(String? uri) async {
+    if (kIsWeb) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('setCallRingtone', {
+        'uri': uri ?? '',
+      });
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String?> getCallRingtone() async {
+    if (kIsWeb) return null;
+    try {
+      final res = await _channel.invokeMethod<String>('getCallRingtone');
+      return (res != null && res.trim().isNotEmpty) ? res.trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> setEmergencyLockScreenMode(bool enabled) async {
     if (kIsWeb) return;
     try {

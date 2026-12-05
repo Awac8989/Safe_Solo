@@ -30,6 +30,7 @@ class SettingsBentoGrid extends StatelessWidget {
     final ringtoneLabel = checkinSoundStyleDisplayLabel(
       u?.checkinSoundStyle ?? 'GENTLE_CHIME',
       customTitle: provider.customRingtoneTitle,
+      soundUri: u?.checkinSoundUri,
     );
     final scheduleLabel = (u?.checkinEnabled == false)
         ? strings.text('Đang tắt', 'Off')

@@ -869,6 +869,14 @@ class MainActivity : FlutterActivity() {
                         EmergencyAlarmHelper.stopIncomingCallRingtone(this)
                         result.success(true)
                     }
+                    "setCallRingtone" -> {
+                        val uri = call.argument<String>("uri")
+                        EmergencyAlarmHelper.setCallRingtoneUri(this, uri)
+                        result.success(true)
+                    }
+                    "getCallRingtone" -> {
+                        result.success(EmergencyAlarmHelper.getCallRingtoneUri(this) ?: "")
+                    }
                     "setEmergencyLockScreenMode" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false
                         runOnUiThread {

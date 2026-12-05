@@ -1317,6 +1317,27 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   Map<String, dynamic>? get pendingWelfareCheck => _pendingWelfareCheck;
   String? _customRingtoneTitle;
   String? get customRingtoneTitle => _customRingtoneTitle;
+  bool _useCheckinMelodyForCalls = true;
+  bool get useCheckinMelodyForCalls => _useCheckinMelodyForCalls;
+
+  Future<void> setUseCheckinMelodyForCalls(bool enabled) async {
+    _useCheckinMelodyForCalls = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('safesolo_use_ringtone_for_calls', enabled);
+    } catch (_) {}
+    if (!kIsWeb && !WatchSyncManager.kIsTesting) {
+      final u = _user;
+      final uri = (enabled &&
+              u != null &&
+              u.checkinSoundStyle == 'CUSTOM_SYSTEM_RINGTONE' &&
+              (u.checkinSoundUri ?? '').isNotEmpty)
+          ? u.checkinSoundUri
+          : null;
+      await NativeAlarmBridge.instance.setCallRingtone(uri);
+    }
+    notifyListeners();
+  }
 
   void dismissPendingWelfareCheck() {
     _pendingWelfareCheck = null;
@@ -1348,6 +1369,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       if (savedRingtoneTitle != null && savedRingtoneTitle.trim().isNotEmpty) {
         _customRingtoneTitle = savedRingtoneTitle.trim();
       }
+      _useCheckinMelodyForCalls =
+          prefs.getBool('safesolo_use_ringtone_for_calls') ?? true;
     } catch (_) {}
   }
 
@@ -1650,6 +1673,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   Future<void> syncNativeCheckinAlarms() async {
     if (kIsWeb || WatchSyncManager.kIsTesting) return;
     final u = _user;
+    // Đồng bộ nhạc chuông cuộc gọi SafeCall nếu người dùng chọn dùng chung nhạc Jazz/Cổ điển/Tự chọn
+    final callRingtoneUri = (_useCheckinMelodyForCalls &&
+            u != null &&
+            u.checkinSoundStyle == 'CUSTOM_SYSTEM_RINGTONE' &&
+            (u.checkinSoundUri ?? '').isNotEmpty)
+        ? u.checkinSoundUri
+        : null;
+    await NativeAlarmBridge.instance.setCallRingtone(callRingtoneUri);
+
     if (u == null || !u.checkinEnabled || isVacation) {
       await NativeAlarmBridge.instance.cancelCheckinAlarms(
         disableInPrefs: u == null || !u.checkinEnabled,

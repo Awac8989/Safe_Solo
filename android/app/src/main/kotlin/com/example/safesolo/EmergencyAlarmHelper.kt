@@ -85,8 +85,46 @@ object EmergencyAlarmHelper {
     private var previousAlarmVolume: Int = -1
     private var previousCheckinAlarmVolume: Int = -1
     private var activeRingtone: Ringtone? = null
+    private var activeCallRingtonePlayer: MediaPlayer? = null
     private var checkinMediaPlayer: MediaPlayer? = null
     private var checkinRingtone: Ringtone? = null
+    private const val RINGTONE_PREFS_NAME = "safesolo_ringtone_prefs_v49"
+    private const val KEY_CALL_RINGTONE_URI = "call_ringtone_uri"
+
+    fun resolveBuiltinRawUri(context: Context, rawUri: String?): Uri? {
+        val clean = rawUri?.trim().orEmpty()
+        if (!clean.startsWith("builtin://")) return null
+        val resName = clean.removePrefix("builtin://").trim().lowercase(Locale.US)
+        if (resName.isEmpty() || !resName.matches(Regex("^[a-z0-9_]+$"))) return null
+        val resId = when (resName) {
+            "ringtone_jazz_brunch", "jazz_brunch" -> R.raw.ringtone_jazz_brunch
+            "ringtone_jazz_lounge", "jazz_lounge" -> R.raw.ringtone_jazz_lounge
+            "ringtone_jazz_bossa", "jazz_bossa" -> R.raw.ringtone_jazz_bossa
+            "ringtone_jazz_heliotrope", "jazz_heliotrope" -> R.raw.ringtone_jazz_heliotrope
+            "ringtone_classic_clair_de_lune", "classic_clair_de_lune" -> R.raw.ringtone_classic_clair_de_lune
+            "ringtone_classic_nocturne", "classic_nocturne" -> R.raw.ringtone_classic_nocturne
+            "ringtone_classic_gymnopedie", "classic_gymnopedie" -> R.raw.ringtone_classic_gymnopedie
+            "ringtone_classic_fur_elise", "classic_fur_elise" -> R.raw.ringtone_classic_fur_elise
+            else -> context.resources.getIdentifier(resName, "raw", context.packageName)
+        }
+        if (resId == 0) return null
+        return Uri.parse("android.resource://${context.packageName}/$resId")
+    }
+
+    fun setCallRingtoneUri(context: Context, uri: String?) {
+        val prefs = context.applicationContext.getSharedPreferences(RINGTONE_PREFS_NAME, Context.MODE_PRIVATE)
+        val clean = uri?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(KEY_CALL_RINGTONE_URI).apply()
+        } else {
+            prefs.edit().putString(KEY_CALL_RINGTONE_URI, clean).apply()
+        }
+    }
+
+    fun getCallRingtoneUri(context: Context): String? {
+        val prefs = context.applicationContext.getSharedPreferences(RINGTONE_PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_CALL_RINGTONE_URI, null)?.takeIf { it.isNotBlank() }
+    }
     private var checkinStopRunnable: Runnable? = null
     private var checkinFadeRunnable: Runnable? = null
     private var tts: TextToSpeech? = null
@@ -323,8 +361,41 @@ object EmergencyAlarmHelper {
         stopIncomingCallRingtone(context)
         val appCtx = context.applicationContext
         startContinuousVibration(appCtx)
+
+        val savedCallUri = getCallRingtoneUri(appCtx)
+        if (!savedCallUri.isNullOrBlank()) {
+            val builtinUri = resolveBuiltinRawUri(appCtx, savedCallUri)
+            val isLocalFile = File(savedCallUri).exists()
+            if (builtinUri != null || isLocalFile) {
+                try {
+                    val mp = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        if (builtinUri != null) {
+                            setDataSource(appCtx, builtinUri)
+                        } else {
+                            setDataSource(savedCallUri)
+                        }
+                        isLooping = true
+                        prepare()
+                        setVolume(0.95f, 0.95f)
+                        start()
+                    }
+                    activeCallRingtonePlayer = mp
+                    return true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Custom/Builtin call ringtone failed, falling back to system ringtone: ${e.message}")
+                }
+            }
+        }
+
         return try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val uri = savedCallUri?.takeIf { !it.startsWith("builtin://") }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             val ringtone = RingtoneManager.getRingtone(appCtx, uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -341,6 +412,13 @@ object EmergencyAlarmHelper {
 
     fun stopIncomingCallRingtone(context: Context) {
         stopVibration(context.applicationContext)
+        try {
+            activeCallRingtonePlayer?.stop()
+        } catch (_: Exception) {}
+        try {
+            activeCallRingtonePlayer?.release()
+        } catch (_: Exception) {}
+        activeCallRingtonePlayer = null
         try {
             activeRingtone?.stop()
         } catch (_: Exception) {}
@@ -570,37 +648,43 @@ object EmergencyAlarmHelper {
                 ?: RingtoneManager.getDefaultUri(type)
 
         val trimmedCustom = customUri?.trim().orEmpty()
-        val isLocalCustomFile = trimmedCustom.isNotEmpty() && File(trimmedCustom).exists()
+        val builtinRawUri = resolveBuiltinRawUri(appCtx, trimmedCustom)
+        val isLocalCustomFile = builtinRawUri == null && trimmedCustom.isNotEmpty() && File(trimmedCustom).exists()
 
-        val soundUri: Uri? = when (soundStyle.uppercase(Locale.US)) {
-            "CUSTOM_SYSTEM_RINGTONE" -> {
-                if (isLocalCustomFile) {
-                    Uri.fromFile(File(trimmedCustom))
-                } else {
-                    trimmedCustom.takeIf { it.isNotEmpty() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                        ?: defaultUri(RingtoneManager.TYPE_ALARM)
-                        ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
+        val soundUri: Uri? = if (builtinRawUri != null) {
+            builtinRawUri
+        } else {
+            when (soundStyle.uppercase(Locale.US)) {
+                "CUSTOM_SYSTEM_RINGTONE", "BUILTIN_MELODY" -> {
+                    if (isLocalCustomFile) {
+                        Uri.fromFile(File(trimmedCustom))
+                    } else {
+                        trimmedCustom.takeIf { it.isNotEmpty() && !it.startsWith("builtin://") }
+                            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                            ?: defaultUri(RingtoneManager.TYPE_ALARM)
+                            ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
+                    }
                 }
-            }
-            "PHONE_RINGTONE" -> {
-                defaultUri(RingtoneManager.TYPE_RINGTONE)
-                    ?: defaultUri(RingtoneManager.TYPE_ALARM)
-                    ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            }
-            "CLASSIC_ALARM" -> {
-                defaultUri(RingtoneManager.TYPE_ALARM)
-                    ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
-                    ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            }
-            else -> {
-                if (level >= 3) {
-                    defaultUri(RingtoneManager.TYPE_ALARM)
-                        ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                        ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
-                } else {
-                    defaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                "PHONE_RINGTONE" -> {
+                    defaultUri(RingtoneManager.TYPE_RINGTONE)
                         ?: defaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                }
+                "CLASSIC_ALARM" -> {
+                    defaultUri(RingtoneManager.TYPE_ALARM)
                         ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
+                        ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                }
+                else -> {
+                    if (level >= 3) {
+                        defaultUri(RingtoneManager.TYPE_ALARM)
+                            ?: defaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                            ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
+                    } else {
+                        defaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                            ?: defaultUri(RingtoneManager.TYPE_ALARM)
+                            ?: defaultUri(RingtoneManager.TYPE_RINGTONE)
+                    }
                 }
             }
         }
@@ -609,9 +693,9 @@ object EmergencyAlarmHelper {
         val useAlarmStream = isPreview || level >= 2 || bypassSilent
         val shouldLoop = isPreview || level >= 2
         val autoStopMs = when {
-            isPreview -> 5500L
+            isPreview -> if (builtinRawUri != null) 12_000L else 5500L
             level <= 1 -> 5500L
-            level == 2 -> 20_000L
+            level == 2 -> 24_000L
             else -> 45_000L
         }
 
