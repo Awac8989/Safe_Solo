@@ -1209,9 +1209,14 @@ class MainActivity : FlutterActivity() {
             registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         } catch (_: Exception) {}
 
-        // Avoid duplicate 10 SensorEventListeners on Watch 5 when ForegroundService is already streaming
+        // Nhóm 46 Fix: Chỉ đăng ký luồng cảm biến Wear OS trên thiết bị đồng hồ thật; trên điện thoại
+        // không đăng ký 10+ sensor cổ tay gây tốn pin & rò rỉ dữ liệu vào FallFusionEngine.
         val isWatch = packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
-        if (isWatch && WatchSensorForegroundService.isRunning) {
+        if (!isWatch) {
+            Log.i("MainActivity", "Phone device detected; skipping Watch hardware sensor EventChannel pipeline")
+            return
+        }
+        if (WatchSensorForegroundService.isRunning) {
             Log.i("MainActivity", "WatchSensorForegroundService active; reusing single sensor pipeline")
             return
         }

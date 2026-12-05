@@ -289,6 +289,27 @@ class ChatController {
     }
   }
 
+  // @desc    Mark all messages in a chat room as read by current user
+  // @route   POST /api/chat/:roomId/read
+  // @access  Private
+  async markRoomRead(req, res, next) {
+    try {
+      const { roomId } = req.params;
+      const userId = req.user.id;
+      const result = await chatService.markRoomRead(userId, roomId);
+      const io = getIoFromReq(req);
+      if (io && userId) {
+        io.to(`user:${userId}`).emit('inbox:read', result);
+      }
+      res.json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   // @desc    Get inbox (list of chat rooms with peer info + previews)
   // @route   GET /api/chat/inbox
   // @access  Private

@@ -18,6 +18,7 @@ const MessageSchema = new mongoose.Schema(
         'MOMENT_REPLY',
         'CALL_LOG',
         'SAFETY_CARD',
+        'SOCIAL_SHARE',
       ],
       required: true,
     },

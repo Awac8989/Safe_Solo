@@ -589,9 +589,24 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         }
     }
 
+    private val recentAccelPeakTimesMs = ArrayDeque<Long>()
+    private var lastAccelPeakRecordMs = 0L
+
+    private fun isRhythmicWristShake(nowMs: Long, svm: Double): Boolean {
+        if (svm >= 1.85 && nowMs - lastAccelPeakRecordMs >= 120L) {
+            lastAccelPeakRecordMs = nowMs
+            recentAccelPeakTimesMs.addLast(nowMs)
+        }
+        while (recentAccelPeakTimesMs.isNotEmpty() && nowMs - recentAccelPeakTimesMs.first() > 1200L) {
+            recentAccelPeakTimesMs.removeFirst()
+        }
+        return recentAccelPeakTimesMs.size >= 3
+    }
+
     private fun evaluateNative4PhaseFusion(nowMs: Long, svm: Double, tiltDeg: Double) {
         if (isOffWrist) return
         val (impactG, gyroThreshold, stillnessMs) = getThresholdsForProfile()
+        val isWristShaking = isRhythmicWristShake(nowMs, svm)
 
         if (fusionPhase == "IDLE_MONITORING" ||
             fusionPhase == "REJECTED_OFF_WRIST" ||
@@ -608,11 +623,16 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             val hadFreeFall = (nowMs - freeFallSeenAtMs) in 50L..900L
             val hasBaroDrop = pressureSensor != null && latestBaroDeltaM <= -0.40
 
+            // Nhóm 46 Fix: Lắc cổ tay nhịp điệu (>=3 đỉnh trong 1.2s) không có rơi tự do/sụt áp -> chặn báo giả
+            if (isWristShaking && !hadFreeFall && !hasBaroDrop) {
+                return
+            }
+
             // Branch A: Hard Fall (Impact + Gyro rotation or Free-Fall or Baro drop)
             val isHardFallCandidate = svm >= impactG &&
                 (recentGyroPeak >= gyroThreshold || hadFreeFall || hasBaroDrop || deltaOrient >= 55.0)
             // Branch B: Soft Slump / Stroke Collapse (Moderate bump + sharp orientation flip)
-            val isSoftSlumpCandidate = svm in 1.6..impactG && deltaOrient >= 60.0 && tiltDeg >= 58.0
+            val isSoftSlumpCandidate = !isWristShaking && svm in 1.6..impactG && deltaOrient >= 60.0 && tiltDeg >= 58.0
 
             if (isHardFallCandidate || isSoftSlumpCandidate) {
                 pendingFallType = if (isHardFallCandidate) "HARD_FALL" else "SOFT_SLUMP_STROKE_SUSPECT"
@@ -672,10 +692,11 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     return
                 }
 
-                // Soft slump additionally requires HR anomaly or sustained immobility
+                // Soft slump additionally requires valid HR anomaly (ignoring 0 = sensor absent) or sustained immobility
                 if (pendingFallType == "SOFT_SLUMP_STROKE_SUSPECT") {
-                    val hrDelta = abs(lastHr - baselineHrBeforeImpact)
-                    val hrAbnormal = lastHr < 48 || lastHr > 120 || hrDelta >= 20
+                    val hasValidHr = lastHr > 0
+                    val hrDelta = if (hasValidHr && baselineHrBeforeImpact > 0) abs(lastHr - baselineHrBeforeImpact) else 0
+                    val hrAbnormal = hasValidHr && (lastHr in 1..47 || lastHr > 130 || hrDelta >= 20)
                     if (!hrAbnormal && stillRatio < 0.85) {
                         fusionPhase = "REJECTED_POST_IMPACT_MOTION"
                         WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)

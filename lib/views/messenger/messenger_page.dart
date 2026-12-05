@@ -55,6 +55,7 @@ class _MessengerPageState extends State<MessengerPage> {
     } else if (!WatchSyncManager.kIsTesting) {
       _refreshAll();
       ChatService.instance.addMessageListener(_onRealtimeMessage);
+      ChatService.instance.addInboxListener(_onInboxEvent);
     }
   }
 
@@ -62,11 +63,17 @@ class _MessengerPageState extends State<MessengerPage> {
   void dispose() {
     if (!WatchSyncManager.kIsTesting && widget.initialRooms == null) {
       ChatService.instance.removeMessageListener(_onRealtimeMessage);
+      ChatService.instance.removeInboxListener(_onInboxEvent);
     }
     super.dispose();
   }
 
   void _onRealtimeMessage(Map<String, dynamic> _) {
+    if (!mounted || WatchSyncManager.kIsTesting) return;
+    _refreshAll(silent: true);
+  }
+
+  void _onInboxEvent(String _, Map<String, dynamic> __) {
     if (!mounted || WatchSyncManager.kIsTesting) return;
     _refreshAll(silent: true);
   }
@@ -88,6 +95,7 @@ class _MessengerPageState extends State<MessengerPage> {
         ChatService.instance.getContacts(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
       ]);
       if (!mounted) return;
+      appProvider.syncUnreadFromInbox(results[0]);
       setState(() {
         _rooms = results[0];
         _contacts = results[1];
@@ -272,9 +280,42 @@ class _MessengerPageState extends State<MessengerPage> {
   void _checkPendingDirectChatNavigation(AppProvider appProvider) {
     if (_handledPendingNav || WatchSyncManager.kIsTesting) return;
     final pending = appProvider.consumePendingChatTarget();
-    final targetUserId = pending['targetUserId'];
-    final targetName = pending['targetName'] ?? 'Người thân';
-    if (targetUserId != null && targetUserId.isNotEmpty) {
+    final pendingRoomId = (pending['roomId'] ?? '').trim();
+    final targetUserId = (pending['targetUserId'] ?? '').trim();
+    final targetName = (pending['targetName'] ?? 'Người thân').trim();
+    if (pendingRoomId.isNotEmpty) {
+      _handledPendingNav = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        Map<String, dynamic>? matched = _rooms
+            .where((r) => (r['id'] ?? r['_id'] ?? '').toString() == pendingRoomId)
+            .firstOrNull;
+        if (matched == null) {
+          await _refreshAll(silent: true);
+          if (!mounted) return;
+          matched = _rooms
+              .where((r) => (r['id'] ?? r['_id'] ?? '').toString() == pendingRoomId)
+              .firstOrNull;
+        }
+        if (matched != null) {
+          await _openRoomScreen(matched, fallbackTitle: targetName);
+        } else {
+          await _openRoomScreen(
+            {
+              'id': pendingRoomId,
+              'displayTitle': targetName.isNotEmpty ? targetName : 'Cuộc trò chuyện',
+              'roomType': 'DIRECT',
+              'isFriend': true,
+              'canMessage': true,
+            },
+            fallbackTitle: targetName,
+          );
+        }
+        if (mounted) _handledPendingNav = false;
+      });
+      return;
+    }
+    if (targetUserId.isNotEmpty) {
       _handledPendingNav = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
@@ -818,6 +859,11 @@ class _MessengerPageState extends State<MessengerPage> {
     final isFriend = isDirect ? (room['isFriend'] != false) : true;
     final canCall = !isIncident && peerId.isNotEmpty && isFriend && room['canCall'] != false;
     final initials = title.trim().isNotEmpty ? title.trim()[0].toUpperCase() : 'G';
+    final appProvider = context.read<AppProvider>();
+    final liveUnread = appProvider.unreadCountForRoom(roomId);
+    final serverUnread = (room['unreadCount'] as num?)?.toInt() ?? 0;
+    final unreadCount = liveUnread > 0 ? liveUnread : serverUnread;
+    final hasUnread = unreadCount > 0;
 
     return GestureDetector(
       key: Key('inbox_room_$roomId'),
@@ -869,22 +915,60 @@ class _MessengerPageState extends State<MessengerPage> {
                         title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.title.copyWith(fontSize: 15),
+                        style: AppTextStyles.title.copyWith(
+                          fontSize: 15,
+                          fontWeight: hasUnread ? FontWeight.w800 : FontWeight.w700,
+                        ),
                       ),
                     ),
                     if (timeStr.isNotEmpty)
                       Text(
                         timeStr,
-                        style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary, fontSize: 11),
+                        style: AppTextStyles.caption.copyWith(
+                          color: hasUnread ? AppColors.primary : AppColors.textSecondary,
+                          fontWeight: hasUnread ? FontWeight.w700 : FontWeight.w500,
+                          fontSize: 11,
+                        ),
                       ),
                   ],
                 ),
                 const SizedBox(height: 3),
-                Text(
-                  preview,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyles.body.copyWith(color: AppColors.textSecondary, fontSize: 13),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        preview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.body.copyWith(
+                          color: hasUnread ? AppColors.textPrimary : AppColors.textSecondary,
+                          fontWeight: hasUnread ? FontWeight.w700 : FontWeight.w400,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    if (hasUnread) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        key: Key('room_unread_badge_$roomId'),
+                        constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.destructive,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          unreadCount > 99 ? '99+' : '$unreadCount',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ],
             ),
@@ -991,6 +1075,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
   late bool _isReadOnly;
   String? _friendConnectionId;
   bool _sendingFriendAction = false;
+  AppProvider? _appProviderRef;
 
   @override
   void initState() {
@@ -1012,6 +1097,16 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       ChatService.instance.joinRoom(widget.roomId);
       ChatService.instance.addMessageListener(_onRealtimeMessage);
     }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _appProviderRef = context.read<AppProvider>();
+      if (widget.localThreadId == null && widget.initialMessages == null) {
+        _appProviderRef!.setActiveChatRoom(widget.roomId);
+      } else if (widget.localThreadId != null) {
+        unawaited(_appProviderRef!.markThreadRead(widget.localThreadId!));
+      }
+    });
   }
 
   @override
@@ -1031,6 +1126,9 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
 
   @override
   void dispose() {
+    if (_appProviderRef?.activeChatRoomId == widget.roomId) {
+      _appProviderRef!.setActiveChatRoom(null);
+    }
     if (widget.localThreadId == null && widget.initialMessages == null && !WatchSyncManager.kIsTesting) {
       ChatService.instance.removeMessageListener(_onRealtimeMessage);
       ChatService.instance.leaveRoom(widget.roomId);
@@ -1094,6 +1192,11 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       }
       _messages.add(data);
     });
+    final myId = _appProviderRef?.user?.id ?? '';
+    final senderId = (data['senderId'] ?? '').toString();
+    if (senderId.isNotEmpty && senderId != myId) {
+      unawaited(_appProviderRef?.markChatRoomAsRead(widget.roomId) ?? Future<void>.value());
+    }
     _scrollToBottom();
   }
 
@@ -1954,6 +2057,79 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
         );
         break;
 
+      case 'SOCIAL_SHARE':
+        final shareCategory = (meta['category'] ?? 'STATUS').toString().toUpperCase();
+        final shareAuthor = (meta['authorName'] ?? 'SafeFeed').toString();
+        final shareUrl = (meta['url'] ?? '').toString().trim();
+        body = Container(
+          key: Key('msg_social_share_$msgId'),
+          constraints: const BoxConstraints(maxWidth: 270),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF5F3FF),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFF7C3AED).withValues(alpha: 0.45)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.auto_awesome_rounded, color: Color(0xFF7C3AED), size: 17),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Chia sẻ từ SafeFeed · $shareCategory',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF5B21B6),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                content,
+                style: const TextStyle(
+                  color: Color(0xFF1E293B),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13.5,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Đăng bởi $shareAuthor',
+                style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+              ),
+              if (shareUrl.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final uri = Uri.tryParse(shareUrl);
+                      if (uri != null && await canLaunchUrl(uri)) {
+                        await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      }
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF6D28D9),
+                      side: const BorderSide(color: Color(0xFF7C3AED)),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                    ),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                    label: const Text('Mở liên kết', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+        break;
       case 'SAFETY_CARD':
         final cardType = (meta['cardType'] ?? 'LOCATION').toString();
         final lat = double.tryParse(meta['lat']?.toString() ?? '');

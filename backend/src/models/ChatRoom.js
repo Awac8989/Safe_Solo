@@ -10,6 +10,7 @@ const ChatRoomSchema = new mongoose.Schema(
     participantIds: { type: [String], default: [], index: true },
     responderIds: { type: [String], default: [] },
     status: { type: String, enum: ['ACTIVE', 'READ_ONLY'], default: 'ACTIVE' },
+    lastReadAtByUser: { type: Map, of: Date, default: () => ({}) },
     metadata: { type: mongoose.Schema.Types.Mixed, default: null },
     closedAt: { type: Date, default: null },
   },

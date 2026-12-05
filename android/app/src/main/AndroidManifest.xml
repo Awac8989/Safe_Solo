@@ -55,6 +55,9 @@
         <meta-data
             android:name="com.google.android.geo.API_KEY"
             android:value="${GOOGLE_MAPS_API_KEY}" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="safesolo_messages" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -89,6 +92,8 @@
                 <data android:scheme="safesolo" android:host="ping_circle" />
                 <data android:scheme="safesolo" android:host="share_location" />
                 <data android:scheme="safesolo" android:host="auth" />
+                <data android:scheme="safesolo" android:host="chat" />
+                <data android:scheme="safesolo" android:host="messenger" />
             </intent-filter>
         </activity>
 

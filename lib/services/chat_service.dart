@@ -42,11 +42,23 @@ class ChatService {
   final _client = http.Client();
 
   final List<Function(Map<String, dynamic>)> _messageListeners = [];
+  final List<Function(String, Map<String, dynamic>)> _inboxListeners = [];
   final List<Function(Map<String, dynamic>)> _momentListeners = [];
   final List<Function(String, Map<String, dynamic>)> _momentUpdateListeners = [];
   final List<Function(String, Map<String, dynamic>)> _radarListeners = [];
   final List<Function(String, Map<String, dynamic>)> _callListeners = [];
   final List<Function(String, Map<String, dynamic>)> _socialListeners = [];
+  final Set<String> _joinedRoomIds = {};
+
+  void addInboxListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    if (!_inboxListeners.contains(listener)) {
+      _inboxListeners.add(listener);
+    }
+  }
+
+  void removeInboxListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    _inboxListeners.remove(listener);
+  }
 
   void addSocialListener(Function(String eventName, Map<String, dynamic> payload) listener) {
     if (!_socialListeners.contains(listener)) {
@@ -183,6 +195,9 @@ class ChatService {
 
     _socket!.onConnect((_) {
       debugPrint('ChatService connected to socket ($targetUrl, userId=$_userId)');
+      for (final roomId in List<String>.from(_joinedRoomIds)) {
+        _socket?.emit('join_rescue_room', roomId);
+      }
     });
 
     _socket!.onDisconnect((_) {
@@ -249,7 +264,16 @@ class ChatService {
       });
     }
 
-    // Real Friend Requests & 1-Tap Safety Ping Events (Nhóm 19)
+    for (final inboxEv in const ['inbox:updated', 'inbox:read']) {
+      _socket!.on(inboxEv, (data) {
+        final payload = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+        for (final listener in List.of(_inboxListeners)) {
+          listener(inboxEv, payload);
+        }
+      });
+    }
+
+    // Real Friend Requests, 1-Tap Safety Ping & Mini Social Feed Events (Nhóm 19 & Nhóm 46)
     const socialEvents = [
       'friend:request_received',
       'friend:request_accepted',
@@ -257,6 +281,10 @@ class ChatService {
       'family:ping_received',
       'family:ping_responded',
       'toc:official_document_issued',
+      'social:post_created',
+      'social:post_reacted',
+      'social:comment_added',
+      'social:post_deleted',
     ];
     for (final event in socialEvents) {
       _socket!.on(event, (data) {
@@ -317,6 +345,7 @@ class ChatService {
     _socket = null;
     _token = null;
     _userId = null;
+    _joinedRoomIds.clear();
   }
 
   void emitRaw(String event, dynamic payload) {
@@ -326,14 +355,20 @@ class ChatService {
   }
 
   void joinRoom(String roomId) {
+    final clean = roomId.trim();
+    if (clean.isEmpty) return;
+    _joinedRoomIds.add(clean);
     if (_socket != null && _socket!.connected) {
-      _socket!.emit('join_rescue_room', roomId);
+      _socket!.emit('join_rescue_room', clean);
     }
   }
 
   void leaveRoom(String roomId) {
+    final clean = roomId.trim();
+    if (clean.isEmpty) return;
+    _joinedRoomIds.remove(clean);
     if (_socket != null && _socket!.connected) {
-      _socket!.emit('leave_rescue_room', roomId);
+      _socket!.emit('leave_rescue_room', clean);
     }
   }
 
@@ -382,6 +417,20 @@ class ChatService {
       }
     }
     throw Exception('Failed to load inbox: ${response.statusCode}');
+  }
+
+  Future<void> markRoomAsRead(
+    String roomId, {
+    String? token,
+    String? userId,
+  }) async {
+    final clean = roomId.trim();
+    if (clean.isEmpty) return;
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$clean/read');
+    await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+    );
   }
 
   Future<List<Map<String, dynamic>>> getContacts({String? token, String? userId}) async {

@@ -522,6 +522,102 @@ async function sendHeroDispatchPush(volunteerId, fuzzedPayload = {}) {
   }
 }
 
+/**
+ * Nhóm 46: Đẩy thông báo tin nhắn chat ưu tiên cao (FCM Push) cho người nhận khi app nền/tắt.
+ * Sử dụng channel riêng 'safesolo_messages' để có âm thanh, rung, heads-up banner & tap mở đúng phòng chat.
+ */
+async function sendChatMessagePush({
+  recipientIds = [],
+  roomId = '',
+  messageId = '',
+  senderId = '',
+  senderName = 'Người thân SafeSolo',
+  preview = 'Bạn có tin nhắn mới',
+  messageType = 'TEXT',
+  roomType = 'DIRECT',
+  roomTitle = '',
+} = {}) {
+  try {
+    const cleanSender = String(senderId || '').trim();
+    const cleanRecipients = [...new Set(
+      (recipientIds || [])
+        .map((id) => String(id || '').trim())
+        .filter((id) => id && id !== cleanSender),
+    )];
+    if (!cleanRecipients.length || !roomId) {
+      return { skipped: true, reason: 'No recipients or roomId', tokens: 0 };
+    }
+
+    const users = await User.find({
+      _id: { $in: cleanRecipients },
+      isActive: { $ne: false },
+    }).select('_id pushTokens').lean();
+
+    const tokens = normalizeTokens(
+      users.flatMap((u) => (Array.isArray(u.pushTokens) ? u.pushTokens : [])),
+    );
+    if (!tokens.length || !isConfigured() || !ensureInitialized()) {
+      return {
+        skipped: true,
+        reason: tokens.length ? 'FCM not configured' : 'No recipient push tokens',
+        tokens: tokens.length,
+      };
+    }
+
+    const title =
+      roomType === 'GROUP' || roomType === 'INCIDENT'
+        ? `${senderName} · ${roomTitle || 'SafeSolo Chat'}`
+        : senderName;
+    const body = String(preview || 'Bạn có tin nhắn mới').slice(0, 180);
+    const dataPayload = {
+      type: 'CHAT_MESSAGE',
+      channelId: 'safesolo_messages',
+      roomId: String(roomId),
+      messageId: String(messageId || ''),
+      senderId: cleanSender,
+      senderName: String(senderName || 'Người thân'),
+      messageType: String(messageType || 'TEXT'),
+      roomType: String(roomType || 'DIRECT'),
+      roomTitle: String(roomTitle || ''),
+      preview: body,
+    };
+
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens,
+      notification: { title, body },
+      data: dataPayload,
+      android: {
+        priority: 'high',
+        notification: {
+          channelId: 'safesolo_messages',
+          sound: 'default',
+          tag: `chat_${roomId}`,
+        },
+      },
+      apns: {
+        headers: {
+          'apns-priority': '10',
+        },
+        payload: {
+          aps: {
+            alert: { title, body },
+            sound: 'default',
+            'thread-id': `chat_${roomId}`,
+          },
+        },
+      },
+    });
+
+    return {
+      skipped: false,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+    };
+  } catch (err) {
+    return { skipped: true, reason: err.message };
+  }
+}
+
 module.exports = {
   ensureInitialized,
   isConfigured,
@@ -530,4 +626,5 @@ module.exports = {
   sendAlertFanout,
   sendDirectToUser,
   sendHeroDispatchPush,
+  sendChatMessagePush,
 };

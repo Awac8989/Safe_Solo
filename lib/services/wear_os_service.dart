@@ -138,11 +138,16 @@ class WearOsService extends ChangeNotifier {
 
     WatchSyncManager.instance.initialize();
     if (!WatchSyncManager.kIsTesting) {
-      startMotionMonitoring();
-      WatchHardwareSensorService.instance.addListener(_onHardwareSensorChanged);
-      WatchHardwareSensorService.instance.initialize();
+      // Nhóm 46 Fix: Chỉ tự động bật luồng cảm biến cổ tay trên Wear OS Watch thật — KHÔNG đọc gia tốc điện thoại!
+      if (WatchSyncManager.instance.isRunningOnWatch) {
+        startMotionMonitoring();
+        WatchHardwareSensorService.instance.addListener(_onHardwareSensorChanged);
+        WatchHardwareSensorService.instance.initialize();
+      }
     }
   }
+
+  DateTime? _lastCrashTriggerAt;
 
   void _onHardwareSensorChanged() {
     final hw = WatchHardwareSensorService.instance;
@@ -155,31 +160,19 @@ class WearOsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Bật giám sát liên tục cảm biến gia tốc MEMS 3 trục
+  /// Bật giám sát liên tục cảm biến gia tốc MEMS 3 trục (CHỈ dành cho thiết bị đồng hồ Wear OS)
   void startMotionMonitoring() {
     if (_accelerometerSub != null) return;
     _isFallMonitoringActive = true;
 
-    if (WatchSyncManager.kIsTesting || WatchSyncManager.instance.isRunningOnWatch) {
-      // Nhóm 34 Fix: Trên Galaxy Watch 5 đã có native WatchSensorForegroundService / EventChannel đọc 3 trục —
-      // tránh đăng ký trùng sensors_plus gây nạp kép FallFusionEngine!
+    // Nhóm 46 Fix: Trên điện thoại (!isRunningOnWatch) tuyệt đối KHÔNG đọc sensors_plus vào WearOsService;
+    // Trên Watch 5 thật đã có native WatchSensorForegroundService / EventChannel — tránh đăng ký kép!
+    if (WatchSyncManager.kIsTesting || !WatchSyncManager.instance.isRunningOnWatch) {
       notifyListeners();
       return;
     }
 
-    try {
-      _accelerometerSub = accelerometerEventStream().listen(
-        _onAccelerometerData,
-        onError: (err) {
-          debugPrint('WearOsService Accelerometer error: $err');
-          _accelerometerSub?.cancel();
-          _accelerometerSub = null;
-        },
-        cancelOnError: true,
-      );
-    } catch (e) {
-      debugPrint('Accelerometer stream not supported on this platform: $e');
-    }
+    // Even on Wear OS watch, native WatchSensorForegroundService feeds FallFusionEngine via EventChannel.
     notifyListeners();
   }
 
@@ -215,9 +208,17 @@ class WearOsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Xử lý dữ liệu gia tốc kế thời gian thực qua Bộ lọc Fusion 3 Pha (IMU >= 2.5G + Bất động 4s + Off-Body + PPG)
+  @visibleForTesting
+  void handleAccelerometerSampleForTest(AccelerometerEvent event) {
+    _onAccelerometerData(event);
+  }
+
+  /// Xử lý dữ liệu gia tốc kế thời gian thực qua Bộ lọc Fusion 3 Pha (CHỈ chạy trên đồng hồ Wear OS)
   void _onAccelerometerData(AccelerometerEvent event) {
     if (_isOffWrist || !_isFallMonitoringActive) return;
+    if (!WatchSyncManager.instance.isRunningOnWatch && !WatchSyncManager.kIsTesting) {
+      return;
+    }
 
     // Chuyển m/s^2 sang đơn vị g (1g ≈ 9.80665 m/s^2)
     final axG = event.x / 9.80665;
@@ -238,14 +239,22 @@ class WearOsService extends ChangeNotifier {
     _currentSvmG = FallFusionEngine.instance.currentSvmG;
     _currentTiltAngle = FallFusionEngine.instance.impactTiltAngle;
 
-    // 1. Kiểm tra va chạm tai nạn giao thông xung lực mạnh (Vehicular Crash >= 4.5g)
+    // 1. Kiểm tra va chạm tai nạn giao thông xung lực cực mạnh (chỉ Watch thật, >= 5.5g + nghiêng >= 45° + cooldown 60s)
     final crashResult = _ai.evaluateVehicularCrash(
       ax: axG,
       ay: ayG,
       az: azG,
     );
+    final crashCooldownOk = _lastCrashTriggerAt == null ||
+        DateTime.now().difference(_lastCrashTriggerAt!).inSeconds >= 60;
 
-    if (crashResult.isSevereCrash && !_isCountdownActive && !_isOffWrist) {
+    if (crashResult.isSevereCrash &&
+        crashResult.svmG >= 5.5 &&
+        crashResult.tiltAngleDegrees >= 45.0 &&
+        crashCooldownOk &&
+        !_isCountdownActive &&
+        !_isOffWrist) {
+      _lastCrashTriggerAt = DateTime.now();
       _triggerAccidentCrashAlert(
         svm: crashResult.svmG,
         tilt: crashResult.tiltAngleDegrees,
@@ -289,7 +298,9 @@ class WearOsService extends ChangeNotifier {
     _lastFallDetectedAt = DateTime.now();
     _currentSvmG = svm;
     _currentTiltAngle = tilt;
-    _heartRate = 138; // Tim đập mạnh sau cú va chạm sốc
+    if (isSimulated && _heartRate == 0) {
+      _heartRate = 138; // Chỉ mô phỏng nhịp tim sốc khi đang chạy kịch bản demo giả lập
+    }
 
     _syncToPedometer();
     WatchSyncManager.instance.emitAccidentCrashAlert(

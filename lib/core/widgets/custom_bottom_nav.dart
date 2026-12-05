@@ -52,7 +52,8 @@ class CustomBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    context.watch<AppProvider>().language;
+    final appProvider = context.watch<AppProvider>();
+    final unreadChatCount = appProvider.totalUnreadChatCount;
     final strings = AppStrings.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -130,12 +131,45 @@ class CustomBottomNav extends StatelessWidget {
                                     ? Border.all(color: AppDarkColors.border)
                                     : null,
                               ),
-                              child: Icon(
-                                isActive ? item.activeIcon : item.icon,
-                                size: 22,
-                                color: isActive
-                                    ? activeColor
-                                    : inactiveColor,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Icon(
+                                    isActive ? item.activeIcon : item.icon,
+                                    size: 22,
+                                    color: isActive
+                                        ? activeColor
+                                        : inactiveColor,
+                                  ),
+                                  if (item.tab == BottomTab.messages && unreadChatCount > 0)
+                                    Positioned(
+                                      right: -10,
+                                      top: -6,
+                                      child: Container(
+                                        key: const Key('bottom_nav_messages_unread_badge'),
+                                        constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+                                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.destructive,
+                                          borderRadius: BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: navBg,
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Text(
+                                          unreadChatCount > 99 ? '99+' : '$unreadChatCount',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w800,
+                                            height: 1.1,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ),

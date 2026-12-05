@@ -20,17 +20,20 @@ class FalseAlarmVerificationDialog extends StatefulWidget {
     required this.incidentType,
     this.details,
     this.initialSeconds = 20,
+    this.triggerSosOnEscalate = true,
   });
 
   final String incidentType;
   final String? details;
   final int initialSeconds;
+  final bool triggerSosOnEscalate;
 
   static Future<bool?> show(
     BuildContext context, {
     required String incidentType,
     String? details,
     int initialSeconds = 20,
+    bool triggerSosOnEscalate = true,
   }) {
     return showDialog<bool>(
       context: context,
@@ -39,6 +42,7 @@ class FalseAlarmVerificationDialog extends StatefulWidget {
         incidentType: incidentType,
         details: details,
         initialSeconds: initialSeconds,
+        triggerSosOnEscalate: triggerSosOnEscalate,
       ),
     );
   }
@@ -100,15 +104,17 @@ class _FalseAlarmVerificationDialogState
     // Chống bắn đúp 2-3 lần & double Navigator.pop()!
     if (!mounted || _hasHandledEscalation) return;
     _hasHandledEscalation = true;
-    unawaited(
-      context.read<AppProvider>().triggerUnifiedSos(
-        incidentType: widget.incidentType,
-        details: widget.details,
-        severity: 2,
-        severityLevel: 'P1_CRITICAL',
-        openSosMap: false,
-      ),
-    );
+    if (widget.triggerSosOnEscalate) {
+      unawaited(
+        context.read<AppProvider>().triggerUnifiedSos(
+          incidentType: widget.incidentType,
+          details: widget.details,
+          severity: 2,
+          severityLevel: 'P1_CRITICAL',
+          openSosMap: false,
+        ),
+      );
+    }
     if (Navigator.of(context, rootNavigator: true).canPop()) {
       Navigator.of(context, rootNavigator: true).pop(true);
     }

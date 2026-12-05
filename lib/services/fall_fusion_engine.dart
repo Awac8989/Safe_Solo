@@ -121,6 +121,8 @@ class FallFusionEngine extends ChangeNotifier {
   int _stillSamples = 0;
   int _activeSamples = 0;
   double _stillnessRatio = 1.0;
+  final List<DateTime> _oscillationPeaks = [];
+  DateTime? _lastOscillationPeakAt;
 
   // Gyroscope state
   bool _hasGyroSamples = false;
@@ -450,8 +452,28 @@ class FallFusionEngine extends ChangeNotifier {
           : 0.0;
       final hasBaroDrop = _hasBarometerSamples && _baroAltitudeDeltaM <= -0.40;
 
+      // Nhóm 46: Lọc rung lắc nhịp điệu lặp lại (>= 3 đỉnh >= 1.85g trong 1.2s) không kèm rơi tự do / sụt áp
+      if (svm >= 1.85 &&
+          (_lastOscillationPeakAt == null ||
+              now.difference(_lastOscillationPeakAt!).inMilliseconds >= 120)) {
+        _lastOscillationPeakAt = now;
+        _oscillationPeaks.add(now);
+      }
+      _oscillationPeaks.removeWhere(
+        (t) => now.difference(t).inMilliseconds > 1200,
+      );
+      final isRhythmicShake = _oscillationPeaks.length >= 3;
+
       // Nhánh A: Hard Fall (SVM >= impactThresholdG)
       if (svm >= impactThresholdG) {
+        if (isRhythmicShake && !hadFreeFall && !hasBaroDrop) {
+          _peakSvmG = _currentSvmG;
+          _rejectFalseAlarm(
+            FallFusionPhase.rejectedLowRotationBump,
+            'Phát hiện rung lắc nhịp điệu lặp lại (${_oscillationPeaks.length} nhịp/1.2s) -> Chặn báo động giả',
+          );
+          return;
+        }
         if (_isOffWrist) {
           _peakSvmG = _currentSvmG;
           _impactTiltAngle = double.parse(tiltDeg.toStringAsFixed(1));
@@ -610,11 +632,14 @@ class FallFusionEngine extends ChangeNotifier {
   }
 
   void _enterPhase3PpgAndCountdown(DateTime now) {
+    final shouldProceed = _evaluatePpgAndConfidence();
+    if (!shouldProceed) {
+      return; // ML-1 rejected false alarm before entering countdown
+    }
     _phase = FallFusionPhase.ppgAndCountdown;
     _lastTriggerAt = now;
     _countdownRemaining = countdownSeconds;
     _recoveryStepsInCountdown = 0;
-    _evaluatePpgAndConfidence();
     notifyListeners();
 
     onPhase3CountdownStarted?.call(_countdownRemaining, _peakSvmG, _ppgAnomalyReason);
@@ -645,7 +670,7 @@ class FallFusionEngine extends ChangeNotifier {
     });
   }
 
-  void _evaluatePpgAndConfidence() {
+  bool _evaluatePpgAndConfidence() {
     final reasons = <String>[];
     double conf = 0.68;
 
@@ -738,8 +763,20 @@ class FallFusionEngine extends ChangeNotifier {
         conf = math.max(conf, pred.confidence);
       } else if (pred.isEmergency) {
         conf = (conf * 0.6 + pred.confidence * 0.4).clamp(0.0, 0.99);
-      } else if (pred.isFalseAlarm && pred.confidence >= 0.85) {
+      } else if (pred.isFalseAlarm && pred.confidence >= 0.80) {
         _mlFalseAlarmsSuppressedCount++;
+        final hasAcuteVitalsEmergency =
+            _heartRate >= 115 ||
+            (_heartRate > 0 && _heartRate <= 48) ||
+            (_spO2 > 0 && _spO2 < 92);
+        if (!hasAcuteVitalsEmergency &&
+            _detectedFallType != DetectedFallType.softSlumpStrokeSuspect) {
+          _rejectFalseAlarm(
+            FallFusionPhase.rejectedLowRotationBump,
+            'AI ML-1 xác định chuyển động bình thường (${pred.predictedClass.name}, ${(pred.confidence * 100).round()}%) -> Chặn báo động giả',
+          );
+          return false;
+        }
       }
     }
 
@@ -753,6 +790,7 @@ class FallFusionEngine extends ChangeNotifier {
       _ppgAnomalyReason = reasons.join(' · ');
     }
     _fusionConfidence = double.parse(conf.clamp(0.0, 0.99).toStringAsFixed(2));
+    return true;
   }
 
   /// Xác nhận hết 15s (hoặc dùng trong unit test để chốt Pha 3) -> Phát SOS Fusion
@@ -860,6 +898,8 @@ class FallFusionEngine extends ChangeNotifier {
     countdownSeconds = defaultCountdownSeconds;
     _gForceWaveform.clear();
     _ppgWaveform.clear();
+    _oscillationPeaks.clear();
+    _lastOscillationPeakAt = null;
     notifyListeners();
   }
 

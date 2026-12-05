@@ -11,11 +11,17 @@ const MIME_BY_EXT = {
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.heic': 'image/heic',
   '.svg': 'image/svg+xml',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
   '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
   '.pdf': 'application/pdf',
 };
 
@@ -144,16 +150,18 @@ async function persistUploadedFile(file, subdir = '') {
   const blobName = buildBlobName(cleanSubdir, cleanFilename);
   const { containerClient } = await getContainerClient(config);
   const blockBlobClient = containerClient.getBlockBlobClient(blobName);
-  const body = file.buffer
-    ? file.buffer
-    : await fs.promises.readFile(file.path);
+  const blobHTTPHeaders = {
+    blobContentType: inferContentType(cleanFilename, file.mimetype),
+    blobCacheControl: 'public, max-age=31536000, immutable',
+  };
 
-  await blockBlobClient.uploadData(body, {
-    blobHTTPHeaders: {
-      blobContentType: inferContentType(cleanFilename, file.mimetype),
-      blobCacheControl: 'public, max-age=31536000, immutable',
-    },
-  });
+  // Stream directly from disk when multer saved to disk (avoids loading 30MB videos into RAM)
+  if (file.path && !file.buffer) {
+    await blockBlobClient.uploadFile(file.path, { blobHTTPHeaders });
+  } else {
+    const body = file.buffer || (await fs.promises.readFile(file.path));
+    await blockBlobClient.uploadData(body, { blobHTTPHeaders });
+  }
 
   if (file.path && process.env.AZURE_STORAGE_KEEP_LOCAL !== 'true') {
     fs.promises.unlink(file.path).catch(() => { });
@@ -236,8 +244,36 @@ function createUploadProxyMiddleware() {
       }
 
       const props = await blobClient.getProperties();
+      const totalSize = Number(props.contentLength || 0);
       res.setHeader('Content-Type', props.contentType || inferContentType(relPath));
       res.setHeader('Cache-Control', props.cacheControl || 'public, max-age=31536000, immutable');
+      res.setHeader('Accept-Ranges', 'bytes');
+
+      const rangeHeader = String(req.headers.range || '').trim();
+      if (rangeHeader && totalSize > 0 && req.method === 'GET') {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+        if (match) {
+          const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+          const rawEnd = match[2] ? Number.parseInt(match[2], 10) : totalSize - 1;
+          const end = Math.min(Number.isFinite(rawEnd) ? rawEnd : totalSize - 1, totalSize - 1);
+          if (!Number.isFinite(start) || start < 0 || start > end || start >= totalSize) {
+            res.setHeader('Content-Range', `bytes */${totalSize}`);
+            return res.status(416).end();
+          }
+          const chunkSize = end - start + 1;
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+          res.setHeader('Content-Length', String(chunkSize));
+          const partialRes = await blobClient.download(start, chunkSize);
+          if (partialRes.readableStreamBody) {
+            partialRes.readableStreamBody.on('error', () => {
+              if (!res.headersSent) res.status(500).end();
+            });
+            return partialRes.readableStreamBody.pipe(res);
+          }
+        }
+      }
+
       if (props.contentLength != null) {
         res.setHeader('Content-Length', String(props.contentLength));
       }

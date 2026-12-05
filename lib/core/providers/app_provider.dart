@@ -44,6 +44,7 @@ import '../../services/stroke_defense_service.dart';
 import '../../services/offline_sos_service.dart';
 import '../../services/journey_anomaly_service.dart';
 import '../../services/native_alarm_bridge.dart';
+import '../../services/phone_motion_guard.dart';
 import '../../services/survival_siren_service.dart';
 import '../../models/disaster_alert_model.dart';
 import '../../models/circle_orbit_member.dart';
@@ -54,7 +55,8 @@ import '../../views/emergency/checkin_alarm_page.dart';
 import '../../views/emergency/false_alarm_verification_dialog.dart';
 import '../../views/heroes/hero_incoming_dispatch_page.dart';
 import '../../views/sos_map/sos_map_page.dart';
-import 'package:flutter/material.dart' show MaterialPageRoute, showDialog;
+import '../widgets/top_toast.dart';
+import 'package:flutter/material.dart' show Icons, MaterialPageRoute, showDialog;
 
 enum Mood { calm, happy, tired, sick, focused }
 
@@ -1319,6 +1321,107 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   String? _pendingChatRoomId;
   String? _pendingChatTargetUserId;
   String? _pendingChatTargetName;
+  String? _activeChatRoomId;
+  String? get activeChatRoomId => _activeChatRoomId;
+  final Map<String, int> _unreadByRoomId = {};
+  final Set<String> _recentNotifiedChatMsgIds = {};
+
+  Map<String, int> get unreadByRoomId => Map.unmodifiable(_unreadByRoomId);
+  int unreadCountForRoom(String roomId) => _unreadByRoomId[roomId] ?? 0;
+  int get totalUnreadChatCount =>
+      _unreadByRoomId.values.fold<int>(0, (sum, count) => sum + (count > 0 ? count : 0));
+
+  void setActiveChatRoom(String? roomId) {
+    final clean = roomId?.trim();
+    _activeChatRoomId = (clean == null || clean.isEmpty) ? null : clean;
+    if (_activeChatRoomId != null) {
+      unawaited(markChatRoomAsRead(_activeChatRoomId!));
+    }
+  }
+
+  Future<void> markChatRoomAsRead(String roomId, {bool notifyServer = true}) async {
+    final clean = roomId.trim();
+    if (clean.isEmpty) return;
+    final removed = _unreadByRoomId.remove(clean);
+    var localChanged = false;
+    _chatThreads = _chatThreads.map((t) {
+      if (t.id == clean && t.unread > 0) {
+        localChanged = true;
+        return t.copyWith(unread: 0);
+      }
+      return t;
+    }).toList();
+    if (removed != null || localChanged) {
+      notifyListeners();
+    }
+    if (notifyServer && !WatchSyncManager.kIsTesting) {
+      try {
+        await ChatService.instance.markRoomAsRead(
+          clean,
+          token: _authToken,
+          userId: _user?.id,
+        );
+      } catch (_) {}
+    }
+  }
+
+  void syncUnreadFromInbox(List<Map<String, dynamic>> rooms) {
+    var changed = false;
+    final seenIds = <String>{};
+    for (final room in rooms) {
+      final rid = (room['id'] ?? room['_id'] ?? '').toString().trim();
+      if (rid.isEmpty) continue;
+      seenIds.add(rid);
+      final rawUnread = (room['unreadCount'] as num?)?.toInt() ?? 0;
+      final effective = (_activeChatRoomId == rid) ? 0 : (rawUnread > 0 ? rawUnread : 0);
+      final prev = _unreadByRoomId[rid] ?? 0;
+      if (effective == 0) {
+        if (_unreadByRoomId.containsKey(rid)) {
+          _unreadByRoomId.remove(rid);
+          changed = true;
+        }
+      } else if (prev != effective) {
+        _unreadByRoomId[rid] = effective;
+        changed = true;
+      }
+    }
+    for (final existingId in _unreadByRoomId.keys.toList()) {
+      if (!seenIds.contains(existingId)) {
+        _unreadByRoomId.remove(existingId);
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _syncInboxUnreadCounts() async {
+    if (WatchSyncManager.kIsTesting) return;
+    final uid = _user?.id ?? '';
+    if ((_authToken == null || _authToken!.isEmpty) && uid.isEmpty) return;
+    try {
+      final rooms = await ChatService.instance.getInbox(
+        token: _authToken,
+        userId: uid,
+      );
+      syncUnreadFromInbox(rooms);
+    } catch (_) {}
+  }
+
+  void openChatRoomFromNotification({
+    String? roomId,
+    String? senderName,
+  }) {
+    requestOpenMessagesTab(
+      roomId: roomId,
+      targetName: senderName,
+    );
+    final nav = AppConstants.navigatorKey.currentState;
+    if (nav != null && nav.canPop()) {
+      nav.popUntil((route) => route.isFirst);
+    }
+  }
 
   void requestOpenMessagesTab({
     String? roomId,
@@ -1362,10 +1465,25 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if ((_authToken == null || _authToken!.isEmpty) && uid.isEmpty) return;
     ChatService.instance.connectSession(token: _authToken, userId: uid);
     ChatService.instance.addMessageListener(_onChatMessageReceived);
+    ChatService.instance.addInboxListener(_onInboxEventReceived);
     ChatService.instance.addRadarListener(_onRadarEventReceived);
     SafeCallService.instance.bindSocket();
     FriendService.instance.bindSession(token: _authToken, userId: uid);
+    NotificationService.instance.setChatNotificationTapHandler(
+      (roomId, {senderName}) => openChatRoomFromNotification(
+        roomId: roomId,
+        senderName: senderName,
+      ),
+    );
+    PushNotificationService.instance.setChatPushHandlers(
+      onTap: (roomId, {senderName}) => openChatRoomFromNotification(
+        roomId: roomId,
+        senderName: senderName,
+      ),
+      activeRoomIdProvider: () => _activeChatRoomId,
+    );
     _syncFamilyRoom();
+    unawaited(_syncInboxUnreadCounts());
     _bindNativeCheckinAlarmListener();
     unawaited(syncNativeCheckinAlarms());
   }
@@ -1786,6 +1904,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   Timer? _automationTimer;
   StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<UserAccelerometerEvent>? _accelerometerSubscription;
+  StreamSubscription<AccelerometerEvent>? _rawAccelerometerSubscription;
+  StreamSubscription<GyroscopeEvent>? _gyroscopeSubscription;
+  final PhoneMotionGuard _phoneMotionGuard = PhoneMotionGuard();
   StreamSubscription<StepCount>? _stepCountSubscription;
   StreamSubscription<Map<String, dynamic>>? _watchAlertSubscription;
   AppLocation? _homeAnchor;
@@ -1795,12 +1916,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   DateTime? _lastGeofenceCheckInAt;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   DateTime? _lastFallSignalAt;
-  DateTime? _lastShakeSignalAt;
-  DateTime? _fallCandidateAt;
-  DateTime? _lowMotionSince;
-  DateTime? _lastShakePeakAt;
   bool _wasOutsideHome = false;
-  final List<DateTime> _shakePeaks = [];
   int _stepsToday = 0;
   double _caloriesBurnedToday = 0;
   int? _stepBaseline;
@@ -1819,7 +1935,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (isVisible) {
       unawaited(BackgroundSafetyService.instance.stop());
       unawaited(refreshDisasterAlerts());
+      _restartRuntimeAutomation();
+      if (_user != null) {
+        ChatService.instance.connectSession(token: _authToken, userId: _user!.id);
+        unawaited(_syncInboxUnreadCounts());
+      }
     } else {
+      // Tạm dừng cảm biến foreground khi ra nền để không đọc trùng với BackgroundSafetyService
+      _stopForegroundMotionStreams();
       unawaited(_syncBackgroundSafetyService());
     }
   }
@@ -1827,6 +1950,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    ChatService.instance.removeMessageListener(_onChatMessageReceived);
+    ChatService.instance.removeInboxListener(_onInboxEventReceived);
+    ChatService.instance.removeRadarListener(_onRadarEventReceived);
     _watchAlertSubscription?.cancel();
     _connectivitySubscription?.cancel();
     _stopRuntimeAutomation();
@@ -5963,36 +6089,158 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
+  String _formatChatNotificationPreview(Map<String, dynamic> data) {
+    final msgType = (data['messageType'] ?? 'TEXT').toString().toUpperCase();
+    final content = (data['content'] ?? '').toString().trim();
+    final meta = data['metadata'] is Map
+        ? Map<String, dynamic>.from(data['metadata'] as Map)
+        : const <String, dynamic>{};
+    switch (msgType) {
+      case 'IMAGE':
+        final caption = (meta['caption'] ?? '').toString().trim();
+        return caption.isNotEmpty ? '📷 $caption' : '📷 Đã gửi một ảnh';
+      case 'AUDIO':
+      case 'VOICE_NOTE':
+        return '🎙️ Tin nhắn thoại';
+      case 'MOMENT_REPLY':
+        return content.isNotEmpty ? '📸 Trả lời Khoảnh khắc: $content' : '📸 Đã trả lời Khoảnh khắc';
+      case 'SAFETY_CARD':
+        final cardType = (meta['cardType'] ?? '').toString().toUpperCase();
+        if (cardType == 'SAFE_CHECKIN') return '✅ Xác nhận Bình An';
+        if (cardType == 'SAFETY_TIMER') return '⏱️ Đã chia sẻ Hẹn giờ An toàn';
+        return '📍 Đã chia sẻ vị trí & pin an toàn';
+      case 'CALL_LOG':
+        return content.isNotEmpty ? '📞 $content' : '📞 Nhật ký cuộc gọi';
+      case 'LOCATION':
+        return '📍 Đã chia sẻ vị trí';
+      case 'SOCIAL_SHARE':
+        return content.isNotEmpty ? '✨ Chia sẻ bài viết: $content' : '✨ Đã chia sẻ một bài viết';
+      default:
+        return content.isNotEmpty ? content : 'Bạn có tin nhắn mới';
+    }
+  }
+
+  @visibleForTesting
+  void handleIncomingChatMessageForTest(Map<String, dynamic> data) {
+    _onChatMessageReceived(data);
+  }
+
+  void _onInboxEventReceived(String eventName, Map<String, dynamic> data) {
+    final roomId = (data['roomId'] ?? '').toString().trim();
+    if (roomId.isEmpty) return;
+    if (eventName == 'inbox:read') {
+      if (_unreadByRoomId.remove(roomId) != null) {
+        notifyListeners();
+      }
+      return;
+    }
+    if (eventName == 'inbox:updated') {
+      final messageId = (data['messageId'] ?? '').toString().trim();
+      final senderId = (data['senderId'] ?? '').toString().trim();
+      if (senderId.isNotEmpty && senderId == (_user?.id ?? '')) return;
+      if (messageId.isNotEmpty && _recentNotifiedChatMsgIds.contains(messageId)) {
+        return; // Already handled by new_message
+      }
+      _onChatMessageReceived({
+        'id': messageId,
+        'roomId': roomId,
+        'senderId': senderId,
+        'senderName': data['senderName'],
+        'messageType': data['messageType'] ?? 'TEXT',
+        'content': data['preview'] ?? 'Bạn có tin nhắn mới',
+        'createdAt': data['createdAt'],
+      });
+    }
+  }
+
   void _onChatMessageReceived(Map<String, dynamic> data) {
-    if (data['roomId'] == null) return;
-    final roomId = data['roomId'] as String;
-    // Map backend roomId to local thread id if needed
-    // For now, assume threadId is roomId.
+    final roomId = (data['roomId'] ?? '').toString().trim();
+    if (roomId.isEmpty) return;
+
+    final rawId = (data['id'] ?? data['_id'] ?? '').toString().trim();
+    final messageId = rawId.isNotEmpty
+        ? rawId
+        : 'msg-$roomId-${DateTime.now().microsecondsSinceEpoch}';
+    if (rawId.isNotEmpty && _recentNotifiedChatMsgIds.contains(rawId)) {
+      return;
+    }
+    if (rawId.isNotEmpty) {
+      _recentNotifiedChatMsgIds.add(rawId);
+      if (_recentNotifiedChatMsgIds.length > 250) {
+        _recentNotifiedChatMsgIds.remove(_recentNotifiedChatMsgIds.first);
+      }
+    }
+
+    final senderMap = data['sender'] is Map
+        ? Map<String, dynamic>.from(data['sender'] as Map)
+        : null;
+    final senderName = (data['senderName'] ??
+            senderMap?['fullName'] ??
+            senderMap?['name'] ??
+            'Người thân SafeSolo')
+        .toString()
+        .trim();
+    final senderId = (data['senderId'] ?? senderMap?['id'] ?? senderMap?['_id'] ?? '')
+        .toString()
+        .trim();
+    final messageType = (data['messageType'] ?? 'TEXT').toString().toUpperCase();
+    final preview = _formatChatNotificationPreview(data);
+    final isMine = senderId.isNotEmpty && senderId == (_user?.id ?? '');
+    final isSystem = messageType == 'SYSTEM';
+    final isViewingRoom = _activeChatRoomId == roomId;
+
+    // 1. Update local cached thread if present
     final threadIndex = _chatThreads.indexWhere((t) => t.id == roomId);
-    if (threadIndex == -1) return;
+    if (threadIndex != -1) {
+      final thread = _chatThreads[threadIndex];
+      final alreadyExists = rawId.isNotEmpty && thread.messages.any((m) => m.id == rawId);
+      if (!alreadyExists) {
+        final incoming = ChatMessage(
+          id: messageId,
+          sender: senderName.isNotEmpty ? senderName : 'Người thân',
+          content: preview,
+          createdAt: DateTime.tryParse((data['createdAt'] ?? '').toString()) ?? DateTime.now(),
+          mine: isMine,
+        );
+        _chatThreads[threadIndex] = thread.copyWith(
+          preview: preview,
+          updatedAt: DateTime.now(),
+          unread: (isMine || isSystem || isViewingRoom) ? 0 : (thread.unread + 1),
+          messages: [...thread.messages, incoming],
+        );
+        _saveToStorage();
+      }
+    }
 
-    final senderName = data['sender']?['name'] ?? 'Ai đó';
-    final content = data['content'] ?? 'Tin nhắn';
-    final messageId = data['id'] ?? data['_id'] ?? 'msg-${DateTime.now().microsecondsSinceEpoch}';
-
-    final incoming = ChatMessage(
-      id: messageId,
-      sender: senderName,
-      content: content,
-      createdAt: DateTime.now(),
-      mine: data['senderId'] == _user?.id,
-    );
-
-    final thread = _chatThreads[threadIndex];
-    _chatThreads[threadIndex] = thread.copyWith(
-      preview: content,
-      updatedAt: DateTime.now(),
-      unread: thread.unread + 1,
-      messages: [...thread.messages, incoming],
-    );
+    // 2. Real-time unread tracking & OS / In-App Notification for ALL real rooms
+    if (!isMine && !isSystem) {
+      if (isViewingRoom) {
+        _unreadByRoomId.remove(roomId);
+        unawaited(markChatRoomAsRead(roomId));
+      } else {
+        _unreadByRoomId[roomId] = (_unreadByRoomId[roomId] ?? 0) + 1;
+        unawaited(
+          NotificationService.instance.showChatMessageNotification(
+            roomId: roomId,
+            senderName: senderName.isNotEmpty ? senderName : 'Người thân SafeSolo',
+            preview: preview,
+            messageId: messageId,
+          ),
+        );
+        if (_appIsVisible && !WatchSyncManager.kIsTesting) {
+          final ctx = AppConstants.navigatorKey.currentContext;
+          if (ctx != null && ctx.mounted) {
+            TopToast.show(
+              ctx,
+              message: '💬 $senderName: $preview',
+              icon: Icons.chat_bubble_rounded,
+            );
+          }
+        }
+      }
+    }
 
     notifyListeners();
-    _saveToStorage();
   }
 
   Future<void> _syncFamilyRoom() async {
@@ -6123,14 +6371,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       );
     }
 
-    if (_automation.fallDetection || _automation.shakeSos) {
-      try {
-        _accelerometerSubscription = userAccelerometerEventStream().listen(
-          (event) => unawaited(_handleMotionEvent(event)),
-          onError: (_) {},
-          cancelOnError: false,
-        );
-      } catch (_) {}
+    if (_appIsVisible && (_automation.fallDetection || _automation.shakeSos)) {
+      _startForegroundMotionStreams();
     }
 
     if (_automation.stepTrackingEnabled) {
@@ -6144,15 +6386,61 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
+  void _startForegroundMotionStreams() {
+    _stopForegroundMotionStreams();
+    _phoneMotionGuard.reset();
+    try {
+      _accelerometerSubscription = userAccelerometerEventStream().listen(
+        (event) => unawaited(_handleMotionEvent(event)),
+        onError: (_) {},
+        cancelOnError: false,
+      );
+    } catch (_) {}
+    if (_automation.fallDetection) {
+      try {
+        _rawAccelerometerSubscription = accelerometerEventStream().listen(
+          (event) => unawaited(_handleRawAccelerometerEvent(event)),
+          onError: (_) {},
+          cancelOnError: false,
+        );
+      } catch (_) {}
+      try {
+        _gyroscopeSubscription = gyroscopeEventStream().listen(
+          (event) {
+            _phoneMotionGuard.ingestGyroscope(
+              gxRad: event.x,
+              gyRad: event.y,
+              gzRad: event.z,
+            );
+          },
+          onError: (_) {},
+          cancelOnError: false,
+        );
+      } catch (_) {}
+    }
+  }
+
+  void _stopForegroundMotionStreams() {
+    try {
+      _accelerometerSubscription?.cancel();
+    } catch (_) {}
+    _accelerometerSubscription = null;
+    try {
+      _rawAccelerometerSubscription?.cancel();
+    } catch (_) {}
+    _rawAccelerometerSubscription = null;
+    try {
+      _gyroscopeSubscription?.cancel();
+    } catch (_) {}
+    _gyroscopeSubscription = null;
+  }
+
   void _stopRuntimeAutomation() {
     _automationTimer?.cancel();
     _automationTimer = null;
     _positionSubscription?.cancel();
     _positionSubscription = null;
-    try {
-      _accelerometerSubscription?.cancel();
-    } catch (_) {}
-    _accelerometerSubscription = null;
+    _stopForegroundMotionStreams();
     try {
       _stepCountSubscription?.cancel();
     } catch (_) {}
@@ -6304,6 +6592,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   Future<void> _triggerMotionEmergencyWithCountdown({
     required String signalType,
     required double magnitude,
+    double? peakTotalG,
+    double? orientationDeltaDeg,
+    double? stillnessRatio,
+    String? reason,
   }) async {
     final now = DateTime.now();
     unawaited(
@@ -6311,6 +6603,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         signalType: signalType,
         payload: {
           'magnitude': magnitude,
+          if (peakTotalG != null) 'peakTotalG': peakTotalG,
+          if (orientationDeltaDeg != null) 'orientationDeltaDeg': orientationDeltaDeg,
+          if (stillnessRatio != null) 'stillnessRatio': stillnessRatio,
+          if (reason != null && reason.isNotEmpty) 'reason': reason,
           'triggeredAt': now.toIso8601String(),
         },
       ).catchError((_) {}),
@@ -6327,19 +6623,22 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
     _isMotionVerificationOpen = true;
     try {
+      final detailCopy = (reason != null && reason.isNotEmpty)
+          ? reason
+          : 'Cảm biến phát hiện lực $signalType (${magnitude.toStringAsFixed(1)} m/s²)';
       final confirmed = await FalseAlarmVerificationDialog.show(
         navContext,
         incidentType: signalType == 'SHAKE_SOS' ? 'Lắc điện thoại khẩn cấp' : 'Cảm biến phát hiện té ngã',
-        details: 'Cảm biến phát hiện lực $signalType (${magnitude.toStringAsFixed(1)} m/s²)',
+        details: detailCopy,
         initialSeconds: 15,
+        triggerSosOnEscalate: false, // AppProvider owns the single unified SOS call below
       );
       if (confirmed == true) {
-        // Nhóm 29: Dùng triggerUnifiedSos chống bắn đúp & tự mở SosMapPage!
         unawaited(
           triggerUnifiedSos(
             incidentType: signalType == 'SHAKE_SOS' ? 'SHAKE_SOS' : 'FALL_DETECTED',
             severityLevel: 'P1_CRITICAL',
-            details: 'Kích hoạt tự động sau đếm ngược $signalType (${magnitude.toStringAsFixed(1)} m/s²)',
+            details: 'Kích hoạt tự động sau đếm ngược $signalType: $detailCopy',
             openSosMap: true,
           ),
         );
@@ -6351,72 +6650,48 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
-  Future<void> _handleMotionEvent(UserAccelerometerEvent event) async {
-    final now = DateTime.now();
-    final magnitude = math.sqrt(
-      event.x * event.x + event.y * event.y + event.z * event.z,
+  Future<void> _dispatchPhoneMotionTrigger(PhoneMotionTrigger trigger) async {
+    final signalType = trigger.type == PhoneMotionAlertType.shakeSos
+        ? 'SHAKE_SOS'
+        : 'FALL_DETECTED';
+    if (trigger.type == PhoneMotionAlertType.fallDetected) {
+      _lastFallSignalAt = trigger.timestamp;
+    }
+    await _triggerMotionEmergencyWithCountdown(
+      signalType: signalType,
+      magnitude: trigger.peakLinearMs2,
+      peakTotalG: trigger.peakTotalG,
+      orientationDeltaDeg: trigger.orientationDeltaDeg,
+      stillnessRatio: trigger.stillnessRatio,
+      reason: trigger.reason,
     );
+  }
 
-    if (_automation.shakeSos) {
-      final lastPeak = _lastShakePeakAt;
-      if (magnitude > 16 &&
-          (lastPeak == null ||
-              now.difference(lastPeak).inMilliseconds > 350)) {
-        _lastShakePeakAt = now;
-        _shakePeaks.add(now);
-        _shakePeaks.removeWhere(
-          (item) => now.difference(item).inSeconds > 2,
-        );
-        if (_shakePeaks.length >= 3 &&
-            (_lastShakeSignalAt == null ||
-                now.difference(_lastShakeSignalAt!).inSeconds > 45)) {
-          _lastShakeSignalAt = now;
-          _shakePeaks.clear();
-          await _triggerMotionEmergencyWithCountdown(
-            signalType: 'SHAKE_SOS',
-            magnitude: magnitude,
-          );
-        }
-      }
+  Future<void> _handleRawAccelerometerEvent(AccelerometerEvent event) async {
+    if (!_appIsVisible || !_automation.fallDetection) return;
+    final trigger = _phoneMotionGuard.ingestTotalAccelerometer(
+      ax: event.x,
+      ay: event.y,
+      az: event.z,
+      fallDetectionEnabled: _automation.fallDetection,
+    );
+    if (trigger != null) {
+      await _dispatchPhoneMotionTrigger(trigger);
     }
+  }
 
-    if (!_automation.fallDetection) {
-      return;
-    }
-
-    if (magnitude > 18) {
-      _fallCandidateAt = now;
-      _lowMotionSince = null;
-      return;
-    }
-
-    final candidate = _fallCandidateAt;
-    if (candidate == null) {
-      return;
-    }
-
-    if (now.difference(candidate).inSeconds > 12) {
-      _fallCandidateAt = null;
-      _lowMotionSince = null;
-      return;
-    }
-
-    if (magnitude < 1.2) {
-      _lowMotionSince ??= now;
-      if (_lowMotionSince != null &&
-          now.difference(_lowMotionSince!).inSeconds >= 4 &&
-          (_lastFallSignalAt == null ||
-              now.difference(_lastFallSignalAt!).inSeconds > 60)) {
-        _lastFallSignalAt = now;
-        _fallCandidateAt = null;
-        _lowMotionSince = null;
-        await _triggerMotionEmergencyWithCountdown(
-          signalType: 'FALL_DETECTED',
-          magnitude: magnitude,
-        );
-      }
-    } else if (magnitude > 3) {
-      _lowMotionSince = null;
+  Future<void> _handleMotionEvent(UserAccelerometerEvent event) async {
+    if (!_appIsVisible) return;
+    final trigger = _phoneMotionGuard.ingestUserAccelerometer(
+      ux: event.x,
+      uy: event.y,
+      uz: event.z,
+      fallDetectionEnabled: _automation.fallDetection,
+      shakeSosEnabled: _automation.shakeSos,
+      shakeSensitivity: _automation.shakeSensitivity,
+    );
+    if (trigger != null) {
+      await _dispatchPhoneMotionTrigger(trigger);
     }
   }
 

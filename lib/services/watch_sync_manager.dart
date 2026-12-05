@@ -1351,6 +1351,19 @@ class WatchSyncManager extends ChangeNotifier {
     if (!_isRunningOnWatch && packet.sender == WatchSender.phone) {
       return; // Bỏ qua gói tin do chính điện thoại vừa phát ra
     }
+    // Nhóm 46 Fix: Chặn vòng lặp nội bộ trên điện thoại khi chưa ghép đồng hồ thật (trừ kịch bản giả lập chủ động)
+    final isSimulatedPacket = packet.payload['isSimulated'] == true;
+    final isWatchEmergencyAction = packet.action == WatchAction.fallDetected ||
+        packet.action == WatchAction.accidentCrash ||
+        packet.action == WatchAction.freeFallImpact;
+    if (!_isRunningOnWatch &&
+        packet.sender == WatchSender.watch &&
+        isWatchEmergencyAction &&
+        !isSimulatedPacket &&
+        !_isPaired) {
+      debugPrint('[WatchSyncManager] Blocked unpaired phone loopback watch emergency packet: ${packet.action}');
+      return;
+    }
     if (!_markMessageProcessed(packet.messageId)) {
       return; // Bỏ qua gói tin trùng lặp (đã xử lý qua kênh nội bộ/poll khác)
     }
@@ -1936,6 +1949,10 @@ class WatchSyncManager extends ChangeNotifier {
     List<double>? ppgWaveform,
     Map<String, dynamic>? fusionMetadata,
   }) {
+    // Nhóm 46 Fix: Điện thoại không bao giờ tự phát gói tin WatchSender.watch thật (trừ demo giả lập)
+    if (!_isRunningOnWatch && !isSimulated && !kIsTesting) {
+      return;
+    }
     final fusion = FallFusionEngine.instance;
     sendPacket(WatchPacket.create(
       sender: WatchSender.watch,
@@ -1963,6 +1980,10 @@ class WatchSyncManager extends ChangeNotifier {
     String? accidentType,
     bool isSimulated = false,
   }) {
+    // Nhóm 46 Fix: Điện thoại không bao giờ tự phát gói tin WatchSender.watch thật (trừ demo giả lập)
+    if (!_isRunningOnWatch && !isSimulated && !kIsTesting) {
+      return;
+    }
     sendPacket(WatchPacket.create(
       sender: WatchSender.watch,
       type: WatchPacketType.emergency,

@@ -43,6 +43,11 @@ router.post('/:roomId/upload-voice', chatController.uploadVoice);
 // @access  Private
 router.post('/:roomId/messages', validate(chatSchemas.sendMessage), chatController.sendMessage);
 
+// @route   POST /api/chat/:roomId/read
+// @desc    Mark a chat room as read for the current user
+// @access  Private
+router.post('/:roomId/read', chatController.markRoomRead);
+
 // @route   GET /api/chat/:roomId/messages
 // @desc    Get messages from chat room
 // @access  Private

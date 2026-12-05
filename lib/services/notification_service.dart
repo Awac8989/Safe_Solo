@@ -16,6 +16,8 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
   bool _tzInitialized = false;
+  void Function(String roomId, {String? senderName})? _chatTapHandler;
+  String? _pendingColdStartPayload;
 
   static const int _medReminderBaseId = 4100;
   static const int _medReminderMaxSlots = 20;
@@ -26,6 +28,17 @@ class NotificationService {
         'SafeSolo Alerts',
         description: 'Safety alerts, SOS escalation, and overdue check-ins',
         importance: Importance.max,
+      );
+
+  static const AndroidNotificationChannel _messagesChannel =
+      AndroidNotificationChannel(
+        'safesolo_messages',
+        'SafeSolo Tin nhắn',
+        description: 'Thông báo tin nhắn 2 chiều từ bạn bè, gia đình và kênh cứu hộ',
+        importance: Importance.max,
+        playSound: true,
+        enableVibration: true,
+        showBadge: true,
       );
 
   static const AndroidNotificationChannel _remindersChannel =
@@ -64,10 +77,23 @@ class NotificationService {
             AndroidFlutterLocalNotificationsPlugin
           >();
       await androidImplementation?.createNotificationChannel(_alertsChannel);
+      await androidImplementation?.createNotificationChannel(_messagesChannel);
       await androidImplementation?.createNotificationChannel(_remindersChannel);
       await androidImplementation?.createNotificationChannel(_backgroundSafetyChannel);
       if (requestPermission) {
         await androidImplementation?.requestNotificationsPermission();
+      }
+      final launchDetails = await _plugin.getNotificationAppLaunchDetails();
+      if (launchDetails?.didNotificationLaunchApp == true) {
+        final launchPayload = (launchDetails?.notificationResponse?.payload ?? '').trim();
+        if (launchPayload.isNotEmpty) {
+          _pendingColdStartPayload = launchPayload;
+          if (_chatTapHandler != null) {
+            final pending = _pendingColdStartPayload!;
+            _pendingColdStartPayload = null;
+            _dispatchPayload(pending);
+          }
+        }
       }
     } catch (_) {
       if (kDebugMode) {
@@ -89,8 +115,46 @@ class NotificationService {
     } catch (_) {}
   }
 
+  void setChatNotificationTapHandler(
+    void Function(String roomId, {String? senderName})? handler,
+  ) {
+    _chatTapHandler = handler;
+    if (handler != null && _pendingColdStartPayload != null) {
+      final pending = _pendingColdStartPayload!;
+      _pendingColdStartPayload = null;
+      _dispatchPayload(pending);
+    }
+  }
+
   void _handleNotificationTap(NotificationResponse response) {
     final payload = (response.payload ?? '').trim();
+    if (payload.isEmpty) return;
+    _dispatchPayload(payload);
+  }
+
+  void _dispatchPayload(String payload) {
+    if (payload.startsWith('chat:')) {
+      final raw = payload.substring(5);
+      final sepIdx = raw.indexOf('|');
+      final roomId = (sepIdx == -1 ? raw : raw.substring(0, sepIdx)).trim();
+      String? senderName;
+      if (sepIdx != -1 && sepIdx + 1 < raw.length) {
+        try {
+          senderName = Uri.decodeComponent(raw.substring(sepIdx + 1));
+        } catch (_) {
+          senderName = raw.substring(sepIdx + 1);
+        }
+      }
+      if (roomId.isNotEmpty) {
+        if (_chatTapHandler != null) {
+          _chatTapHandler!(roomId, senderName: senderName);
+        } else {
+          _pendingColdStartPayload = payload;
+        }
+      }
+      return;
+    }
+
     final nav = AppConstants.navigatorKey.currentState;
     if (nav == null) return;
     if (payload.startsWith('medication:')) {
@@ -287,10 +351,68 @@ class NotificationService {
     );
   }
 
+  Future<void> showChatMessageNotification({
+    required String roomId,
+    required String senderName,
+    required String preview,
+    String? messageId,
+    String? roomTitle,
+    bool isGroupOrIncident = false,
+  }) async {
+    final cleanRoomId = roomId.trim();
+    if (cleanRoomId.isEmpty) return;
+    final cleanSender = senderName.trim().isNotEmpty ? senderName.trim() : 'Người thân SafeSolo';
+    final cleanPreview = preview.trim().isNotEmpty ? preview.trim() : 'Bạn có tin nhắn mới';
+    final title = (isGroupOrIncident && roomTitle != null && roomTitle.trim().isNotEmpty)
+        ? '$cleanSender · ${roomTitle.trim()}'
+        : cleanSender;
+    final notifId = 5100 + (cleanRoomId.hashCode.abs() % 800);
+    final payload = 'chat:$cleanRoomId|${Uri.encodeComponent(cleanSender)}';
+
+    await _show(
+      id: notifId,
+      title: title,
+      body: cleanPreview,
+      channelId: _messagesChannel.id,
+      channelName: _messagesChannel.name,
+      channelDescription: _messagesChannel.description ?? '',
+      payload: payload,
+      notifTypeOverride: 'CHAT',
+      groupKey: 'safesolo_chat_$cleanRoomId',
+      metadata: {
+        'roomId': cleanRoomId,
+        'senderName': cleanSender,
+        if (messageId != null && messageId.isNotEmpty) 'messageId': messageId,
+      },
+    );
+  }
+
   Future<void> showRemoteMessage(RemoteMessage message) async {
+    final data = message.data;
+    final type = (data['type'] ?? data['eventType'] ?? '').toString().toUpperCase();
     final notification = message.notification;
-    final title = notification?.title?.trim();
-    final body = notification?.body?.trim();
+
+    if (type == 'CHAT_MESSAGE') {
+      final roomId = (data['roomId'] ?? '').toString().trim();
+      final senderName = (data['senderName'] ?? notification?.title ?? 'Người thân SafeSolo').toString();
+      final preview = (data['preview'] ?? notification?.body ?? data['body'] ?? 'Bạn có tin nhắn mới').toString();
+      final roomTitle = data['roomTitle']?.toString();
+      final roomType = (data['roomType'] ?? 'DIRECT').toString().toUpperCase();
+      if (roomId.isNotEmpty) {
+        await showChatMessageNotification(
+          roomId: roomId,
+          senderName: senderName,
+          preview: preview,
+          messageId: data['messageId']?.toString(),
+          roomTitle: roomTitle,
+          isGroupOrIncident: roomType == 'GROUP' || roomType == 'INCIDENT',
+        );
+        return;
+      }
+    }
+
+    final title = (notification?.title ?? data['title']?.toString())?.trim();
+    final body = (notification?.body ?? data['body']?.toString() ?? data['message']?.toString())?.trim();
     if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
       return;
     }
@@ -302,6 +424,7 @@ class NotificationService {
       channelId: _alertsChannel.id,
       channelName: _alertsChannel.name,
       channelDescription: _alertsChannel.description ?? '',
+      metadata: data.isNotEmpty ? Map<String, dynamic>.from(data) : null,
     );
   }
 
@@ -327,19 +450,28 @@ class NotificationService {
     required String channelId,
     required String channelName,
     required String channelDescription,
+    String? payload,
+    String? notifTypeOverride,
+    Map<String, dynamic>? metadata,
+    String? groupKey,
   }) async {
     // Record into notification center
-    String notifType = 'SYSTEM';
-    final lowerTitle = title.toLowerCase();
-    if (channelId == _alertsChannel.id || lowerTitle.contains('sos') || lowerTitle.contains('ngã') || lowerTitle.contains('fall')) {
-      notifType = 'SOS';
-    } else if (channelId == _remindersChannel.id || lowerTitle.contains('điểm danh') || lowerTitle.contains('check-in')) {
-      notifType = 'CHECKIN';
+    String notifType = notifTypeOverride ?? 'SYSTEM';
+    if (notifTypeOverride == null) {
+      final lowerTitle = title.toLowerCase();
+      if (channelId == _messagesChannel.id) {
+        notifType = 'CHAT';
+      } else if (channelId == _alertsChannel.id || lowerTitle.contains('sos') || lowerTitle.contains('ngã') || lowerTitle.contains('fall')) {
+        notifType = 'SOS';
+      } else if (channelId == _remindersChannel.id || lowerTitle.contains('điểm danh') || lowerTitle.contains('check-in')) {
+        notifType = 'CHECKIN';
+      }
     }
     NotificationCenterService.instance.addNotification(
       title: title,
       body: body,
       type: notifType,
+      metadata: metadata,
     );
 
     await initialize();
@@ -351,6 +483,9 @@ class NotificationService {
           channelDescription: channelDescription,
           importance: Importance.max,
           priority: Priority.high,
+          playSound: true,
+          enableVibration: true,
+          groupKey: groupKey,
         ),
       );
       await _plugin.show(
@@ -358,6 +493,7 @@ class NotificationService {
         title: title,
         body: body,
         notificationDetails: details,
+        payload: payload,
       );
     } catch (_) {
       if (kDebugMode) {

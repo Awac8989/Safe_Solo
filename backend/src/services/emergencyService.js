@@ -179,7 +179,7 @@ class EmergencyService {
     });
 
     const room = await chatService.getChatRoomByIncident(incidentId);
-    await chatService.createMessage(
+    const memoMessage = await chatService.createMessage(
       room._id || room.id,
       userId,
       'VOICE_NOTE',
@@ -193,6 +193,11 @@ class EmergencyService {
         transcript: memo.transcript,
       },
     );
+    try {
+      await chatService.broadcastMessage(getIo(), room._id || room.id, memoMessage);
+    } catch (_broadcastErr) {
+      // socket optional
+    }
 
     await systemLogService.createLog({
       incidentId,

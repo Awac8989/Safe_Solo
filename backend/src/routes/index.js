@@ -80,6 +80,7 @@ const soloCareAiRoutes = require('./soloCareAiRoutes');
 const friendRoutes = require('./friendRoutes');
 const heroProRoutes = require('./heroProRoutes');
 const mlRoutes = require('./mlRoutes');
+const socialRoutes = require('./socialRoutes');
 const publicCommsRoutes = require('./publicCommsRoutes');
 const officialDocumentService = require('../services/officialDocumentService');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
@@ -115,6 +116,7 @@ apiRouter.use('/ai/solocare', soloCareAiRoutes);
 apiRouter.use('/friends', friendRoutes);
 apiRouter.use('/hero-pro', heroProRoutes);
 apiRouter.use('/ml', mlRoutes);
+apiRouter.use('/social', socialRoutes);
 
 // Nhóm 38: Xác thực công khai Văn bản Điện tử qua QR (không yêu cầu đăng nhập, tự che PII)
 apiRouter.get('/public/documents/verify/:docNumber', async (req, res, next) => {

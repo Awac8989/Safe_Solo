@@ -243,6 +243,7 @@ const chatSchemas = {
         'MOMENT_REPLY',
         'CALL_LOG',
         'SAFETY_CARD',
+        'SOCIAL_SHARE',
       )
       .required(),
     content: Joi.string().allow('', null).default(''),

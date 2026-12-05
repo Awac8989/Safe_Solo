@@ -19,10 +19,10 @@ class SafeSoloBootReceiver : BroadcastReceiver() {
         Log.i("SafeSoloBootReceiver", "Received $action — checking background safety service restore")
         try {
             val isWatch = context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
-            val snapshot = WatchNativeBridgeBus.readSnapshot(context)
-            val wasPaired = snapshot.optBoolean("isPaired", false)
 
-            if (isWatch || wasPaired) {
+            // Nhóm 46 Fix: CHỈ khởi động WatchSensorForegroundService trên đồng hồ Wear OS thật.
+            // Tuyệt đối không chạy dịch vụ cảm biến cổ tay trên điện thoại (tránh báo té ngã giả khi lắc điện thoại).
+            if (isWatch) {
                 val svcIntent = Intent(context, WatchSensorForegroundService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(svcIntent)

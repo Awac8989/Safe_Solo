@@ -10,6 +10,19 @@ const { sanitizeCrossPartyUser } = require('../lib/utils');
 const { decryptMessagePayload, encryptMessagePayload } = require('../lib/sensitivePayloadCodec');
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
 const { resolveGuardiansForUser } = require('./guardianResolverService');
+const fcmService = require('./fcmService');
+
+function getUserLastReadAt(room, userId) {
+  if (!room || !userId || !room.lastReadAtByUser) return null;
+  const uid = String(userId);
+  const raw =
+    typeof room.lastReadAtByUser.get === 'function'
+      ? room.lastReadAtByUser.get(uid)
+      : room.lastReadAtByUser[uid];
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
 
 class ChatService {
   async getAccessibleIncidentUserIds(victimId) {
@@ -239,6 +252,8 @@ class ChatService {
       }
       case 'LOCATION':
         return '📍 Đã chia sẻ vị trí';
+      case 'SOCIAL_SHARE':
+        return content ? `✨ Chia sẻ bài viết: ${content}` : '✨ Đã chia sẻ một bài viết';
       default:
         return content || 'Tin nhắn mới';
     }
@@ -248,7 +263,7 @@ class ChatService {
     const sender = message.senderId ? await User.findById(message.senderId).lean() : null;
     const payload = message.toObject ? message.toObject() : message;
     const sensitive = decryptMessagePayload(payload);
-    const sanitized = sender ? sanitizeUser(sender) : null;
+    const sanitized = sender ? sanitizeCrossPartyUser(sender) : null;
     return {
       ...payload,
       id: payload._id,
@@ -256,7 +271,7 @@ class ChatService {
       metadata: sensitive.metadata,
       sender: sanitized,
       senderName: sanitized?.fullName || (payload.senderId ? 'Người thân' : 'Hệ thống'),
-      senderPhone: sanitized?.phoneNumber || '',
+      senderPhone: '',
       senderAvatar: sanitized?.avatar || null,
     };
   }
@@ -282,24 +297,82 @@ class ChatService {
       createdAt: now,
     });
 
-    await ChatRoom.updateOne({ _id: roomId }, { $set: { updatedAt: now } }).catch(() => {});
+    const roomUpdate = { updatedAt: now };
+    if (senderId) {
+      roomUpdate[`lastReadAtByUser.${String(senderId)}`] = now;
+    }
+    await ChatRoom.updateOne({ _id: roomId }, { $set: roomUpdate }).catch(() => {});
 
     return this.enrichMessage(message);
   }
 
+  async markRoomRead(userId, roomId) {
+    const cleanUserId = String(userId || '').trim();
+    await this.ensureRoomAccess(cleanUserId, roomId, { allowReadOnly: true });
+    const now = new Date();
+    await ChatRoom.updateOne(
+      { _id: roomId },
+      { $set: { [`lastReadAtByUser.${cleanUserId}`]: now } },
+    );
+    return {
+      roomId: String(roomId),
+      userId: cleanUserId,
+      readAt: now.toISOString(),
+      unreadCount: 0,
+    };
+  }
+
   async broadcastMessage(io, roomId, enrichedMessage) {
-    if (!io || !roomId || !enrichedMessage) return;
+    if (!roomId || !enrichedMessage) return;
     try {
       const room = await ChatRoom.findById(roomId).lean();
-      io.to(String(roomId)).emit('new_message', enrichedMessage);
-      const recipients = new Set([
+      const senderIdStr = enrichedMessage.senderId ? String(enrichedMessage.senderId) : '';
+      const allMembers = [...new Set([
         ...(room?.participantIds || []),
         ...(room?.responderIds || []),
-      ]);
-      for (const pid of recipients) {
-        if (pid) {
-          io.to(`user:${pid}`).emit('new_message', enrichedMessage);
+      ].map((id) => String(id || '').trim()).filter(Boolean))];
+      const nonSenderRecipients = allMembers.filter((pid) => pid !== senderIdStr);
+      const preview = this.formatPreviewText(enrichedMessage);
+
+      if (io) {
+        // Chain .to() so Socket.IO automatically deduplicates sockets in both roomId and user:<pid>
+        let target = io.to(String(roomId));
+        for (const pid of allMembers) {
+          target = target.to(`user:${pid}`);
         }
+        target.emit('new_message', enrichedMessage);
+
+        // Notify non-sender recipients' inbox listeners for instant unread badge & preview updates
+        if (nonSenderRecipients.length > 0) {
+          let inboxTarget = io.to(`user:${nonSenderRecipients[0]}`);
+          for (let i = 1; i < nonSenderRecipients.length; i += 1) {
+            inboxTarget = inboxTarget.to(`user:${nonSenderRecipients[i]}`);
+          }
+          inboxTarget.emit('inbox:updated', {
+            roomId: String(roomId),
+            messageId: String(enrichedMessage.id || enrichedMessage._id || ''),
+            senderId: senderIdStr || null,
+            senderName: enrichedMessage.senderName || 'Người thân',
+            preview,
+            messageType: enrichedMessage.messageType || 'TEXT',
+            createdAt: enrichedMessage.createdAt || new Date().toISOString(),
+          });
+        }
+      }
+
+      // Trigger Tier 2 FCM Push (non-blocking) for non-sender recipients when configured
+      if (nonSenderRecipients.length > 0 && enrichedMessage.messageType !== 'SYSTEM') {
+        void fcmService.sendChatMessagePush({
+          recipientIds: nonSenderRecipients,
+          roomId: String(roomId),
+          messageId: String(enrichedMessage.id || enrichedMessage._id || ''),
+          senderId: senderIdStr,
+          senderName: enrichedMessage.senderName || 'Người thân',
+          preview,
+          messageType: enrichedMessage.messageType || 'TEXT',
+          roomType: room?.roomType || 'DIRECT',
+          roomTitle: room?.title || '',
+        }).catch(() => {});
       }
     } catch (err) {
       console.error('[chatService.broadcastMessage] Error:', err.message);
@@ -546,6 +619,17 @@ class ChatService {
             ? peer.fullName
             : room.title || (isIncident ? 'Phòng Cứu Hộ SOS' : 'Gia đình');
 
+        const lastReadAt = getUserLastReadAt(room, cleanUserId);
+        const unreadFilter = {
+          roomId: room._id,
+          senderId: { $ne: cleanUserId },
+          messageType: { $ne: 'SYSTEM' },
+        };
+        if (lastReadAt) {
+          unreadFilter.createdAt = { $gt: lastReadAt };
+        }
+        const unreadCount = await Message.countDocuments(unreadFilter);
+
         return {
           ...room,
           id: room._id,
@@ -557,6 +641,8 @@ class ChatService {
           friendConnectionId: rel?.connectionId || null,
           canMessage: isDirect ? (isFriend && isRoomActive) : isRoomActive,
           canCall: isDirect ? (isFriend && isRoomActive) : false,
+          unreadCount,
+          lastReadAt: lastReadAt ? lastReadAt.toISOString() : null,
           lastMessagePreview: this.formatPreviewText(lastDecoded),
           lastMessageType: lastDecoded?.messageType || null,
           lastMessageAt: lastDecoded?.createdAt || room.updatedAt || room.createdAt,

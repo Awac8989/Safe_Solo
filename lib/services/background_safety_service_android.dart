@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -13,6 +12,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 import '../models/user_model.dart';
 import 'api_service.dart';
 import 'notification_service.dart';
+import 'phone_motion_guard.dart';
 
 const _backgroundSafetyConfigKey = 'safesolo_background_safety_config_v1';
 
@@ -162,17 +162,14 @@ class _BackgroundSafetyRuntime {
   final ApiService _api = ApiService();
   final NotificationService _notifications = NotificationService.instance;
   StreamSubscription<UserAccelerometerEvent>? _accelerometerSubscription;
+  StreamSubscription<AccelerometerEvent>? _rawAccelerometerSubscription;
+  StreamSubscription<GyroscopeEvent>? _gyroscopeSubscription;
+  final PhoneMotionGuard _motionGuard = PhoneMotionGuard();
   Timer? _pollTimer;
   Map<String, dynamic> _config = const {};
   AppLocation? _homeAnchor;
   bool _wasOutsideHome = false;
   DateTime? _lastGeofenceCheckInAt;
-  DateTime? _fallCandidateAt;
-  DateTime? _lowMotionSince;
-  DateTime? _lastFallSignalAt;
-  DateTime? _lastShakeSignalAt;
-  DateTime? _lastShakePeakAt;
-  final List<DateTime> _shakePeaks = [];
 
   Future<void> start() async {
     await _notifications.initialize(requestPermission: false);
@@ -244,16 +241,41 @@ class _BackgroundSafetyRuntime {
     });
     unawaited(_checkGeofence(automation, userId, languageCode));
 
-    final wantMotion = _boolish(automation['fallDetection']) || _boolish(automation['shakeSos']);
+    final wantFall = _boolish(automation['fallDetection']);
+    final wantShake = _boolish(automation['shakeSos']);
+    final wantMotion = wantFall || wantShake;
     if (wantMotion && _accelerometerSubscription == null) {
+      _motionGuard.reset();
       _accelerometerSubscription = userAccelerometerEventStream().listen(
         (event) => unawaited(_handleMotionEvent(event, automation, userId, languageCode)),
         onError: (_) {},
         cancelOnError: false,
       );
+      if (wantFall) {
+        _rawAccelerometerSubscription = accelerometerEventStream().listen(
+          (event) => unawaited(_handleRawAccelerometerEvent(event, automation, userId, languageCode)),
+          onError: (_) {},
+          cancelOnError: false,
+        );
+        _gyroscopeSubscription = gyroscopeEventStream().listen(
+          (event) {
+            _motionGuard.ingestGyroscope(
+              gxRad: event.x,
+              gyRad: event.y,
+              gzRad: event.z,
+            );
+          },
+          onError: (_) {},
+          cancelOnError: false,
+        );
+      }
     } else if (!wantMotion) {
       _accelerometerSubscription?.cancel();
       _accelerometerSubscription = null;
+      _rawAccelerometerSubscription?.cancel();
+      _rawAccelerometerSubscription = null;
+      _gyroscopeSubscription?.cancel();
+      _gyroscopeSubscription = null;
     }
   }
 
@@ -262,6 +284,11 @@ class _BackgroundSafetyRuntime {
     _pollTimer = null;
     _accelerometerSubscription?.cancel();
     _accelerometerSubscription = null;
+    _rawAccelerometerSubscription?.cancel();
+    _rawAccelerometerSubscription = null;
+    _gyroscopeSubscription?.cancel();
+    _gyroscopeSubscription = null;
+    _motionGuard.reset();
     _wasOutsideHome = false;
     _homeAnchor = null;
   }
@@ -331,90 +358,72 @@ class _BackgroundSafetyRuntime {
     }
   }
 
+  Future<void> _dispatchBackgroundMotionTrigger(
+    PhoneMotionTrigger trigger,
+    String userId,
+    String languageCode,
+  ) async {
+    final isShake = trigger.type == PhoneMotionAlertType.shakeSos;
+    await _api.createDeviceSignal(
+      userId: userId,
+      signalType: isShake ? 'SHAKE_SOS' : 'FALL_DETECTED',
+      payload: {
+        'magnitude': trigger.peakLinearMs2,
+        'peakTotalG': trigger.peakTotalG,
+        'orientationDeltaDeg': trigger.orientationDeltaDeg,
+        'stillnessRatio': trigger.stillnessRatio,
+        'hadFreeFall': trigger.hadFreeFall,
+        'reason': trigger.reason,
+        'triggeredAt': trigger.timestamp.toIso8601String(),
+        'background': true,
+      },
+    );
+    if (isShake) {
+      await _notifications.showShakeSosTriggered(
+        isVietnamese: languageCode == 'vi',
+      );
+    } else {
+      await _notifications.showFallDetected(
+        isVietnamese: languageCode == 'vi',
+      );
+    }
+  }
+
+  Future<void> _handleRawAccelerometerEvent(
+    AccelerometerEvent event,
+    Map<String, dynamic> automation,
+    String userId,
+    String languageCode,
+  ) async {
+    if (!_boolish(automation['fallDetection'])) return;
+    final trigger = _motionGuard.ingestTotalAccelerometer(
+      ax: event.x,
+      ay: event.y,
+      az: event.z,
+      fallDetectionEnabled: true,
+    );
+    if (trigger != null) {
+      await _dispatchBackgroundMotionTrigger(trigger, userId, languageCode);
+    }
+  }
+
   Future<void> _handleMotionEvent(
     UserAccelerometerEvent event,
     Map<String, dynamic> automation,
     String userId,
     String languageCode,
   ) async {
-    final now = DateTime.now();
-    final magnitude = math.sqrt(
-      event.x * event.x + event.y * event.y + event.z * event.z,
+    final sensitivity = (automation['shakeSensitivity'] as num?)?.toInt() ?? 3;
+    final trigger = _motionGuard.ingestUserAccelerometer(
+      ux: event.x,
+      uy: event.y,
+      uz: event.z,
+      fallDetectionEnabled: _boolish(automation['fallDetection']),
+      shakeSosEnabled: _boolish(automation['shakeSos']),
+      shakeSensitivity: sensitivity,
     );
-
-    if (_boolish(automation['shakeSos'])) {
-      final lastPeak = _lastShakePeakAt;
-      if (magnitude > 16 &&
-          (lastPeak == null || now.difference(lastPeak).inMilliseconds > 350)) {
-        _lastShakePeakAt = now;
-        _shakePeaks.add(now);
-        _shakePeaks.removeWhere((item) => now.difference(item).inSeconds > 2);
-        if (_shakePeaks.length >= 3 &&
-            (_lastShakeSignalAt == null ||
-                now.difference(_lastShakeSignalAt!).inSeconds > 45)) {
-          _lastShakeSignalAt = now;
-          _shakePeaks.clear();
-          await _api.createDeviceSignal(
-            userId: userId,
-            signalType: 'SHAKE_SOS',
-            payload: {
-              'magnitude': magnitude,
-              'triggeredAt': now.toIso8601String(),
-              'background': true,
-            },
-          );
-          await _notifications.showShakeSosTriggered(
-            isVietnamese: languageCode == 'vi',
-          );
-        }
-      }
-    }
-
-    if (!_boolish(automation['fallDetection'])) {
-      return;
-    }
-
-    if (magnitude > 18) {
-      _fallCandidateAt = now;
-      _lowMotionSince = null;
-      return;
-    }
-
-    final candidate = _fallCandidateAt;
-    if (candidate == null) {
-      return;
-    }
-
-    if (now.difference(candidate).inSeconds > 12) {
-      _fallCandidateAt = null;
-      _lowMotionSince = null;
-      return;
-    }
-
-    if (magnitude < 1.2) {
-      _lowMotionSince ??= now;
-      if (_lowMotionSince != null &&
-          now.difference(_lowMotionSince!).inSeconds >= 4 &&
-          (_lastFallSignalAt == null ||
-              now.difference(_lastFallSignalAt!).inSeconds > 60)) {
-        _lastFallSignalAt = now;
-        _fallCandidateAt = null;
-        _lowMotionSince = null;
-        await _api.createDeviceSignal(
-          userId: userId,
-          signalType: 'FALL_DETECTED',
-          payload: {
-            'magnitude': magnitude,
-            'triggeredAt': now.toIso8601String(),
-            'background': true,
-          },
-        );
-        await _notifications.showFallDetected(
-          isVietnamese: languageCode == 'vi',
-        );
-      }
-    } else if (magnitude > 3) {
-      _lowMotionSince = null;
+    if (trigger != null) {
+      await _dispatchBackgroundMotionTrigger(trigger, userId, languageCode);
     }
   }
 

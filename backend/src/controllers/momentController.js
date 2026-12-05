@@ -186,10 +186,15 @@ exports.createMoment = async (req, res) => {
             : safeMomentType === 'SAFE_ARRIVAL'
               ? `🏠 ${authorName} đã về đến nhà an toàn`
               : `📸 Khoảnh khắc mới từ ${authorName}`;
-        await fcmService.sendAlertFanout(cleanUserId, {
+        await fcmService.sendAlertFanout({
+          id: moment._id.toString(),
+          userId: cleanUserId,
+          level: safeMomentType === 'NEED_CHECK_IN' ? 'WARNING' : 'INFO',
+          status: safeMomentType === 'NEED_CHECK_IN' ? 'WARNING_TRIGGERED' : 'REMINDER',
+          source: 'moment',
           title: pushTitle,
-          body: moment.caption,
-          data: {
+          message: moment.caption,
+          metadata: {
             type: 'NEW_MOMENT',
             momentId: moment._id.toString(),
             momentType: safeMomentType,

@@ -55,6 +55,8 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
     switch (type.toUpperCase()) {
       case 'SOS':
         return const Color(0xFFEF4444);
+      case 'CHAT':
+        return const Color(0xFF0EA5E9);
       case 'CHECKIN':
         return const Color(0xFF10B981);
       case 'GUARDIAN':
@@ -69,6 +71,8 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
     switch (type.toUpperCase()) {
       case 'SOS':
         return Icons.crisis_alert_rounded;
+      case 'CHAT':
+        return Icons.chat_bubble_rounded;
       case 'CHECKIN':
         return Icons.check_circle_outline_rounded;
       case 'GUARDIAN':
@@ -83,6 +87,8 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
     switch (type.toUpperCase()) {
       case 'SOS':
         return strings.text('Khẩn cấp / SOS', 'Emergency / SOS');
+      case 'CHAT':
+        return strings.text('Tin nhắn', 'Messages');
       case 'CHECKIN':
         return strings.text('Điểm danh', 'Check-in');
       case 'GUARDIAN':
@@ -229,6 +235,7 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
   ) {
     final filters = [
       {'key': 'ALL', 'label': strings.text('Tất cả', 'All'), 'icon': Icons.all_inbox_rounded},
+      {'key': 'CHAT', 'label': strings.text('Tin nhắn', 'Messages'), 'icon': Icons.chat_bubble_rounded},
       {'key': 'SOS', 'label': strings.text('Khẩn cấp', 'Emergency'), 'icon': Icons.crisis_alert_rounded},
       {'key': 'CHECKIN', 'label': strings.text('Điểm danh', 'Check-in'), 'icon': Icons.check_circle_outline_rounded},
       {'key': 'GUARDIAN', 'label': strings.text('Giám hộ', 'Guardian'), 'icon': Icons.shield_rounded},
@@ -498,6 +505,18 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
   }
 
   void _handleNotificationTap(NotificationItem item) {
+    if (item.type == 'CHAT') {
+      final roomId = item.metadata?['roomId']?.toString();
+      final senderName = item.metadata?['senderName']?.toString();
+      context.read<AppProvider>().openChatRoomFromNotification(
+        roomId: roomId,
+        senderName: senderName,
+      );
+      if (Navigator.canPop(context)) {
+        Navigator.pop(context);
+      }
+      return;
+    }
     if (item.type == 'SOS') {
       Navigator.pushNamed(context, '/hazard-feed');
     } else if (item.type == 'CHECKIN') {

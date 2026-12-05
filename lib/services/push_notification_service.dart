@@ -67,7 +67,10 @@ class PushNotificationService {
   StreamSubscription<RemoteMessage>? _foregroundMessageSubscription;
   StreamSubscription<RemoteMessage>? _openedAppSubscription;
   void Function(String type, Map<String, dynamic> data)? _rescuePushHandler;
+  void Function(String roomId, {String? senderName})? _chatPushTapHandler;
+  String? Function()? _activeChatRoomIdProvider;
   String? _currentToken;
+  String? _lastSyncedUserId;
   bool _initialized = false;
 
   FirebaseMessaging get _messaging => FirebaseMessaging.instance;
@@ -78,9 +81,33 @@ class PushNotificationService {
     _rescuePushHandler = handler;
   }
 
+  void setChatPushHandlers({
+    void Function(String roomId, {String? senderName})? onTap,
+    String? Function()? activeRoomIdProvider,
+  }) {
+    _chatPushTapHandler = onTap;
+    _activeChatRoomIdProvider = activeRoomIdProvider;
+  }
+
   void _routeIncomingRemoteMessage(RemoteMessage message, {bool fromUserTap = false}) {
     final data = Map<String, dynamic>.from(message.data);
     final type = (data['type'] ?? data['eventType'] ?? '').toString().toUpperCase();
+    if (type == 'CHAT_MESSAGE') {
+      final roomId = (data['roomId'] ?? '').toString().trim();
+      final senderName = (data['senderName'] ?? message.notification?.title ?? 'Người thân SafeSolo').toString();
+      if (fromUserTap) {
+        if (roomId.isNotEmpty) {
+          _chatPushTapHandler?.call(roomId, senderName: senderName);
+        }
+        return;
+      }
+      final activeRoomId = _activeChatRoomIdProvider?.call();
+      if (roomId.isNotEmpty && activeRoomId == roomId) {
+        return; // User is currently viewing this chat room
+      }
+      unawaited(NotificationService.instance.showRemoteMessage(message));
+      return;
+    }
     if (type == 'HERO_DISPATCH_REQUEST' || type == 'GUARDIAN_SOS_ALERT' || type == 'SOS_ALERT') {
       _rescuePushHandler?.call(type, data);
       if (!fromUserTap && type == 'HERO_DISPATCH_REQUEST') {
@@ -148,6 +175,10 @@ class PushNotificationService {
 
         _tokenRefreshSubscription ??= _messaging.onTokenRefresh.listen((token) {
           _currentToken = token;
+          final uid = _lastSyncedUserId;
+          if (uid != null && uid.isNotEmpty && token.isNotEmpty) {
+            unawaited(_api.registerPushToken(userId: uid, pushToken: token).catchError((_) {}));
+          }
         });
 
         FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
@@ -178,6 +209,7 @@ class PushNotificationService {
     if (userId == null || userId.isEmpty || !isConfigured) {
       return;
     }
+    _lastSyncedUserId = userId;
 
     final token = await getToken();
     if (token == null || token.isEmpty) {
