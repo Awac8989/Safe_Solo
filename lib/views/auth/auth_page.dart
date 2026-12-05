@@ -84,9 +84,14 @@ class _AuthPageState extends State<AuthPage> {
   final _regConfirmPwdController = TextEditingController();
   final _regEmergencyNameController = TextEditingController();
   final _regEmergencyPhoneController = TextEditingController();
+  final _regAllergiesController = TextEditingController();
   bool _obscureRegPwd = true;
   bool _obscureRegConfirm = true;
   int _regIntervalMinutes = 1440; // 24h default
+  bool _regShowEmergencyOptional = false;
+  bool _regShowMedicalOptional = false;
+  String? _regSelectedBloodType; // Mặc định null — không tự pick nhóm máu sẵn
+  static const List<String> _regBloodTypes = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
   bool _isRegistering = false;
   String? _regError;
 
@@ -125,6 +130,7 @@ class _AuthPageState extends State<AuthPage> {
     _regConfirmPwdController.dispose();
     _regEmergencyNameController.dispose();
     _regEmergencyPhoneController.dispose();
+    _regAllergiesController.dispose();
     super.dispose();
   }
 
@@ -635,6 +641,16 @@ class _AuthPageState extends State<AuthPage> {
 
   Future<void> _handleRegister() async {
     if (!(_regFormKey.currentState?.validate() ?? false)) return;
+    final emName = _regEmergencyNameController.text.trim();
+    final emPhone = _regEmergencyPhoneController.text.trim();
+    if ((emName.isNotEmpty && emPhone.replaceAll(RegExp(r'\D'), '').length < 9) ||
+        (emPhone.isNotEmpty && emName.isEmpty)) {
+      setState(() {
+        _regShowEmergencyOptional = true;
+        _regError = 'Nếu thêm người bảo hộ ngay, vui lòng nhập đủ cả Tên và SĐT hợp lệ (hoặc để trống cả 2 để thêm sau).';
+      });
+      return;
+    }
     setState(() {
       _isRegistering = true;
       _regError = null;
@@ -646,8 +662,10 @@ class _AuthPageState extends State<AuthPage> {
         email: _regEmailController.text.trim().toLowerCase(),
         phoneNumber: _regPhoneController.text.trim(),
         password: _regPasswordController.text,
-        emergencyName: _regEmergencyNameController.text.trim(),
-        emergencyPhone: _regEmergencyPhoneController.text.trim(),
+        emergencyName: emName,
+        emergencyPhone: emPhone,
+        bloodType: _regSelectedBloodType,
+        allergies: _regAllergiesController.text.trim(),
         timerIntervalMinutes: _regIntervalMinutes,
       );
       if (!mounted) return;
@@ -2456,36 +2474,231 @@ class _AuthPageState extends State<AuthPage> {
           ),
 
           const SizedBox(height: 18),
-          _SectionHeader(
-            title: 'Người bảo hộ khẩn cấp (ICE)',
-            icon: Icons.health_and_safety_outlined,
-            color: const Color(0xFFDC2626),
-          ),
-          const SizedBox(height: 10),
-          TextFormField(
-            controller: _regEmergencyNameController,
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(
-              labelText: 'Tên người thân / Bảo hộ *',
-              prefixIcon: const Icon(Icons.favorite_border_rounded),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+          // Thẻ ẩn/hiện #1: Người bảo hộ khẩn cấp (Tùy chọn — có thể thêm sau)
+          Container(
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: _regShowEmergencyOptional
+                    ? const Color(0xFFDC2626).withValues(alpha: 0.45)
+                    : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+              ),
             ),
-            validator: (v) => (v == null || v.trim().isEmpty) ? 'Vui lòng nhập tên người bảo hộ' : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                InkWell(
+                  key: const Key('reg_toggle_emergency_btn'),
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => setState(() => _regShowEmergencyOptional = !_regShowEmergencyOptional),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFDC2626).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.health_and_safety_outlined, color: Color(0xFFDC2626), size: 18),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Người thân khẩn cấp (Tùy chọn)',
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: textPrimary),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _regShowEmergencyOptional
+                                    ? 'Nhập ngay hoặc thu gọn để thêm sau trong mục Mạng lưới'
+                                    : 'Chưa bắt buộc ngay — nhấn để thêm ngay hoặc bổ sung sau',
+                                style: TextStyle(fontSize: 11.5, color: textSecondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          _regShowEmergencyOptional ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                          color: textSecondary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                AnimatedCrossFade(
+                  duration: const Duration(milliseconds: 200),
+                  crossFadeState: _regShowEmergencyOptional ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                  firstChild: const SizedBox.shrink(),
+                  secondChild: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                    child: Column(
+                      children: [
+                        const SizedBox(height: 4),
+                        TextFormField(
+                          controller: _regEmergencyNameController,
+                          textInputAction: TextInputAction.next,
+                          decoration: InputDecoration(
+                            labelText: 'Tên người thân / Bảo hộ',
+                            hintText: 'VD: Mẹ, Bố, Bạn thân...',
+                            prefixIcon: const Icon(Icons.favorite_border_rounded),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextFormField(
+                          controller: _regEmergencyPhoneController,
+                          keyboardType: TextInputType.phone,
+                          decoration: InputDecoration(
+                            labelText: 'SĐT người bảo hộ khẩn cấp',
+                            hintText: '09xxxxxxxx',
+                            prefixIcon: const Icon(Icons.call_outlined),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
+
           const SizedBox(height: 12),
-          TextFormField(
-            controller: _regEmergencyPhoneController,
-            keyboardType: TextInputType.phone,
-            decoration: InputDecoration(
-              labelText: 'SĐT người bảo hộ khẩn cấp *',
-              prefixIcon: const Icon(Icons.call_outlined),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+          // Thẻ ẩn/hiện #2: Hồ sơ Y tế (Nhóm máu & Dị ứng — Mặc định ẩn & KHÔNG pick sẵn nhóm máu)
+          Container(
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: _regShowMedicalOptional
+                    ? const Color(0xFF059669).withValues(alpha: 0.45)
+                    : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+              ),
             ),
-            validator: (v) {
-              final clean = (v ?? '').replaceAll(RegExp(r'\D'), '');
-              if (clean.length < 9) return 'Vui lòng nhập SĐT khẩn cấp hợp lệ';
-              return null;
-            },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                InkWell(
+                  key: const Key('reg_toggle_medical_btn'),
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => setState(() => _regShowMedicalOptional = !_regShowMedicalOptional),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF059669).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.medical_services_outlined, color: Color(0xFF059669), size: 18),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Hồ sơ Y tế: Nhóm máu & Dị ứng (Tùy chọn)',
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: textPrimary),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _regSelectedBloodType != null
+                                    ? 'Đã chọn nhóm máu $_regSelectedBloodType · Có thể sửa bất kỳ lúc nào'
+                                    : 'Khoan chọn nếu chưa nhớ — bổ sung từ từ sau khi vào ứng dụng',
+                                style: TextStyle(fontSize: 11.5, color: textSecondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          _regShowMedicalOptional ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                          color: textSecondary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                AnimatedCrossFade(
+                  duration: const Duration(milliseconds: 200),
+                  crossFadeState: _regShowMedicalOptional ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                  firstChild: const SizedBox.shrink(),
+                  secondChild: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 4),
+                        Text(
+                          'Nhóm máu (không bắt buộc — chạm lại để bỏ chọn):',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: textSecondary),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ChoiceChip(
+                              key: const Key('reg_blood_unknown_chip'),
+                              label: const Text('Chưa rõ / Để sau'),
+                              selected: _regSelectedBloodType == null,
+                              backgroundColor: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+                              selectedColor: const Color(0xFF059669).withValues(alpha: isDark ? 0.28 : 0.16),
+                              labelStyle: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: _regSelectedBloodType == null
+                                    ? (isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857))
+                                    : textPrimary,
+                              ),
+                              onSelected: (_) => setState(() => _regSelectedBloodType = null),
+                            ),
+                            ..._regBloodTypes.map((type) {
+                              final selected = _regSelectedBloodType == type;
+                              return ChoiceChip(
+                                key: Key('reg_blood_chip_$type'),
+                                label: Text(type),
+                                selected: selected,
+                                backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                selectedColor: const Color(0xFFEF4444).withValues(alpha: isDark ? 0.28 : 0.15),
+                                labelStyle: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: selected
+                                      ? (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
+                                      : textPrimary,
+                                ),
+                                onSelected: (val) => setState(() => _regSelectedBloodType = val ? type : null),
+                              );
+                            }),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextFormField(
+                          controller: _regAllergiesController,
+                          decoration: InputDecoration(
+                            labelText: 'Dị ứng thuốc / Bệnh nền (nếu có)',
+                            hintText: 'VD: Dị ứng Penicillin, hen suyễn...',
+                            prefixIcon: const Icon(Icons.health_and_safety_outlined),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
 
           const SizedBox(height: 18),

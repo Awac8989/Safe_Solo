@@ -541,6 +541,117 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             DisasterAlertCard(alerts: appProvider.activeDisasterAlerts),
             const SizedBox(height: 10),
           ],
+          if (appProvider.shouldShowMedicalOnboardingNudge) ...[
+            Container(
+              key: const Key('home_medical_onboarding_nudge'),
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+              decoration: BoxDecoration(
+                color: isDark ? AppDarkColors.surfaceElevated : const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppColors.primary.withValues(alpha: isDark ? 0.35 : 0.25),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Icons.medical_information_outlined, color: AppColors.primary, size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          strings.text(
+                            'Hoàn thiện Hồ sơ Y tế khi thuận tiện',
+                            'Complete your Medical ID anytime',
+                          ),
+                          style: AppTextStyles.bodyStrong.copyWith(fontSize: 13.5),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          strings.text(
+                            'Bổ sung nhóm máu, dị ứng hoặc người thân khẩn cấp giúp đội 115 hỗ trợ chính xác hơn.',
+                            'Adding blood type, allergies or emergency contacts helps 115 paramedics assist faster.',
+                          ),
+                          style: AppTextStyles.caption.copyWith(
+                            color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            InkWell(
+                              key: const Key('home_open_medical_nudge_btn'),
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () => Navigator.of(context).pushNamed('/medical'),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primary,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  strings.text('Cập nhật Y tế', 'Update Medical ID'),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if ((user?.emergencyContacts.isEmpty ?? true))
+                              InkWell(
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () => Navigator.of(context).pushNamed('/network'),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primary.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    strings.text('Thêm người thân', 'Add Guardian'),
+                                    style: TextStyle(
+                                      color: isDark ? const Color(0xFF6EE7B7) : AppColors.primary,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('home_dismiss_medical_nudge_btn'),
+                    tooltip: strings.text('Ẩn gợi ý', 'Dismiss'),
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 18,
+                      color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                    ),
+                    onPressed: appProvider.dismissMedicalOnboardingNudge,
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (appProvider.isFindPhoneActive) ...[
             Container(
               margin: const EdgeInsets.only(bottom: 12),

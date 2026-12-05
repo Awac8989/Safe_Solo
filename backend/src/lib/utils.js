@@ -28,9 +28,25 @@ function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
+function computeIsProfileSetup(rawUser, mergedUser = null) {
+  const raw = rawUser && typeof rawUser.toObject === 'function' ? rawUser.toObject() : (rawUser || {});
+  const merged = mergedUser || mergeUserSensitivePayload(raw);
+  if (merged.isProfileSetup === true || raw.isProfileSetup === true || merged.profileCompletedAt || raw.profileCompletedAt) {
+    return true;
+  }
+  const phone = String(merged.phoneNumber || merged.phone || raw.phoneNumber || raw.phone || '').trim();
+  const hasRealPhone = phone.replace(/\D/g, '').length >= 8;
+  const hasContacts = Array.isArray(merged.emergencyContacts) && merged.emergencyContacts.length > 0;
+  const hasPassword = Boolean(raw.password && String(raw.password).trim().length > 0);
+  // Tài khoản đã đăng ký mật khẩu hoặc đã có SĐT thật / liên hệ khẩn cấp thì coi như đã thiết lập hồ sơ
+  return Boolean(hasPassword || hasRealPhone || hasContacts);
+}
+
 function sanitizeUser(user) {
+  const raw = user;
   const merged = mergeUserSensitivePayload(user);
   user = merged;
+  const isProfileSetup = computeIsProfileSetup(raw, merged);
   const name = fullName(user);
   const parsedName = splitFullName(name);
   const lastKnownLocation = user.lastKnownLocation || null;
@@ -57,6 +73,8 @@ function sanitizeUser(user) {
     avatar: user.avatar || null,
     isActive: user.isActive !== false,
     isVerified: user.isVerified !== false,
+    isProfileSetup,
+    profileCompletedAt: user.profileCompletedAt || null,
     isKycVerified: Boolean(user.isKycVerified),
     trustScore: Number(user.trustScore || 0),
     rescuesCount: Number(user.rescuesCount || 0),
@@ -183,6 +201,7 @@ module.exports = {
   fullName,
   splitFullName,
   normalizeEmail,
+  computeIsProfileSetup,
   sanitizeUser,
   sanitizeCrossPartyUser,
   fuzzCoordinates,

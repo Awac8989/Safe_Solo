@@ -420,7 +420,7 @@ class User {
       consecutiveSoftCheckins: model.consecutiveSoftCheckins,
       snoozeCountToday: model.snoozeCountToday,
       pendingFamilyPings: model.pendingFamilyPings,
-      isProfileSetup: true,
+      isProfileSetup: model.isProfileSetup ?? true,
       checkinEnabled: model.checkinEnabled,
       checkinMode: model.checkinMode,
       checkinScheduleTimes: model.checkinScheduleTimes,
@@ -1837,7 +1837,23 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   bool get hasCompletedProfile {
     if (_user == null) return false;
     return _user!.isProfileSetup ||
-        (_user!.phoneNumber.trim().isNotEmpty && _user!.emergencyContacts.isNotEmpty);
+        _user!.phoneNumber.trim().isNotEmpty ||
+        _user!.emergencyContacts.isNotEmpty;
+  }
+
+  bool _dismissedMedicalNudge = false;
+  bool get shouldShowMedicalOnboardingNudge {
+    if (_user == null || _dismissedMedicalNudge) return false;
+    final blood = _medical.bloodType.trim().toUpperCase();
+    final missingBlood = blood.isEmpty || blood == 'UNKNOWN';
+    final missingEmergency = _user!.emergencyContacts.isEmpty;
+    return missingBlood || missingEmergency;
+  }
+
+  void dismissMedicalOnboardingNudge() {
+    if (_dismissedMedicalNudge) return;
+    _dismissedMedicalNudge = true;
+    notifyListeners();
   }
   bool get onboarded => _onboarded;
   bool get permissionsGranted => _permissionsGranted;
@@ -2452,8 +2468,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     required String phoneNumber,
     required String email,
     required String password,
-    required String emergencyName,
-    required String emergencyPhone,
+    String emergencyName = '',
+    String emergencyPhone = '',
+    String? bloodType,
+    String? allergies,
     int timerIntervalMinutes = 720,
   }) async {
     await _runBusy(() async {
@@ -2465,6 +2483,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         password: password,
         emergencyName: emergencyName,
         emergencyPhone: emergencyPhone,
+        bloodType: bloodType,
+        allergies: allergies,
         timerIntervalMinutes: timerIntervalMinutes,
       );
       final data = res['data'] as Map<String, dynamic>?;
@@ -2478,7 +2498,17 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         fallbackEmail: email.trim().toLowerCase(),
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: false,
+        isExistingAccountLogin: true,
       );
+      if (bloodType != null && bloodType.trim().isNotEmpty) {
+        _medical.bloodType = bloodType.trim().toUpperCase();
+      }
+      if (allergies != null && allergies.trim().isNotEmpty) {
+        _medical.allergies = allergies.trim();
+      }
+      await _saveToStorage();
+      notifyListeners();
     });
   }
 
@@ -2598,6 +2628,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
             fullName: updatedUser.name,
             phoneNumber: updatedUser.phoneNumber,
             timerIntervalMinutes: timerIntervalMinutes,
+            isProfileSetup: true,
             emergencyContacts: [
               {
                 'name': contact.name,
@@ -2608,6 +2639,18 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           );
         } catch (e) {
           debugPrint('Sync profile setup to backend warning: $e');
+        }
+        final hasOptionalMedical = (bloodType != null && bloodType.trim().isNotEmpty) ||
+            (allergies != null && allergies.trim().isNotEmpty);
+        if (hasOptionalMedical && updatedUser.id.isNotEmpty) {
+          try {
+            await _api.updateMedicalProfile(
+              userId: updatedUser.id,
+              profile: _toMedicalProfile(updatedUser.id, _medical),
+            );
+          } catch (e) {
+            debugPrint('Sync optional medical profile warning: $e');
+          }
         }
       }
 
@@ -2628,6 +2671,24 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _syncBackgroundSafetyService();
       notifyListeners();
     });
+  }
+
+  /// Cho phép người dùng mới đăng nhập 1 chạm bỏ qua bước điền hồ sơ để vào app ngay & bổ sung dần sau.
+  Future<void> skipProfileSetupForNow() async {
+    final current = _user;
+    if (current == null) return;
+    _user = current.copyWith(isProfileSetup: true);
+    if (_authToken != null && _authToken!.isNotEmpty) {
+      try {
+        await _api.updateAuthProfile(isProfileSetup: true);
+      } catch (e) {
+        debugPrint('Skip profile setup backend sync warning: $e');
+      }
+    }
+    await _saveToStorage();
+    _connectRealtimeHub();
+    _restartRuntimeAutomation();
+    notifyListeners();
   }
 
   Future<void> _loadAuthPortalPrefs() async {
@@ -2707,6 +2768,24 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     notifyListeners();
   }
 
+  @visibleForTesting
+  Future<void> finalizeAuthenticatedSessionForTest({
+    required Map<String, dynamic> userData,
+    String? token,
+    String? fallbackEmail,
+    bool? needsProfileSetup,
+    bool isExistingAccountLogin = false,
+  }) {
+    return _finalizeAuthenticatedSession(
+      userData: userData,
+      token: token,
+      fallbackEmail: fallbackEmail,
+      needsProfileSetup: needsProfileSetup,
+      isExistingAccountLogin: isExistingAccountLogin,
+      rememberSession: false,
+    );
+  }
+
   Future<void> _finalizeAuthenticatedSession({
     required Map<String, dynamic> userData,
     required String? token,
@@ -2715,14 +2794,21 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     String? trustedDeviceToken,
     String? deviceId,
     String? deviceName,
+    bool? needsProfileSetup,
+    bool isExistingAccountLogin = false,
     bool rememberSession = true,
   }) async {
     final userModel = UserModel.fromJson(userData);
     final resolvedEmail = (userData['email'] as String? ?? fallbackEmail ?? '').trim();
     final hasBackendContacts = userModel.emergencyContacts.isNotEmpty;
     final hasBackendPhone = userModel.phoneNumber.trim().isNotEmpty;
+    // Ưu tiên cờ isProfileSetup bền vững từ Backend; không bao giờ đẩy tài khoản cũ quay lại ProfileSetupPage!
+    final resolvedProfileSetup = userModel.isProfileSetup ??
+        (needsProfileSetup == true
+            ? false
+            : (isExistingAccountLogin || hasBackendPhone || hasBackendContacts));
     _user = User.fromUserModel(userModel, email: resolvedEmail).copyWith(
-      isProfileSetup: hasBackendPhone && hasBackendContacts,
+      isProfileSetup: resolvedProfileSetup,
     );
     _authToken = token;
     _currentSessionId = sessionId;
@@ -2796,6 +2882,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: data?['needsProfileSetup'] as bool?,
       );
     });
   }
@@ -2828,6 +2915,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: data?['needsProfileSetup'] as bool? ?? false,
+        isExistingAccountLogin: true,
         rememberSession: rememberMe,
       );
     });
@@ -2921,6 +3010,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: data?['needsProfileSetup'] as bool?,
       );
     });
   }
@@ -2957,6 +3047,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: authPayload['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: authPayload['needsProfileSetup'] as bool? ?? false,
+        isExistingAccountLogin: true,
       );
     });
   }
@@ -2980,6 +3072,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: data['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: data['needsProfileSetup'] as bool? ?? false,
+        isExistingAccountLogin: true,
       );
     } else if (action == 'LINKED') {
       notifyListeners();
@@ -3061,6 +3155,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: data?['needsProfileSetup'] as bool?,
       );
     });
   }
@@ -3092,6 +3187,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: data?['needsProfileSetup'] as bool?,
       );
     });
   }
@@ -3123,6 +3219,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
+        needsProfileSetup: data?['needsProfileSetup'] as bool?,
       );
     });
   }
@@ -3169,6 +3266,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           sessionId: data?['sessionId'] as String?,
           deviceId: deviceId,
           deviceName: identity.deviceName,
+          needsProfileSetup: false,
+          isExistingAccountLogin: true,
         );
       } catch (e) {
         final msg = e.toString();
@@ -3231,7 +3330,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     await prefs.remove(_storageKey);
     await prefs.remove('safesolo_background_safety_config_v1');
     _onboarded = true;
-    _permissionsGranted = false;
+    _dismissedMedicalNudge = false;
     _streak = 0;
     _mood = Mood.calm;
     _fcmPushEnabled = true;

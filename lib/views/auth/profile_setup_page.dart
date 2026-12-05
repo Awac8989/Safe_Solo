@@ -24,7 +24,8 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   final _allergiesController = TextEditingController();
 
   String _selectedRelation = 'Người thân';
-  String? _selectedBloodType;
+  String? _selectedBloodType; // Mặc định null — không chọn sẵn nhóm máu
+  bool _showMedicalOptional = false; // Mặc định ẩn gọn để người dùng tự mở hoặc điền sau
   int _timerIntervalMinutes = 720;
   String _selectedPersona = 'GENERAL_SOLO';
   bool _isSubmitting = false;
@@ -66,11 +67,32 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   @override
   void initState() {
     super.initState();
-    final user = context.read<AppProvider>().user;
+    final provider = context.read<AppProvider>();
+    final user = provider.user;
+    final medical = provider.medical;
     _nameController = TextEditingController(text: user?.name ?? '');
     _emailController.text = user?.email ?? '';
     if (user?.phoneNumber.isNotEmpty ?? false) {
       _phoneController.text = user!.phoneNumber;
+    }
+    if (user != null && user.emergencyContacts.isNotEmpty) {
+      final first = user.emergencyContacts.first;
+      _emergencyNameController.text = first.name;
+      _emergencyPhoneController.text = first.phone;
+      if (_relations.contains(first.relation)) {
+        _selectedRelation = first.relation;
+      }
+    }
+    if (user != null && user.timerIntervalMinutes > 0) {
+      _timerIntervalMinutes = user.timerIntervalMinutes;
+    }
+    // Chỉ hiển thị nhóm máu nếu user thực sự đã chọn 1 trong 8 nhóm máu chuẩn (tuyệt đối không tự pick sẵn!)
+    final savedBlood = medical.bloodType.trim().toUpperCase();
+    if (_bloodTypes.contains(savedBlood)) {
+      _selectedBloodType = savedBlood;
+    }
+    if (medical.allergies.trim().isNotEmpty) {
+      _allergiesController.text = medical.allergies.trim();
     }
   }
 
@@ -176,6 +198,25 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                       style: AppTextStyles.title.copyWith(
                         color: AppColors.primary,
                         fontSize: 15,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('profile_skip_top_btn'),
+                    style: TextButton.styleFrom(
+                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: _isSubmitting
+                        ? null
+                        : () => context.read<AppProvider>().skipProfileSetupForNow(),
+                    child: Text(
+                      strings.text('Để sau', 'Skip'),
+                      style: TextStyle(
+                        color: textSecondary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
                       ),
                     ),
                   ),
@@ -421,57 +462,147 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
               ),
               const SizedBox(height: 24),
 
-              // Card 3: Thông tin y tế & Cứu thương
+              // Card 3: Thông tin y tế cơ bản (Gợi ý ẩn/hiện — mặc định thu gọn & không tự pick nhóm máu)
               _buildSectionHeader(
                 icon: Icons.medical_services_outlined,
-                title: strings.text('3. Thông tin y tế cơ bản (Tùy chọn)', '3. Medical Info (Optional)'),
+                title: strings.text('3. Hồ sơ y tế khẩn cấp (Tùy chọn · Điền sau được)', '3. Medical Info (Optional · Can add later)'),
               ),
               const SizedBox(height: 10),
               AppCard(
+                padding: EdgeInsets.zero,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      strings.text('Nhóm máu của bạn:', 'Your blood type:'),
-                      style: AppTextStyles.bodyStrong.copyWith(fontSize: 13),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _bloodTypes.map((type) {
-                        final isSelected = _selectedBloodType == type;
-                        return ChoiceChip(
-                          label: Text(type),
-                          selected: isSelected,
-                          backgroundColor: isDark ? AppDarkColors.secondary : AppColors.secondary,
-                          selectedColor: const Color(0xFFEF4444).withValues(alpha: isDark ? 0.28 : 0.15),
-                          labelStyle: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: isSelected
-                                ? (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
-                                : textPrimary,
-                          ),
-                          onSelected: (selected) {
-                            setState(() {
-                              _selectedBloodType = selected ? type : null;
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 14),
-                    TextFormField(
-                      controller: _allergiesController,
-                      decoration: InputDecoration(
-                        labelText: strings.text(
-                          'Dị ứng / Bệnh nền cần lưu ý',
-                          'Allergies / Conditions',
+                    InkWell(
+                      key: const Key('profile_toggle_medical_btn'),
+                      borderRadius: BorderRadius.circular(AppRadius.lg),
+                      onTap: () => setState(() => _showMedicalOptional = !_showMedicalOptional),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: AppColors.primary.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(Icons.favorite_outline_rounded, color: AppColors.primary, size: 19),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _selectedBloodType != null
+                                        ? strings.text('Nhóm máu: $_selectedBloodType', 'Blood type: $_selectedBloodType')
+                                        : strings.text(
+                                            'Chưa cần chọn nhóm máu ngay',
+                                            'No need to pick blood type now',
+                                          ),
+                                    style: AppTextStyles.bodyStrong.copyWith(fontSize: 13.5),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _showMedicalOptional
+                                        ? strings.text(
+                                            'Điền nếu bạn nhớ hoặc thu gọn để cập nhật sau trong Hồ sơ Y tế.',
+                                            'Fill in if you know, or collapse to update later in Medical ID.',
+                                          )
+                                        : strings.text(
+                                            'Nhấn để điền thêm Nhóm máu & Dị ứng, hoặc bỏ qua bổ sung từ từ sau.',
+                                            'Tap to add Blood type & Allergies, or skip and complete later.',
+                                          ),
+                                    style: AppTextStyles.caption.copyWith(color: textSecondary),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              _showMedicalOptional ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                              color: textSecondary,
+                            ),
+                          ],
                         ),
-                        prefixIcon: const Icon(Icons.health_and_safety_outlined),
-                        hintText: strings.text(
-                          'VD: Dị ứng Penicillin, hen suyễn...',
-                          'e.g. Penicillin allergy, asthma...',
+                      ),
+                    ),
+                    AnimatedCrossFade(
+                      duration: const Duration(milliseconds: 220),
+                      crossFadeState: _showMedicalOptional ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                      firstChild: const SizedBox.shrink(),
+                      secondChild: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Divider(height: 16, color: borderColor),
+                            Text(
+                              strings.text(
+                                'Nhóm máu của bạn (không bắt buộc — chạm lại để bỏ chọn):',
+                                'Your blood type (optional — tap again to unselect):',
+                              ),
+                              style: AppTextStyles.bodyStrong.copyWith(fontSize: 12.5),
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                ChoiceChip(
+                                  key: const Key('profile_blood_unknown_chip'),
+                                  label: Text(strings.text('Chưa rõ / Để sau', 'Unknown / Later')),
+                                  selected: _selectedBloodType == null,
+                                  backgroundColor: isDark ? AppDarkColors.secondary : AppColors.secondary,
+                                  selectedColor: AppColors.primary.withValues(alpha: isDark ? 0.28 : 0.15),
+                                  labelStyle: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: _selectedBloodType == null
+                                        ? (isDark ? const Color(0xFF6EE7B7) : AppColors.primary)
+                                        : textPrimary,
+                                  ),
+                                  onSelected: (_) => setState(() => _selectedBloodType = null),
+                                ),
+                                ..._bloodTypes.map((type) {
+                                  final isSelected = _selectedBloodType == type;
+                                  return ChoiceChip(
+                                    key: Key('profile_blood_chip_$type'),
+                                    label: Text(type),
+                                    selected: isSelected,
+                                    backgroundColor: isDark ? AppDarkColors.secondary : AppColors.secondary,
+                                    selectedColor: const Color(0xFFEF4444).withValues(alpha: isDark ? 0.28 : 0.15),
+                                    labelStyle: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: isSelected
+                                          ? (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
+                                          : textPrimary,
+                                    ),
+                                    onSelected: (selected) {
+                                      setState(() {
+                                        _selectedBloodType = selected ? type : null;
+                                      });
+                                    },
+                                  );
+                                }),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                            TextFormField(
+                              controller: _allergiesController,
+                              decoration: InputDecoration(
+                                labelText: strings.text(
+                                  'Dị ứng / Bệnh nền cần lưu ý',
+                                  'Allergies / Conditions',
+                                ),
+                                prefixIcon: const Icon(Icons.health_and_safety_outlined),
+                                hintText: strings.text(
+                                  'VD: Dị ứng Penicillin, hen suyễn...',
+                                  'e.g. Penicillin allergy, asthma...',
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -581,6 +712,27 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                             ),
                           ],
                         ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  key: const Key('profile_skip_for_now_btn'),
+                  onPressed: _isSubmitting
+                      ? null
+                      : () => context.read<AppProvider>().skipProfileSetupForNow(),
+                  child: Text(
+                    strings.text(
+                      'Để sau, vào SafeSolo ngay →',
+                      'Skip for now, enter SafeSolo →',
+                    ),
+                    style: TextStyle(
+                      color: textSecondary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                    ),
+                  ),
                 ),
               ),
             ],

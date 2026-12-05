@@ -161,6 +161,10 @@ void main() {
 
       expect(find.text('Thiết lập Hồ sơ An toàn'), findsOneWidget);
       await tester.enterText(
+        find.widgetWithText(TextFormField, 'Họ và tên *'),
+        'Nguyễn Văn An',
+      );
+      await tester.enterText(
         find.widgetWithText(TextFormField, 'Số điện thoại của bạn *'),
         '0912345678',
       );

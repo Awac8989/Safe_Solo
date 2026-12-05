@@ -1,5 +1,6 @@
 const { decryptMedicalPayload } = require('./medicalProfileCodec');
 const { mergeUserSensitivePayload } = require('./userSensitiveCodec');
+const { computeIsProfileSetup } = require('./utils');
 
 function nowIso() {
   return new Date().toISOString();
@@ -49,6 +50,8 @@ function mapUserDoc(doc) {
     avatar: row.avatar || null,
     isActive: Boolean(row.isActive),
     isVerified: Boolean(row.isVerified),
+    isProfileSetup: computeIsProfileSetup(doc, row),
+    profileCompletedAt: toIso(row.profileCompletedAt),
     isKycVerified: Boolean(row.isKycVerified),
     trustScore: Number(row.trustScore || 0),
     rescuesCount: Number(row.rescuesCount || 0),

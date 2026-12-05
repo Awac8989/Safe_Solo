@@ -1068,11 +1068,17 @@ class ApiService {
     required String phoneNumber,
     required String email,
     required String password,
-    required String emergencyName,
-    required String emergencyPhone,
+    String emergencyName = '',
+    String emergencyPhone = '',
+    String? bloodType,
+    String? allergies,
     int timerIntervalMinutes = 720,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/register');
+    final cleanEmergencyName = emergencyName.trim();
+    final cleanEmergencyPhone = emergencyPhone.trim();
+    final cleanBloodType = bloodType?.trim() ?? '';
+    final cleanAllergies = allergies?.trim() ?? '';
     final response = await _safeRequest(
       _client.post(
         uri,
@@ -1082,8 +1088,10 @@ class ApiService {
           'phoneNumber': phoneNumber.trim(),
           'email': email.trim().toLowerCase(),
           'password': password,
-          'emergencyName': emergencyName.trim(),
-          'emergencyPhone': emergencyPhone.trim(),
+          if (cleanEmergencyName.isNotEmpty) 'emergencyName': cleanEmergencyName,
+          if (cleanEmergencyPhone.isNotEmpty) 'emergencyPhone': cleanEmergencyPhone,
+          if (cleanBloodType.isNotEmpty) 'bloodType': cleanBloodType,
+          if (cleanAllergies.isNotEmpty) 'allergies': cleanAllergies,
           'timerIntervalMinutes': timerIntervalMinutes,
         }),
       ),
@@ -1406,6 +1414,7 @@ class ApiService {
     String? phoneNumber,
     List<Map<String, dynamic>>? emergencyContacts,
     int? timerIntervalMinutes,
+    bool? isProfileSetup,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/profile');
     final response = await _safeRequest(
@@ -1417,6 +1426,7 @@ class ApiService {
           if (phoneNumber != null) 'phoneNumber': phoneNumber.trim(),
           if (emergencyContacts != null) 'emergencyContacts': emergencyContacts,
           if (timerIntervalMinutes != null) 'timerIntervalMinutes': timerIntervalMinutes,
+          if (isProfileSetup != null) 'isProfileSetup': isProfileSetup,
         }),
       ),
     );

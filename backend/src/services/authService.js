@@ -280,6 +280,8 @@ class AuthService {
       avatar: null,
       isActive: true,
       isVerified: true,
+      isProfileSetup: true,
+      profileCompletedAt: now,
       lastLoginAt: now,
       trustScore: 5,
       rescuesCount: 0,
@@ -321,6 +323,11 @@ class AuthService {
 
     await this.ensureSecurity(user._id);
 
+    const validBloodTypes = new Set(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']);
+    const rawBlood = String(payload.bloodType || '').trim().toUpperCase();
+    const safeBloodType = validBloodTypes.has(rawBlood) ? rawBlood : 'UNKNOWN';
+    const safeAllergies = String(payload.allergies || '').trim();
+
     try {
       await MedicalProfile.findOneAndUpdate(
         { userId: user._id },
@@ -329,7 +336,8 @@ class AuthService {
           fullName: fullNameValue,
           emergencyPhone: emergencyContacts[0]?.phone || '',
           emergencyContact: emergencyContacts[0] || null,
-          bloodType: 'O+',
+          bloodType: safeBloodType,
+          ...(safeAllergies ? { allergies: safeAllergies } : {}),
         },
         { upsert: true, new: true },
       );
@@ -352,6 +360,7 @@ class AuthService {
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token,
+      needsProfileSetup: false,
       message: 'Đăng ký tài khoản thành công! Chào mừng bạn gia nhập mạng lưới SafeSolo.',
     };
   }
@@ -468,21 +477,18 @@ class AuthService {
     });
 
     const security = this.mergeSecurity(user, await this.ensureSecurity(user._id));
-    const hasProfileBasics = Boolean(
-      (user.phoneNumber && String(user.phoneNumber).trim().length >= 8) ||
-      (Array.isArray(user.emergencyContacts) && user.emergencyContacts.length > 0),
-    );
+    const sanitized = sanitizeUser(user);
 
     return {
       user: {
-        ...sanitizeUser(user),
+        ...sanitized,
         security,
       },
       token: this.generateToken(user),
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       isNewDevice: sessionMeta.isNewDevice,
-      needsProfileSetup: !hasProfileBasics,
+      needsProfileSetup: !sanitized.isProfileSetup,
       message: 'Xác thực Gmail thành công!',
     };
   }
@@ -524,13 +530,15 @@ class AuthService {
       trustDevice: false,
     });
 
+    const sanitizedTrusted = sanitizeUser(user);
     return {
       user: {
-        ...sanitizeUser(user),
+        ...sanitizedTrusted,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token: this.generateToken(user),
       sessionId: sessionMeta.sessionId,
+      needsProfileSetup: false,
       message: 'Đăng nhập nhanh bằng thiết bị tin cậy thành công!',
     };
   }
@@ -672,14 +680,16 @@ class AuthService {
       trustDevice: Boolean(payload.trustDevice),
     });
 
+    const sanitizedGoogle = sanitizeUser(user);
     return {
       user: {
-        ...sanitizeUser(user),
+        ...sanitizedGoogle,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token: this.generateToken(user),
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
+      needsProfileSetup: !sanitizedGoogle.isProfileSetup,
     };
   }
 
@@ -818,15 +828,17 @@ class AuthService {
       authMethod: 'TELEGRAM_OTP',
     });
 
+    const sanitizedTele = sanitizeUser(user);
     return {
       success: true,
       user: {
-        ...sanitizeUser(user),
+        ...sanitizedTele,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token: this.generateToken(user),
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
+      needsProfileSetup: !sanitizedTele.isProfileSetup,
       message: 'Đăng nhập qua Telegram thành công!',
     };
   }
@@ -999,15 +1011,17 @@ class AuthService {
       trustDevice: meta.trustDevice !== false,
     });
 
+    const sanitizedMagic = sanitizeUser(user);
     return {
       user: {
-        ...sanitizeUser(user),
+        ...sanitizedMagic,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token: this.generateToken(user),
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       isNewDevice: sessionMeta.isNewDevice,
+      needsProfileSetup: !sanitizedMagic.isProfileSetup,
       message: 'Đăng nhập 1 chạm qua Gmail thành công!',
     };
   }
@@ -1083,11 +1097,32 @@ class AuthService {
         }),
       );
     }
+    let nextPhone = null;
     if (Object.prototype.hasOwnProperty.call(updateData, 'phone')) {
-      user.phoneNumber = updateData.phone ? String(updateData.phone).trim() : null;
+      nextPhone = updateData.phone ? String(updateData.phone).trim() : null;
     }
     if (Object.prototype.hasOwnProperty.call(updateData, 'phoneNumber')) {
-      user.phoneNumber = updateData.phoneNumber ? String(updateData.phoneNumber).trim() : null;
+      nextPhone = updateData.phoneNumber ? String(updateData.phoneNumber).trim() : null;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'phone') || Object.prototype.hasOwnProperty.call(updateData, 'phoneNumber')) {
+      if (nextPhone) {
+        const phoneOwner = await User.findOne({ phoneNumber: nextPhone, _id: { $ne: user._id } }).select('_id').lean();
+        if (phoneOwner) {
+          throw new AppError('Số điện thoại này đã được liên kết với một tài khoản SafeSolo khác.', 409);
+        }
+      }
+      user.phoneNumber = nextPhone;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'isProfileSetup')) {
+      user.isProfileSetup = Boolean(updateData.isProfileSetup);
+      if (user.isProfileSetup && !user.profileCompletedAt) {
+        user.profileCompletedAt = new Date();
+      }
+    } else if (nextPhone || (Array.isArray(updateData.emergencyContacts) && updateData.emergencyContacts.length > 0)) {
+      user.isProfileSetup = true;
+      if (!user.profileCompletedAt) {
+        user.profileCompletedAt = new Date();
+      }
     }
     if (Object.prototype.hasOwnProperty.call(updateData, 'timerIntervalMinutes') && updateData.timerIntervalMinutes) {
       const mins = Number(updateData.timerIntervalMinutes);
@@ -1301,15 +1336,17 @@ class AuthService {
     });
 
     const token = this.generateToken(user);
+    const sanitizedPwd = sanitizeUser(user);
     return {
       user: {
-        ...sanitizeUser(user),
+        ...sanitizedPwd,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token,
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       isNewDevice: sessionMeta.isNewDevice,
+      needsProfileSetup: false,
       message: 'Đăng nhập thành công.',
     };
   }

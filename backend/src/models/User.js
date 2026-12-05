@@ -81,6 +81,8 @@ const UserSchema = new mongoose.Schema(
     gender: { type: String, default: 'PREFER_NOT_TO_SAY' },
     isActive: { type: Boolean, default: true },
     isVerified: { type: Boolean, default: true },
+    isProfileSetup: { type: Boolean, default: false },
+    profileCompletedAt: { type: Date, default: null },
     isKycVerified: { type: Boolean, default: false },
     heroTier: {
       type: String,

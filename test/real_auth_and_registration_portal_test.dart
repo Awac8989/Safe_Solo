@@ -35,7 +35,8 @@ void main() {
     expect(find.text('Tạo tài khoản SafeSolo'), findsOneWidget);
     expect(find.text('Thông tin cá nhân'), findsOneWidget);
     expect(find.text('Mật khẩu bảo mật'), findsOneWidget);
-    expect(find.text('Người bảo hộ khẩn cấp (ICE)'), findsOneWidget);
+    expect(find.text('Người thân khẩn cấp (Tùy chọn)'), findsOneWidget);
+    expect(find.text('Hồ sơ Y tế: Nhóm máu & Dị ứng (Tùy chọn)'), findsOneWidget);
     expect(find.text('Chu kỳ nhắc điểm danh bình an'), findsOneWidget);
     expect(find.text('TẠO TÀI KHOẢN & KÍCH HOẠT'), findsOneWidget);
 

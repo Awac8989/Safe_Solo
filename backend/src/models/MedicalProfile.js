@@ -5,7 +5,7 @@ const MedicalProfileSchema = new mongoose.Schema(
     userId: { type: String, required: true, unique: true, index: true },
     fullName: { type: String, default: '' },
     birthYear: { type: String, default: '' },
-    bloodType: { type: String, default: 'O+' },
+    bloodType: { type: String, default: 'UNKNOWN' },
     allergies: { type: String, default: '' },
     conditions: { type: String, default: '' },
     medications: { type: String, default: '' },

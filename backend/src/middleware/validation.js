@@ -13,6 +13,8 @@ const userSchemas = {
     password: Joi.string().min(6).max(100).allow(null, '').optional(),
     emergencyName: Joi.string().allow(null, '').optional(),
     emergencyPhone: Joi.string().allow(null, '').optional(),
+    bloodType: Joi.string().max(16).allow(null, '').optional(),
+    allergies: Joi.string().max(500).allow(null, '').optional(),
     timerIntervalMinutes: Joi.number().optional(),
     dateOfBirth: Joi.string().isoDate().allow(null, '').optional(),
     gender: Joi.string().valid('MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY').optional(),
@@ -100,6 +102,7 @@ const userSchemas = {
     avatar: Joi.string().allow('', null).optional(),
     batteryLevel: Joi.number().min(0).max(100).optional(),
     approxAddress: Joi.string().max(200).allow('', null).optional(),
+    isProfileSetup: Joi.boolean().optional(),
   }),
   settings: Joi.object({
     graceHours: Joi.number().integer().min(1).max(168).optional(),
@@ -164,6 +167,7 @@ const locationSchemas = {
     lng: Joi.number().min(-180).max(180).required(),
     batteryLevel: Joi.number().min(0).max(100).optional(),
     approxAddress: Joi.string().max(200).allow('', null).optional(),
+    isProfileSetup: Joi.boolean().optional(),
   }),
 };
 

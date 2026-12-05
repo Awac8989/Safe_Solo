@@ -74,6 +74,7 @@ class UserModel {
     this.lastCheckinTime,
     this.lastKnownLocation,
     this.isKycVerified = false,
+    this.isProfileSetup,
     this.isHero = false,
     this.heroTier = 'NONE',
     this.professionCategory,
@@ -112,6 +113,7 @@ class UserModel {
   final AppLocation? lastKnownLocation;
   final List<EmergencyContactModel> emergencyContacts;
   final bool isKycVerified;
+  final bool? isProfileSetup;
   final bool isHero;
   final String heroTier;
   final String? professionCategory;
@@ -146,6 +148,7 @@ class UserModel {
 
     return UserModel(
       isKycVerified: json['isKycVerified'] as bool? ?? false,
+      isProfileSetup: json['isProfileSetup'] is bool ? json['isProfileSetup'] as bool : null,
       isHero: json['isHero'] as bool? ?? false,
       heroTier: json['heroTier'] as String? ?? 'NONE',
       professionCategory: json['professionCategory'] as String?,
