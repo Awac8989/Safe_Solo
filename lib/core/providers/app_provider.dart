@@ -1202,6 +1202,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   bool get aiFloatingOrbEnabled => _aiFloatingOrbEnabled;
   bool _aiAutoSpeakEnabled = false;
   bool get aiAutoSpeakEnabled => _aiAutoSpeakEnabled;
+  String _aiPersonaStyle = 'FUNNY_FRIENDLY'; // FUNNY_FRIENDLY | WARM_CARE | EXPERT_CALM
+  String get aiPersonaStyle => _aiPersonaStyle;
   Map<String, dynamic>? _activeIncomingGuardianSos;
   Map<String, dynamic>? get activeIncomingGuardianSos =>
       _activeIncomingGuardianSos == null ? null : Map<String, dynamic>.from(_activeIncomingGuardianSos!);
@@ -1250,7 +1252,28 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  /// Nhóm 30: Đóng gói ngữ cảnh sống thực tế gửi lên SoloCare AI 3.0 để cá nhân hóa & gợi ý thao tác 1 chạm.
+  /// Nhóm 47: Chọn & đồng bộ phong cách trò chuyện SoloCare AI 4.0 (FUNNY_FRIENDLY | WARM_CARE | EXPERT_CALM).
+  Future<void> setAiPersonaStyle(String style) async {
+    final normalized = style.trim().toUpperCase();
+    if (!const {'FUNNY_FRIENDLY', 'WARM_CARE', 'EXPERT_CALM'}.contains(normalized)) return;
+    if (_aiPersonaStyle == normalized) return;
+    _aiPersonaStyle = normalized;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('${_realSafetyPrefsKey}_ai_persona_style', normalized);
+    } catch (_) {}
+    final uid = _user?.id;
+    if (uid != null && uid.isNotEmpty && !WatchSyncManager.kIsTesting) {
+      unawaited(
+        ApiService.instance
+            .updateSoloCareProfile(uid, personaStyle: normalized)
+            .catchError((_) => <String, dynamic>{}),
+      );
+    }
+  }
+
+  /// Nhóm 30 + Nhóm 47: Đóng gói ngữ cảnh sống thực tế gửi lên SoloCare AI 4.0 để cá nhân hóa & gợi ý thao tác 1 chạm.
   Map<String, dynamic> buildSoloCareLiveContext({String? activeTab}) {
     final now = DateTime.now();
     final deadline = _user?.nextDeadline ?? now.add(Duration(hours: graceHours));
@@ -1264,9 +1287,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       if (activeTab != null && activeTab.trim().isNotEmpty) 'activeTab': activeTab.trim(),
       'language': _language == AppLanguage.en ? 'en' : 'vi',
       'userName': _user?.name ?? '',
+      'personaStyle': _aiPersonaStyle,
       'graceHours': graceHours,
       'remainingMinutes': remainingMinutes,
       'streak': _streak,
+      'unreadChatCount': totalUnreadChatCount,
+      'bloodType': _medical.bloodType,
+      'missingMedicalInfo': shouldShowMedicalOnboardingNudge,
+      'fallDetectionEnabled': _automation.fallDetection,
+      'shakeSosEnabled': _automation.shakeSos,
+      'shakeSensitivity': _automation.shakeSensitivity,
       if (hr > 0) 'heartRate': hr,
       if (spo2 > 0) 'spo2': spo2,
       'watchConnected': WearOsService.instance.isPaired,
@@ -1309,6 +1339,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           prefs.getBool('${_realSafetyPrefsKey}_ai_floating_orb') ?? true;
       _aiAutoSpeakEnabled =
           prefs.getBool('${_realSafetyPrefsKey}_ai_auto_speak') ?? false;
+      final savedPersona = prefs.getString('${_realSafetyPrefsKey}_ai_persona_style');
+      if (savedPersona != null &&
+          const {'FUNNY_FRIENDLY', 'WARM_CARE', 'EXPERT_CALM'}.contains(savedPersona)) {
+        _aiPersonaStyle = savedPersona;
+      }
       final savedRingtoneTitle = prefs.getString('safesolo_custom_ringtone_title');
       if (savedRingtoneTitle != null && savedRingtoneTitle.trim().isNotEmpty) {
         _customRingtoneTitle = savedRingtoneTitle.trim();

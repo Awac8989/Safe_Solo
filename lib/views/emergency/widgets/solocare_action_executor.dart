@@ -5,7 +5,10 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/providers/app_provider.dart';
 import '../../../core/widgets/top_toast.dart';
+import '../../../models/social_post_model.dart';
 import '../../../services/ai_solocare_service.dart';
+import '../../circle/social/social_composer_sheet.dart';
+import '../../friends/friends_hub_page.dart';
 import '../../settings/widgets/checkin_ringtone_sheet.dart';
 import '../safety_timer_sheet.dart';
 
@@ -60,8 +63,48 @@ class SoloCareActionExecutor {
         return Icons.emergency_rounded;
       case 'TRIGGER_SOS':
         return Icons.sos_rounded;
+      // Nhóm 47: 11 hành động mở rộng toàn bộ SafeSolo
+      case 'OPEN_SAFEFEED':
+        return Icons.dynamic_feed_rounded;
+      case 'OPEN_SAFEFEED_COMPOSER':
+        return Icons.post_add_rounded;
+      case 'OPEN_MESSENGER':
+        return Icons.forum_rounded;
+      case 'OPEN_FRIENDS_HUB':
+        return Icons.qr_code_scanner_rounded;
+      case 'OPEN_WATCH_HUB':
+        return Icons.watch_rounded;
+      case 'OPEN_VAULT':
+        return Icons.enhanced_encryption_rounded;
+      case 'OPEN_HAZARD_RADAR':
+        return Icons.crisis_alert_rounded;
+      case 'OPEN_HERO_WORKSPACE':
+        return Icons.shield_rounded;
+      case 'OPEN_NOTIFICATIONS':
+        return Icons.notifications_active_rounded;
+      case 'START_BREATHING_478':
+        return Icons.air_rounded;
+      case 'OPEN_FALL_SHAKE_GUIDE':
+        return Icons.sensors_rounded;
       default:
         return Icons.auto_awesome_rounded;
+    }
+  }
+
+  static SocialPostCategory _parseSocialCategory(dynamic raw) {
+    switch (raw?.toString().trim().toUpperCase()) {
+      case 'MUSIC':
+        return SocialPostCategory.music;
+      case 'VIDEO':
+        return SocialPostCategory.video;
+      case 'RECIPE':
+        return SocialPostCategory.recipe;
+      case 'NEWS':
+        return SocialPostCategory.news;
+      case 'PHOTO':
+        return SocialPostCategory.photo;
+      default:
+        return SocialPostCategory.status;
     }
   }
 
@@ -69,6 +112,7 @@ class SoloCareActionExecutor {
     BuildContext context,
     SoloCareUiAction action, {
     VoidCallback? onCloseSheet,
+    VoidCallback? onStartBreathing,
   }) async {
     final provider = context.read<AppProvider>();
     final type = action.type.toUpperCase();
@@ -256,6 +300,115 @@ class SoloCareActionExecutor {
 
       case 'TRIGGER_SOS':
         return _confirmAndTriggerSos(context, provider);
+
+      case 'OPEN_SAFEFEED':
+        provider.requestTabSwitch(1);
+        onCloseSheet?.call();
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã chuyển sang Bảng tin SafeFeed trong tab Khoảnh khắc!',
+        );
+
+      case 'OPEN_SAFEFEED_COMPOSER':
+        final category = _parseSocialCategory(action.params['category']);
+        await SocialComposerSheet.show(context, initialCategory: category);
+        return SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã mở trình đăng bài SafeFeed (${category.name.toUpperCase()}).',
+        );
+
+      case 'OPEN_MESSENGER':
+        provider.requestTabSwitch(2);
+        onCloseSheet?.call();
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã chuyển sang Tin nhắn & SafeCall.',
+        );
+
+      case 'OPEN_FRIENDS_HUB':
+        onCloseSheet?.call();
+        if (context.mounted) {
+          await Navigator.push<void>(
+            context,
+            MaterialPageRoute<void>(builder: (_) => const FriendsHubPage()),
+          );
+        }
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã mở Trung tâm Bạn bè & Quét mã QR / SafeID.',
+        );
+
+      case 'OPEN_WATCH_HUB':
+        onCloseSheet?.call();
+        if (context.mounted) {
+          await Navigator.pushNamed(context, '/smartwatch');
+        }
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã mở Trung tâm Samsung Galaxy Watch 5.',
+        );
+
+      case 'OPEN_VAULT':
+        onCloseSheet?.call();
+        if (context.mounted) {
+          await Navigator.pushNamed(context, '/vault');
+        }
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã mở Két Sinh Tử Break-Glass AES-256.',
+        );
+
+      case 'OPEN_HAZARD_RADAR':
+        onCloseSheet?.call();
+        if (context.mounted) {
+          await Navigator.pushNamed(context, '/hazard-feed');
+        }
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã mở Bản tin Nguy cơ & Cảnh báo thiên tai.',
+        );
+
+      case 'OPEN_HERO_WORKSPACE':
+        onCloseSheet?.call();
+        if (context.mounted) {
+          await Navigator.pushNamed(context, '/hero-workspace');
+        }
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã mở Trung tâm Hiệp sĩ 6 Ngạch KYC.',
+        );
+
+      case 'OPEN_NOTIFICATIONS':
+        onCloseSheet?.call();
+        if (context.mounted) {
+          await Navigator.pushNamed(context, '/notifications');
+        }
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã mở Trung tâm Thông báo.',
+        );
+
+      case 'START_BREATHING_478':
+        onStartBreathing?.call();
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã bật bài tập hít thở 4-7-8 giúp hạ nhịp tim.',
+        );
+
+      case 'OPEN_FALL_SHAKE_GUIDE':
+        provider.requestTabSwitch(4);
+        onCloseSheet?.call();
+        if (context.mounted) {
+          TopToast.show(
+            context,
+            message: 'Chỉnh Cảm biến té ngã 5 tầng & Độ nhạy lắc (1–5) trong Cài đặt nhé!',
+            icon: Icons.sensors_rounded,
+          );
+        }
+        return const SoloCareActionResult(
+          executed: true,
+          feedback: 'Đã chuyển sang Cài đặt Cảm biến té ngã & Lắc máy.',
+        );
 
       default:
         return const SoloCareActionResult(

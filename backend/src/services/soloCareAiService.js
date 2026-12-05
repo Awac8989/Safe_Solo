@@ -7,14 +7,23 @@ const MedicalProfile = require('../models/MedicalProfile');
 const SafePointAsset = require('../models/SafePointAsset');
 const DisasterAlert = require('../models/DisasterAlert');
 const SoloCareChatLog = require('../models/SoloCareChatLog');
+const SoloCareMemory = require('../models/SoloCareMemory');
 const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
 const { haversineKm } = require('../lib/utils');
 const storageService = require('./storageService');
+const {
+  retrieveKnowledge,
+  selectFewShotExamples,
+  extractConversationalMemory,
+  pickRotatingVariant,
+} = require('./soloCareRagEngine');
 
 const WOUND_UPLOAD_DIR = path.join(__dirname, '../../uploads/wounds');
 if (!fs.existsSync(WOUND_UPLOAD_DIR)) {
   fs.mkdirSync(WOUND_UPLOAD_DIR, { recursive: true });
 }
+
+const VALID_PERSONA_STYLES = new Set(['FUNNY_FRIENDLY', 'WARM_CARE', 'EXPERT_CALM']);
 
 const VALID_ACTION_TYPES = new Set([
   'CHECK_IN_NOW',
@@ -34,6 +43,18 @@ const VALID_ACTION_TYPES = new Set([
   'OPEN_SETTINGS',
   'CALL_115',
   'TRIGGER_SOS',
+  // Nhóm 47: 11 hành động mở rộng phủ 100% tính năng SafeSolo tới Nhóm 46
+  'OPEN_SAFEFEED',
+  'OPEN_SAFEFEED_COMPOSER',
+  'OPEN_MESSENGER',
+  'OPEN_FRIENDS_HUB',
+  'OPEN_WATCH_HUB',
+  'OPEN_VAULT',
+  'OPEN_HAZARD_RADAR',
+  'OPEN_HERO_WORKSPACE',
+  'OPEN_NOTIFICATIONS',
+  'START_BREATHING_478',
+  'OPEN_FALL_SHAKE_GUIDE',
 ]);
 
 async function saveBase64WoundImage(imageBase64, mimeType = 'image/jpeg') {
@@ -298,6 +319,139 @@ function inferUiActions(message, mode = 'COMPANION', liveContext = {}, triageLev
     pushAction('OPEN_SETTINGS', 'Đi tới trang Cài đặt', 'Quản lý toàn bộ âm báo, bảo mật và thiết bị');
   }
 
+  // 12. Nhóm 47: Mạng xã hội mini SafeFeed (Nhạc, Video, Nấu ăn, Tin tức)
+  if (
+    ascii.includes('dang nhac') ||
+    ascii.includes('chia se nhac') ||
+    ascii.includes('gui nhac')
+  ) {
+    pushAction('OPEN_SAFEFEED_COMPOSER', 'Chia sẻ Nhạc lên SafeFeed 🎵', 'Mở thẳng trình đăng Nhạc / Voice Note', {
+      category: 'MUSIC',
+    });
+  }
+  if (ascii.includes('dang video') || ascii.includes('chia se video') || ascii.includes('up clip')) {
+    pushAction('OPEN_SAFEFEED_COMPOSER', 'Đăng Video ngắn SafeFeed 🎬', 'Chia sẻ clip vui dưới 60 giây', {
+      category: 'VIDEO',
+    });
+  }
+  if (
+    ascii.includes('cong thuc') ||
+    ascii.includes('dang mon') ||
+    ascii.includes('chia se mon') ||
+    ascii.includes('cach nau') ||
+    ascii.includes('nau gi') ||
+    ascii.includes('an gi')
+  ) {
+    pushAction('OPEN_SAFEFEED_COMPOSER', 'Đăng Công thức Nấu ăn 🍳', 'Chia sẻ món ngon có giọng đọc từng bước', {
+      category: 'RECIPE',
+    });
+  }
+  if (ascii.includes('dang tin') || ascii.includes('chia se tin') || ascii.includes('chia se bao')) {
+    pushAction('OPEN_SAFEFEED_COMPOSER', 'Chia sẻ Tin tức lên SafeFeed 📰', 'Dán link báo tự hiện thẻ đẹp', {
+      category: 'NEWS',
+    });
+  }
+  if (
+    ascii.includes('safefeed') ||
+    ascii.includes('mang xa hoi') ||
+    ascii.includes('khoanh khac') ||
+    ascii.includes('bang tin') ||
+    ascii.includes('status')
+  ) {
+    pushAction('OPEN_SAFEFEED', 'Mở Bảng tin SafeFeed', 'Xem Nhạc, Video, Cách nấu ăn & Tin tức từ bạn bè');
+  }
+
+  // 13. Kết bạn 2 chiều QR / SafeID & Lý do phải kết bạn mới gọi được
+  if (
+    ascii.includes('ket ban') ||
+    ascii.includes('safeid') ||
+    ascii.includes('ma qr') ||
+    ascii.includes('quet qr') ||
+    ascii.includes('them ban') ||
+    ascii.includes('khong goi duoc')
+  ) {
+    pushAction('OPEN_FRIENDS_HUB', 'Mở Trung tâm Bạn bè & QR', 'Quét mã QR hoặc nhập SafeID để kết bạn 2 chiều');
+  }
+
+  // 14. Tin nhắn, SafeCall & Bộ đàm PTT
+  if (
+    ascii.includes('tin nhan') ||
+    ascii.includes('safecall') ||
+    ascii.includes('nhan tin') ||
+    ascii.includes('phong chat') ||
+    ascii.includes('bo dam') ||
+    ascii.includes('goi video')
+  ) {
+    pushAction('OPEN_MESSENGER', 'Mở Tin nhắn & SafeCall', 'Nhắn tin, gọi thoại/video với bạn bè đã kết nối');
+  }
+
+  // 15. Cảm biến té ngã 5 tầng PhoneMotionGuard & Độ nhạy lắc máy
+  if (
+    ascii.includes('te nga') ||
+    ascii.includes('lac may') ||
+    ascii.includes('lac dien thoai') ||
+    ascii.includes('lac nhe') ||
+    ascii.includes('shake sos') ||
+    ascii.includes('do nhay') ||
+    ascii.includes('phone motion')
+  ) {
+    pushAction('OPEN_FALL_SHAKE_GUIDE', 'Chỉnh Cảm biến Té ngã & Lắc', 'Tùy chỉnh độ nhạy 1–5 & chống báo giả 5 tầng');
+  }
+
+  // 16. Galaxy Watch 5 / Đồng hồ thông minh
+  if (
+    ascii.includes('watch') ||
+    ascii.includes('dong ho') ||
+    ascii.includes('spo2') ||
+    ascii.includes('hrv') ||
+    ascii.includes('afib')
+  ) {
+    pushAction('OPEN_WATCH_HUB', 'Mở Trung tâm Galaxy Watch 5', 'Kiểm tra kết nối, nhịp tim, SpO2 & chống ngã');
+  }
+
+  // 17. Két sinh tử Break-Glass / Máy tính ngụy trang / Duress PIN
+  if (
+    ascii.includes('ket sinh tu') ||
+    ascii.includes('break glass') ||
+    ascii.includes('may tinh nguy trang') ||
+    ascii.includes('duress') ||
+    ascii.includes('pin gia')
+  ) {
+    pushAction('OPEN_VAULT', 'Mở Két Sinh Tử Break-Glass', 'Quản lý tài liệu mã hóa AES-256 & bảo mật');
+  }
+
+  // 18. Bản tin nguy cơ / Thiên tai / Ngập lụt
+  if (
+    ascii.includes('nguy co') ||
+    ascii.includes('thien tai') ||
+    ascii.includes('hazard') ||
+    ascii.includes('bao lu') ||
+    ascii.includes('ngap lut')
+  ) {
+    pushAction('OPEN_HAZARD_RADAR', 'Mở Bản tin Nguy cơ khu vực', 'Xem cảnh báo thiên tai, ngập lụt quanh bạn');
+  }
+
+  // 19. Hiệp sĩ 6 Ngạch KYC & SBAR
+  if (ascii.includes('hiep si') || ascii.includes('truc chien') || ascii.includes('kyc') || ascii.includes('sbar')) {
+    pushAction('OPEN_HERO_WORKSPACE', 'Mở Trung tâm Hiệp sĩ', 'Xem radar trực chiến 6 Ngạch & phiếu SBAR');
+  }
+
+  // 20. Thông báo & Badge chưa đọc
+  if (ascii.includes('thong bao') || ascii.includes('chua doc') || ascii.includes('badge')) {
+    pushAction('OPEN_NOTIFICATIONS', 'Mở Trung tâm Thông báo', 'Xem tin nhắn mới, lời mời kết bạn & cảnh báo');
+  }
+
+  // 21. Bài tập thở 4-7-8 giảm căng thẳng
+  if (
+    ascii.includes('4-7-8') ||
+    ascii.includes('4 7 8') ||
+    ascii.includes('hit tho') ||
+    ascii.includes('tho cham') ||
+    ascii.includes('hoang loan')
+  ) {
+    pushAction('START_BREATHING_478', 'Tập thở 4-7-8 ngay (1 phút)', 'Hạ nhịp tim, thả lỏng vai & giảm lo âu tức thì');
+  }
+
   return actions.slice(0, 3);
 }
 
@@ -308,7 +462,92 @@ const VALID_VOICE_PROFILES = new Set([
   'MEDICATION_PHARMACIST',
   'STEALTH_SAFETY',
   'GENERAL_CARE',
+  'CHEERFUL_COMPANION',
 ]);
+
+function buildCheerfulSpokenScript(replyText = '') {
+  const clean = String(replyText || '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/\*(.+?)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s*[-•*]\s*/gm, '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
+    .replace(/\b115\b/g, 'một một năm')
+    .replace(/\b113\b/g, 'một một ba')
+    .replace(/\b114\b/g, 'một một bốn')
+    .replace(/\bSafeFeed\b/gi, 'Sếp Phít')
+    .replace(/\bSafeCall\b/gi, 'Sếp Côn')
+    .replace(/\bSafeID\b/gi, 'Sếp Ai Đi')
+    .replace(/\bSafeSolo\b/gi, 'Sếp Sô Lô')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!clean) {
+    return 'Hê lô bạn hiền! Mình là SoloCare đây, sẵn sàng vừa trông nhà vừa trò chuyện vui vẻ cùng bạn nè!';
+  }
+  const sentences = clean.split(/(?<=[.!?])\s+/).filter((s) => s.length > 2);
+  let out = '';
+  for (const s of sentences) {
+    if ((out + ' ' + s).trim().length > 320 && out.length > 60) break;
+    out = `${out} ${s}`.trim();
+  }
+  return out || clean.slice(0, 300);
+}
+
+function isRedFlagEmergencyText(text = '') {
+  const lower = String(text || '').toLowerCase();
+  return (
+    lower.includes('chảy máu thành tia') ||
+    lower.includes('máu phun') ||
+    lower.includes('không cầm được máu') ||
+    lower.includes('khó thở') ||
+    lower.includes('sốc phản vệ') ||
+    lower.includes('đau thắt ngực') ||
+    lower.includes('ngưng thở') ||
+    lower.includes('ngừng thở') ||
+    lower.includes('ngừng tim') ||
+    lower.includes('gãy xương hở') ||
+    lower.includes('bất tỉnh') ||
+    lower.includes('ngất') ||
+    lower.includes('méo miệng') ||
+    lower.includes('yếu nửa người') ||
+    lower.includes('liệt nửa người') ||
+    lower.includes('nói ngọng') ||
+    lower.includes('đột quỵ') ||
+    lower.includes('tự làm đau') ||
+    lower.includes('không muốn sống')
+  );
+}
+
+function detectSafetyToneLock({
+  message = '',
+  mode = 'COMPANION',
+  triageLevel = 'NONE',
+  allergyWarning = '',
+  suggest115 = false,
+  suggestBreathing = false,
+  ragHits = [],
+} = {}) {
+  if (triageLevel && triageLevel !== 'NONE') return true;
+  if (suggest115 || Boolean(allergyWarning)) return true;
+  if (mode === 'WOUND' || mode === 'MEDICATION') return true;
+  if (isRedFlagEmergencyText(message)) return true;
+  if (Array.isArray(ragHits) && ragHits[0]?.doc?.isSeriousClinical && ragHits[0].score >= 5.0) return true;
+
+  const ascii = normalizeVietnamese(message);
+  const seriousCues = [
+    'hoang loan', 'tu lam dau', 'khong muon song', 'bam duoi', 'theo doi', 'khong che', 'de doa',
+    'soc phan ve', 'dot quy', 'ngung tim', 'ngung tho', 'ep tim', 'cpr', 'hoc di vat', 'heimlich',
+    'ngo doc', 'uong nham', 'hoa chat', 'bong nuoc soi', 'bong bo xe', 'bi bong', 'gay xuong',
+    'dut tay', 'chay mau', 'vet thuong', 'di ung', 'paracetamol', 'ibuprofen', 'amoxicillin',
+    'augmentin', 'khang sinh', 'sot xuat huyet',
+  ];
+  if (seriousCues.some((cue) => ascii.includes(cue))) return true;
+  if (suggestBreathing && (ascii.includes('hoang loan') || ascii.includes('lo au') || ascii.includes('buon') || ascii.includes('co don'))) {
+    return true;
+  }
+  return false;
+}
 
 function inferClinicalVoiceMetadata({
   message = '',
@@ -318,6 +557,9 @@ function inferClinicalVoiceMetadata({
   suggestBreathing = false,
   suggest115 = false,
   reply = '',
+  personaStyle = 'FUNNY_FRIENDLY',
+  ragHits = [],
+  safetyToneLocked = false,
 }) {
   const lower = `${message} ${reply}`.toLowerCase();
   const ascii = normalizeVietnamese(`${message} ${reply}`);
@@ -406,7 +648,16 @@ function inferClinicalVoiceMetadata({
     };
   }
 
-  if (ascii.includes('bong') || ascii.includes('bo xe') || ascii.includes('nuoc soi')) {
+  const msgAsciiForBurn = normalizeVietnamese(message);
+  if (
+    lower.includes('bỏng') ||
+    msgAsciiForBurn.includes('bi bong') ||
+    msgAsciiForBurn.includes('vet bong') ||
+    msgAsciiForBurn.includes('bong lua') ||
+    msgAsciiForBurn.includes('bong nhiet') ||
+    ascii.includes('bo xe') ||
+    ascii.includes('nuoc soi')
+  ) {
     return {
       voiceProfile: 'CLINICAL_FIRST_AID',
       clinicalDomain: 'BURN_CARE',
@@ -497,41 +748,52 @@ function inferClinicalVoiceMetadata({
     };
   }
 
+  const topHitDomain = Array.isArray(ragHits) && ragHits[0]?.doc?.domain ? ragHits[0].doc.domain : '';
+  if (
+    !safetyToneLocked &&
+    triageLevel === 'NONE' &&
+    (personaStyle === 'FUNNY_FRIENDLY' || topHitDomain === 'LIFESTYLE_FUN' || topHitDomain === 'APP_GUIDE')
+  ) {
+    return {
+      voiceProfile: 'CHEERFUL_COMPANION',
+      clinicalDomain: topHitDomain === 'APP_GUIDE' ? 'APP_COPILOT' : 'CHEERFUL_COMPANION',
+      protocolReference: 'SoloCare AI 4.0 · Trợ lý Vui vẻ & Thông thạo SafeSolo',
+      contraindications: [],
+      spokenScript: buildCheerfulSpokenScript(reply),
+    };
+  }
+
   return {
     voiceProfile: 'GENERAL_CARE',
     clinicalDomain: 'GENERAL_CARE',
-    protocolReference: 'Trợ lý Sức khỏe & An toàn Cá nhân SoloCare AI 3.0',
+    protocolReference: 'Trợ lý Sức khỏe & An toàn Cá nhân SoloCare AI 4.0',
     contraindications: [],
     spokenScript: '',
   };
 }
 
-function buildStructuredFallback({ message, mode, hasImage, userName, allergies, conditions, medications, liveContext = {}, nearestAed = null }) {
+function buildStructuredFallback({
+  message,
+  mode,
+  hasImage,
+  userName,
+  allergies,
+  conditions,
+  medications,
+  liveContext = {},
+  nearestAed = null,
+  personaStyle = 'FUNNY_FRIENDLY',
+  ragHits = null,
+}) {
   const lower = String(message || '').toLowerCase();
   const ascii = normalizeVietnamese(message);
+  const shortName = String(userName || 'bạn').trim().split(/\s+/).pop() || 'bạn';
   const allergyWarning = checkDrugAndAllergyConflict(message, allergies, conditions, medications);
+  const hits = Array.isArray(ragHits) ? ragHits : retrieveKnowledge(message, { mode, topK: 4 });
+  const matchedTopics = hits.map((h) => h.doc.id);
 
-  // 1. Red-flag life-threatening detection across ALL modes
-  const isRedFlag =
-    lower.includes('chảy máu thành tia') ||
-    lower.includes('máu phun') ||
-    lower.includes('không cầm được máu') ||
-    lower.includes('khó thở') ||
-    lower.includes('sốc phản vệ') ||
-    lower.includes('đau thắt ngực') ||
-    lower.includes('ngưng thở') ||
-    lower.includes('ngừng thở') ||
-    lower.includes('ngừng tim') ||
-    lower.includes('gãy xương hở') ||
-    lower.includes('bất tỉnh') ||
-    lower.includes('ngất') ||
-    lower.includes('méo miệng') ||
-    lower.includes('yếu nửa người') ||
-    lower.includes('liệt nửa người') ||
-    lower.includes('nói ngọng') ||
-    lower.includes('đột quỵ') ||
-    lower.includes('tự làm đau') ||
-    lower.includes('không muốn sống');
+  // 1. Red-flag life-threatening detection across ALL modes (SAFETY LOCK — ZERO HUMOR)
+  const isRedFlag = isRedFlagEmergencyText(message);
 
   if (isRedFlag) {
     return {
@@ -558,10 +820,13 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       suggestBreathing: true,
       suggest115: true,
       actions: inferUiActions(message, mode, liveContext, 'RED_CALL_115_NOW'),
+      moodTone: 'EMERGENCY_SERIOUS',
+      matchedTopics,
+      safetyToneLocked: true,
     };
   }
 
-  // 2. App Control / Copilot Intent (điểm danh, nhạc chuông, chu kỳ, dark mode, hộ tống, AED...)
+  // 2. Direct App Control / Copilot Intent (điểm danh, nhạc chuông, chu kỳ, dark mode, hộ tống, AED...)
   const inferredActions = inferUiActions(message, mode, liveContext, 'NONE');
   const isDirectAppControl =
     mode === 'COPILOT' ||
@@ -582,20 +847,118 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       ].includes(a.type),
     );
 
-  if (isDirectAppControl && mode !== 'WOUND' && mode !== 'MEDICATION' && !hasImage) {
-    let customReply = `✨ **Mình đã chuẩn bị sẵn thao tác nhanh cho ${userName} rồi đây!**\n\n`;
+  // 2a. Nhóm 47: Ưu tiên tri thức chuyên sâu toàn App & Lifestyle vui nhộn khi có RAG match mạnh và KHÔNG phải lệnh đổi nhanh trực tiếp kiểu COPILOT ngắn
+  const topHit = hits[0];
+  const isWoundOrMedQuery =
+    mode === 'WOUND' ||
+    mode === 'MEDICATION' ||
+    hasImage ||
+    Boolean(allergyWarning) ||
+    lower.includes('vết thương') ||
+    lower.includes('bỏng') ||
+    lower.includes('đứt tay') ||
+    lower.includes('thuốc') ||
+    lower.includes('sốt') ||
+    lower.includes('đau bụng');
+
+  const isEmotionalOrSecurityDistress =
+    ascii.includes('hoang loan') ||
+    ascii.includes('lo au') ||
+    ascii.includes('kho ngu') ||
+    ascii.includes('tran troc') ||
+    ascii.includes('co don') ||
+    ascii.includes('buon qua') ||
+    ascii.includes('ap luc') ||
+    ascii.includes('met moi') ||
+    ascii.includes('bam duoi') ||
+    ascii.includes('theo doi') ||
+    ascii.includes('khong che') ||
+    ascii.includes('de doa');
+
+  const isPureImmediateCommand =
+    ascii.includes('diem danh ngay') ||
+    ascii.includes('diem danh giup') ||
+    ascii.includes('bat che do toi') ||
+    ascii.includes('tat che do toi') ||
+    ascii.includes('doi nhac chuong') ||
+    ascii.includes('dat chu ky') ||
+    ascii.includes('dat thoi gian cho');
+
+  if (
+    topHit &&
+    topHit.score >= 5.0 &&
+    !topHit.doc.isSeriousClinical &&
+    !isWoundOrMedQuery &&
+    !isEmotionalOrSecurityDistress &&
+    !isPureImmediateCommand
+  ) {
+    let ragReply = pickRotatingVariant(topHit.doc, shortName, message);
+    if (personaStyle === 'EXPERT_CALM' && topHit.doc.facts) {
+      ragReply = `📘 **${topHit.doc.title}:**\n\n${topHit.doc.facts}`;
+    } else if (personaStyle === 'WARM_CARE' && topHit.doc.domain === 'APP_GUIDE') {
+      ragReply = `🌿 **Để mình hướng dẫn thật nhẹ nhàng cho ${shortName} nhé:**\n\n${ragReply}`;
+    }
+
+    const combinedActions = [];
+    const seen = new Set();
+    for (const a of [...(topHit.doc.actions || []), ...inferredActions]) {
+      if (!a || !VALID_ACTION_TYPES.has(a.type) || seen.has(a.type)) continue;
+      seen.add(a.type);
+      combinedActions.push({
+        type: a.type,
+        label: a.label,
+        subtitle: a.subtitle || '',
+        params: a.params || {},
+        destructive: a.type === 'CALL_115' || a.type === 'TRIGGER_SOS',
+      });
+      if (combinedActions.length >= 3) break;
+    }
+
+    return {
+      reply: ragReply,
+      triageLevel: 'NONE',
+      triageTitle: '',
+      allergyWarning: '',
+      careChecklist: [],
+      followUpSuggestions:
+        Array.isArray(topHit.doc.followUps) && topHit.doc.followUps.length > 0
+          ? topHit.doc.followUps.slice(0, 3)
+          : [
+              'SafeSolo còn tính năng nào hay nữa?',
+              'Tối nay ăn gì nhanh gọn cho 1 người?',
+              'Kể chuyện cười xả stress đi!',
+            ],
+      suggestBreathing: false,
+      suggest115: false,
+      actions: combinedActions,
+      moodTone:
+        personaStyle === 'EXPERT_CALM'
+          ? 'EXPERT_CONCISE'
+          : personaStyle === 'WARM_CARE'
+            ? 'WARM_EMPATHETIC'
+            : 'CHEERFUL_PLAYFUL',
+      matchedTopics,
+      safetyToneLocked: false,
+    };
+  }
+
+  if (isDirectAppControl && !isWoundOrMedQuery && !isEmotionalOrSecurityDistress) {
+    let customReply =
+      personaStyle === 'FUNNY_FRIENDLY'
+        ? `⚡ **Có ngay theo lệnh của ${shortName} luôn!** Không phải lục menu mỏi tay đâu nè:\n\n`
+        : `✨ **Mình đã chuẩn bị sẵn thao tác nhanh cho ${userName} rồi đây!**\n\n`;
     if (ascii.includes('diem danh') && !ascii.includes('nhac') && !ascii.includes('chuong') && !ascii.includes('lich') && !ascii.includes('chu ky')) {
-      customReply += `Bạn chỉ cần chạm vào nút **Điểm danh an toàn ngay** bên dưới để xác nhận bình an và đặt lại đồng hồ đếm ngược nhé. ${liveContext.streak ? `Chuỗi an toàn của bạn đang là **${liveContext.streak} ngày** đó!` : ''}`;
+      customReply += `Chạm nút **Điểm danh an toàn ngay** bên dưới để báo bình an và đặt lại đồng hồ nhé! ${liveContext.streak ? `Chuỗi bất bại của ${shortName} đang là **${liveContext.streak} ngày** rồi đó — quá xịn! 🔥` : ''}`;
     } else if (ascii.includes('nhac chuong') || ascii.includes('doi chuong') || ascii.includes('ringtone')) {
-      customReply += `Tất cả tùy chọn nhạc chuông, chọn file MP3 và giọng nói nhắc điểm danh hiện đã được gom gọn trong **Cài đặt**. Bấm thẻ bên dưới để mở thẳng bảng chọn nhạc chuông nhé!`;
+      customReply += `Tất cả tùy chọn nhạc chuông, file MP3 yêu thích và giọng đọc nhắc điểm danh đã được gom gọn trong **Cài đặt**. Chạm thẻ bên dưới để bay thẳng tới đó luôn nhé!`;
     } else if (ascii.includes('ve khuya') || ascii.includes('di mot minh') || ascii.includes('ho tong') || ascii.includes('bat an')) {
-      customReply += `Đừng lo, mình đi cùng bạn nhé! Bạn có thể bật **Hộ tống về nhà** để người thân thấy GPS trực tiếp, đặt **Hẹn giờ an toàn 30 phút**, hoặc dùng **Cuộc gọi giả** bất cứ lúc nào thấy không thoải mái.`;
+      customReply += `Đừng lo, mình đi cùng bạn nhé! Bật ngay **Hộ tống về nhà** để người thân thấy GPS trực tiếp, đặt **Hẹn giờ an toàn 30 phút**, hoặc bật **Cuộc gọi giả** bất cứ lúc nào thấy không thoải mái.`;
     } else if (ascii.includes('aed') || ascii.includes('tram an toan')) {
       customReply += nearestAed
         ? `Trạm SafePoint/AED gần bạn nhất hiện là **${nearestAed.name}** (cách khoảng **${nearestAed.distanceKm} km**). Bấm nút bên dưới để mở bản đồ chỉ đường ngay!`
         : `Mình đã sẵn sàng mở **Bản đồ Trạm AED & SafePoint** gần vị trí của bạn. Chạm vào thẻ bên dưới để xem khoảng cách và chỉ đường ngay nhé!`;
     } else {
-      customReply += `Chạm trực tiếp vào thẻ hành động bên dưới để áp dụng ngay trên SafeSolo mà không cần tự tìm từng mục nhé!`;
+      customReply += `Chạm trực tiếp vào thẻ hành động bên dưới để áp dụng ngay trên SafeSolo trong 1 giây nhé!`;
     }
 
     return {
@@ -605,13 +968,16 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
       allergyWarning,
       careChecklist: [],
       followUpSuggestions: [
-        'Điểm danh an toàn giúp mình',
-        'Mở cài đặt nhạc chuông điểm danh',
-        'Kiểm tra trạng thái an toàn hiện tại',
+        'SafeFeed đăng nhạc với công thức nấu ăn sao vậy?',
+        'Kiểm tra cảm biến té ngã & lắc điện thoại',
+        'Kể một câu chuyện vui xả stress đi!',
       ],
       suggestBreathing: false,
       suggest115: false,
       actions: inferredActions,
+      moodTone: personaStyle === 'FUNNY_FRIENDLY' ? 'CHEERFUL_PLAYFUL' : 'EXPERT_CONCISE',
+      matchedTopics,
+      safetyToneLocked: false,
     };
   }
 
@@ -710,8 +1076,15 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
     };
   }
 
-  // 4. Medication mode
-  if (mode === 'MEDICATION' || lower.includes('thuốc') || lower.includes('sốt') || lower.includes('đau đầu') || lower.includes('đau bụng')) {
+  // 4. Medication mode (always triggers when DrugShield allergy/interaction warning is detected!)
+  if (
+    mode === 'MEDICATION' ||
+    Boolean(allergyWarning) ||
+    lower.includes('thuốc') ||
+    lower.includes('sốt') ||
+    lower.includes('đau đầu') ||
+    lower.includes('đau bụng')
+  ) {
     return {
       reply:
         `💊 **Tư vấn dùng thuốc an toàn cho ${userName}:**\n\n` +
@@ -799,23 +1172,61 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
     };
   }
 
+  const generalVariants =
+    personaStyle === 'EXPERT_CALM'
+      ? [
+          `📘 **SoloCare AI 4.0 đã sẵn sàng hỗ trợ ${shortName}.**\n\nBạn có thể hỏi bất kỳ tính năng nào của SafeSolo (SafeFeed, kết bạn QR/SafeID, chống báo té ngã giả 5 tầng, Galaxy Watch 5, Két Break-Glass, điểm danh), nhờ kiểm tra thuốc DrugShield, hoặc sơ cứu y khoa theo chuẩn Bộ Y tế.`,
+        ]
+      : personaStyle === 'WARM_CARE'
+        ? [
+            `🌿 **Mình đang lắng nghe ${shortName} thật chăm chú đây!**\n\nHôm nay của bạn thế nào rồi? Bạn cứ thoải mái kể chuyện trong ngày, hỏi mẹo nấu ăn chăm sóc bản thân, nhờ mình mở nhanh tính năng trên SafeSolo, hay kiểm tra sức khỏe đều được nha.`,
+          ]
+        : [
+            `😄 **Hê lô ${shortName}, radar vui vẻ của SoloCare 4.0 bật tối đa công suất rồi nè!**\n\nHôm nay bạn muốn làm gì cùng mình nào? Mình "cân" được tuốt:\n• 🎵 Dẫn đi dạo **SafeFeed** (đăng nhạc, video, công thức nấu ăn có giọng đọc rảnh tay, tin tức)\n• 🛡️ Giải thích & bật nhanh **100% tính năng SafeSolo** (chống té ngã 5 tầng, kết bạn QR, Hộ tống, Khiên Đêm...)\n• 🍳 Gợi ý món ăn 15 phút, kể chuyện cười xả stress hoặc tư vấn sơ cứu / thuốc chuẩn y khoa!\n\nNói mình nghe bạn đang nghĩ gì đi nào!`,
+            `✨ **${shortName} ơi, có mặt liền đây!** Mình là SoloCare AI 4.0 — vừa thông thạo từng ngóc ngách SafeSolo, vừa là "bạn cùng phòng online" siêu duyên dáng của bạn.\n\nBạn muốn nhờ mình điểm danh nhanh, bày trò xả stress, gợi ý bữa ăn gọn lẹ hay giải đáp bí kíp dùng app nào? Cứ thoải mái nhé!`,
+          ];
+
+  const chosenGeneral = generalVariants[(ascii.length + (Date.now() >> 12)) % generalVariants.length];
   return {
-    reply:
-      `💚 **Mình đang lắng nghe ${userName} đây!**\n\n` +
-      `Bạn có thể tâm sự thoải mái mọi chuyện trong ngày, soi ảnh vết thương, kiểm tra tương tác thuốc, hoặc bảo mình thực hiện nhanh các thao tác như **điểm danh**, **đổi nhạc chuông**, **bật hộ tống về nhà** hay **tìm trạm AED gần nhất**.\n\n` +
-      `Mình giúp gì cho bạn ngay bây giờ nào?`,
+    reply: chosenGeneral,
     triageLevel: 'NONE',
     triageTitle: '',
     allergyWarning: '',
     careChecklist: [],
     followUpSuggestions: [
-      'Điểm danh an toàn giúp mình',
-      'Mở cài đặt nhạc chuông điểm danh',
-      'Hôm nay mình hơi mệt và muốn tâm sự chút',
+      'SafeSolo có những tính năng nào hay?',
+      'Kể một chuyện vui hoặc đố vui xả stress đi!',
+      'Tối nay sống một mình ăn gì nhanh ngon?',
     ],
     suggestBreathing: false,
     suggest115: false,
-    actions: inferredActions,
+    actions:
+      inferredActions.length > 0
+        ? inferredActions
+        : [
+            {
+              type: 'OPEN_SAFEFEED',
+              label: 'Dạo SafeFeed (Nhạc·Nấu ăn·Tin)',
+              subtitle: 'Khám phá bảng tin mini trong tab Khoảnh khắc',
+              params: {},
+              destructive: false,
+            },
+            {
+              type: 'CHECK_IN_NOW',
+              label: 'Điểm danh an toàn ngay',
+              subtitle: 'Xác nhận bình an & giữ chuỗi ngày',
+              params: {},
+              destructive: false,
+            },
+          ],
+    moodTone:
+      personaStyle === 'EXPERT_CALM'
+        ? 'EXPERT_CONCISE'
+        : personaStyle === 'WARM_CARE'
+          ? 'WARM_EMPATHETIC'
+          : 'CHEERFUL_PLAYFUL',
+    matchedTopics,
+    safetyToneLocked: false,
   };
 }
 
@@ -913,6 +1324,12 @@ class SoloCareAiService {
     if (hr) ctxBits.push(`Nhịp tim ${hr} BPM`);
     if (liveContext.spo2) ctxBits.push(`SpO2 ${liveContext.spo2}%`);
     if (liveContext.missedMedsCount > 0) ctxBits.push(`Còn ${liveContext.missedMedsCount} cữ thuốc chưa uống`);
+    if (liveContext.unreadChatCount > 0) ctxBits.push(`Có ${liveContext.unreadChatCount} tin nhắn chưa đọc`);
+    if (liveContext.watchConnected) ctxBits.push('Galaxy Watch 5 đang kết nối');
+    if (liveContext.fallDetectionEnabled != null) {
+      ctxBits.push(`Cảm biến té ngã 5 tầng: ${liveContext.fallDetectionEnabled ? 'Bật' : 'Tắt'}`);
+    }
+    if (liveContext.shakeSensitivity != null) ctxBits.push(`Độ nhạy lắc: mức ${liveContext.shakeSensitivity}/5`);
     if (liveContext.activeJourney) ctxBits.push('Đang bật Hộ tống về nhà');
     if (liveContext.nightShieldActive || liveContext.isNightShieldOn) ctxBits.push('Khiên Đêm đang bật');
     if (nearestAed) ctxBits.push(`Trạm AED gần nhất: ${nearestAed.name} (${nearestAed.distanceKm}km)`);
@@ -932,30 +1349,161 @@ class SoloCareAiService {
     };
   }
 
+  async _loadAndSyncMemory(cleanUserId, payload = {}, effectiveMessage = '', ragHits = []) {
+    const requestedPersona = String(payload.personaStyle || payload.liveContext?.personaStyle || '')
+      .trim()
+      .toUpperCase();
+    const extracted = extractConversationalMemory(effectiveMessage);
+    const topicIds = Array.isArray(ragHits) ? ragHits.map((h) => h.doc.id).filter(Boolean) : [];
+    const isDbReady = mongoose.connection.readyState === 1;
+
+    if (!isDbReady || !cleanUserId || cleanUserId === 'anonymous') {
+      return {
+        personaStyle: VALID_PERSONA_STYLES.has(requestedPersona) ? requestedPersona : 'FUNNY_FRIENDLY',
+        preferredNickname: extracted.nickname || '',
+        preferences: extracted.preferences || [],
+        lastTopics: topicIds.slice(0, 8),
+        interactionCount: 1,
+      };
+    }
+
+    let mem = await SoloCareMemory.findOne({ userId: cleanUserId }).catch(() => null);
+    if (!mem) {
+      mem = new SoloCareMemory({
+        userId: cleanUserId,
+        personaStyle: VALID_PERSONA_STYLES.has(requestedPersona) ? requestedPersona : 'FUNNY_FRIENDLY',
+      });
+    }
+
+    if (VALID_PERSONA_STYLES.has(requestedPersona)) {
+      mem.personaStyle = requestedPersona;
+    }
+    if (extracted.nickname) {
+      mem.preferredNickname = extracted.nickname;
+    }
+    if (extracted.preferences.length > 0) {
+      const mergedPrefs = [...new Set([...(mem.preferences || []), ...extracted.preferences])];
+      mem.preferences = mergedPrefs.slice(-12);
+    }
+    if (topicIds.length > 0) {
+      const mergedTopics = [...new Set([...topicIds, ...(mem.lastTopics || [])])];
+      mem.lastTopics = mergedTopics.slice(0, 8);
+    }
+    mem.interactionCount = Number(mem.interactionCount || 0) + 1;
+    await mem.save().catch(() => null);
+
+    return {
+      personaStyle: VALID_PERSONA_STYLES.has(mem.personaStyle) ? mem.personaStyle : 'FUNNY_FRIENDLY',
+      preferredNickname: mem.preferredNickname || '',
+      preferences: Array.isArray(mem.preferences) ? mem.preferences : [],
+      lastTopics: Array.isArray(mem.lastTopics) ? mem.lastTopics : [],
+      interactionCount: Number(mem.interactionCount || 1),
+    };
+  }
+
+  async getProfile(userId) {
+    const cleanUserId = String(userId || 'anonymous');
+    if (mongoose.connection.readyState !== 1 || cleanUserId === 'anonymous') {
+      return {
+        personaStyle: 'FUNNY_FRIENDLY',
+        preferredNickname: '',
+        preferences: [],
+        lastTopics: [],
+        interactionCount: 0,
+      };
+    }
+    const mem = await SoloCareMemory.findOne({ userId: cleanUserId }).lean().catch(() => null);
+    return {
+      personaStyle: VALID_PERSONA_STYLES.has(mem?.personaStyle) ? mem.personaStyle : 'FUNNY_FRIENDLY',
+      preferredNickname: mem?.preferredNickname || '',
+      preferences: Array.isArray(mem?.preferences) ? mem.preferences : [],
+      lastTopics: Array.isArray(mem?.lastTopics) ? mem.lastTopics : [],
+      interactionCount: Number(mem?.interactionCount || 0),
+    };
+  }
+
+  async updateProfile(userId, patch = {}) {
+    const cleanUserId = String(userId || 'anonymous');
+    const nextPersona = String(patch.personaStyle || '').trim().toUpperCase();
+    const nextNick = typeof patch.preferredNickname === 'string' ? patch.preferredNickname.trim().slice(0, 40) : undefined;
+
+    if (nextPersona && !VALID_PERSONA_STYLES.has(nextPersona)) {
+      const err = new Error('Phong cách AI không hợp lệ. Chỉ hỗ trợ FUNNY_FRIENDLY, WARM_CARE hoặc EXPERT_CALM.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (mongoose.connection.readyState !== 1 || cleanUserId === 'anonymous') {
+      return {
+        personaStyle: nextPersona || 'FUNNY_FRIENDLY',
+        preferredNickname: nextNick || '',
+        preferences: [],
+        lastTopics: [],
+        interactionCount: 0,
+      };
+    }
+
+    const updateDoc = {};
+    if (nextPersona) updateDoc.personaStyle = nextPersona;
+    if (nextNick !== undefined) updateDoc.preferredNickname = nextNick;
+
+    const mem = await SoloCareMemory.findOneAndUpdate(
+      { userId: cleanUserId },
+      { $set: updateDoc },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    ).lean();
+
+    return {
+      personaStyle: mem.personaStyle,
+      preferredNickname: mem.preferredNickname || '',
+      preferences: Array.isArray(mem.preferences) ? mem.preferences : [],
+      lastTopics: Array.isArray(mem.lastTopics) ? mem.lastTopics : [],
+      interactionCount: Number(mem.interactionCount || 0),
+    };
+  }
+
+  async clearMemory(userId) {
+    const cleanUserId = String(userId || 'anonymous');
+    if (mongoose.connection.readyState !== 1 || cleanUserId === 'anonymous') {
+      return { cleared: true, preferredNickname: '', preferences: [] };
+    }
+    await SoloCareMemory.findOneAndUpdate(
+      { userId: cleanUserId },
+      { $set: { preferredNickname: '', preferences: [], lastTopics: [] } },
+      { upsert: true },
+    ).catch(() => null);
+    return { cleared: true, preferredNickname: '', preferences: [] };
+  }
+
   async getProactiveSuggestions(userId, query = {}) {
-    const user = userId && mongoose.connection.readyState === 1
-      ? await User.findById(userId).lean().catch(() => null)
-      : null;
-    const userName = user?.fullName ? user.fullName.split(' ').slice(-1)[0] : 'bạn';
+    const isDbReady = mongoose.connection.readyState === 1;
+    const [user, mem] =
+      userId && isDbReady
+        ? await Promise.all([
+            User.findById(userId).lean().catch(() => null),
+            SoloCareMemory.findOne({ userId: String(userId) }).lean().catch(() => null),
+          ])
+        : [null, null];
+    const userName = mem?.preferredNickname || (user?.fullName ? user.fullName.split(' ').slice(-1)[0] : 'bạn');
     const hour = query.hour != null ? Number(query.hour) : new Date().getHours();
     const mood = String(query.mood || '').toLowerCase();
 
-    let greeting = `Chào ${userName}, hôm nay của bạn thế nào?`;
-    let subtitle = 'Tâm sự, soi vết thương, kiểm tra thuốc hay nhờ mình bật nhanh tính năng SafeSolo đều được nhé.';
+    let greeting = `Hê lô ${userName}, hôm nay năng lượng mấy phần trăm rồi? 😄`;
+    let subtitle = 'Hỏi bất cứ tính năng SafeSolo nào, dạo SafeFeed, gợi ý món ngon, xả stress hay tư vấn sơ cứu chuẩn y khoa đều có mình lo!';
     let timeSlot = 'DAY';
 
     if (hour >= 22 || hour < 5) {
       timeSlot = 'LATE_NIGHT';
-      greeting = `Khuya rồi ${userName} vẫn thức hả? 🌙`;
-      subtitle = 'Nếu khó ngủ hoặc cần bật Khiên Đêm / Hộ tống về nhà, nhắn mình hỗ trợ ngay nhé.';
+      greeting = `Khuya rồi ${userName} vẫn còn thức hả? 🌙`;
+      subtitle = 'Ngủ chưa được thì buôn chuyện nhẹ nhàng, tập thở 4-7-8 hoặc nhờ mình bật Khiên Đêm 1 chạm nhé.';
     } else if (hour >= 5 && hour < 11) {
       timeSlot = 'MORNING';
-      greeting = `Chào buổi sáng ${userName}! ☀️`;
-      subtitle = 'Bạn muốn điểm danh nhanh, kiểm tra lịch thuốc hay xem tình trạng an toàn hôm nay?';
+      greeting = `Chào buổi sáng rực rỡ ${userName}! ☀️`;
+      subtitle = 'Bấm điểm danh 1 chạm giữ chuỗi, nghe mình kể chuyện vui nạp mood hay xem SafeFeed hôm nay có gì hay nào?';
     } else if (hour >= 18 && hour < 22) {
       timeSlot = 'EVENING';
-      greeting = `Tối nay của ${userName} ổn chứ? 🌆`;
-      subtitle = 'Đi làm/đi học về mệt rồi, kể mình nghe hoặc để mình bật Hộ tống về nhà giúp bạn nhé.';
+      greeting = `Tối nay của ${userName} có món gì ngon chưa? 🍳`;
+      subtitle = 'Về nhà an toàn chưa nè? Hỏi mình thực đơn 15 phút, đăng nhạc lên SafeFeed hoặc bật Hộ tống về khuya ngay nhé!';
     }
 
     if (mood === 'tired' || mood === 'sick') {
@@ -965,27 +1513,24 @@ class SoloCareAiService {
 
     const starters = [
       {
-        mode: 'COPILOT',
-        label: '✅ Điểm danh an toàn ngay',
-        prompt: 'Điểm danh an toàn giúp mình nhé!',
+        mode: 'COMPANION',
+        label: '😄 Kể chuyện vui xả stress',
+        prompt: 'Kể cho mình một câu chuyện cười hoặc câu đố vui thông minh đi!',
       },
       {
         mode: 'COPILOT',
-        label: '🎵 Đổi nhạc chuông & chu kỳ',
-        prompt: 'Mở cài đặt nhạc chuông điểm danh giúp mình',
+        label: '📱 SafeSolo có tính năng gì?',
+        prompt: 'Giới thiệu nhanh tất cả tính năng xịn của SafeSolo và SafeFeed giúp mình nhé!',
       },
       {
         mode: 'COMPANION',
-        label: timeSlot === 'LATE_NIGHT' ? '🌙 Khó ngủ / Bật Khiên Đêm' : '💬 Tâm sự giải tỏa áp lực',
-        prompt:
-          timeSlot === 'LATE_NIGHT'
-            ? 'Khuya rồi mình vẫn chưa ngủ được, trò chuyện với mình chút và gợi ý bật Khiên Đêm nhé?'
-            : 'Hôm nay mình thấy hơi mệt và áp lực khi sống một mình, mình muốn tâm sự chút.',
+        label: '🍳 Tối nay ăn gì nhanh ngon?',
+        prompt: 'Sống một mình tối nay nấu món gì nhanh 15 phút mà ngon, đăng lên SafeFeed được luôn?',
       },
       {
-        mode: 'WOUND',
-        label: '📷 Soi & sơ cứu vết thương',
-        prompt: 'Mình vừa bị trầy xước / đứt tay nhẹ, nhờ SoloCare hướng dẫn cách rửa và băng bó an toàn.',
+        mode: 'COPILOT',
+        label: '🛡️ Chỉnh cảm biến té ngã',
+        prompt: 'Vì sao trước kia lắc nhẹ điện thoại hay báo té ngã và cách chỉnh độ nhạy lắc?',
       },
       {
         mode: 'MEDICATION',
@@ -998,16 +1543,26 @@ class SoloCareAiService {
       timeSlot,
       greeting,
       subtitle,
+      personaStyle: mem?.personaStyle || 'FUNNY_FRIENDLY',
+      preferredNickname: mem?.preferredNickname || '',
       starters,
     };
   }
 
-  async _callGeminiStructured({ systemPrompt, prompt, history, imageBase64, imageMimeType }) {
+  async _callGeminiStructured({
+    systemPrompt,
+    prompt,
+    history,
+    imageBase64,
+    imageMimeType,
+    temperature = 0.55,
+    maxOutputTokens = 1300,
+  }) {
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey || apiKey.includes('your_')) return null;
 
     const contents = [];
-    for (const h of history.slice(-6)) {
+    for (const h of history.slice(-10)) {
       contents.push({
         role: h.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: h.content }],
@@ -1032,7 +1587,7 @@ class SoloCareAiService {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
+      const timer = setTimeout(() => controller.abort(), 14000);
       const resp = await fetch(url, {
         method: 'POST',
         headers: {
@@ -1043,8 +1598,8 @@ class SoloCareAiService {
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents,
           generationConfig: {
-            temperature: 0.55,
-            maxOutputTokens: 1000,
+            temperature,
+            maxOutputTokens,
             responseMimeType: 'application/json',
           },
         }),
@@ -1071,6 +1626,85 @@ class SoloCareAiService {
     }
   }
 
+  _buildTrainedSystemPrompt({
+    lang,
+    mode,
+    personaStyle,
+    safetyToneLocked,
+    enriched,
+    memory,
+    ragHits,
+    fewShots,
+  }) {
+    const personaDirectives = {
+      FUNNY_FRIENDLY:
+        'PHONG CÁCH: "VUI NHỘN · HÓM HỈNH" — Trò chuyện cực kỳ tự nhiên, duyên dáng, hoạt ngôn, ấm áp như người bạn thân thông minh sống kế bên. Dùng cách nói đời thường Tiếng Việt sinh động, đôi lúc pha trò nhẹ nhàng văn minh, khuyến khích người dùng dùng SafeFeed/tính năng SafeSolo một cách hào hứng. Khi viết spokenScript phải tươi tắn, nhịp ngắn dễ nghe, nhấn nhá sinh động!',
+      WARM_CARE:
+        'PHONG CÁCH: "ẤM ÁP · TÂM LÝ" — Dịu dàng, tinh tế, thấu cảm sâu sắc, lắng nghe không phán xét, giúp người sống một mình thấy được quan tâm và bình yên.',
+      EXPERT_CALM:
+        'PHONG CÁCH: "CHUYÊN GIA · NGẮN GỌN" — Rành mạch, súc tích, có gạch đầu dòng rõ ràng, chuẩn xác từng bước nghiệp vụ và y khoa, ít emoji.',
+    };
+
+    const displayName = memory.preferredNickname || enriched.userName;
+    const ragBlock =
+      ragHits.length > 0
+        ? ragHits
+            .map((h, i) => `  [${i + 1}] (${h.doc.id} · ${h.doc.title}): ${h.doc.facts}`)
+            .join('\n')
+        : '  (Không có tài liệu đặc thù truy hồi — dùng kiến thức chuẩn SafeSolo 4.0 & Y khoa)';
+
+    const fewShotBlock = fewShots
+      .map(
+        (ex, idx) =>
+          `  Ví dụ ${idx + 1} [${ex.category}]:\n` +
+          `   - User: "${ex.user}"\n` +
+          `   - SoloCare AI (voiceProfile=${ex.voiceProfile}, actions=${JSON.stringify(ex.actions)}): "${ex.assistant}"`,
+      )
+      .join('\n');
+
+    const memoryLines = [];
+    if (memory.preferredNickname) memoryLines.push(`Biệt danh thích được gọi: ${memory.preferredNickname}`);
+    if (memory.preferences.length > 0) memoryLines.push(`Sở thích/thói quen đã nhớ: ${memory.preferences.join('; ')}`);
+    if (memory.lastTopics.length > 0) memoryLines.push(`Chủ đề từng quan tâm: ${memory.lastTopics.join(', ')}`);
+
+    const allActionTypesStr = Array.from(VALID_ACTION_TYPES).join('|');
+
+    return (
+      `Bạn là **SoloCare AI 4.0** — trợ lý AI siêu thông minh, thông thạo 100% mọi tính năng & nghiệp vụ của ứng dụng an toàn cá nhân SafeSolo, đồng thời là cố vấn sơ cứu ngoại viện chuẩn Bộ Y tế / AHA 2025 và người bạn trò chuyện tự nhiên, vui nhộn cho người sống một mình.\n` +
+      `Ngôn ngữ trả lời: ${lang}.\n` +
+      `${personaDirectives[personaStyle] || personaDirectives.FUNNY_FRIENDLY}\n` +
+      `QUY TẮC KHÓA AN TOÀN NGỮ ĐIỆU (BẮT BUỘC TUYỆT ĐỐI): ${
+        safetyToneLocked
+          ? 'ĐANG BẬT KHÓA AN TOÀN! Tình huống hiện tại liên quan tới Y KHOA / SƠ CỨU / THUỐC / HOẢNG LOẠN / NGUY HIỂM -> TUYỆT ĐỐI KHÔNG ĐÙA CỢT, KHÔNG DÙNG VOICE CHEERFUL_COMPANION! Chuyển ngay sang giọng nghiêm túc, rõ ràng, chuẩn y khoa hoặc trấn an dịu nhẹ.'
+          : 'Nếu người dùng đề cập bất kỳ dấu hiệu nguy kịch, thương tích, dị ứng thuốc, hoảng loạn, tự hại hoặc bị bám đuổi -> NGAY LẬP TỨC TẮT HÀI HƯỚC, chuyển giọng nghiêm túc/cấp cứu và đặt triageLevel + voiceProfile phù hợp!'
+      }\n` +
+      `Chế độ hiện tại: ${mode}.\n` +
+      `Hồ sơ người dùng & Y tế thật (đã giải mã): Tên gọi=${displayName}, Nhóm máu=${enriched.bloodType || 'Chưa cập nhật'}, Dị ứng=${enriched.allergies || 'Chưa khai báo'}, Bệnh nền=${enriched.conditions || 'Chưa khai báo'}, Thuốc đang dùng=${enriched.medications || 'Chưa khai báo'}.\n` +
+      `Trí nhớ hội thoại cá nhân hóa: ${memoryLines.length > 0 ? memoryLines.join(' | ') : 'Chưa có ghi chú riêng'}.\n` +
+      `Ngữ cảnh thời gian thực của App: ${enriched.contextSummary || 'Bình thường'}.\n\n` +
+      `[KHO TRI THỨC SAFESOLO & Y KHOA ĐÃ TRUY HỒI — ƯU TIÊN TRẢ LỜI CHÍNH XÁC THEO DỮ KIỆN NÀY]:\n${ragBlock}\n\n` +
+      `[CÁC MẪU HỘI THOẠI HUẤN LUYỆN (FEW-SHOT)]:\n${fewShotBlock}\n\n` +
+      `TRẢ VỀ DUY NHẤT JSON HỢP LỆ theo schema:\n` +
+      `{\n` +
+      `  "reply": "Câu trả lời tự nhiên, đúng nghiệp vụ & đúng phong cách (dùng **đậm** gọn nhẹ, đánh số bước 1. 2. 3. nếu hướng dẫn/sơ cứu)",\n` +
+      `  "triageLevel": "NONE | GREEN_HOME_CARE | YELLOW_SEE_DOCTOR_24H | RED_CALL_115_NOW",\n` +
+      `  "triageTitle": "Nhãn mức độ ngắn hoặc chuỗi rỗng",\n` +
+      `  "allergyWarning": "Cảnh báo dị ứng/thuốc nếu có hoặc chuỗi rỗng",\n` +
+      `  "careChecklist": ["Bước ngắn 1", "Bước ngắn 2"],\n` +
+      `  "contraindications": ["Điều tuyệt đối KHÔNG làm 1"],\n` +
+      `  "followUpSuggestions": ["Gợi ý tiếp theo thú vị/hữu ích 1", "Gợi ý 2", "Gợi ý 3"],\n` +
+      `  "voiceProfile": "CHEERFUL_COMPANION | EMERGENCY_CPR | CALM_REASSURANCE | CLINICAL_FIRST_AID | MEDICATION_PHARMACIST | STEALTH_SAFETY | GENERAL_CARE",\n` +
+      `  "moodTone": "CHEERFUL_PLAYFUL | WARM_EMPATHETIC | EXPERT_CONCISE | CLINICAL_SERIOUS | EMERGENCY_SERIOUS",\n` +
+      `  "clinicalDomain": "APP_COPILOT | CHEERFUL_COMPANION | CARDIAC_CPR | STROKE_BEFAST | BLEEDING_TRAUMA | BURN_CARE | CHOKING_HEIMLICH | ANAPHYLAXIS | FRACTURE | POISONING | MEDICATION_SAFETY | PANIC_BREATHING | PERSONAL_SECURITY | GENERAL_CARE",\n` +
+      `  "spokenScript": "Kịch bản giọng đọc tiếng Việt thật tự nhiên 2–4 câu (KHÔNG Markdown, KHÔNG emoji, đọc 115 thành một một năm). Khi trò chuyện vui/tư vấn app thì dùng câu ngắn giàu cảm xúc, có dấu chấm than/hỏi tự nhiên cho giọng đọc vui vẻ!",\n` +
+      `  "protocolReference": "Nguồn/Chuẩn tham chiếu ngắn (VD: SoloCare AI 4.0 · SafeFeed / Chuẩn AHA 2025 / Bộ Y tế VN)",\n` +
+      `  "suggestBreathing": false,\n` +
+      `  "suggest115": false,\n` +
+      `  "actions": [{ "type": "${allActionTypesStr}", "label": "Nhãn nút ngắn", "subtitle": "Mô tả 1 dòng", "params": {} }]\n` +
+      `}`
+    );
+  }
+
   async chat(userId, payload = {}) {
     const cleanUserId = String(userId || 'anonymous');
     const requestedMode = String(payload.mode || '').toUpperCase();
@@ -1090,9 +1724,16 @@ class SoloCareAiService {
     const effectiveMessage =
       rawMessage || 'Nhờ SoloCare quan sát giúp vết thương trong ảnh này và hướng dẫn sơ cứu an toàn.';
 
-    const enriched = await this._loadEnrichedMedicalAndEnvContext(cleanUserId, payload);
-    const savedImageUrl = imageBase64 ? await saveBase64WoundImage(imageBase64, imageMimeType) : null;
+    // 1. Retrieve Top-4 domain knowledge docs (<2ms) + load user context & memory in parallel
+    const ragHits = retrieveKnowledge(effectiveMessage, { mode, topK: 4 });
+    const [enriched, memory, savedImageUrl] = await Promise.all([
+      this._loadEnrichedMedicalAndEnvContext(cleanUserId, payload),
+      this._loadAndSyncMemory(cleanUserId, payload, effectiveMessage, ragHits),
+      imageBase64 ? saveBase64WoundImage(imageBase64, imageMimeType) : Promise.resolve(null),
+    ]);
 
+    const personaStyle = memory.personaStyle || 'FUNNY_FRIENDLY';
+    const displayName = memory.preferredNickname || enriched.userName;
     const isDbReady = mongoose.connection.readyState === 1;
     let recentHistory = [];
     let userTurn = null;
@@ -1100,7 +1741,7 @@ class SoloCareAiService {
     if (isDbReady) {
       recentHistory = await SoloCareChatLog.find({ userId: cleanUserId })
         .sort({ createdAt: -1 })
-        .limit(8)
+        .limit(12)
         .lean();
       recentHistory.reverse();
 
@@ -1110,48 +1751,61 @@ class SoloCareAiService {
         mode,
         content: effectiveMessage,
         imageUrl: savedImageUrl,
+        personaStyle,
+        matchedTopics: ragHits.map((h) => h.doc.id),
         contextSummary: enriched.contextSummary,
       });
     }
 
-    // Deterministic baseline (triage + DrugShield allergy + interactive UI actions)
+    // 2. Deterministic RAG + Safety baseline (triage + DrugShield allergy + 28 UI actions)
     const structured = buildStructuredFallback({
       message: effectiveMessage,
       mode,
       hasImage: Boolean(imageBase64),
-      userName: enriched.userName,
+      userName: displayName,
       allergies: enriched.allergies,
       conditions: enriched.conditions,
       medications: enriched.medications,
       liveContext: enriched.liveContext,
       nearestAed: enriched.nearestAed,
+      personaStyle,
+      ragHits,
+    });
+
+    const preSafetyLock = detectSafetyToneLock({
+      message: effectiveMessage,
+      mode,
+      triageLevel: structured.triageLevel,
+      allergyWarning: structured.allergyWarning,
+      suggest115: structured.suggest115,
+      suggestBreathing: structured.suggestBreathing,
+      ragHits,
+    });
+
+    const fewShots = selectFewShotExamples({
+      isSeriousClinical: preSafetyLock,
+      mode,
     });
 
     const lang = String(enriched.liveContext?.language || 'vi').toLowerCase() === 'en' ? 'English' : 'Tiếng Việt';
-    const systemPrompt =
-      `Bạn là SoloCare AI 3.0 — người bạn đồng hành ấm áp, trợ lý sơ cứu ban đầu và trợ lý điều khiển thông minh của ứng dụng an toàn cá nhân SafeSolo.\n` +
-      `Ngôn ngữ trả lời: ${lang}. Xưng hô gần gũi, chân thành, rõ ràng, không khô khan.\n` +
-      `Chế độ hiện tại: ${mode}.\n` +
-      `Hồ sơ y tế thật (đã giải mã): Tên=${enriched.userName}, Nhóm máu=${enriched.bloodType || 'Chưa rõ'}, Dị ứng=${enriched.allergies || 'Chưa khai báo'}, Bệnh nền=${enriched.conditions || 'Chưa khai báo'}, Thuốc đang dùng=${enriched.medications || 'Chưa khai báo'}.\n` +
-      `Ngữ cảnh thời gian thực: ${enriched.contextSummary || 'Bình thường'}.\n` +
-      `TRẢ VỀ DUY NHẤT JSON HỢP LỆ theo schema:\n` +
-      `{\n` +
-      `  "reply": "Câu trả lời chuyên môn, ấm áp, rành mạch (dùng **đậm** gọn nhẹ, đánh số bước 1. 2. 3. nếu sơ cứu)",\n` +
-      `  "triageLevel": "NONE | GREEN_HOME_CARE | YELLOW_SEE_DOCTOR_24H | RED_CALL_115_NOW",\n` +
-      `  "triageTitle": "Nhãn mức độ ngắn hoặc chuỗi rỗng",\n` +
-      `  "allergyWarning": "Cảnh báo dị ứng/thuốc nếu có hoặc chuỗi rỗng",\n` +
-      `  "careChecklist": ["Bước ngắn 1", "Bước ngắn 2"],\n` +
-      `  "contraindications": ["Điều tuyệt đối KHÔNG làm 1", "Điều tuyệt đối KHÔNG làm 2"],\n` +
-      `  "followUpSuggestions": ["Gợi ý 1", "Gợi ý 2"],\n` +
-      `  "voiceProfile": "EMERGENCY_CPR | CALM_REASSURANCE | CLINICAL_FIRST_AID | MEDICATION_PHARMACIST | STEALTH_SAFETY | GENERAL_CARE",\n` +
-      `  "clinicalDomain": "CARDIAC_CPR | STROKE_BEFAST | BLEEDING_TRAUMA | BURN_CARE | CHOKING_HEIMLICH | ANAPHYLAXIS | FRACTURE | POISONING | MEDICATION_SAFETY | PANIC_BREATHING | PERSONAL_SECURITY | GENERAL_CARE",\n` +
-      `  "spokenScript": "Kịch bản giọng đọc tiếng Việt tự nhiên 2–4 câu theo văn phong chuyên môn y tế/an toàn (KHÔNG Markdown, KHÔNG emoji, đọc số cấp cứu 115 thành một một năm)",\n` +
-      `  "protocolReference": "Tên chuẩn y khoa tham chiếu (VD: Chuẩn AHA 2025 / Bộ Y tế VN / DrugShield)",\n` +
-      `  "suggestBreathing": false,\n` +
-      `  "suggest115": false,\n` +
-      `  "actions": [{ "type": "CHECK_IN_NOW|OPEN_RINGTONE_SETTINGS|OPEN_SCHEDULE_SETTINGS|SET_GRACE_HOURS|TOGGLE_DARK_MODE|TOGGLE_NIGHT_SHIELD|START_SAFETY_TIMER|START_LIVE_JOURNEY|TRIGGER_FAKE_CALL|OPEN_SAFEPOINTS_MAP|OPEN_CPR_COACH|OPEN_DRUG_SHIELD|OPEN_FIRST_AID|OPEN_MEDICAL_PROFILE|OPEN_SETTINGS|CALL_115|TRIGGER_SOS", "label": "Nhãn nút ngắn", "subtitle": "Mô tả 1 dòng", "params": {} }]\n` +
-      `}\n` +
-      `Nguyên tắc an toàn: Nếu ảnh vết thương hoặc triệu chứng nguy kịch (máu phun, khó thở, bỏng sâu rộng, bất tỉnh, đột quỵ, hóc dị vật) -> đặt triageLevel="RED_CALL_115_NOW", suggest115=true, voiceProfile="EMERGENCY_CPR". Luôn đối chiếu DỊ ỨNG & THUỐC đang dùng, nêu rõ chống chỉ định (KHÔNG LÀM) và viết spokenScript thật dễ nghe khi phát TTS.`;
+    const systemPrompt = this._buildTrainedSystemPrompt({
+      lang,
+      mode,
+      personaStyle,
+      safetyToneLocked: preSafetyLock,
+      enriched,
+      memory,
+      ragHits,
+      fewShots,
+    });
+
+    const dynamicTemperature = preSafetyLock
+      ? 0.25
+      : personaStyle === 'FUNNY_FRIENDLY'
+        ? 0.78
+        : personaStyle === 'WARM_CARE'
+          ? 0.62
+          : 0.4;
 
     const llmJson = await this._callGeminiStructured({
       systemPrompt,
@@ -1159,9 +1813,11 @@ class SoloCareAiService {
       history: recentHistory,
       imageBase64: imageBase64 || null,
       imageMimeType,
+      temperature: dynamicTemperature,
+      maxOutputTokens: 1300,
     });
 
-    // Merge LLM structured result with deterministic safety floor (never downgrade RED triage or allergy warnings)
+    // 3. Merge LLM structured result with deterministic safety floor (never downgrade RED triage or allergy warnings)
     const validTriage = ['NONE', 'GREEN_HOME_CARE', 'YELLOW_SEE_DOCTOR_24H', 'RED_CALL_115_NOW'];
     const triageRank = { NONE: 0, GREEN_HOME_CARE: 1, YELLOW_SEE_DOCTOR_24H: 2, RED_CALL_115_NOW: 3 };
 
@@ -1184,6 +1840,16 @@ class SoloCareAiService {
     const finalSuggest115 = Boolean(structured.suggest115 || llmJson?.suggest115 || finalTriage === 'RED_CALL_115_NOW');
     const preSuggestBreathing = Boolean(structured.suggestBreathing || llmJson?.suggestBreathing);
 
+    const finalSafetyToneLocked = detectSafetyToneLock({
+      message: effectiveMessage,
+      mode,
+      triageLevel: finalTriage,
+      allergyWarning: finalAllergyWarning,
+      suggest115: finalSuggest115,
+      suggestBreathing: preSuggestBreathing,
+      ragHits,
+    });
+
     const clinicalVoice = inferClinicalVoiceMetadata({
       message: effectiveMessage,
       mode,
@@ -1192,29 +1858,51 @@ class SoloCareAiService {
       suggestBreathing: preSuggestBreathing,
       suggest115: finalSuggest115,
       reply: finalReply,
+      personaStyle,
+      ragHits,
+      safetyToneLocked: finalSafetyToneLocked,
     });
     const finalSuggestBreathing = Boolean(
       preSuggestBreathing || clinicalVoice.clinicalDomain === 'PANIC_BREATHING',
     );
     const rawLlmProfile = String(llmJson?.voiceProfile || '').toUpperCase();
-    const finalVoiceProfile =
-      finalTriage === 'RED_CALL_115_NOW' || finalSuggest115
-        ? 'EMERGENCY_CPR'
-        : VALID_VOICE_PROFILES.has(rawLlmProfile)
+    let finalVoiceProfile;
+    if (finalTriage === 'RED_CALL_115_NOW' || finalSuggest115) {
+      finalVoiceProfile = 'EMERGENCY_CPR';
+    } else if (finalSafetyToneLocked) {
+      // Safety Tone Lock: never allow CHEERFUL_COMPANION during clinical/emergency/panic turns
+      finalVoiceProfile =
+        VALID_VOICE_PROFILES.has(rawLlmProfile) && rawLlmProfile !== 'CHEERFUL_COMPANION'
           ? rawLlmProfile
-          : clinicalVoice.voiceProfile;
+          : clinicalVoice.voiceProfile === 'CHEERFUL_COMPANION'
+            ? 'CLINICAL_FIRST_AID'
+            : clinicalVoice.voiceProfile;
+    } else if (VALID_VOICE_PROFILES.has(rawLlmProfile)) {
+      finalVoiceProfile = rawLlmProfile;
+    } else {
+      finalVoiceProfile = clinicalVoice.voiceProfile;
+    }
+
     const finalClinicalDomain =
       String(llmJson?.clinicalDomain || '').trim() || clinicalVoice.clinicalDomain;
     const finalSpokenScript =
-      String(llmJson?.spokenScript || '').trim() || clinicalVoice.spokenScript;
+      String(llmJson?.spokenScript || '').trim() ||
+      clinicalVoice.spokenScript ||
+      (finalVoiceProfile === 'CHEERFUL_COMPANION' ? buildCheerfulSpokenScript(finalReply) : '');
     const finalProtocolReference =
       String(llmJson?.protocolReference || '').trim() || clinicalVoice.protocolReference;
     const finalContraindications =
       Array.isArray(llmJson?.contraindications) && llmJson.contraindications.length > 0
         ? [...new Set([...clinicalVoice.contraindications, ...llmJson.contraindications.map(String)])].slice(0, 4)
         : clinicalVoice.contraindications;
+    const finalMoodTone = finalSafetyToneLocked
+      ? finalTriage === 'RED_CALL_115_NOW'
+        ? 'EMERGENCY_SERIOUS'
+        : 'CLINICAL_SERIOUS'
+      : String(llmJson?.moodTone || structured.moodTone || (personaStyle === 'FUNNY_FRIENDLY' ? 'CHEERFUL_PLAYFUL' : 'WARM_EMPATHETIC'));
+    const finalMatchedTopics = ragHits.map((h) => h.doc.id);
 
-    // Merge sanitized LLM actions with deterministic inferred actions (deduplicated)
+    // Merge sanitized LLM actions with deterministic inferred actions (deduplicated, max 3)
     const mergedActions = [];
     const seenTypes = new Set();
     const rawLlmActions = Array.isArray(llmJson?.actions) ? llmJson.actions : [];
@@ -1249,6 +1937,10 @@ class SoloCareAiService {
         clinicalDomain: finalClinicalDomain,
         spokenScript: finalSpokenScript,
         protocolReference: finalProtocolReference,
+        personaStyle,
+        moodTone: finalMoodTone,
+        matchedTopics: finalMatchedTopics,
+        safetyToneLocked: finalSafetyToneLocked,
         suggestBreathing: finalSuggestBreathing,
         suggest115: finalSuggest115,
         actions: mergedActions,
@@ -1272,6 +1964,15 @@ class SoloCareAiService {
       clinicalDomain: finalClinicalDomain,
       spokenScript: finalSpokenScript,
       protocolReference: finalProtocolReference,
+      personaStyle,
+      moodTone: finalMoodTone,
+      matchedTopics: finalMatchedTopics,
+      safetyToneLocked: finalSafetyToneLocked,
+      memorySummary: {
+        preferredNickname: memory.preferredNickname || '',
+        preferences: memory.preferences || [],
+        interactionCount: memory.interactionCount || 1,
+      },
       suggestBreathing: finalSuggestBreathing,
       suggest115: finalSuggest115,
       actions: mergedActions,
@@ -1301,6 +2002,14 @@ serviceInstance._internals = {
   checkDrugAndAllergyConflict,
   inferUiActions,
   buildStructuredFallback,
+  inferClinicalVoiceMetadata,
+  detectSafetyToneLock,
+  buildCheerfulSpokenScript,
+  retrieveKnowledge,
+  extractConversationalMemory,
+  VALID_ACTION_TYPES,
+  VALID_VOICE_PROFILES,
+  VALID_PERSONA_STYLES,
 };
 
 module.exports = serviceInstance;

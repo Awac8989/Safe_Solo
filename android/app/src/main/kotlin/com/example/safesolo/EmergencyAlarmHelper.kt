@@ -65,6 +65,12 @@ object EmergencyAlarmHelper {
     @Volatile
     private var activeAiTotalChunks: Int = 0
     @Volatile
+    private var cheerfulSessionSeq: Long = -1L
+    private var cheerfulSegments: List<String> = emptyList()
+    private var cheerfulBaseRate: Float = 1.01f
+    private var cheerfulBasePitch: Float = 1.12f
+    private var cheerfulPauseMs: Long = 190L
+    @Volatile
     private var aiAudioFocusRequest: AudioFocusRequest? = null
     @Volatile
     private var aiAudioManagerRef: AudioManager? = null
@@ -937,8 +943,21 @@ object EmergencyAlarmHelper {
                     val idx = parts[3].toIntOrNull() ?: 0
                     val total = parts[4].toIntOrNull() ?: activeAiTotalChunks
                     if (idx + 1 >= total) {
+                        cheerfulSessionSeq = -1L
+                        cheerfulSegments = emptyList()
                         abandonAiAudioFocus()
                         emitAiTtsEvent("completed", idx, total)
+                    } else if (seq == cheerfulSessionSeq) {
+                        // Nhóm 47: Nối câu tuần tự cho giọng Vui vẻ để áp dụng micro-prosody chuẩn cho từng câu (! / ?)
+                        val nextIdx = idx + 1
+                        mainHandler.postDelayed({
+                            if (seq == aiSpeechSessionSeq && seq == cheerfulSessionSeq) {
+                                val engine = tts
+                                if (engine != null) {
+                                    speakCheerfulChunk(engine, seq, nextIdx)
+                                }
+                            }
+                        }, cheerfulPauseMs)
                     }
                 }
             }
@@ -946,6 +965,8 @@ object EmergencyAlarmHelper {
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
                 if (utteranceId?.startsWith("safesolo_ai_") == true) {
+                    cheerfulSessionSeq = -1L
+                    cheerfulSegments = emptyList()
                     abandonAiAudioFocus()
                     emitAiTtsEvent("error", 0, activeAiTotalChunks, "TTS_ENGINE_ERROR")
                 }
@@ -953,6 +974,8 @@ object EmergencyAlarmHelper {
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 if (utteranceId?.startsWith("safesolo_ai_") == true) {
+                    cheerfulSessionSeq = -1L
+                    cheerfulSegments = emptyList()
                     abandonAiAudioFocus()
                     emitAiTtsEvent("error", 0, activeAiTotalChunks, "TTS_ERROR_$errorCode")
                 }
@@ -1021,12 +1044,52 @@ object EmergencyAlarmHelper {
         }
         if (matching.isEmpty()) return null
 
-        // Prefer highest quality local/neural voice
+        // Prefer highest quality local/neural voice (ưu tiên giọng đọc tự nhiên, ít trễ)
         return matching.sortedWith(
             compareByDescending<Voice> { it.quality }
+                .thenByDescending { v ->
+                    val n = v.name.lowercase(Locale.US)
+                    if (n.contains("network") || n.contains("neural") || n.contains("wavenet")) 1 else 0
+                }
                 .thenBy { it.latency }
                 .thenBy { it.isNetworkConnectionRequired }
         ).firstOrNull()
+    }
+
+    /**
+     * Nhóm 47: Phát từng câu với nhấn nhá ngữ điệu tự nhiên (Micro-Prosody) cho giọng Vui vẻ · Tươi sáng:
+     * - Câu cảm thán (!): nâng cao độ (+0.04) và nhịp hứng khởi (+0.02)
+     * - Câu hỏi (?): nâng nhẹ cao độ cuối câu (+0.03) tạo cảm giác thân thiện
+     */
+    private fun speakCheerfulChunk(engine: TextToSpeech, sessionSeq: Long, idx: Int) {
+        if (sessionSeq != aiSpeechSessionSeq || sessionSeq != cheerfulSessionSeq) return
+        val list = cheerfulSegments
+        if (idx < 0 || idx >= list.size) return
+        val chunk = list[idx]
+        val trimmed = chunk.trim()
+        val (chunkRate, chunkPitch) = when {
+            trimmed.endsWith("!") -> Pair(
+                (cheerfulBaseRate + 0.02f).coerceIn(0.65f, 1.35f),
+                (cheerfulBasePitch + 0.04f).coerceIn(0.75f, 1.30f)
+            )
+            trimmed.endsWith("?") -> Pair(
+                cheerfulBaseRate.coerceIn(0.65f, 1.35f),
+                (cheerfulBasePitch + 0.03f).coerceIn(0.75f, 1.30f)
+            )
+            else -> Pair(cheerfulBaseRate, cheerfulBasePitch)
+        }
+        try {
+            engine.setSpeechRate(chunkRate)
+            engine.setPitch(chunkPitch)
+            val uttId = "safesolo_ai_${sessionSeq}_${idx}_${list.size}"
+            engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, uttId)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cheerful chunk speak error: ${e.message}")
+            cheerfulSessionSeq = -1L
+            cheerfulSegments = emptyList()
+            abandonAiAudioFocus()
+            emitAiTtsEvent("error", idx, list.size, e.message)
+        }
     }
 
     fun getAvailableAiVoices(context: Context, languageTag: String = "vi-VN", callback: (List<Map<String, Any>>) -> Unit) {
@@ -1141,20 +1204,35 @@ object EmergencyAlarmHelper {
                     if (bestVoice != null) {
                         engine.voice = bestVoice
                     }
-                    engine.setSpeechRate(clampedRate)
-                    engine.setPitch(clampedPitch)
-
                     val total = segments.size
-                    segments.forEachIndexed { idx, chunk ->
-                        val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                        val uttId = "safesolo_ai_${sessionSeq}_${idx}_${total}"
-                        engine.speak(chunk, queueMode, null, uttId)
-                        if (idx + 1 < total && clampedPause > 0L) {
-                            engine.playSilentUtterance(
-                                clampedPause,
-                                TextToSpeech.QUEUE_ADD,
-                                "safesolo_pause_${sessionSeq}_${idx}"
-                            )
+                    if (usageType == "cheerful") {
+                        // Chế độ Vui vẻ: chia nhỏ theo câu và phát tuần tự có nhấn nhá pitch/rate từng câu
+                        val fineSegments = segments.flatMap { seg ->
+                            seg.split(Regex("(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+                        }.ifEmpty { segments }
+                        activeAiTotalChunks = fineSegments.size
+                        cheerfulSegments = fineSegments
+                        cheerfulBaseRate = clampedRate
+                        cheerfulBasePitch = clampedPitch
+                        cheerfulPauseMs = clampedPause
+                        cheerfulSessionSeq = sessionSeq
+                        speakCheerfulChunk(engine, sessionSeq, 0)
+                    } else {
+                        cheerfulSessionSeq = -1L
+                        cheerfulSegments = emptyList()
+                        engine.setSpeechRate(clampedRate)
+                        engine.setPitch(clampedPitch)
+                        segments.forEachIndexed { idx, chunk ->
+                            val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                            val uttId = "safesolo_ai_${sessionSeq}_${idx}_${total}"
+                            engine.speak(chunk, queueMode, null, uttId)
+                            if (idx + 1 < total && clampedPause > 0L) {
+                                engine.playSilentUtterance(
+                                    clampedPause,
+                                    TextToSpeech.QUEUE_ADD,
+                                    "safesolo_pause_${sessionSeq}_${idx}"
+                                )
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -1184,6 +1262,8 @@ object EmergencyAlarmHelper {
     fun stopAiSpeech() {
         if (isBystanderSpeaking) return
         aiSpeechSessionSeq++
+        cheerfulSessionSeq = -1L
+        cheerfulSegments = emptyList()
         try {
             tts?.stop()
         } catch (_: Exception) {}

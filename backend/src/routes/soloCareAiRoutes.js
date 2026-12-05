@@ -7,6 +7,7 @@ const router = express.Router();
 router.use(auth);
 
 const ALLOWED_MODES = new Set(['COMPANION', 'WOUND', 'MEDICATION', 'COPILOT']);
+const ALLOWED_PERSONAS = new Set(['FUNNY_FRIENDLY', 'WARM_CARE', 'EXPERT_CALM']);
 
 const aiChatRateLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
@@ -46,6 +47,16 @@ function validateChatBody(req, res, next) {
     }
     req.body.mode = normalizedMode;
   }
+  if (body.personaStyle !== undefined && body.personaStyle !== null && String(body.personaStyle).trim() !== '') {
+    const normalizedPersona = String(body.personaStyle).trim().toUpperCase();
+    if (!ALLOWED_PERSONAS.has(normalizedPersona)) {
+      return res.status(400).json({
+        success: false,
+        error: `Phong cách AI không hợp lệ: ${body.personaStyle}. Chỉ hỗ trợ FUNNY_FRIENDLY, WARM_CARE hoặc EXPERT_CALM.`,
+      });
+    }
+    req.body.personaStyle = normalizedPersona;
+  }
   return next();
 }
 
@@ -79,6 +90,34 @@ router.get('/history', async (req, res, next) => {
 router.delete('/history', async (req, res, next) => {
   try {
     const data = await soloCareAiService.clearHistory(req.user.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Nhóm 47: Hồ sơ phong cách (Persona) & Quản lý trí nhớ hội thoại PDPD
+router.get('/profile', async (req, res, next) => {
+  try {
+    const data = await soloCareAiService.getProfile(req.user.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/profile', async (req, res, next) => {
+  try {
+    const data = await soloCareAiService.updateProfile(req.user.id, req.body || {});
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/memory', async (req, res, next) => {
+  try {
+    const data = await soloCareAiService.clearMemory(req.user.id);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

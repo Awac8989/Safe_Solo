@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/providers/app_provider.dart';
 import 'api_service.dart';
+import 'solocare_app_knowledge.dart';
 import 'watch_sync_manager.dart';
 
 /// 4 chế độ đồng hành & điều khiển của SoloCare AI 3.0
@@ -124,10 +125,13 @@ class SoloCareMessage {
   final List<String> followUpSuggestions;
   final List<SoloCareUiAction> actions;
   final String contextSummary;
-  final String voiceProfile; // EMERGENCY_CPR | CALM_REASSURANCE | CLINICAL_FIRST_AID | MEDICATION_PHARMACIST | STEALTH_SAFETY | GENERAL_CARE
+  final String voiceProfile; // CHEERFUL_COMPANION | EMERGENCY_CPR | CALM_REASSURANCE | CLINICAL_FIRST_AID | MEDICATION_PHARMACIST | STEALTH_SAFETY | GENERAL_CARE
   final String clinicalDomain;
   final String spokenScript;
   final String protocolReference;
+  final String personaStyle; // FUNNY_FRIENDLY | WARM_CARE | EXPERT_CALM
+  final String moodTone; // CHEERFUL_PLAYFUL | WARM_EMPATHETIC | EXPERT_CONCISE | CLINICAL_SERIOUS | EMERGENCY_SERIOUS
+  final List<String> matchedTopics;
   final bool suggestBreathing;
   final bool suggest115;
   final bool isEmergencyTrigger;
@@ -151,6 +155,9 @@ class SoloCareMessage {
     this.clinicalDomain = '',
     this.spokenScript = '',
     this.protocolReference = '',
+    this.personaStyle = '',
+    this.moodTone = '',
+    this.matchedTopics = const [],
     this.suggestBreathing = false,
     this.suggest115 = false,
     this.isEmergencyTrigger = false,
@@ -180,6 +187,9 @@ class SoloCareMessage {
         'clinicalDomain': clinicalDomain,
         'spokenScript': spokenScript,
         'protocolReference': protocolReference,
+        'personaStyle': personaStyle,
+        'moodTone': moodTone,
+        'matchedTopics': matchedTopics,
         'suggestBreathing': suggestBreathing,
         'suggest115': suggest115,
       };
@@ -212,6 +222,9 @@ class SoloCareMessage {
       clinicalDomain: json['clinicalDomain']?.toString() ?? '',
       spokenScript: json['spokenScript']?.toString() ?? '',
       protocolReference: json['protocolReference']?.toString() ?? '',
+      personaStyle: json['personaStyle']?.toString() ?? '',
+      moodTone: json['moodTone']?.toString() ?? '',
+      matchedTopics: (json['matchedTopics'] as List? ?? []).map((e) => e.toString()).toList(),
       suggestBreathing: json['suggestBreathing'] == true,
       suggest115: json['suggest115'] == true,
       isEmergencyTrigger: json['suggest115'] == true ||
@@ -332,33 +345,36 @@ class SoloCareAiService {
     final remainingMinutes = (live['remainingMinutes'] as num?)?.toInt();
 
     String timeSlot = 'DAY';
-    String greeting = 'Chào $shortName, hôm nay bạn ổn chứ? 💚';
+    String greeting = 'Hê lô $shortName, hôm nay năng lượng mấy % rồi? 😄';
     String subtitle =
-        'Tâm sự, hỏi sơ cứu/thuốc an toàn, hay nhờ mình điểm danh & chỉnh cài đặt ngay bằng 1 chạm.';
+        'Tám chuyện vui, dạo SafeFeed, hỏi 100% tính năng SafeSolo, soi vết thương hay kiểm tra thuốc đều có mình cân hết!';
 
     if (hour >= 22 || hour < 5) {
       timeSlot = 'LATE_NIGHT';
-      greeting = 'Khuya rồi $shortName vẫn thức hả? 🌙';
-      subtitle = 'Ở một mình ban đêm dễ thấy trống trải — tâm sự cùng mình hoặc bật Khiên Đêm để ngủ yên tâm nhé.';
+      greeting = 'Khuya rồi $shortName vẫn còn thức hả? 🌙';
+      subtitle = 'Ngủ chưa được thì buôn chuyện nhẹ nhàng, thở 4-7-8 hoặc bật Khiên Đêm 1 chạm để ngủ ngon nhé.';
     } else if (hour >= 5 && hour < 11) {
       timeSlot = 'MORNING';
-      greeting = 'Chào buổi sáng $shortName! ☀️';
-      subtitle = 'Chúc bạn một ngày bình an. Muốn điểm danh nhanh, kiểm tra thuốc hay trò chuyện không?';
+      greeting = 'Chào buổi sáng rực rỡ $shortName! ☀️';
+      subtitle = 'Chạm điểm danh giữ chuỗi, nghe mình kể chuyện vui nạp mood hay xem SafeFeed hôm nay có gì hay nào?';
     } else if (hour >= 18 && hour < 22) {
       timeSlot = 'EVENING';
-      greeting = 'Tối nay của $shortName thế nào? 🌆';
-      subtitle = 'Sau một ngày dài, kể mình nghe chuyện vui hoặc nhờ mình bật hẹn giờ an toàn khi đi về tối nhé.';
+      greeting = 'Tối nay của $shortName có món gì ngon chưa? 🍳';
+      subtitle = 'Hỏi mình thực đơn 15 phút ít rửa chén, đăng nhạc SafeFeed hoặc bật Hộ tống về khuya ngay nhé!';
     }
 
     if (activeTab == 'settings' || activeTab == 'Cài đặt') {
       greeting = 'Cần mình chỉnh Cài đặt giúp $shortName không? ✨';
-      subtitle = 'Chỉ cần nhắn "đổi nhạc chuông", "đổi chu kỳ 12 giờ", "bật chế độ tối" hay "bật khiên đêm".';
+      subtitle = 'Chỉ cần nhắn "đổi nhạc chuông", "chỉnh cảm biến té ngã", "bật chế độ tối" hay "bật khiên đêm".';
     } else if (activeTab == 'heroes' || activeTab == 'Hiệp sĩ') {
       greeting = 'Sẵn sàng hỗ trợ sơ cứu & hiện trường 🩺';
       subtitle = 'Hỏi nhanh CPR Coach, tìm trạm AED gần nhất hoặc phân tầng vết thương ngay tại đây.';
     } else if (remainingMinutes != null && remainingMinutes > 0 && remainingMinutes <= 60 && !app.isVacation) {
       greeting = 'Sắp đến hạn điểm danh rồi $shortName ơi ⏰';
-      subtitle = 'Còn khoảng $remainingMinutes phút nữa — bạn có thể nhờ mình điểm danh ngay trong khung chat!';
+      subtitle = 'Còn khoảng $remainingMinutes phút nữa — nhờ mình điểm danh ngay trong khung chat 1 giây là xong!';
+    } else if (app.totalUnreadChatCount > 0) {
+      subtitle =
+          'Bạn đang có ${app.totalUnreadChatCount} tin nhắn chưa đọc đó nha! Hỏi mình bất kỳ tính năng nào hoặc tâm sự vui đều được.';
     }
 
     if (mood == Mood.tired || mood == Mood.sick) {
@@ -372,21 +388,19 @@ class SoloCareAiService {
       timeSlot: timeSlot,
       starters: [
         {
+          'mode': 'COMPANION',
+          'label': '😄 Kể chuyện vui xả stress',
+          'prompt': 'Kể cho mình một câu chuyện cười hoặc câu đố vui thông minh đi!',
+        },
+        {
           'mode': 'COPILOT',
-          'label': '✨ Điểm danh & điều khiển App',
-          'prompt': 'Điểm danh an toàn giúp mình và kiểm tra nhạc chuông điểm danh nhé.',
+          'label': '📱 SafeSolo có tính năng gì?',
+          'prompt': 'Giới thiệu nhanh tất cả tính năng hay của SafeSolo và SafeFeed giúp mình nhé!',
         },
         {
           'mode': 'COMPANION',
-          'label': timeSlot == 'LATE_NIGHT' ? '🌙 Khó ngủ, tâm sự chút' : '💬 Tâm sự giảm áp lực',
-          'prompt': timeSlot == 'LATE_NIGHT'
-              ? 'Khuya rồi mình vẫn chưa ngủ được và thấy hơi cô đơn khi ở một mình. Trò chuyện cùng mình chút nhé?'
-              : 'Hôm nay mình hơi mệt và muốn có người lắng nghe tâm sự một chút.',
-        },
-        {
-          'mode': 'WOUND',
-          'label': '🩹 Sơ cứu vết cắt / trầy',
-          'prompt': 'Tôi vừa bị đứt tay / trầy xước chảy máu, hướng dẫn sơ cứu và cách băng bó an toàn giúp tôi.',
+          'label': '🍳 Tối nay ăn gì nhanh?',
+          'prompt': 'Tối nay sống một mình nấu món gì nhanh 15 phút mà ngon, đăng lên SafeFeed được luôn?',
         },
         {
           'mode': 'MEDICATION',
@@ -507,7 +521,7 @@ class SoloCareAiService {
       hasImage: imageBase64 != null || (imagePath != null && imagePath.isNotEmpty),
     );
 
-    // 1. Try Backend SoloCare AI 3.0 endpoint (persists history + structured triage + actions + Vision)
+    // 1. Try Backend SoloCare AI 4.0 endpoint (RAG + Memory + Persona + Vision + 28 actions)
     Map<String, dynamic>? backendData;
     if (user != null && user.id.isNotEmpty && !WatchSyncManager.kIsTesting) {
       try {
@@ -515,6 +529,7 @@ class SoloCareAiService {
           userId: user.id,
           message: prompt,
           mode: mode.apiValue,
+          personaStyle: appProvider.aiPersonaStyle,
           imageBase64: imageBase64,
           imageMimeType: imageMime,
           medicalContext: {
@@ -575,6 +590,15 @@ class SoloCareAiService {
         protocolReference: (backendData['protocolReference']?.toString().trim().isNotEmpty == true)
             ? backendData['protocolReference'].toString()
             : offlineFallback.protocolReference,
+        personaStyle: (backendData['personaStyle']?.toString().trim().isNotEmpty == true)
+            ? backendData['personaStyle'].toString()
+            : appProvider.aiPersonaStyle,
+        moodTone: (backendData['moodTone']?.toString().trim().isNotEmpty == true)
+            ? backendData['moodTone'].toString()
+            : offlineFallback.moodTone,
+        matchedTopics: (backendData['matchedTopics'] as List? ?? []).isNotEmpty
+            ? (backendData['matchedTopics'] as List).map((e) => e.toString()).toList()
+            : offlineFallback.matchedTopics,
         suggestBreathing: backendData['suggestBreathing'] == true || offlineFallback.suggestBreathing,
         suggest115: suggest115,
         isEmergencyTrigger: suggest115,
@@ -591,6 +615,7 @@ class SoloCareAiService {
       medications: med.medications,
       conditions: med.conditions,
       mode: mode,
+      personaStyle: appProvider.aiPersonaStyle,
       liveContext: liveContext,
     );
 
@@ -598,12 +623,19 @@ class SoloCareAiService {
     if (!WatchSyncManager.kIsTesting) {
       final geminiKey = effectiveGeminiApiKey;
       if (geminiKey.isNotEmpty && !geminiKey.contains('your_')) {
+        final isSerious = offlineFallback.triageLevel != 'NONE' ||
+            offlineFallback.suggest115 ||
+            mode == SoloCareMode.wound ||
+            mode == SoloCareMode.medication;
         llmReply = await _askGemini(
           systemPrompt: systemPrompt,
           prompt: prompt,
           history: history,
           imageBase64: imageBase64,
           imageMime: imageMime,
+          temperature: isSerious
+              ? 0.25
+              : (appProvider.aiPersonaStyle == 'FUNNY_FRIENDLY' ? 0.78 : 0.55),
         );
       }
       if ((llmReply == null || llmReply.isEmpty) &&
@@ -662,6 +694,15 @@ class SoloCareAiService {
       protocolReference: (backendData?['protocolReference']?.toString().trim().isNotEmpty == true)
           ? backendData!['protocolReference'].toString()
           : offlineFallback.protocolReference,
+      personaStyle: (backendData?['personaStyle']?.toString().trim().isNotEmpty == true)
+          ? backendData!['personaStyle'].toString()
+          : offlineFallback.personaStyle,
+      moodTone: (backendData?['moodTone']?.toString().trim().isNotEmpty == true)
+          ? backendData!['moodTone'].toString()
+          : offlineFallback.moodTone,
+      matchedTopics: (backendData?['matchedTopics'] as List?)?.isNotEmpty == true
+          ? (backendData!['matchedTopics'] as List).map((e) => e.toString()).toList()
+          : offlineFallback.matchedTopics,
       suggestBreathing: backendData?['suggestBreathing'] == true || offlineFallback.suggestBreathing,
       suggest115: suggest115,
       isEmergencyTrigger: suggest115,
@@ -713,17 +754,26 @@ class SoloCareAiService {
     required String medications,
     required String conditions,
     required SoloCareMode mode,
+    String personaStyle = 'FUNNY_FRIENDLY',
     Map<String, dynamic>? liveContext,
   }) {
+    final personaNote = switch (personaStyle.toUpperCase()) {
+      'WARM_CARE' =>
+        'PHONG CÁCH: ẤM ÁP & TÂM LÝ — Dịu dàng, thấu cảm sâu sắc, lắng nghe không phán xét.',
+      'EXPERT_CALM' =>
+        'PHONG CÁCH: CHUYÊN GIA NGẮN GỌN — Rành mạch, súc tích, gạch đầu dòng rõ ràng, chuẩn nghiệp vụ.',
+      _ =>
+        'PHONG CÁCH: VUI NHỘN & HÓM HỈNH — Trò chuyện tự nhiên, duyên dáng, hoạt ngôn, dí dỏm văn minh như người bạn thân sống kế bên!',
+    };
     final modeDirective = switch (mode) {
       SoloCareMode.companion =>
-        'Chế độ TÂM SỰ & ĐỒNG HÀNH: Xưng "mình" và gọi người dùng là "bạn" ấm áp, gần gũi như người bạn tri kỷ, thấu cảm trước rồi mới gợi ý nhẹ nhàng. Không phán xét.',
+        'Chế độ TÂM SỰ & ĐỒNG HÀNH: $personaNote Xưng "mình" và gọi người dùng là "bạn".',
       SoloCareMode.wound =>
-        'Chế độ SƠ CỨU & ĐÁNH GIÁ VẾT THƯƠNG (có thể kèm ảnh): Nếu có ảnh, mô tả cẩn trọng dấu hiệu quan sát được, đánh số bước sơ cứu 1-2-3 ngắn gọn rõ ràng, nêu rõ dấu hiệu nguy hiểm cần gọi 115 hoặc đi viện trong 24h.',
+        'Chế độ SƠ CỨU & ĐÁNH GIÁ VẾT THƯƠNG (KHÓA AN TOÀN — NGHIÊM TÚC TUYỆT ĐỐI, KHÔNG ĐÙA): Đánh số bước 1-2-3 rõ ràng theo chuẩn Bộ Y tế/AHA 2025, nêu rõ chống chỉ định và dấu hiệu gọi 115.',
       SoloCareMode.medication =>
-        'Chế độ THUỐC & DỊ ỨNG (DrugShield): Bắt buộc đối chiếu chặt chẽ với danh sách dị ứng ($allergies), bệnh nền ($conditions) và thuốc đang dùng ($medications). Cảnh báo đỏ ngay nếu có nguy cơ dị ứng chéo hoặc tương tác nguy hiểm.',
+        'Chế độ THUỐC & DỊ ỨNG DrugShield (KHÓA AN TOÀN — NGHIÊM TÚC): Đối chiếu chặt dị ứng ($allergies), bệnh nền ($conditions) và thuốc đang dùng ($medications). Cảnh báo đỏ ngay nếu có xung đột.',
       SoloCareMode.copilot =>
-        'Chế độ TRỢ LÝ ĐIỀU KHIỂN APP (SafeSolo Copilot): Hướng dẫn cực kỳ ngắn gọn, thân thiện và nhắc người dùng chạm vào thẻ hành động 1 chạm bên dưới để điểm danh, đổi nhạc chuông, chỉnh chu kỳ, bật chế độ tối, bật Khiên Đêm hoặc mở công cụ an toàn.',
+        'Chế độ TRỢ LÝ ĐIỀU KHIỂN SAFESOLO: $personaNote Giải thích chính xác tính năng app và nhắc chạm vào thẻ hành động 1 chạm bên dưới.',
     };
 
     final ctxLines = <String>[];
@@ -737,21 +787,28 @@ class SoloCareAiService {
       if (liveContext['streak'] != null) {
         ctxLines.add('- Chuỗi ngày an toàn: ${liveContext['streak']} ngày');
       }
+      if ((liveContext['unreadChatCount'] as num?) != null && (liveContext['unreadChatCount'] as num) > 0) {
+        ctxLines.add('- Tin nhắn chưa đọc: ${liveContext['unreadChatCount']}');
+      }
       if (liveContext['nightShieldActive'] == true) {
         ctxLines.add('- Khiên Đêm (Night Shield): ĐANG BẬT');
       }
       if (liveContext['watchConnected'] == true) {
-        ctxLines.add('- Đồng hồ sinh trắc: HR ${liveContext['heartRate'] ?? '?'} bpm · SpO2 ${liveContext['spo2'] ?? '?'}%');
+        ctxLines.add('- Đồng hồ Galaxy Watch 5: HR ${liveContext['heartRate'] ?? '?'} bpm · SpO2 ${liveContext['spo2'] ?? '?'}%');
       }
     }
 
     final langNote = liveContext?['language'] == 'en'
-        ? 'Trả lời bằng tiếng Anh tự nhiên, ấm áp nếu người dùng hỏi tiếng Anh; ngược lại dùng tiếng Việt.'
-        : 'Trả lời bằng tiếng Việt tự nhiên, ấm áp, câu ngắn dễ đọc trên màn hình điện thoại.';
+        ? 'Trả lời bằng tiếng Anh tự nhiên nếu người dùng hỏi tiếng Anh; ngược lại dùng tiếng Việt.'
+        : 'Trả lời bằng tiếng Việt thật tự nhiên, sinh động, câu ngắn dễ đọc và dễ nghe TTS.';
 
     return '''
-Bạn là SoloCare AI 3.0 — Trợ lý đồng hành, sơ cứu ban đầu & điều khiển thông minh của ứng dụng SafeSolo (bảo vệ người sống một mình).
+Bạn là SoloCare AI 4.0 — Trợ lý AI thông thạo 100% ứng dụng SafeSolo, cố vấn sơ cứu ngoại viện chuẩn Bộ Y tế / AHA 2025 và người bạn trò chuyện vui vẻ cho người sống một mình.
 $modeDirective
+QUY TẮC KHÓA AN TOÀN NGỮ ĐIỆU: Nếu người dùng gặp tai nạn, vết thương, dị ứng thuốc, khó thở, đột quỵ, hoảng loạn hoặc bị bám đuổi -> TẮT HÀI HƯỚC NGAY, chuyển sang giọng nghiêm túc/cấp cứu chuẩn y khoa.
+
+Kiến thức toàn bộ tính năng SafeSolo:
+- 5 Tab: Trang chủ (Điểm danh 7 cơ chế, Hẹn giờ 15-120p, Hộ tống Safe Ride, Lịch thuốc, Gọi 115), Khoảnh khắc & SafeFeed (mạng xã hội mini chia sẻ Nhạc/Video ngắn/Công thức nấu ăn có giọng đọc rảnh tay/Tin tức OpenGraph), Tin nhắn & SafeCall (kết bạn 2 chiều QR/SafeID mới gọi được chống làm phiền, thông báo + badge chưa đọc, Cuộc gọi giả), Hiệp sĩ (6 Ngạch KYC, SBAR, Bản đồ AED, Bản tin nguy cơ), Cài đặt (Bộ lọc chống báo té ngã giả 5 tầng PhoneMotionGuard, Độ nhạy lắc 1-5, Galaxy Watch 5 SSWP, Két Break-Glass AES-256, Máy tính ngụy trang & Duress PIN, Telegram Bot @SFESOLOBot).
 
 Hồ sơ y tế người dùng:
 - Tên: $userName
@@ -761,7 +818,7 @@ Hồ sơ y tế người dùng:
 - Thuốc đang dùng: ${medications.isNotEmpty ? medications : 'Chưa khai báo'}
 ${ctxLines.isNotEmpty ? '\nNgữ cảnh hiện tại trong SafeSolo:\n${ctxLines.join('\n')}' : ''}
 
-Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và gạch đầu dòng ngắn. Luôn nhắc AI chỉ hỗ trợ ban đầu, trường hợp nguy kịch hãy gọi 115.
+Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và gạch đầu dòng ngắn. Nguy kịch gọi 115.
 ''';
   }
 
@@ -784,6 +841,7 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
     required List<SoloCareMessage> history,
     String? imageBase64,
     String imageMime = 'image/jpeg',
+    double temperature = 0.72,
   }) async {
     final geminiKey = effectiveGeminiApiKey;
     if (geminiKey.isEmpty) return null;
@@ -826,8 +884,8 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
       },
       'contents': contents,
       'generationConfig': {
-        'temperature': 0.65,
-        'maxOutputTokens': 850,
+        'temperature': temperature,
+        'maxOutputTokens': 1100,
       },
     });
 
@@ -1204,6 +1262,149 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
       ));
     }
 
+    // 17. Nhóm 47: Mạng xã hội mini SafeFeed (Nhạc, Video, Nấu ăn, Tin tức)
+    if (norm.contains('dang nhac') || norm.contains('chia se nhac')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_SAFEFEED_COMPOSER',
+        label: 'Chia sẻ Nhạc lên SafeFeed 🎵',
+        subtitle: 'Dán link YouTube/Spotify hoặc thu âm trực tiếp',
+        params: {'category': 'MUSIC'},
+      ));
+    }
+    if (norm.contains('dang video') || norm.contains('chia se video')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_SAFEFEED_COMPOSER',
+        label: 'Đăng Video ngắn SafeFeed 🎬',
+        subtitle: 'Chia sẻ clip vui dưới 60 giây',
+        params: {'category': 'VIDEO'},
+      ));
+    }
+    if (norm.contains('cong thuc') ||
+        norm.contains('cach nau') ||
+        norm.contains('nau gi') ||
+        norm.contains('an gi')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_SAFEFEED_COMPOSER',
+        label: 'Đăng Công thức Nấu ăn 🍳',
+        subtitle: 'Chia sẻ món ngon có giọng đọc từng bước rảnh tay',
+        params: {'category': 'RECIPE'},
+      ));
+    }
+    if (norm.contains('dang tin') || norm.contains('chia se tin')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_SAFEFEED_COMPOSER',
+        label: 'Chia sẻ Tin tức lên SafeFeed 📰',
+        subtitle: 'Dán link báo tự hiển thị thẻ OpenGraph',
+        params: {'category': 'NEWS'},
+      ));
+    }
+    if (norm.contains('safefeed') ||
+        norm.contains('mang xa hoi') ||
+        norm.contains('khoanh khac') ||
+        norm.contains('bang tin')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_SAFEFEED',
+        label: 'Mở Bảng tin SafeFeed',
+        subtitle: 'Xem Nhạc, Video, Cách nấu ăn & Tin tức',
+      ));
+    }
+
+    // 18. Kết bạn 2 chiều QR / SafeID
+    if (norm.contains('ket ban') ||
+        norm.contains('safeid') ||
+        norm.contains('ma qr') ||
+        norm.contains('quet qr') ||
+        norm.contains('khong goi duoc')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_FRIENDS_HUB',
+        label: 'Mở Trung tâm Bạn bè & QR',
+        subtitle: 'Quét QR hoặc nhập SafeID để kết bạn 2 chiều',
+      ));
+    }
+
+    // 19. Tin nhắn & SafeCall
+    if (norm.contains('tin nhan') ||
+        norm.contains('safecall') ||
+        norm.contains('nhan tin') ||
+        norm.contains('bo dam')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_MESSENGER',
+        label: 'Mở Tin nhắn & SafeCall',
+        subtitle: 'Nhắn tin, gọi thoại/video với bạn bè',
+      ));
+    }
+
+    // 20. Cảm biến té ngã 5 tầng & Độ nhạy lắc điện thoại
+    if (norm.contains('te nga') ||
+        norm.contains('lac nhe') ||
+        norm.contains('lac may') ||
+        norm.contains('lac dien thoai') ||
+        norm.contains('shake sos') ||
+        norm.contains('do nhay')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_FALL_SHAKE_GUIDE',
+        label: 'Chỉnh Cảm biến Té ngã & Lắc',
+        subtitle: 'Tùy chỉnh độ nhạy 1–5 & lọc chống báo giả 5 tầng',
+      ));
+    }
+
+    // 21. Galaxy Watch 5
+    if (norm.contains('watch') || norm.contains('dong ho') || norm.contains('spo2') || norm.contains('hrv')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_WATCH_HUB',
+        label: 'Mở Trung tâm Galaxy Watch 5',
+        subtitle: 'Xem kết nối, nhịp tim, SpO2 & phát hiện ngã',
+      ));
+    }
+
+    // 22. Két Sinh Tử Break-Glass / Máy tính ngụy trang
+    if (norm.contains('ket sinh tu') ||
+        norm.contains('break glass') ||
+        norm.contains('may tinh nguy trang') ||
+        norm.contains('duress')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_VAULT',
+        label: 'Mở Két Sinh Tử Break-Glass',
+        subtitle: 'Tài liệu mã hóa AES-256 & bảo mật',
+      ));
+    }
+
+    // 23. Bản tin nguy cơ
+    if (norm.contains('nguy co') || norm.contains('thien tai') || norm.contains('ngap lut')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_HAZARD_RADAR',
+        label: 'Mở Bản tin Nguy cơ khu vực',
+        subtitle: 'Xem cảnh báo thiên tai, ngập lụt quanh bạn',
+      ));
+    }
+
+    // 24. Hiệp sĩ 6 Ngạch
+    if (norm.contains('hiep si') || norm.contains('kyc') || norm.contains('sbar')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_HERO_WORKSPACE',
+        label: 'Mở Trung tâm Hiệp sĩ',
+        subtitle: 'Xem Radar trực chiến 6 Ngạch & phiếu SBAR',
+      ));
+    }
+
+    // 25. Thông báo & Badge chưa đọc
+    if (norm.contains('thong bao') || norm.contains('chua doc') || norm.contains('badge')) {
+      addAction(const SoloCareUiAction(
+        type: 'OPEN_NOTIFICATIONS',
+        label: 'Mở Trung tâm Thông báo',
+        subtitle: 'Xem tin nhắn mới & lời mời kết bạn',
+      ));
+    }
+
+    // 26. Bài tập thở 4-7-8
+    if (norm.contains('4-7-8') || norm.contains('4 7 8') || norm.contains('hit tho') || norm.contains('hoang loan')) {
+      addAction(const SoloCareUiAction(
+        type: 'START_BREATHING_478',
+        label: 'Tập thở 4-7-8 ngay (1 phút)',
+        subtitle: 'Hạ nhịp tim & thả lỏng ngay trong khung chat',
+      ));
+    }
+
     return actions;
   }
 
@@ -1218,6 +1419,9 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
     final allergies = appProvider.medical.allergies.trim();
     final allergyWarning = checkAllergyAndDrugConflict(query, appProvider);
     final actions = inferOfflineActions(query, appProvider);
+    final personaStyle = appProvider.aiPersonaStyle;
+    final userName = appProvider.user?.name ?? 'bạn';
+    final shortName = userName.trim().isEmpty ? 'bạn' : userName.trim().split(RegExp(r'\s+')).last;
 
     // 1. Critical red flags (Emergency + Stroke BE-FAST + CPR + Choking)
     if (norm.contains('chay mau thanh tia') ||
@@ -1305,26 +1509,105 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
       );
     }
 
-    // 2. App Copilot action response when user gave an app command (or in copilot mode)
+    // 2. Direct immediate Copilot commands (giữ trải nghiệm 1 chạm cực nhanh cho lệnh cụ thể như đổi chu kỳ/dark mode/điểm danh)
+    final isPureImmediateCommand = norm.contains('doi chu ky') ||
+        norm.contains('dat chu ky') ||
+        norm.contains('bat che do toi') ||
+        norm.contains('tat che do toi') ||
+        norm.contains('che do sang') ||
+        norm.contains('diem danh ngay') ||
+        norm.contains('diem danh giup') ||
+        norm.contains('doi nhac chuong') ||
+        norm.contains('bat khien dem') ||
+        norm.contains('tat khien dem') ||
+        norm.contains('bat hen gio');
+
+    // 2a. Nhóm 47: Kho tri thức chuyên sâu toàn App & Đời sống vui nhộn (khi KHÔNG phải lệnh ngắn trực tiếp & KHÔNG phải sơ cứu/thuốc)
+    final isWoundOrMed = mode == SoloCareMode.wound ||
+        mode == SoloCareMode.medication ||
+        hasImage ||
+        allergyWarning.isNotEmpty ||
+        lower.contains('chảy máu') ||
+        lower.contains('đứt tay') ||
+        lower.contains('vết thương') ||
+        lower.contains('bỏng') ||
+        lower.contains('trầy') ||
+        lower.contains('thuốc') ||
+        lower.contains('sốt');
+
+    final isEmotionalDistress = norm.contains('hoang loan') ||
+        norm.contains('lo au') ||
+        norm.contains('kho ngu') ||
+        norm.contains('co don') ||
+        norm.contains('buon qua') ||
+        norm.contains('ap luc') ||
+        norm.contains('met moi') ||
+        norm.contains('tram cam');
+
+    final isSecurityRisk = norm.contains('bam duoi') ||
+        norm.contains('theo doi') ||
+        norm.contains('de doa') ||
+        norm.contains('khong che');
+
+    if (!isPureImmediateCommand && !isWoundOrMed && !isEmotionalDistress && !isSecurityRisk) {
+      final knowledgeHit = SoloCareAppKnowledge.match(
+        query,
+        userName: userName,
+        personaStyle: personaStyle,
+        unreadChatCount: appProvider.totalUnreadChatCount,
+        streak: appProvider.streak,
+      );
+      if (knowledgeHit != null) {
+        final mergedHitActions = _mergeActions(knowledgeHit.actions, actions);
+        final isCheerful = personaStyle == 'FUNNY_FRIENDLY';
+        return SoloCareMessage(
+          role: 'assistant',
+          mode: knowledgeHit.domain == 'APP_GUIDE' ? SoloCareMode.copilot : mode,
+          timestamp: DateTime.now(),
+          voiceProfile: isCheerful ? 'CHEERFUL_COMPANION' : 'GENERAL_CARE',
+          clinicalDomain: knowledgeHit.domain == 'APP_GUIDE' ? 'APP_COPILOT' : 'CHEERFUL_COMPANION',
+          spokenScript: knowledgeHit.spokenScript,
+          protocolReference: 'SoloCare AI 4.0 · ${knowledgeHit.title}',
+          personaStyle: personaStyle,
+          moodTone: isCheerful
+              ? 'CHEERFUL_PLAYFUL'
+              : (personaStyle == 'EXPERT_CALM' ? 'EXPERT_CONCISE' : 'WARM_EMPATHETIC'),
+          matchedTopics: [knowledgeHit.id],
+          actions: mergedHitActions,
+          followUpSuggestions: knowledgeHit.followUps,
+          content: knowledgeHit.reply,
+        );
+      }
+    }
+
+    // 2b. App Copilot action response when user gave an app command (or in copilot mode)
     if ((mode == SoloCareMode.copilot || actions.isNotEmpty) &&
-        mode != SoloCareMode.wound &&
-        !hasImage &&
-        !(norm.contains('chay mau') || norm.contains('dut tay') || norm.contains('bong'))) {
+        !isWoundOrMed &&
+        !isEmotionalDistress &&
+        !isSecurityRisk) {
       if (actions.isNotEmpty) {
         final bulletLines = actions.map((a) => '- **${a.label}**: ${a.subtitle}').join('\n');
+        final isCheerful = personaStyle == 'FUNNY_FRIENDLY';
         return SoloCareMessage(
           role: 'assistant',
           mode: SoloCareMode.copilot,
           timestamp: DateTime.now(),
           allergyWarning: allergyWarning,
+          voiceProfile: isCheerful ? 'CHEERFUL_COMPANION' : 'GENERAL_CARE',
+          clinicalDomain: 'APP_COPILOT',
+          spokenScript: 'Có ngay cho $shortName nè! Mình chuẩn bị sẵn nút thao tác một chạm rồi, bạn bấm ngay bên dưới là xong liền!',
+          protocolReference: 'SoloCare AI 4.0 · Điều khiển 1 chạm',
+          personaStyle: personaStyle,
+          moodTone: isCheerful ? 'CHEERFUL_PLAYFUL' : 'EXPERT_CONCISE',
           actions: actions,
           followUpSuggestions: const [
-            'Đổi nhạc chuông điểm danh',
-            'Bật Khiên Đêm giúp mình',
-            'Mở bản đồ trạm AED gần đây',
+            'Mở bảng tin SafeFeed (Nhạc·Nấu ăn·Tin)',
+            'Chỉnh cảm biến té ngã & độ nhạy lắc',
+            'Kể chuyện vui xả stress đi!',
           ],
-          content:
-              '✨ **Mình đã chuẩn bị sẵn thao tác 1 chạm cho bạn!**\n$bulletLines\n\nChỉ cần chạm trực tiếp vào thẻ bên dưới để áp dụng ngay nhé.',
+          content: isCheerful
+              ? '⚡ **Có ngay theo lệnh của $shortName luôn!** Khỏi lục menu mỏi tay nè:\n$bulletLines\n\nChạm thẳng vào thẻ bên dưới là chạy liền trong 1 giây nhé!'
+              : '✨ **Mình đã chuẩn bị sẵn thao tác 1 chạm cho bạn!**\n$bulletLines\n\nChỉ cần chạm trực tiếp vào thẻ bên dưới để áp dụng ngay nhé.',
         );
       }
       if (mode == SoloCareMode.copilot) {
@@ -1332,28 +1615,37 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
           role: 'assistant',
           mode: SoloCareMode.copilot,
           timestamp: DateTime.now(),
+          voiceProfile: personaStyle == 'FUNNY_FRIENDLY' ? 'CHEERFUL_COMPANION' : 'GENERAL_CARE',
+          clinicalDomain: 'APP_COPILOT',
+          personaStyle: personaStyle,
+          moodTone: personaStyle == 'FUNNY_FRIENDLY' ? 'CHEERFUL_PLAYFUL' : 'EXPERT_CONCISE',
           actions: const [
+            SoloCareUiAction(
+              type: 'OPEN_SAFEFEED',
+              label: 'Khám phá SafeFeed (Nhạc·Nấu ăn·Tin)',
+              subtitle: 'Mở mạng xã hội mini trong tab Khoảnh khắc',
+            ),
             SoloCareUiAction(
               type: 'CHECK_IN_NOW',
               label: 'Điểm danh an toàn ngay',
               subtitle: 'Báo bình an & làm mới đồng hồ đếm ngược',
             ),
             SoloCareUiAction(
-              type: 'OPEN_RINGTONE_SETTINGS',
-              label: 'Chọn nhạc chuông điểm danh',
-              subtitle: 'Nghe thử & chọn nhạc từ điện thoại',
+              type: 'OPEN_FALL_SHAKE_GUIDE',
+              label: 'Chỉnh Cảm biến Té ngã & Lắc',
+              subtitle: 'Tùy chỉnh độ nhạy 1–5 & chống báo giả 5 tầng',
             ),
           ],
           followUpSuggestions: const [
             'Đổi chu kỳ điểm danh sang 12 giờ',
             'Bật chế độ tối giúp mình',
-            'Bật hẹn giờ an toàn 30 phút',
+            'Hướng dẫn dùng mạng xã hội SafeFeed!',
           ],
           content:
-              '✨ **Mình là Trợ lý Điều khiển SafeSolo!** Bạn có thể nhờ mình làm nhanh nhiều việc chỉ bằng lời nhắn hoặc giọng nói:\n'
-              '- **Điểm danh an toàn** hoặc **đổi chu kỳ 6/12/24 giờ**\n'
-              '- **Đổi nhạc chuông**, **bật/tắt Dark Mode**, **bật Khiên Đêm**\n'
-              '- **Hẹn giờ an toàn**, **Hộ tống di chuyển**, **Cuộc gọi giả**, **Trạm AED**',
+              '✨ **Mình là Trợ lý Điều khiển SafeSolo 4.0!** $shortName cứ nhắn hoặc nói tự nhiên là mình làm nhanh liền:\n'
+              '- **SafeFeed:** Mở bảng tin, đăng Nhạc, Video, Công thức nấu ăn hoặc Tin tức\n'
+              '- **An toàn chủ động:** Điểm danh, đổi chu kỳ 6/12/24h, nhạc chuông, Khiên Đêm, Hộ tống, Hẹn giờ\n'
+              '- **Bảo mật & Thiết bị:** Cảm biến té ngã 5 tầng, Kết bạn QR/SafeID, Galaxy Watch 5, Két Break-Glass',
         );
       }
     }
@@ -1495,33 +1787,124 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
       );
     }
 
-    // 5. Warm Empathetic Companion (hoặc Chế độ Kín đáo An ninh)
-    final isSecurityRisk = norm.contains('bam duoi') ||
-        norm.contains('theo doi') ||
-        norm.contains('de doa') ||
-        norm.contains('khong che');
+    // 5. Security Risk (Kín đáo An ninh) OR Emotional Distress (Trấn an 4-7-8) OR Cheerful Companion
+    if (isSecurityRisk) {
+      return SoloCareMessage(
+        role: 'assistant',
+        mode: SoloCareMode.companion,
+        timestamp: DateTime.now(),
+        suggestBreathing: false,
+        voiceProfile: 'STEALTH_SAFETY',
+        clinicalDomain: 'PERSONAL_SECURITY',
+        protocolReference: 'Giao thức An toàn Cá nhân & Phản ứng Kín đáo SafeSolo',
+        spokenScript:
+            'Giữ bình tĩnh và đi ngay tới khu vực đông người sáng đèn. Bạn có thể bật cuộc gọi thoát hiểm giả lập hoặc chia sẻ hành trình trực tiếp cho người thân.',
+        personaStyle: personaStyle,
+        moodTone: 'CLINICAL_SERIOUS',
+        actions: actions.isNotEmpty
+            ? actions
+            : const [
+                SoloCareUiAction(
+                  type: 'TRIGGER_FAKE_CALL',
+                  label: 'Tạo Cuộc gọi giả thoát thân',
+                  subtitle: 'Giả lập cuộc gọi đến để rời tình huống khó xử',
+                ),
+                SoloCareUiAction(
+                  type: 'START_LIVE_JOURNEY',
+                  label: 'Bật Hộ tống Di chuyển',
+                  subtitle: 'Chia sẻ tọa độ GPS trực tiếp cho người thân',
+                ),
+              ],
+        followUpSuggestions: const [
+          'Bật Hộ tống về nhà giúp mình',
+          'Mở Cuộc gọi giả ngay',
+        ],
+        content:
+            '🛡️ **Mình đang ở chế độ hỗ trợ an ninh kín đáo!** Hãy di chuyển ngay về cửa hàng sáng đèn hoặc nơi đông người, giảm âm lượng loa hoặc đeo tai nghe, rồi bấm **Cuộc gọi thoát hiểm** hoặc **Hộ tống hành trình** ngay nhé.',
+      );
+    }
+
+    if (isEmotionalDistress) {
+      return SoloCareMessage(
+        role: 'assistant',
+        mode: SoloCareMode.companion,
+        timestamp: DateTime.now(),
+        suggestBreathing: true,
+        voiceProfile: 'CALM_REASSURANCE',
+        clinicalDomain: 'PANIC_BREATHING',
+        protocolReference: 'Liệu pháp điều hòa nhịp thở 4-7-8 & Neo cảm giác 5-4-3-2-1',
+        spokenScript:
+            'Mình đang ở ngay đây lắng nghe $shortName. Hãy thả lỏng hai vai, hít vào êm nhẹ bốn giây, giữ bảy giây, rồi thở ra thật chậm tám giây cùng mình nhé.',
+        personaStyle: personaStyle,
+        moodTone: 'WARM_EMPATHETIC',
+        actions: actions.isNotEmpty
+            ? actions
+            : const [
+                SoloCareUiAction(
+                  type: 'START_BREATHING_478',
+                  label: 'Tập thở 4-7-8 ngay (1 phút)',
+                  subtitle: 'Hạ nhịp tim & thả lỏng nhẹ nhàng cùng mình',
+                ),
+                SoloCareUiAction(
+                  type: 'TOGGLE_NIGHT_SHIELD',
+                  label: 'Bật Khiên Đêm bảo vệ giấc ngủ',
+                  subtitle: 'An tâm nghỉ ngơi suốt đêm',
+                  params: {'enabled': true},
+                ),
+              ],
+        followUpSuggestions: const [
+          'Mình muốn kể chuyện hôm nay làm mình mệt',
+          'Cùng mình tập thở 4-7-8 hạ nhịp tim',
+          'Kể cho mình chuyện vui nhẹ nhàng giúp đỡ buồn',
+        ],
+        content:
+            '🫂 **Mình đang ở đây lắng nghe $shortName đây.** Sống một mình đôi lúc mệt mỏi hoặc chênh vênh là điều hoàn toàn bình thường — bạn cứ chia sẻ thoải mái bất cứ điều gì đang nghĩ trong lòng, hoặc bấm **Tập thở 4-7-8** ngay bên dưới để thư giãn cùng mình nhé.',
+      );
+    }
+
+    final isCheerful = personaStyle == 'FUNNY_FRIENDLY';
     return SoloCareMessage(
       role: 'assistant',
       mode: SoloCareMode.companion,
       timestamp: DateTime.now(),
-      suggestBreathing: !isSecurityRisk,
-      voiceProfile: isSecurityRisk ? 'STEALTH_SAFETY' : 'CALM_REASSURANCE',
-      clinicalDomain: isSecurityRisk ? 'PERSONAL_SECURITY' : 'PANIC_BREATHING',
-      protocolReference: isSecurityRisk
-          ? 'Giao thức An toàn Cá nhân & Phản ứng Kín đáo SafeSolo'
-          : 'Liệu pháp điều hòa nhịp thở 4-7-8 & Neo cảm giác 5-4-3-2-1',
-      spokenScript: isSecurityRisk
-          ? 'Giữ bình tĩnh và đi ngay tới khu vực đông người sáng đèn. Bạn có thể bật cuộc gọi thoát hiểm giả lập hoặc chia sẻ hành trình trực tiếp cho người thân.'
-          : 'Mình đang ở ngay đây lắng nghe bạn. Hãy thả lỏng hai vai, hít vào êm nhẹ bốn giây, giữ bảy giây, rồi thở ra thật chậm tám giây cùng mình nhé.',
-      actions: actions,
+      suggestBreathing: false,
+      voiceProfile: isCheerful ? 'CHEERFUL_COMPANION' : 'GENERAL_CARE',
+      clinicalDomain: 'CHEERFUL_COMPANION',
+      protocolReference: 'SoloCare AI 4.0 · Trợ lý Vui vẻ & Thông thạo SafeSolo',
+      spokenScript: isCheerful
+          ? 'Hê lô $shortName! Mình là SoloCare bốn chấm không luôn sẵn sàng nè! Bạn muốn tám chuyện vui, hỏi món ăn nhanh hay khám phá tính năng Sếp Sô Lô nào?'
+          : 'Mình đang lắng nghe $shortName đây. Bạn muốn trò chuyện, hỏi tính năng SafeSolo hay kiểm tra sức khỏe cứ nhắn mình nhé.',
+      personaStyle: personaStyle,
+      moodTone: isCheerful
+          ? 'CHEERFUL_PLAYFUL'
+          : (personaStyle == 'EXPERT_CALM' ? 'EXPERT_CONCISE' : 'WARM_EMPATHETIC'),
+      actions: actions.isNotEmpty
+          ? actions
+          : const [
+              SoloCareUiAction(
+                type: 'OPEN_SAFEFEED',
+                label: 'Dạo SafeFeed (Nhạc·Nấu ăn·Tin)',
+                subtitle: 'Xem bạn bè hôm nay chia sẻ gì hay',
+              ),
+              SoloCareUiAction(
+                type: 'CHECK_IN_NOW',
+                label: 'Điểm danh an toàn ngay',
+                subtitle: 'Giữ vững chuỗi bình an trong 1 chạm',
+              ),
+            ],
       followUpSuggestions: const [
-        'Mình muốn kể chuyện hôm nay làm mình mệt',
-        'Điểm danh an toàn giúp mình nhé',
-        'Cùng mình tập thở 4-7-8 hạ nhịp tim',
+        'SafeSolo có những tính năng gì hay?',
+        'Kể một chuyện cười xả stress đi!',
+        'Tối nay sống một mình ăn gì nhanh ngon?',
       ],
-      content: isSecurityRisk
-          ? '🛡️ **Mình đang ở chế độ hỗ trợ an ninh kín đáo!** Hãy di chuyển ngay về cửa hàng sáng đèn hoặc nơi đông người, giảm âm lượng loa hoặc đeo tai nghe, rồi bấm **Cuộc gọi thoát hiểm** hoặc **Hộ tống hành trình** ngay nhé.'
-          : '🫂 **Mình đang ở đây lắng nghe bạn đây.** Sống một mình đôi lúc mệt mỏi hoặc chênh vênh là điều hoàn toàn bình thường — bạn cứ chia sẻ thoải mái bất cứ điều gì đang nghĩ trong lòng, hoặc bấm bài **thở 4-7-8** / **Neo 5-4-3-2-1** bên dưới để thư giãn cùng mình nhé.',
+      content: isCheerful
+          ? '😄 **Hê lô $shortName, radar vui vẻ của SoloCare 4.0 bật hết công suất rồi nè!**\n\n'
+              'Mình vừa thông thạo **100% tính năng SafeSolo** vừa là "bạn cùng phòng online" siêu nhiệt tình của bạn:\n'
+              '• 🎵 Dạo **SafeFeed** đăng Nhạc, Video, Công thức nấu ăn (đọc rảnh tay!) & Tin tức\n'
+              '• 🛡️ Chỉnh cảm biến té ngã 5 tầng, Kết bạn QR/SafeID, Điểm danh hay Khiên Đêm 1 chạm\n'
+              '• 🍳 Gợi ý món ăn 15 phút, kể chuyện vui xả stress hoặc tư vấn sơ cứu / thuốc chuẩn y khoa!\n\n'
+              'Nói mình nghe $shortName đang muốn làm gì ngay bây giờ nào!'
+          : '🌿 **Mình đang lắng nghe $shortName đây!** Bạn cứ thoải mái trò chuyện, hỏi bất kỳ tính năng nào của SafeSolo, nhờ kiểm tra thuốc DrugShield hay tư vấn sơ cứu nhé.',
     );
   }
 }

@@ -4,8 +4,9 @@ import 'ai_solocare_service.dart';
 import 'native_alarm_bridge.dart';
 import 'watch_sync_manager.dart';
 
-/// Hồ sơ giọng đọc ngữ cảnh chuyên môn cho SoloCare AI & Hero Tactical AI.
+/// Hồ sơ giọng đọc ngữ cảnh chuyên môn & vui vẻ cho SoloCare AI 4.0 & Hero Tactical AI.
 enum SoloCareVoiceProfile {
+  cheerfulCompanion,
   emergencyCpr,
   calmReassurance,
   clinicalFirstAid,
@@ -17,6 +18,8 @@ enum SoloCareVoiceProfile {
 extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
   String get apiValue {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 'CHEERFUL_COMPANION';
       case SoloCareVoiceProfile.emergencyCpr:
         return 'EMERGENCY_CPR';
       case SoloCareVoiceProfile.calmReassurance:
@@ -34,6 +37,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   String get labelVi {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 'Vui vẻ · Tươi sáng';
       case SoloCareVoiceProfile.emergencyCpr:
         return 'Cấp cứu khẩn cấp';
       case SoloCareVoiceProfile.calmReassurance:
@@ -51,6 +56,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   String get shortBadge {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 'Giọng Vui vẻ';
       case SoloCareVoiceProfile.emergencyCpr:
         return 'Giọng Cấp cứu';
       case SoloCareVoiceProfile.calmReassurance:
@@ -68,6 +75,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   String get descriptionVi {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 'Tươi tắn, giàu năng lượng, nhấn nhá tự nhiên khi trò chuyện, tư vấn & hướng dẫn app';
       case SoloCareVoiceProfile.emergencyCpr:
         return 'Dứt khoát, nhấn mạnh khẩu lệnh sinh tử và chỉ dẫn gọi 115 ngay';
       case SoloCareVoiceProfile.calmReassurance:
@@ -85,6 +94,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   double get baseSpeechRate {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 1.01;
       case SoloCareVoiceProfile.emergencyCpr:
         return 0.96;
       case SoloCareVoiceProfile.calmReassurance:
@@ -102,6 +113,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   double get basePitch {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 1.12;
       case SoloCareVoiceProfile.emergencyCpr:
         return 1.04;
       case SoloCareVoiceProfile.calmReassurance:
@@ -119,6 +132,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   int get pauseMs {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 190;
       case SoloCareVoiceProfile.emergencyCpr:
         return 260;
       case SoloCareVoiceProfile.calmReassurance:
@@ -136,6 +151,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   String get nativeUsageType {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return 'cheerful';
       case SoloCareVoiceProfile.emergencyCpr:
         return 'emergency';
       case SoloCareVoiceProfile.calmReassurance:
@@ -152,6 +169,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   Color get accentColor {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return const Color(0xFFF59E0B);
       case SoloCareVoiceProfile.emergencyCpr:
         return const Color(0xFFDC2626);
       case SoloCareVoiceProfile.calmReassurance:
@@ -169,6 +188,8 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   IconData get icon {
     switch (this) {
+      case SoloCareVoiceProfile.cheerfulCompanion:
+        return Icons.sentiment_very_satisfied_rounded;
       case SoloCareVoiceProfile.emergencyCpr:
         return Icons.emergency_rounded;
       case SoloCareVoiceProfile.calmReassurance:
@@ -186,6 +207,11 @@ extension SoloCareVoiceProfileX on SoloCareVoiceProfile {
 
   static SoloCareVoiceProfile? fromApi(String? raw) {
     switch ((raw ?? '').trim().toUpperCase()) {
+      case 'CHEERFUL_COMPANION':
+      case 'CHEERFUL':
+      case 'FUNNY':
+      case 'PLAYFUL':
+        return SoloCareVoiceProfile.cheerfulCompanion;
       case 'EMERGENCY_CPR':
       case 'EMERGENCY':
       case 'CRITICAL':
@@ -374,6 +400,27 @@ class SoloCareVoiceService extends ChangeNotifier {
       return SoloCareVoiceProfile.clinicalFirstAid;
     }
 
+    // Nhóm 47: Tự động bật giọng Vui vẻ · Tươi sáng cho hội thoại tự nhiên / vui nhộn / tư vấn SafeSolo
+    // (nhưng vẫn giữ generalCare cho tin nhắn trung tính không mang persona/dấu hiệu vui vẻ để tương thích ngược).
+    final isExplicitCheerful = message.personaStyle.toUpperCase() == 'FUNNY_FRIENDLY' ||
+        message.moodTone.toUpperCase() == 'CHEERFUL_PLAYFUL' ||
+        lower.contains('😄') ||
+        lower.contains('😂') ||
+        lower.contains('🤣') ||
+        lower.contains('🎉') ||
+        lower.contains('haha') ||
+        lower.contains('hehe') ||
+        lower.contains('hê lô') ||
+        lower.contains('đố vui') ||
+        lower.contains('chuyện cười') ||
+        lower.contains('truyện cười') ||
+        lower.contains('safefeed') ||
+        lower.contains('tối nay ăn gì') ||
+        lower.contains('xả stress');
+    if (isExplicitCheerful) {
+      return SoloCareVoiceProfile.cheerfulCompanion;
+    }
+
     return SoloCareVoiceProfile.generalCare;
   }
 
@@ -389,9 +436,10 @@ class SoloCareVoiceService extends ChangeNotifier {
     text = text.replaceAll(RegExp(r'^#{1,6}\s*', multiLine: true), '');
     text = text.replaceAll(RegExp(r'[*_`~>|]+'), ' ');
 
-    // 2. Gỡ toàn bộ Emoji & ký tự tượng hình Unicode để TTS không bị vấp
+    // 2. Gỡ toàn bộ Emoji, biểu tượng cảm xúc dạng chữ & ký tự tượng hình Unicode để TTS không bị vấp
     text = text.replaceAll(RegExp(r'[\uD83C-\uDBFF][\uDC00-\uDFFF]'), ' ');
     text = text.replaceAll(RegExp(r'[\u2600-\u27BF\uFE0F\u200D•▪►◆◇✓✔✕✖⚠🚨🆘❤️💚💊🩹🔥🧊🧘📞📲🛡️⚡✨🤖📋🎙️🔊🔇]'), ' ');
+    text = text.replaceAll(RegExp(r'(?:=\)\)+|:-\)|:\)|:D|=D|\^\^)'), ' ');
 
     // 3. Chuyển danh sách đánh số đầu dòng thành "Bước X:" cho tự nhiên như điều phối viên y tế
     text = text.replaceAllMapped(
@@ -429,6 +477,15 @@ class SoloCareVoiceService extends ChangeNotifier {
       MapEntry(RegExp(r'(\d+)\s*cm\b', caseSensitive: false), r'$1 xen-ti-mét'),
       MapEntry(RegExp(r'(\d+)\s*km/h\b', caseSensitive: false), r'$1 ki-lô-mét trên giờ'),
       MapEntry(RegExp(r'(\d+)\s*%'), r'$1 phần trăm'),
+      // Nhóm 47: Chuẩn hóa tên tính năng SafeSolo giúp giọng đọc Việt phát âm tròn vành rõ chữ
+      MapEntry(RegExp(r'\bSafeFeed\b', caseSensitive: false), 'Sếp Phít'),
+      MapEntry(RegExp(r'\bSafeCall\b', caseSensitive: false), 'Sếp Côn'),
+      MapEntry(RegExp(r'\bSafeID\b', caseSensitive: false), 'Sếp Ai Đi'),
+      MapEntry(RegExp(r'\bSafeSolo\b', caseSensitive: false), 'Sếp Sô Lô'),
+      MapEntry(RegExp(r'\bNight\s*Shield\b', caseSensitive: false), 'Khiên Đêm'),
+      MapEntry(RegExp(r'\bBreak-?Glass\b', caseSensitive: false), 'Két Sinh Tử'),
+      MapEntry(RegExp(r'\bDuress\s*PIN\b', caseSensitive: false), 'mã pin khẩn bí mật'),
+      MapEntry(RegExp(r'\bPhoneMotionGuard\b', caseSensitive: false), 'bộ lọc chống báo ngã giả năm tầng'),
     ];
 
     for (final entry in replacements) {

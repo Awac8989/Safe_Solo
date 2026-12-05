@@ -3644,6 +3644,7 @@ class ApiService {
     required String userId,
     required String message,
     required String mode,
+    String? personaStyle,
     String? imageBase64,
     String imageMimeType = 'image/jpeg',
     Map<String, dynamic>? medicalContext,
@@ -3657,6 +3658,7 @@ class ApiService {
         body: jsonEncode({
           'message': message,
           'mode': mode,
+          if (personaStyle != null && personaStyle.isNotEmpty) 'personaStyle': personaStyle,
           if (imageBase64 != null && imageBase64.isNotEmpty) 'imageBase64': imageBase64,
           'imageMimeType': imageMimeType,
           if (medicalContext != null) 'medicalContext': medicalContext,
@@ -3668,6 +3670,41 @@ class ApiService {
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> getSoloCareProfile(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/profile');
+    final response = await _safeRequest(_client.get(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<Map<String, dynamic>> updateSoloCareProfile(
+    String userId, {
+    String? personaStyle,
+    String? preferredNickname,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/profile');
+    final response = await _safeRequest(
+      _client.patch(
+        uri,
+        headers: _userHeaders(userId),
+        body: jsonEncode({
+          if (personaStyle != null && personaStyle.isNotEmpty) 'personaStyle': personaStyle,
+          if (preferredNickname != null) 'preferredNickname': preferredNickname,
+        }),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return (json['data'] as Map<String, dynamic>?) ?? {};
+  }
+
+  Future<void> clearSoloCareMemory(String userId) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/memory');
+    final response = await _safeRequest(_client.delete(uri, headers: _userHeaders(userId)));
+    _throwIfFailed(response);
   }
 
   Future<List<Map<String, dynamic>>> getSoloCareHistory(String userId, {int limit = 40}) async {
