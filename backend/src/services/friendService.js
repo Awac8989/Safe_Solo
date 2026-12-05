@@ -417,6 +417,7 @@ class FriendService {
       if (relationshipType === 'GUARDIAN_SOS') {
         await this.syncGuardianEmergencyContact(cleanMe, targetDoc);
         await this.syncGuardianEmergencyContact(targetId, meDoc);
+        await chatService.syncFamilyRoomParticipants(cleanMe, io).catch(() => {});
       }
 
       const sysMsg = await chatService.createMessage(
@@ -505,6 +506,7 @@ class FriendService {
       if (conn.relationshipType === 'GUARDIAN_SOS' && requesterDoc && recipientDoc) {
         await this.syncGuardianEmergencyContact(conn.requesterId, recipientDoc);
         await this.syncGuardianEmergencyContact(conn.recipientId, requesterDoc);
+        await chatService.syncFamilyRoomParticipants(conn.requesterId, io).catch(() => {});
       }
 
       const sysMsg = await chatService.createMessage(
@@ -659,6 +661,14 @@ class FriendService {
     }
 
     await conn.save();
+    if (conn.status === 'ACCEPTED') {
+      const otherId = conn.requesterId === cleanMe ? conn.recipientId : conn.requesterId;
+      await chatService
+        .syncFamilyRoomParticipants(cleanMe, null, {
+          removedUserId: conn.relationshipType === 'GUARDIAN_SOS' ? null : otherId,
+        })
+        .catch(() => {});
+    }
     return conn.toObject();
   }
 
@@ -678,6 +688,12 @@ class FriendService {
       { roomType: 'DIRECT', participantIds: { $all: [cleanMe, otherId], $size: 2 } },
       { $set: { status: 'READ_ONLY', closedAt: new Date() } },
     ).catch(() => {});
+
+    if (conn.relationshipType === 'GUARDIAN_SOS') {
+      await chatService
+        .syncFamilyRoomParticipants(cleanMe, io, { removedUserId: otherId })
+        .catch(() => {});
+    }
 
     if (io) {
       const removedPayload = {

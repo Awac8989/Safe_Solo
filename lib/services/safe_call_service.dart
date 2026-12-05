@@ -2,28 +2,36 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/constants.dart';
 import '../core/widgets/top_toast.dart';
 import '../views/messenger/safe_call_screen.dart';
+import 'api_service.dart';
 import 'chat_service.dart';
 import 'friend_service.dart';
 import 'native_alarm_bridge.dart';
+import 'safe_call_webrtc_engine.dart';
 import 'watch_sync_manager.dart';
 
 enum SafeCallPhase { idle, outgoing, incoming, connected, ended }
 
 enum SafeCallType { voice, video }
 
-/// Real-time 2-Way Voice & Video Call coordinator between two SafeSolo phones
-/// (e.g., Galaxy A53 <-> Galaxy A71) over Socket.IO + Android Native AudioRecord/Track
-/// and Camera2 (`FieldCameraStreamer`).
+/// SafeCall 2.0 — Real-time 2-Way HD Voice & Video Call coordinator:
+/// - Tầng 1 (Chính): WebRTC phần cứng (H.264/VP8 720p/1080p @ 30fps + Opus 48kHz AEC/NS + MAINTAIN_RESOLUTION).
+/// - Tầng 2 (Tự động dự phòng sau 6s nếu NAT/UDP bị chặn): Camera2 HD 1-Pass (`FieldCameraStreamer.kt`)
+///   gửi nhị phân `volatile` qua WebSocket (không nén đúp JPEG, bật lấy nét AF_CONTINUOUS_VIDEO).
 class SafeCallService extends ChangeNotifier {
   SafeCallService._internal();
   static final SafeCallService instance = SafeCallService._internal();
 
   static const MethodChannel _nativeMethod = MethodChannel('com.example.safesolo/watch_native');
-  static const EventChannel _nativeEvents = EventChannel('com.example.safesolo/watch_sensors');
+  static const EventChannel _callMediaEvents = EventChannel('com.example.safesolo/call_media_stream');
+
+  final SafeCallWebRtcEngine _webrtc = SafeCallWebRtcEngine();
+  final ValueNotifier<Uint8List?> remoteFrameNotifier = ValueNotifier<Uint8List?>(null);
+  final ValueNotifier<Uint8List?> localFrameNotifier = ValueNotifier<Uint8List?>(null);
 
   SafeCallPhase _phase = SafeCallPhase.idle;
   SafeCallType _callType = SafeCallType.voice;
@@ -32,19 +40,27 @@ class SafeCallService extends ChangeNotifier {
   String? _peerId;
   String _peerName = 'Người thân';
   String _peerPhone = '';
+  bool _isOutgoingCaller = false;
   bool _isMuted = false;
   bool _isSpeakerOn = false;
   bool _isVideoEnabled = false;
   bool _isFrontCamera = true;
+  bool _isTorchOn = false;
+  bool _isVideoFillCover = true;
   bool _remoteVideoEnabled = false;
   bool _calleeOnline = true;
+  SafeCallVideoQuality _videoQuality = SafeCallVideoQuality.hd;
+  bool _usingWebRtc = false;
+  bool _usingFallbackCamera = false;
+  bool _mediaSessionActive = false;
   String _statusSubtitle = '';
   String? _sosBannerText;
   String? _lastRejectReason;
   String? _lastRejectMessage;
-  Uint8List? _remoteVideoFrame;
-  Uint8List? _localVideoFrame;
   int _elapsedSeconds = 0;
+
+  Map<String, dynamic>? _pendingRemoteOffer;
+  final List<Map<String, dynamic>> _pendingEarlyIce = [];
 
   bool _bound = false;
   bool _screenOpen = false;
@@ -64,15 +80,40 @@ class SafeCallService extends ChangeNotifier {
   bool get isSpeakerOn => _isSpeakerOn;
   bool get isVideoEnabled => _isVideoEnabled;
   bool get isFrontCamera => _isFrontCamera;
+  bool get isTorchOn => _isTorchOn;
+  bool get isVideoFillCover => _isVideoFillCover;
   bool get remoteVideoEnabled => _remoteVideoEnabled;
   bool get calleeOnline => _calleeOnline;
+  SafeCallVideoQuality get videoQuality => _videoQuality;
+  bool get usingWebRtc => _usingWebRtc;
+  bool get usingFallbackCamera => _usingFallbackCamera;
   String get statusSubtitle => _statusSubtitle;
   String? get sosBannerText => _sosBannerText;
   String? get lastRejectReason => _lastRejectReason;
   String? get lastRejectMessage => _lastRejectMessage;
-  Uint8List? get remoteVideoFrame => _remoteVideoFrame;
-  Uint8List? get localVideoFrame => _localVideoFrame;
+  Uint8List? get remoteVideoFrame => remoteFrameNotifier.value;
+  Uint8List? get localVideoFrame => localFrameNotifier.value;
   int get elapsedSeconds => _elapsedSeconds;
+
+  RTCVideoRenderer? get localWebRtcRenderer => _usingWebRtc ? _webrtc.localRenderer : null;
+  RTCVideoRenderer? get remoteWebRtcRenderer => _usingWebRtc ? _webrtc.remoteRenderer : null;
+  bool get isWebRtcLocalReady => _usingWebRtc && _webrtc.localRenderer != null && _webrtc.hasLocalVideo;
+  bool get isWebRtcRemoteReady => _usingWebRtc && _webrtc.remoteRenderer != null && _webrtc.hasRemoteVideo;
+
+  String get activeEngineLabel {
+    if (_usingWebRtc && _webrtc.isIceConnected) return 'WebRTC HD P2P';
+    if (_usingWebRtc) return 'WebRTC HD';
+    if (_usingFallbackCamera) return 'Camera2 HD';
+    return 'SafeCall HD';
+  }
+
+  String get videoQualityBadge {
+    if (_usingWebRtc && _webrtc.liveResolution.isNotEmpty) {
+      final fpsPart = _webrtc.liveFps > 0 ? ' · ${_webrtc.liveFps}fps' : '';
+      return '${_webrtc.liveResolution}$fpsPart';
+    }
+    return _videoQuality.shortBadge;
+  }
 
   String get formattedDuration {
     final mm = (_elapsedSeconds ~/ 60).toString().padLeft(2, '0');
@@ -90,7 +131,7 @@ class SafeCallService extends ChangeNotifier {
     if (!_bound) return;
     _bound = false;
     ChatService.instance.removeCallListener(_handleSocketCallEvent);
-    _cleanupLocalMedia();
+    unawaited(_cleanupLocalMedia());
     _resetState();
   }
 
@@ -106,18 +147,23 @@ class SafeCallService extends ChangeNotifier {
         _peerId = payload['callerId']?.toString();
         _peerName = payload['callerName']?.toString() ?? 'Người thân SafeSolo';
         _peerPhone = payload['callerPhone']?.toString() ?? '';
+        _isOutgoingCaller = false;
         _callType = payload['callType']?.toString().toUpperCase() == 'VIDEO'
             ? SafeCallType.video
             : SafeCallType.voice;
         _isVideoEnabled = _callType == SafeCallType.video;
         _remoteVideoEnabled = _callType == SafeCallType.video;
         _isSpeakerOn = _callType == SafeCallType.video;
+        _isFrontCamera = true;
+        _isTorchOn = false;
         _isMuted = false;
         _sosBannerText = null;
         _elapsedSeconds = 0;
+        _pendingRemoteOffer = null;
+        _pendingEarlyIce.clear();
         _phase = SafeCallPhase.incoming;
         _statusSubtitle = _callType == SafeCallType.video
-            ? 'Cuộc gọi video SafeSolo đến...'
+            ? 'Cuộc gọi video HD SafeSolo đến...'
             : 'Cuộc gọi thoại SafeSolo đến...';
         notifyListeners();
         _startRingFeedback();
@@ -135,12 +181,14 @@ class SafeCallService extends ChangeNotifier {
 
       case 'call:accepted':
         if (incomingId != _callId) return;
+        // Chống khởi động media 2 lần nếu nhận call:accepted lặp lại
+        if (_phase == SafeCallPhase.connected && _mediaSessionActive) return;
         _stopRingFeedback();
         _phase = SafeCallPhase.connected;
-        _statusSubtitle = 'Đã kết nối · Mã hóa SafeSolo';
+        _statusSubtitle = 'Đã kết nối · Mã hóa SafeSolo HD';
         _startElapsedTimer();
         notifyListeners();
-        _startLocalMedia();
+        unawaited(_startLocalMedia());
         break;
 
       case 'call:busy':
@@ -169,8 +217,66 @@ class SafeCallService extends ChangeNotifier {
         _finishWithMessage('Cuộc gọi đã kết thúc');
         break;
 
+      case 'call:webrtc_offer':
+        if (incomingId != _callId) return;
+        if (_usingWebRtc && _webrtc.isStarted) {
+          final sdp = payload['sdp']?.toString() ?? '';
+          if (sdp.isNotEmpty) {
+            unawaited(
+              _webrtc.handleRemoteOffer(
+                callId: incomingId,
+                sdp: sdp,
+                emitSignal: ChatService.instance.emitRaw,
+              ),
+            );
+          }
+        } else {
+          _pendingRemoteOffer = Map<String, dynamic>.from(payload);
+        }
+        break;
+
+      case 'call:webrtc_answer':
+        if (incomingId != _callId) return;
+        final sdp = payload['sdp']?.toString() ?? '';
+        if (sdp.isNotEmpty && _usingWebRtc) {
+          unawaited(_webrtc.handleRemoteAnswer(callId: incomingId, sdp: sdp));
+        }
+        break;
+
+      case 'call:webrtc_ice':
+        if (incomingId != _callId) return;
+        final cand = payload['candidate']?.toString() ?? '';
+        if (cand.isEmpty) return;
+        if (_usingWebRtc && _webrtc.isStarted) {
+          unawaited(
+            _webrtc.handleRemoteIceCandidate(
+              callId: incomingId,
+              candidate: cand,
+              sdpMid: payload['sdpMid']?.toString(),
+              sdpMLineIndex: (payload['sdpMLineIndex'] as num?)?.toInt() ?? 0,
+            ),
+          );
+        } else {
+          _pendingEarlyIce.add(Map<String, dynamic>.from(payload));
+        }
+        break;
+
+      case 'call:quality_mode':
+        if (incomingId != _callId) return;
+        final nextQ = SafeCallVideoQualityX.fromCode(payload['quality']?.toString());
+        if (nextQ != _videoQuality) {
+          _videoQuality = nextQ;
+          notifyListeners();
+          if (_usingWebRtc) {
+            unawaited(_webrtc.applyQuality(nextQ));
+          } else if (_usingFallbackCamera && !WatchSyncManager.kIsTesting) {
+            unawaited(_nativeMethod.invokeMethod('setFieldCameraQuality', {'quality': nextQ.code}).catchError((_) {}));
+          }
+        }
+        break;
+
       case 'call:audio_chunk':
-        if (incomingId != _callId || _phase != SafeCallPhase.connected) return;
+        if (incomingId != _callId || _phase != SafeCallPhase.connected || _usingWebRtc) return;
         final b64 = payload['pcmBase64']?.toString() ?? '';
         if (b64.isNotEmpty && !WatchSyncManager.kIsTesting) {
           _nativeMethod.invokeMethod('writeRemoteCallAudio', {'pcmBase64': b64}).catchError((_) {});
@@ -179,20 +285,38 @@ class SafeCallService extends ChangeNotifier {
 
       case 'call:video_frame':
         if (incomingId != _callId || _phase != SafeCallPhase.connected) return;
-        final frameB64 = payload['frameBase64']?.toString() ?? '';
-        if (frameB64.isNotEmpty) {
+        // Nếu đang hiển thị mượt qua WebRTC P2P thì bỏ qua khung dự phòng
+        if (_usingWebRtc && _webrtc.isIceConnected && _webrtc.hasRemoteVideo) return;
+        Uint8List? decodedBytes;
+        final rawBytes = payload['frameBytes'];
+        if (rawBytes is Uint8List) {
+          decodedBytes = rawBytes;
+        } else if (rawBytes is List) {
           try {
-            _remoteVideoFrame = base64Decode(frameB64);
-            _remoteVideoEnabled = true;
-            notifyListeners();
+            decodedBytes = Uint8List.fromList(rawBytes.cast<int>());
           } catch (_) {}
+        }
+        if (decodedBytes == null) {
+          final frameB64 = payload['frameBase64']?.toString() ?? '';
+          if (frameB64.isNotEmpty) {
+            try {
+              decodedBytes = base64Decode(frameB64);
+            } catch (_) {}
+          }
+        }
+        if (decodedBytes != null && decodedBytes.isNotEmpty) {
+          final wasDisabled = !_remoteVideoEnabled || remoteFrameNotifier.value == null;
+          _remoteVideoEnabled = true;
+          remoteFrameNotifier.value = decodedBytes;
+          // Chỉ notifyListeners toàn màn hình ở khung đầu tiên để chuyển UI sang video mode; các khung sau chỉ repaint đúng vùng ảnh!
+          if (wasDisabled) notifyListeners();
         }
         break;
 
       case 'call:toggle_video':
         if (incomingId != _callId) return;
         _remoteVideoEnabled = payload['enabled'] == true;
-        if (!_remoteVideoEnabled) _remoteVideoFrame = null;
+        if (!_remoteVideoEnabled) remoteFrameNotifier.value = null;
         notifyListeners();
         break;
 
@@ -213,8 +337,7 @@ class SafeCallService extends ChangeNotifier {
     return !friendSvc.isAcceptedFriend(calleeId);
   }
 
-  /// Start an outgoing 2-way voice or video call to another SafeSolo user.
-  /// Strictly enforces mutual friendship (`FriendConnection.ACCEPTED`) on both client & server.
+  /// Start an outgoing 2-way voice or HD video call to another SafeSolo user.
   Future<bool> startOutgoingCall({
     required String callerId,
     required String callerName,
@@ -264,16 +387,20 @@ class SafeCallService extends ChangeNotifier {
     _peerId = calleeId;
     _peerName = calleeName.isNotEmpty ? calleeName : 'Người thân';
     _peerPhone = calleePhone;
+    _isOutgoingCaller = true;
     _callType = type;
     _isVideoEnabled = type == SafeCallType.video;
     _remoteVideoEnabled = type == SafeCallType.video;
     _isSpeakerOn = type == SafeCallType.video;
     _isFrontCamera = true;
+    _isTorchOn = false;
     _isMuted = false;
     _calleeOnline = true;
     _sosBannerText = null;
-    _remoteVideoFrame = null;
-    _localVideoFrame = null;
+    remoteFrameNotifier.value = null;
+    localFrameNotifier.value = null;
+    _pendingRemoteOffer = null;
+    _pendingEarlyIce.clear();
     _elapsedSeconds = 0;
     _phase = SafeCallPhase.outgoing;
     _statusSubtitle = 'Đang kết nối tới $_peerName...';
@@ -306,7 +433,7 @@ class SafeCallService extends ChangeNotifier {
     if (_phase != SafeCallPhase.incoming || _callId == null) return;
     _stopRingFeedback();
     _phase = SafeCallPhase.connected;
-    _statusSubtitle = 'Đã kết nối · Mã hóa SafeSolo';
+    _statusSubtitle = 'Đã kết nối · Mã hóa SafeSolo HD';
     _startElapsedTimer();
     notifyListeners();
 
@@ -343,7 +470,9 @@ class SafeCallService extends ChangeNotifier {
   Future<void> toggleMute() async {
     _isMuted = !_isMuted;
     notifyListeners();
-    if (!WatchSyncManager.kIsTesting) {
+    if (_usingWebRtc) {
+      _webrtc.setMuted(_isMuted);
+    } else if (!WatchSyncManager.kIsTesting) {
       await _nativeMethod.invokeMethod('setCallMute', {'muted': _isMuted}).catchError((_) {});
     }
   }
@@ -351,7 +480,9 @@ class SafeCallService extends ChangeNotifier {
   Future<void> toggleSpeaker() async {
     _isSpeakerOn = !_isSpeakerOn;
     notifyListeners();
-    if (!WatchSyncManager.kIsTesting) {
+    if (_usingWebRtc) {
+      await _webrtc.setSpeakerphone(_isSpeakerOn);
+    } else if (!WatchSyncManager.kIsTesting) {
       await _nativeMethod
           .invokeMethod('setCallSpeaker', {'speakerOn': _isSpeakerOn})
           .catchError((_) {});
@@ -361,7 +492,8 @@ class SafeCallService extends ChangeNotifier {
   Future<void> toggleVideo() async {
     _isVideoEnabled = !_isVideoEnabled;
     if (!_isVideoEnabled) {
-      _localVideoFrame = null;
+      localFrameNotifier.value = null;
+      _isTorchOn = false;
     }
     notifyListeners();
 
@@ -373,9 +505,15 @@ class SafeCallService extends ChangeNotifier {
     }
 
     if (WatchSyncManager.kIsTesting) return;
+    if (_usingWebRtc) {
+      _webrtc.setVideoEnabled(_isVideoEnabled);
+      return;
+    }
     if (_isVideoEnabled && _phase == SafeCallPhase.connected) {
       await _nativeMethod.invokeMethod('startFieldCameraStream', {
         'facing': _isFrontCamera ? 'front' : 'back',
+        'quality': _videoQuality.code,
+        'includeBase64': false,
       }).catchError((_) {});
     } else {
       await _nativeMethod.invokeMethod('stopFieldCameraStream').catchError((_) {});
@@ -385,10 +523,60 @@ class SafeCallService extends ChangeNotifier {
   Future<void> switchCamera() async {
     if (!_isVideoEnabled) return;
     _isFrontCamera = !_isFrontCamera;
+    if (_isFrontCamera) _isTorchOn = false;
     notifyListeners();
-    if (!WatchSyncManager.kIsTesting) {
+    if (WatchSyncManager.kIsTesting) return;
+    if (_usingWebRtc) {
+      await _webrtc.switchCamera();
+    } else {
       await _nativeMethod.invokeMethod('switchFieldCamera').catchError((_) {});
     }
+  }
+
+  /// Nhóm 48: Chuyển nhanh chất lượng video SD (480p) -> HD (720p) -> Siêu nét (1080p) ngay khi đang gọi.
+  Future<void> cycleVideoQuality() async {
+    await setVideoQuality(_videoQuality.next);
+  }
+
+  Future<void> setVideoQuality(SafeCallVideoQuality next) async {
+    if (_videoQuality == next) return;
+    _videoQuality = next;
+    notifyListeners();
+    if (_callId != null) {
+      ChatService.instance.emitRaw('call:quality_mode', {
+        'callId': _callId,
+        'quality': next.code,
+      });
+    }
+    if (WatchSyncManager.kIsTesting) return;
+    if (_usingWebRtc) {
+      await _webrtc.applyQuality(next);
+    } else if (_usingFallbackCamera) {
+      await _nativeMethod
+          .invokeMethod('setFieldCameraQuality', {'quality': next.code})
+          .catchError((_) {});
+    }
+  }
+
+  /// Nhóm 48: Bật/tắt đèn pin Flash khi dùng camera sau trong môi trường thiếu sáng.
+  Future<void> toggleTorch() async {
+    if (_isFrontCamera || !_isVideoEnabled) return;
+    _isTorchOn = !_isTorchOn;
+    notifyListeners();
+    if (WatchSyncManager.kIsTesting) return;
+    if (_usingWebRtc) {
+      await _webrtc.setTorch(_isTorchOn);
+    } else if (_usingFallbackCamera) {
+      await _nativeMethod
+          .invokeMethod('setFieldCameraTorch', {'enabled': _isTorchOn})
+          .catchError((_) {});
+    }
+  }
+
+  /// Nhóm 48: Chuyển tỷ lệ hiển thị Toàn màn hình (Cover) <-> Vừa khung (Contain — không cắt mất cạnh hình).
+  void toggleVideoFitMode() {
+    _isVideoFillCover = !_isVideoFillCover;
+    notifyListeners();
   }
 
   void sendSosInCall({required String fromName, double? lat, double? lng}) {
@@ -404,34 +592,135 @@ class SafeCallService extends ChangeNotifier {
   }
 
   Future<void> _startLocalMedia() async {
-    if (WatchSyncManager.kIsTesting) return;
+    if (WatchSyncManager.kIsTesting || _mediaSessionActive || _callId == null) return;
+    _mediaSessionActive = true;
+    final activeCallId = _callId!;
+
+    await _nativeMethod
+        .invokeMethod('setCallKeepScreenOn', {'enabled': true})
+        .catchError((_) {});
+
+    // 1. Ưu tiên Tầng 1: WebRTC phần cứng (H.264/VP8 720p@30fps + Opus 48kHz)
+    final iceServers = await ApiService.instance.getCallIceServers();
+    if (_phase != SafeCallPhase.connected || _callId != activeCallId) return;
+
+    final webrtcOk = await _webrtc.start(
+      callId: activeCallId,
+      isCaller: _isOutgoingCaller,
+      videoEnabled: _isVideoEnabled,
+      frontCamera: _isFrontCamera,
+      quality: _videoQuality,
+      iceServers: iceServers,
+      emitSignal: ChatService.instance.emitRaw,
+      onStateChanged: () {
+        if (_phase == SafeCallPhase.connected) notifyListeners();
+      },
+      onIceConnected: () {
+        _statusSubtitle = 'WebRTC HD · Mã hóa trực tiếp';
+        unawaited(_webrtc.setSpeakerphone(_isSpeakerOn));
+        _webrtc.setMuted(_isMuted);
+        notifyListeners();
+      },
+      onFallbackNeeded: () {
+        if (_phase == SafeCallPhase.connected && _callId == activeCallId && !_usingFallbackCamera) {
+          unawaited(_switchToCamera2Fallback(activeCallId));
+        }
+      },
+    );
+
+    if (webrtcOk && _phase == SafeCallPhase.connected && _callId == activeCallId) {
+      _usingWebRtc = true;
+      _usingFallbackCamera = false;
+      await _webrtc.setSpeakerphone(_isSpeakerOn);
+      _webrtc.setMuted(_isMuted);
+      notifyListeners();
+
+      // Tiêu thụ offer/ICE đến sớm trong khi callee đang mở camera WebRTC
+      if (_pendingRemoteOffer != null && _pendingRemoteOffer!['callId']?.toString() == activeCallId) {
+        final offerSdp = _pendingRemoteOffer!['sdp']?.toString() ?? '';
+        _pendingRemoteOffer = null;
+        if (offerSdp.isNotEmpty) {
+          await _webrtc.handleRemoteOffer(
+            callId: activeCallId,
+            sdp: offerSdp,
+            emitSignal: ChatService.instance.emitRaw,
+          );
+        }
+      }
+      if (_pendingEarlyIce.isNotEmpty) {
+        final queued = List<Map<String, dynamic>>.from(_pendingEarlyIce);
+        _pendingEarlyIce.clear();
+        for (final p in queued) {
+          if (p['callId']?.toString() != activeCallId) continue;
+          final cand = p['candidate']?.toString() ?? '';
+          if (cand.isNotEmpty) {
+            await _webrtc.handleRemoteIceCandidate(
+              callId: activeCallId,
+              candidate: cand,
+              sdpMid: p['sdpMid']?.toString(),
+              sdpMLineIndex: (p['sdpMLineIndex'] as num?)?.toInt() ?? 0,
+            );
+          }
+        }
+      }
+      return;
+    }
+
+    // 2. Dự phòng tức thì sang Tầng 2 (Camera2 HD 1-Pass + Binary WebSocket) nếu WebRTC lỗi phần cứng
+    await _switchToCamera2Fallback(activeCallId);
+  }
+
+  Future<void> _switchToCamera2Fallback(String expectedCallId) async {
+    if (WatchSyncManager.kIsTesting || _phase != SafeCallPhase.connected || _callId != expectedCallId) return;
+    _usingWebRtc = false;
+    _usingFallbackCamera = true;
+    await _webrtc.dispose();
+    _statusSubtitle = 'Camera2 HD · Kết nối ổn định';
+    notifyListeners();
 
     await _nativeEventSub?.cancel();
-    _nativeEventSub = _nativeEvents.receiveBroadcastStream().listen(
+    _nativeEventSub = _callMediaEvents.receiveBroadcastStream().listen(
       (event) {
-        if (_phase != SafeCallPhase.connected || _callId == null) return;
+        if (_phase != SafeCallPhase.connected || _callId != expectedCallId) return;
         if (event is! Map) return;
         final type = event['sensorType']?.toString() ?? '';
         if (type == 'VOICE_CALL_AUDIO_CHUNK') {
           final pcm = event['pcmBase64']?.toString() ?? '';
           if (pcm.isNotEmpty && !_isMuted) {
             ChatService.instance.emitRaw('call:audio_chunk', {
-              'callId': _callId,
+              'callId': expectedCallId,
               'pcmBase64': pcm,
               'sampleRate': 16000,
             });
           }
         } else if (type == 'FIELD_CAMERA_FRAME' && _isVideoEnabled) {
-          final b64 = event['frameBase64']?.toString() ?? '';
-          if (b64.isNotEmpty) {
+          Uint8List? bytes;
+          final rawBytes = event['frameBytes'];
+          if (rawBytes is Uint8List) {
+            bytes = rawBytes;
+          } else if (rawBytes is List) {
             try {
-              _localVideoFrame = base64Decode(b64);
-              notifyListeners();
+              bytes = Uint8List.fromList(rawBytes.cast<int>());
             } catch (_) {}
+          }
+          if (bytes == null) {
+            final b64 = event['frameBase64']?.toString() ?? '';
+            if (b64.isNotEmpty) {
+              try {
+                bytes = base64Decode(b64);
+              } catch (_) {}
+            }
+          }
+          if (bytes != null && bytes.isNotEmpty) {
+            final hadLocal = localFrameNotifier.value != null;
+            localFrameNotifier.value = bytes;
+            if (!hadLocal) notifyListeners();
+            // Gửi nhị phân trực tiếp qua WebSocket volatile (giảm 33% băng thông so với Base64!)
             ChatService.instance.emitRaw('call:video_frame', {
-              'callId': _callId,
-              'frameBase64': b64,
+              'callId': expectedCallId,
+              'frameBytes': bytes,
               'facing': _isFrontCamera ? 'front' : 'back',
+              'quality': _videoQuality.code,
             });
           }
         }
@@ -449,21 +738,30 @@ class SafeCallService extends ChangeNotifier {
       try {
         await _nativeMethod.invokeMethod('startFieldCameraStream', {
           'facing': _isFrontCamera ? 'front' : 'back',
+          'quality': _videoQuality.code,
+          'includeBase64': false,
         });
       } catch (_) {}
     }
   }
 
   Future<void> _cleanupLocalMedia() async {
+    _mediaSessionActive = false;
+    _usingWebRtc = false;
+    _usingFallbackCamera = false;
+    _pendingRemoteOffer = null;
+    _pendingEarlyIce.clear();
     _durationTimer?.cancel();
     _durationTimer = null;
     _ringTimeoutTimer?.cancel();
     _ringTimeoutTimer = null;
     await _nativeEventSub?.cancel();
     _nativeEventSub = null;
+    await _webrtc.dispose();
     if (!WatchSyncManager.kIsTesting) {
       await _nativeMethod.invokeMethod('stopVoiceCallEngine').catchError((_) {});
       await _nativeMethod.invokeMethod('stopFieldCameraStream').catchError((_) {});
+      await _nativeMethod.invokeMethod('setCallKeepScreenOn', {'enabled': false}).catchError((_) {});
     }
   }
 
@@ -501,7 +799,7 @@ class SafeCallService extends ChangeNotifier {
 
   void _finishWithMessage(String message) {
     _stopRingFeedback();
-    _cleanupLocalMedia();
+    unawaited(_cleanupLocalMedia());
     _phase = SafeCallPhase.ended;
     _statusSubtitle = message;
     notifyListeners();
@@ -519,8 +817,10 @@ class SafeCallService extends ChangeNotifier {
     _callId = null;
     _roomId = null;
     _peerId = null;
-    _remoteVideoFrame = null;
-    _localVideoFrame = null;
+    _isOutgoingCaller = false;
+    _isTorchOn = false;
+    remoteFrameNotifier.value = null;
+    localFrameNotifier.value = null;
     _sosBannerText = null;
     _elapsedSeconds = 0;
     notifyListeners();
@@ -563,6 +863,8 @@ class SafeCallService extends ChangeNotifier {
     bool isMuted = false,
     bool isSpeakerOn = false,
     bool isVideoEnabled = false,
+    bool isFrontCamera = true,
+    SafeCallVideoQuality videoQuality = SafeCallVideoQuality.hd,
     String? statusSubtitle,
   }) {
     _phase = phase;
@@ -573,11 +875,14 @@ class SafeCallService extends ChangeNotifier {
     _isMuted = isMuted;
     _isSpeakerOn = isSpeakerOn;
     _isVideoEnabled = isVideoEnabled;
+    _remoteVideoEnabled = isVideoEnabled;
+    _isFrontCamera = isFrontCamera;
+    _videoQuality = videoQuality;
     _statusSubtitle = statusSubtitle ??
         (phase == SafeCallPhase.incoming
             ? 'Cuộc gọi SafeSolo đến...'
             : phase == SafeCallPhase.connected
-                ? 'Đã kết nối · Mã hóa SafeSolo'
+                ? 'Đã kết nối · Mã hóa SafeSolo HD'
                 : 'Đang đổ chuông...');
     notifyListeners();
   }

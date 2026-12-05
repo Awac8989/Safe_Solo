@@ -177,24 +177,176 @@ class ChatService {
     return room;
   }
 
-  async getOrCreateFamilyRoom(userId) {
+  async _resolveFamilyMemberIds(userId) {
     const cleanId = String(userId || '').trim();
-    let room = await ChatRoom.findOne({
+    const memberIds = new Set(cleanId ? [cleanId] : []);
+    if (!cleanId) return [];
+
+    const FriendConnection = require('../models/FriendConnection');
+    const GuardianRelationship = require('../models/GuardianRelationship');
+
+    const [guardianFriends, guardianRels, resolvedGuardians] = await Promise.all([
+      FriendConnection.find({
+        status: 'ACCEPTED',
+        relationshipType: 'GUARDIAN_SOS',
+        $or: [{ requesterId: cleanId }, { recipientId: cleanId }],
+      })
+        .lean()
+        .catch(() => []),
+      GuardianRelationship.find({
+        status: { $in: ['ACTIVE', 'ACCEPTED', 'VERIFIED'] },
+        $or: [{ requesterId: cleanId }, { guardianId: cleanId }],
+      })
+        .lean()
+        .catch(() => []),
+      resolveGuardiansForUser(cleanId).catch(() => []),
+    ]);
+
+    for (const conn of guardianFriends || []) {
+      if (conn.requesterId) memberIds.add(String(conn.requesterId));
+      if (conn.recipientId) memberIds.add(String(conn.recipientId));
+    }
+    for (const rel of guardianRels || []) {
+      if (rel.requesterId) memberIds.add(String(rel.requesterId));
+      if (rel.guardianId) memberIds.add(String(rel.guardianId));
+    }
+    for (const g of resolvedGuardians || []) {
+      if (g?.userId) memberIds.add(String(g.userId));
+    }
+
+    return [...memberIds];
+  }
+
+  async _extendUserSafetyDeadline(userId) {
+    const cleanId = String(userId || '').trim();
+    if (!cleanId) return false;
+    const user = await User.findById(cleanId).catch(() => null);
+    if (!user) return false;
+    const now = new Date();
+    const intervalMin = Number(user.timerIntervalMinutes || 720);
+    user.lastCheckinTime = now;
+    user.lastActivityAt = now;
+    user.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
+    user.consecutiveSoftCheckins = 0;
+    if (user.currentStatus !== 'SOS') {
+      user.currentStatus = 'SAFE';
+    }
+    if (user.checkinStage !== 'ESCALATED_SOS') {
+      user.checkinStage = 'SAFE';
+    }
+    await user.save().catch(() => {});
+    return true;
+  }
+
+  async syncFamilyRoomParticipants(userId, io = null, { removedUserId = null } = {}) {
+    const cleanId = String(userId || '').trim();
+    if (!cleanId) {
+      throw new AppError('User ID is required for family room', 400);
+    }
+
+    const familyMemberIds = await this._resolveFamilyMemberIds(cleanId);
+    const existingRooms = await ChatRoom.find({
       roomType: 'GROUP',
-      participantIds: cleanId,
-      title: 'Gia đình',
-    });
+      status: 'ACTIVE',
+      participantIds: { $in: familyMemberIds },
+      $or: [
+        { 'metadata.isFamilyCircle': true },
+        { title: 'Gia đình' },
+        { title: 'Gia đình SafeSolo' },
+      ],
+    }).sort({ updatedAt: -1 });
+
+    // Pick canonical room: prefer room with isFamilyCircle & most participants
+    let room = null;
+    if (existingRooms.length > 0) {
+      existingRooms.sort((a, b) => {
+        const aFlag = a.metadata?.isFamilyCircle ? 1 : 0;
+        const bFlag = b.metadata?.isFamilyCircle ? 1 : 0;
+        const aCount = (a.participantIds || []).length;
+        const bCount = (b.participantIds || []).length;
+        if (bCount !== aCount) return bCount - aCount;
+        if (bFlag !== aFlag) return bFlag - aFlag;
+        return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
+      });
+      room = existingRooms[0];
+    }
+
     if (!room) {
       room = await ChatRoom.create({
         roomType: 'GROUP',
-        title: 'Gia đình',
+        title: 'Gia đình SafeSolo',
         incidentId: null,
-        participantIds: [cleanId],
+        participantIds: familyMemberIds,
         responderIds: [],
         status: 'ACTIVE',
+        metadata: {
+          isFamilyCircle: true,
+          ownerId: cleanId,
+          syncedAt: new Date().toISOString(),
+        },
       });
+    } else {
+      const prevSet = new Set((room.participantIds || []).map((id) => String(id)));
+      const merged = new Set([...prevSet, ...familyMemberIds]);
+      if (removedUserId && String(removedUserId) !== cleanId) {
+        const remId = String(removedUserId);
+        // Remove only if removedUserId is not in resolved family members anymore
+        if (!familyMemberIds.includes(remId)) {
+          merged.delete(remId);
+        }
+      }
+
+      const nextParticipants = [...merged];
+      const changed =
+        nextParticipants.length !== prevSet.size ||
+        nextParticipants.some((pid) => !prevSet.has(pid)) ||
+        !room.metadata?.isFamilyCircle;
+
+      room.participantIds = nextParticipants;
+      if (!room.title || room.title === 'Gia đình') {
+        room.title = 'Gia đình SafeSolo';
+      }
+      room.metadata = {
+        ...(room.metadata && typeof room.metadata === 'object' ? room.metadata : {}),
+        isFamilyCircle: true,
+        syncedAt: new Date().toISOString(),
+      };
+      if (typeof room.markModified === 'function') {
+        room.markModified('metadata');
+      }
+      if (changed) {
+        await room.save();
+        if (io && nextParticipants.length > 0) {
+          let target = io.to(`user:${nextParticipants[0]}`);
+          for (let i = 1; i < nextParticipants.length; i += 1) {
+            target = target.to(`user:${nextParticipants[i]}`);
+          }
+          target.emit('inbox:updated', {
+            roomId: String(room._id),
+            event: 'family_room_synced',
+            memberCount: nextParticipants.length,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+
+      // Close legacy empty 1-person duplicate family stub rooms so inbox stays clean
+      for (const dup of existingRooms.slice(1)) {
+        if (String(dup._id) === String(room._id)) continue;
+        if ((dup.participantIds || []).length <= 1) {
+          const msgCount = await Message.countDocuments({ roomId: dup._id }).catch(() => 1);
+          if (msgCount === 0) {
+            await ChatRoom.deleteOne({ _id: dup._id }).catch(() => {});
+          }
+        }
+      }
     }
+
     return room;
+  }
+
+  async getOrCreateFamilyRoom(userId, io = null) {
+    return this.syncFamilyRoomParticipants(userId, io);
   }
 
   async syncIncidentRoomParticipants(incidentId, participantIds = [], responderIds = []) {
@@ -236,10 +388,35 @@ class ChatService {
         return '🎙️ Tin nhắn thoại';
       case 'MOMENT_REPLY':
         return content ? `📸 Trả lời Khoảnh khắc: ${content}` : '📸 Đã trả lời Khoảnh khắc';
-      case 'SAFETY_CARD':
-        if (meta.cardType === 'SAFE_CHECKIN') return '✅ Xác nhận Bình An';
-        if (meta.cardType === 'SAFETY_TIMER') return '⏱️ Đã chia sẻ Hẹn giờ An toàn';
+      case 'SAFETY_CARD': {
+        const cardType = String(meta.cardType || '').toUpperCase();
+        if (cardType === 'SAFE_CHECKIN') return '✅ Xác nhận Bình An';
+        if (cardType === 'SAFETY_TIMER') return '⏱️ Đã chia sẻ Hẹn giờ An toàn';
+        if (cardType === 'FAMILY_ROLLCALL') return '👋 Đã mở Điểm danh Gia đình';
+        if (cardType === 'CARE_PING') {
+          return content ? `💌 Hỏi thăm: ${content}` : '💌 Đã gửi lời hỏi thăm người thân';
+        }
+        if (cardType === 'MEDICATION_REMINDER') {
+          return meta.medicationName
+            ? `💊 Nhắc uống thuốc: ${meta.medicationName}`
+            : '💊 Nhắc lịch uống thuốc';
+        }
+        if (cardType === 'MEDICATION_TAKEN') {
+          return meta.medicationName
+            ? `✅ Đã uống thuốc: ${meta.medicationName}`
+            : '✅ Đã uống thuốc đúng giờ';
+        }
+        if (cardType === 'FAMILY_STATUS_PULSE') {
+          return content ? `💚 ${content}` : '💚 Cập nhật trạng thái bình an';
+        }
+        if (cardType === 'WELFARE_CHECK') {
+          return '💛 Yêu cầu hỏi thăm quá hạn check-in';
+        }
+        if (cardType === 'SOS_EMERGENCY_CARD') {
+          return '🚨 KHẨN CẤP SOS — Cần hỗ trợ ngay!';
+        }
         return '📍 Đã chia sẻ vị trí & pin an toàn';
+      }
       case 'CALL_LOG': {
         const isVideo = String(meta.callType || '').toUpperCase() === 'VIDEO';
         const status = String(meta.status || 'COMPLETED').toUpperCase();
@@ -573,17 +750,18 @@ class ChatService {
       : [];
 
     const allRooms = [...incidentRooms, ...directRooms];
-    const peerIds = new Set();
+    const allUserIds = new Set([cleanUserId]);
     for (const r of allRooms) {
       for (const pid of r.participantIds || []) {
-        if (pid && pid !== cleanUserId) peerIds.add(pid);
+        if (pid) allUserIds.add(String(pid));
       }
     }
 
-    const peerUsers = peerIds.size
-      ? await User.find({ _id: { $in: [...peerIds] } }).lean()
+    const fetchedUsers = allUserIds.size
+      ? await User.find({ _id: { $in: [...allUserIds] } }).lean()
       : [];
-    const peerMap = new Map(peerUsers.map((u) => [String(u._id), u]));
+    const peerMap = new Map(fetchedUsers.map((u) => [String(u._id), u]));
+    const nowMs = Date.now();
 
     const enrichedRooms = await Promise.all(
       allRooms.map(async (room) => {
@@ -594,11 +772,19 @@ class ChatService {
 
         const isIncident = room.roomType === 'INCIDENT';
         const isDirect = room.roomType === 'DIRECT';
+        const isGroup = room.roomType === 'GROUP';
+        const isFamilyRoom = Boolean(
+          isGroup &&
+            (room.metadata?.isFamilyCircle === true ||
+              room.title === 'Gia đình' ||
+              room.title === 'Gia đình SafeSolo'),
+        );
         const otherId = (room.participantIds || []).find((pid) => pid && pid !== cleanUserId) || null;
         const peerDoc = otherId ? peerMap.get(String(otherId)) : null;
         const rel = otherId ? relationByPeer.get(String(otherId)) : null;
         const relationStatus = isDirect ? (rel?.status || 'NONE') : 'GROUP';
         const isFriend = isDirect ? relationStatus === 'ACCEPTED' : false;
+        const isFamilyContact = isDirect && rel?.relationshipType === 'GUARDIAN_SOS';
         const isRoomActive = room.status !== 'READ_ONLY';
 
         // Không lộ SĐT thô trên phòng sự cố INCIDENT (bảo vệ quyền riêng tư nạn nhân/Hiệp sĩ)
@@ -611,13 +797,47 @@ class ChatService {
               avatar: peerDoc.avatar || null,
               role: peerDoc.role || 'USER',
               isOnline: onlineSet.has(String(peerDoc._id)),
+              isSleeping: Boolean(peerDoc.sleepModeUntil && new Date(peerDoc.sleepModeUntil).getTime() > nowMs),
+              currentStatus: peerDoc.currentStatus || 'SAFE',
+              checkinStage: peerDoc.checkinStage || 'SAFE',
+              batteryLevel: typeof peerDoc.batteryLevel === 'number' ? peerDoc.batteryLevel : null,
+              lastCheckinTime: peerDoc.lastCheckinTime || null,
             }
           : null;
+
+        const participants = isGroup
+          ? (room.participantIds || [])
+              .map((pid) => {
+                const u = peerMap.get(String(pid));
+                if (!u) return null;
+                const uid = String(u._id);
+                const rInfo = relationByPeer.get(uid);
+                return {
+                  id: uid,
+                  safeId: u.safeId || '',
+                  fullName: u.fullName || u.phoneNumber || 'Thành viên',
+                  avatar: u.avatar || null,
+                  isMe: uid === cleanUserId,
+                  isOnline: onlineSet.has(uid),
+                  isSleeping: Boolean(u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > nowMs),
+                  currentStatus: u.currentStatus || 'SAFE',
+                  checkinStage: u.checkinStage || 'SAFE',
+                  batteryLevel: typeof u.batteryLevel === 'number' ? u.batteryLevel : null,
+                  lastCheckinTime: u.lastCheckinTime || null,
+                  approxAddress: u.approxAddress || '',
+                  relationshipType: uid === cleanUserId ? 'SELF' : (rInfo?.relationshipType || 'GUARDIAN_SOS'),
+                };
+              })
+              .filter(Boolean)
+          : [];
+
+        const onlineCount = participants.filter((p) => p.isOnline).length;
+        const memberCount = isGroup ? (participants.length || (room.participantIds || []).length) : (room.participantIds || []).length;
 
         const displayTitle =
           isDirect && peer
             ? peer.fullName
-            : room.title || (isIncident ? 'Phòng Cứu Hộ SOS' : 'Gia đình');
+            : room.title || (isIncident ? 'Phòng Cứu Hộ SOS' : 'Gia đình SafeSolo');
 
         const lastReadAt = getUserLastReadAt(room, cleanUserId);
         const unreadFilter = {
@@ -635,6 +855,12 @@ class ChatService {
           id: room._id,
           displayTitle,
           peer,
+          participants,
+          memberCount,
+          onlineCount,
+          isFamilyRoom,
+          isFamilyContact,
+          relationshipType: isDirect ? (rel?.relationshipType || 'CLOSE_FRIEND') : (isFamilyRoom ? 'GUARDIAN_SOS' : 'GROUP'),
           isIncidentChannel: isIncident,
           isFriend,
           relationStatus,
@@ -652,6 +878,184 @@ class ChatService {
 
     enrichedRooms.sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
     return enrichedRooms;
+  }
+
+  async getFamilyMessengerHub(userId, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const familyRoomDoc = await this.syncFamilyRoomParticipants(cleanUserId, io);
+    const inboxRooms = await this.getInbox(cleanUserId, io);
+    const familyRoom =
+      inboxRooms.find((r) => String(r._id || r.id) === String(familyRoomDoc._id)) || {
+        ...(familyRoomDoc.toObject ? familyRoomDoc.toObject() : familyRoomDoc),
+        id: familyRoomDoc._id,
+        displayTitle: familyRoomDoc.title || 'Gia đình SafeSolo',
+        isFamilyRoom: true,
+        participants: [],
+        memberCount: (familyRoomDoc.participantIds || []).length,
+        onlineCount: 0,
+        unreadCount: 0,
+        canMessage: true,
+        canCall: false,
+      };
+
+    // Map directRoomId per family member if one already exists
+    const directRoomByPeer = new Map();
+    for (const r of inboxRooms) {
+      if (r.roomType === 'DIRECT' && r.peer?.id) {
+        directRoomByPeer.set(String(r.peer.id), String(r._id || r.id));
+      }
+    }
+
+    const participants = Array.isArray(familyRoom.participants) ? familyRoom.participants : [];
+    const members = participants
+      .filter((p) => !p.isMe)
+      .map((p) => ({
+        ...p,
+        directRoomId: directRoomByPeer.get(String(p.id)) || null,
+      }));
+
+    // Calculate Family Peace Score (0-100)
+    let score = 100;
+    const activeWelfareAlerts = [];
+    for (const m of members) {
+      if (m.currentStatus === 'SOS') {
+        score -= 40;
+        activeWelfareAlerts.push({
+          userId: m.id,
+          fullName: m.fullName,
+          status: 'SOS',
+          checkinStage: m.checkinStage,
+          batteryLevel: m.batteryLevel,
+          lastCheckinTime: m.lastCheckinTime,
+        });
+      } else if (m.checkinStage === 'WELFARE_CHECK' || m.currentStatus === 'WARNING') {
+        score -= 20;
+        activeWelfareAlerts.push({
+          userId: m.id,
+          fullName: m.fullName,
+          status: 'WARNING',
+          checkinStage: m.checkinStage,
+          batteryLevel: m.batteryLevel,
+          lastCheckinTime: m.lastCheckinTime,
+        });
+      }
+    }
+    const peaceScore = Math.max(0, Math.min(100, score));
+
+    return {
+      familyRoom,
+      members,
+      memberCount: participants.length || (familyRoom.participantIds || []).length,
+      onlineCount: participants.filter((p) => p.isOnline).length,
+      peaceScore,
+      activeWelfareAlerts,
+    };
+  }
+
+  async respondToFamilyCard(userId, messageId, payload = {}, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const message = await Message.findById(messageId);
+    if (!message) {
+      throw new AppError('Không tìm thấy thẻ tương tác gia đình', 404);
+    }
+
+    const { room } = await this.ensureRoomAccess(cleanUserId, message.roomId);
+    const decoded = decryptMessagePayload(message);
+    const existingMeta =
+      decoded.metadata && typeof decoded.metadata === 'object' ? { ...decoded.metadata } : {};
+
+    const responder = await User.findById(cleanUserId).lean().catch(() => null);
+    const responderName = responder?.fullName || 'Người thân';
+    const action = String(payload.action || 'SAFE_OK').trim().toUpperCase();
+    const defaultLabels = {
+      SAFE_OK: 'Mình ổn ✅',
+      HOME_SAFE: 'Đã về nhà 🏠',
+      BUSY_CALL_LATER: 'Đang bận, gọi sau ⏰',
+      MED_TAKEN: 'Đã uống thuốc xong 💊',
+      MED_SNOOZE: 'Nhắc lại sau 15 phút ⏱️',
+      WELFARE_CONFIRMED: 'Đã gọi xác nhận an toàn 📞',
+      PING_REPLY_OK: 'Mình vẫn ổn nè 💚',
+    };
+
+    const now = new Date();
+    const responseItem = {
+      userId: cleanUserId,
+      userName: responderName,
+      userAvatar: responder?.avatar || null,
+      action,
+      label: String(payload.label || defaultLabels[action] || 'Đã phản hồi').trim().slice(0, 100),
+      note: String(payload.note || '').trim().slice(0, 200),
+      respondedAt: now.toISOString(),
+    };
+
+    const prevResponses = Array.isArray(existingMeta.responses) ? existingMeta.responses : [];
+    const filtered = prevResponses.filter((r) => String(r?.userId || '') !== cleanUserId);
+    filtered.push(responseItem);
+
+    const nextMeta = {
+      ...existingMeta,
+      responses: filtered,
+      lastRespondedAt: now.toISOString(),
+      lastRespondedBy: responderName,
+    };
+
+    if (action === 'MED_TAKEN') {
+      nextMeta.completed = true;
+      nextMeta.completedBy = responderName;
+      nextMeta.completedAt = now.toISOString();
+    } else if (action === 'WELFARE_CONFIRMED') {
+      nextMeta.welfareResolved = true;
+      nextMeta.resolvedBy = responderName;
+      nextMeta.resolvedAt = now.toISOString();
+    }
+
+    message.encryptedPayload = encryptMessagePayload({
+      roomId: message.roomId,
+      content: decoded.content || '',
+      metadata: nextMeta,
+    });
+    message.encryptionVersion = 1;
+    await message.save();
+    await ChatRoom.updateOne({ _id: message.roomId }, { $set: { updatedAt: now } }).catch(() => {});
+
+    let safetyDeadlineExtended = false;
+    if (['SAFE_OK', 'HOME_SAFE', 'PING_REPLY_OK', 'MED_TAKEN'].includes(action)) {
+      safetyDeadlineExtended = await this._extendUserSafetyDeadline(cleanUserId);
+    }
+
+    const enriched = await this.enrichMessage(message);
+
+    if (io && room) {
+      const allMembers = [...new Set([
+        ...(room.participantIds || []),
+        ...(room.responderIds || []),
+      ].map((id) => String(id || '').trim()).filter(Boolean))];
+      let target = io.to(String(room._id));
+      for (const pid of allMembers) {
+        target = target.to(`user:${pid}`);
+      }
+      target.emit('family:card_updated', {
+        roomId: String(room._id),
+        messageId: String(enriched.id || enriched._id),
+        message: enriched,
+        response: responseItem,
+      });
+      target.emit('inbox:updated', {
+        roomId: String(room._id),
+        messageId: String(enriched.id || enriched._id),
+        senderId: cleanUserId,
+        senderName: responderName,
+        preview: `${responderName}: ${responseItem.label}`,
+        messageType: 'SAFETY_CARD',
+        createdAt: now.toISOString(),
+      });
+    }
+
+    return {
+      message: enriched,
+      response: responseItem,
+      safetyDeadlineExtended,
+    };
   }
 
   buildVoiceUrl(filename) {

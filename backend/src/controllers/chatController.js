@@ -120,17 +120,13 @@ class ChatController {
         metadata || null,
       );
 
-      // If user sent a SAFE_CHECKIN safety card, also extend Dead-Man countdown!
-      if (messageType === 'SAFETY_CARD' && metadata?.cardType === 'SAFE_CHECKIN') {
-        const user = await User.findById(userId).catch(() => null);
-        if (user) {
-          const now = new Date();
-          const intervalMin = Number(user.timerIntervalMinutes || 720);
-          user.lastCheckinTime = now;
-          user.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
-          if (user.currentStatus !== 'SOS') user.currentStatus = 'SAFE';
-          await user.save().catch(() => {});
-        }
+      // If user sent a SAFE_CHECKIN or FAMILY_STATUS_PULSE / MEDICATION_TAKEN card, extend Dead-Man countdown!
+      const cardType = String(metadata?.cardType || '').toUpperCase();
+      if (
+        messageType === 'SAFETY_CARD' &&
+        ['SAFE_CHECKIN', 'FAMILY_STATUS_PULSE', 'MEDICATION_TAKEN'].includes(cardType)
+      ) {
+        await chatService._extendUserSafetyDeadline(userId);
       }
 
       const io = getIoFromReq(req);
@@ -388,16 +384,58 @@ class ChatController {
     }
   }
 
-  // @desc    Get or create family room
+  // @desc    Get or create synced family group room
   // @route   POST /api/chat/family-room
   // @access  Private
   async getOrCreateFamilyRoom(req, res, next) {
     try {
       const userId = req.user.id;
-      const room = await chatService.getOrCreateFamilyRoom(userId);
+      const io = getIoFromReq(req);
+      const hub = await chatService.getFamilyMessengerHub(userId, io);
       res.json({
         success: true,
-        data: { room },
+        data: {
+          room: hub.familyRoom,
+          members: hub.members,
+          memberCount: hub.memberCount,
+          onlineCount: hub.onlineCount,
+          peaceScore: hub.peaceScore,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Get Family Messenger Hub (synced family group room + live members + welfare alerts)
+  // @route   GET /api/chat/family-hub
+  // @access  Private
+  async getFamilyHub(req, res, next) {
+    try {
+      const userId = req.user.id;
+      const io = getIoFromReq(req);
+      const hub = await chatService.getFamilyMessengerHub(userId, io);
+      res.json({
+        success: true,
+        data: hub,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // @desc    Respond 1-tap to an interactive Family Safety Card inside chat
+  // @route   POST /api/chat/family-card/:messageId/respond
+  // @access  Private
+  async respondToFamilyCard(req, res, next) {
+    try {
+      const userId = req.user.id;
+      const { messageId } = req.params;
+      const io = getIoFromReq(req);
+      const result = await chatService.respondToFamilyCard(userId, messageId, req.body || {}, io);
+      res.json({
+        success: true,
+        data: result,
       });
     } catch (error) {
       next(error);

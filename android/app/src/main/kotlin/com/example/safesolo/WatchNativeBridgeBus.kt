@@ -62,6 +62,8 @@ object WatchNativeBridgeBus {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var eventSink: EventChannel.EventSink? = null
+    @Volatile
+    private var callMediaEventSink: EventChannel.EventSink? = null
     private val pendingEvents = ConcurrentLinkedQueue<Map<String, Any>>()
 
     fun attachEventSink(sink: EventChannel.EventSink?) {
@@ -74,7 +76,36 @@ object WatchNativeBridgeBus {
         }
     }
 
+    /**
+     * Nhóm 48: Kênh EventSink riêng cho luồng Video/Audio SafeCall — tách biệt hoàn toàn khỏi
+     * cảm biến đồng hồ/NFC để tránh mất luồng media khi dịch vụ khác onCancel().
+     */
+    fun attachCallMediaSink(sink: EventChannel.EventSink?) {
+        callMediaEventSink = sink
+    }
+
+    fun emitCallMediaToFlutter(event: Map<String, Any>) {
+        val callSink = callMediaEventSink
+        if (callSink != null) {
+            mainHandler.post {
+                try { callSink.success(event) } catch (_: Exception) {}
+            }
+        }
+        // Giữ tương thích ngược cho FieldWebRtcService/legacy listeners trên kênh watch_sensors
+        val legacySink = eventSink
+        if (legacySink != null && legacySink !== callSink) {
+            mainHandler.post {
+                try { legacySink.success(event) } catch (_: Exception) {}
+            }
+        }
+    }
+
     fun emitToFlutter(event: Map<String, Any>) {
+        val sensorType = event["sensorType"]?.toString()
+        if (sensorType == "FIELD_CAMERA_FRAME" || sensorType == "VOICE_CALL_AUDIO_CHUNK") {
+            emitCallMediaToFlutter(event)
+            return
+        }
         val sink = eventSink
         if (sink != null) {
             mainHandler.post { sink.success(event) }

@@ -25,16 +25,19 @@ import '../audio/fake_call_setup_sheet.dart';
 import '../audio/walkie_talkie_dialog.dart';
 import '../friends/friends_hub_page.dart';
 import '../friends/universal_qr_scanner_screen.dart';
+import 'widgets/family_messenger_widgets.dart';
 
 class MessengerPage extends StatefulWidget {
   const MessengerPage({
     super.key,
     this.initialRooms,
     this.initialContacts,
+    this.initialFamilyHub,
   });
 
   final List<Map<String, dynamic>>? initialRooms;
   final List<Map<String, dynamic>>? initialContacts;
+  final Map<String, dynamic>? initialFamilyHub;
 
   @override
   State<MessengerPage> createState() => _MessengerPageState();
@@ -43,12 +46,18 @@ class MessengerPage extends StatefulWidget {
 class _MessengerPageState extends State<MessengerPage> {
   List<Map<String, dynamic>> _rooms = [];
   List<Map<String, dynamic>> _contacts = [];
+  Map<String, dynamic>? _familyHub;
+  String _inboxFilter = 'ALL';
   bool _isLoading = false;
+  bool _familyActionBusy = false;
   bool _handledPendingNav = false;
 
   @override
   void initState() {
     super.initState();
+    if (widget.initialFamilyHub != null) {
+      _familyHub = Map<String, dynamic>.from(widget.initialFamilyHub!);
+    }
     if (widget.initialRooms != null || widget.initialContacts != null) {
       _rooms = List<Map<String, dynamic>>.from(widget.initialRooms ?? const []);
       _contacts = List<Map<String, dynamic>>.from(widget.initialContacts ?? const []);
@@ -93,12 +102,17 @@ class _MessengerPageState extends State<MessengerPage> {
       final results = await Future.wait([
         ChatService.instance.getInbox(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
         ChatService.instance.getContacts(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
+        ChatService.instance.getFamilyHub(token: token, userId: userId).catchError((_) => <String, dynamic>{}),
       ]);
       if (!mounted) return;
-      appProvider.syncUnreadFromInbox(results[0]);
+      final rooms = results[0] as List<Map<String, dynamic>>;
+      final contacts = results[1] as List<Map<String, dynamic>>;
+      final hub = results[2] as Map<String, dynamic>;
+      appProvider.syncUnreadFromInbox(rooms);
       setState(() {
-        _rooms = results[0];
-        _contacts = results[1];
+        _rooms = rooms;
+        _contacts = contacts;
+        if (hub.isNotEmpty) _familyHub = hub;
         _isLoading = false;
       });
     } catch (_) {
@@ -233,6 +247,17 @@ class _MessengerPageState extends State<MessengerPage> {
     final relationStatus = (room['relationStatus'] ?? (isFriend ? 'ACCEPTED' : 'NONE')).toString();
     final isReadOnly = (room['status'] ?? 'ACTIVE').toString() == 'READ_ONLY' || room['canMessage'] == false;
     final friendConnId = room['friendConnectionId']?.toString();
+    final isFamilyRoom = room['isFamilyRoom'] == true ||
+        (roomType == 'GROUP' && (title.contains('Gia đình') || room['metadata']?['isFamilyCircle'] == true));
+    final isFamilyContact = room['isFamilyContact'] == true ||
+        (room['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS');
+    final rawParticipants = room['participants'] is List ? room['participants'] as List : const [];
+    final participants = rawParticipants
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final memberCount = (room['memberCount'] as num?)?.toInt() ?? participants.length;
+    final onlineCount = (room['onlineCount'] as num?)?.toInt() ?? 0;
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -247,6 +272,11 @@ class _MessengerPageState extends State<MessengerPage> {
           relationStatus: relationStatus,
           isReadOnly: isReadOnly,
           friendConnectionId: friendConnId,
+          isFamilyRoom: isFamilyRoom,
+          isFamilyContact: isFamilyContact,
+          participants: participants,
+          memberCount: memberCount,
+          onlineCount: onlineCount,
         ),
       ),
     );
@@ -323,6 +353,242 @@ class _MessengerPageState extends State<MessengerPage> {
         if (mounted) _handledPendingNav = false;
       });
     }
+  }
+
+  Future<Map<String, dynamic>?> _ensureFamilyRoom() async {
+    final cached = _familyHub?['familyRoom'];
+    if (cached is Map && (cached['id'] ?? cached['_id'] ?? '').toString().isNotEmpty) {
+      return Map<String, dynamic>.from(cached);
+    }
+    final appProvider = context.read<AppProvider>();
+    final token = appProvider.authToken;
+    final userId = appProvider.user?.id;
+    if ((token == null || token.isEmpty) && (userId == null || userId.isEmpty)) {
+      if (mounted) {
+        TopToast.show(context, message: 'Vui lòng đăng nhập để dùng Nhóm Chat Gia đình!', icon: Icons.login_rounded);
+      }
+      return null;
+    }
+    final room = await ChatService.instance.getOrCreateFamilyRoom(token: token, userId: userId);
+    if (mounted) {
+      setState(() {
+        _familyHub = {
+          ...(_familyHub ?? const <String, dynamic>{}),
+          'familyRoom': room,
+        };
+      });
+    }
+    return room;
+  }
+
+  Future<void> _openFamilyGroupRoom() async {
+    if (_familyActionBusy) return;
+    setState(() => _familyActionBusy = true);
+    try {
+      final room = await _ensureFamilyRoom();
+      if (room != null && mounted) {
+        await _openRoomScreen(room, fallbackTitle: 'Gia đình SafeSolo');
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể mở Nhóm Gia đình: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _familyActionBusy = false);
+    }
+  }
+
+  Future<void> _sendFamilyQuickSafePulse() async {
+    if (_familyActionBusy) return;
+    setState(() => _familyActionBusy = true);
+    try {
+      final room = await _ensureFamilyRoom();
+      if (room == null || !mounted) return;
+      final roomId = (room['id'] ?? room['_id'] ?? '').toString();
+      final appProvider = context.read<AppProvider>();
+      await ChatService.instance.sendMessage(
+        roomId: roomId,
+        messageType: 'SAFETY_CARD',
+        content: 'Mình đang bình an nhé cả nhà! ✅',
+        metadata: {
+          'cardType': 'FAMILY_STATUS_PULSE',
+          'emoji': '✅',
+          'sentAt': DateTime.now().toIso8601String(),
+        },
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      unawaited(appProvider.refreshUser());
+      if (mounted) {
+        TopToast.show(
+          context,
+          message: '✅ Đã báo bình an tới cả nhà & gia hạn đồng hồ an toàn!',
+          icon: Icons.verified_user_rounded,
+        );
+        unawaited(_refreshAll(silent: true));
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể gửi báo bình an: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _familyActionBusy = false);
+    }
+  }
+
+  Future<void> _sendFamilyRollCall() async {
+    if (_familyActionBusy) return;
+    setState(() => _familyActionBusy = true);
+    try {
+      final room = await _ensureFamilyRoom();
+      if (room == null || !mounted) return;
+      final roomId = (room['id'] ?? room['_id'] ?? '').toString();
+      final appProvider = context.read<AppProvider>();
+      await ChatService.instance.sendMessage(
+        roomId: roomId,
+        messageType: 'SAFETY_CARD',
+        content: 'Cả nhà ơi điểm danh bình an nào! Chạm 1 nút bên dưới nhé 👋',
+        metadata: {
+          'cardType': 'FAMILY_ROLLCALL',
+          'sentAt': DateTime.now().toIso8601String(),
+          'responses': <Map<String, dynamic>>[],
+        },
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      if (mounted) {
+        await _openRoomScreen(room, fallbackTitle: 'Gia đình SafeSolo');
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể mở điểm danh gia đình: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _familyActionBusy = false);
+    }
+  }
+
+  Future<void> _sendFamilyMedReminder() async {
+    final result = await showFamilyMedicationReminderDialog(context);
+    if (result == null || !mounted) return;
+    setState(() => _familyActionBusy = true);
+    try {
+      final room = await _ensureFamilyRoom();
+      if (room == null || !mounted) return;
+      final roomId = (room['id'] ?? room['_id'] ?? '').toString();
+      final appProvider = context.read<AppProvider>();
+      final medName = result['medicationName'] ?? '';
+      final dosage = result['dosage'] ?? '';
+      final scheduleTime = result['scheduleTime'] ?? '';
+      await ChatService.instance.sendMessage(
+        roomId: roomId,
+        messageType: 'SAFETY_CARD',
+        content: 'Nhắc người thân uống thuốc: $medName${dosage.isNotEmpty ? " ($dosage)" : ""}',
+        metadata: {
+          'cardType': 'MEDICATION_REMINDER',
+          'medicationName': medName,
+          'dosage': dosage,
+          'scheduleTime': scheduleTime,
+          'completed': false,
+          'responses': <Map<String, dynamic>>[],
+        },
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      if (mounted) {
+        await _openRoomScreen(room, fallbackTitle: 'Gia đình SafeSolo');
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể gửi nhắc thuốc: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _familyActionBusy = false);
+    }
+  }
+
+  Future<void> _handleWelfareCall(Map<String, dynamic> welfare) async {
+    final phone = (welfare['targetPhone'] ?? welfare['phoneNumber'] ?? '').toString().replaceAll(RegExp(r'[^0-9+]'), '');
+    if (phone.isNotEmpty) {
+      final uri = Uri(scheme: 'tel', path: phone);
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri);
+        return;
+      }
+    }
+    final targetId = (welfare['targetUserId'] ?? welfare['userId'] ?? '').toString();
+    final targetName = (welfare['targetName'] ?? welfare['fullName'] ?? 'Người thân').toString();
+    if (targetId.isNotEmpty) {
+      await _openDirectRoomWith(targetUserId: targetId, targetName: targetName);
+    }
+  }
+
+  Future<void> _handleWelfareConfirmSafe(Map<String, dynamic> welfare) async {
+    final targetId = (welfare['targetUserId'] ?? welfare['userId'] ?? '').toString();
+    if (targetId.isEmpty) return;
+    try {
+      await context.read<AppProvider>().confirmGuardianWelfareSafe(targetId);
+      if (mounted) {
+        TopToast.show(context, message: '✅ Đã xác nhận người thân an toàn!', icon: Icons.verified_user_rounded);
+        unawaited(_refreshAll(silent: true));
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể xác nhận: $e', icon: Icons.error_outline_rounded);
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> get _filteredRooms {
+    if (_inboxFilter == 'ALL') return _rooms;
+    return _rooms.where((r) {
+      final type = (r['roomType'] ?? 'DIRECT').toString().toUpperCase();
+      final isFamily = r['isFamilyRoom'] == true ||
+          type == 'GROUP' ||
+          r['isFamilyContact'] == true ||
+          (r['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS');
+      final isSos = type == 'INCIDENT' || r['isIncidentChannel'] == true;
+      switch (_inboxFilter) {
+        case 'FAMILY':
+          return isFamily;
+        case 'FRIENDS':
+          return type == 'DIRECT' && !isFamily;
+        case 'SOS':
+          return isSos;
+        default:
+          return true;
+      }
+    }).toList();
+  }
+
+  Widget _buildInboxFilterChip(String code, String label, Key chipKey) {
+    final selected = _inboxFilter == code;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(right: 7),
+      child: ChoiceChip(
+        key: chipKey,
+        label: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : AppTheme.textPrimary(context),
+          ),
+        ),
+        selected: selected,
+        selectedColor: AppColors.primary,
+        backgroundColor: isDark ? AppDarkColors.card : Colors.white,
+        side: BorderSide(
+          color: selected
+              ? AppColors.primary
+              : (isDark ? AppDarkColors.border : AppColors.border),
+        ),
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        onSelected: (_) => setState(() => _inboxFilter = code),
+      ),
+    );
   }
 
   String _formatTime(dynamic raw) {
@@ -562,7 +828,29 @@ class _MessengerPageState extends State<MessengerPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
+
+            // Nhóm 48: Tương tác Gia đình ngay trên đầu trang Tin nhắn
+            FamilyMessengerHubCard(
+              familyHub: _familyHub,
+              pendingWelfareCheck: appProvider.pendingWelfareCheck,
+              isBusy: _familyActionBusy,
+              onOpenFamilyGroup: _openFamilyGroupRoom,
+              onQuickSafePulse: _sendFamilyQuickSafePulse,
+              onSendRollCall: _sendFamilyRollCall,
+              onSendMedReminder: _sendFamilyMedReminder,
+              onOpenFamilyCircle: () => Navigator.of(context).pushNamed('/family-circle'),
+              onTapMember: (member) {
+                final id = (member['id'] ?? '').toString();
+                final name = (member['fullName'] ?? 'Người thân').toString();
+                if (id.isNotEmpty) {
+                  _openDirectRoomWith(targetUserId: id, targetName: name);
+                }
+              },
+              onCallWelfareTarget: _handleWelfareCall,
+              onConfirmWelfareSafe: _handleWelfareConfirmSafe,
+            ),
+            const SizedBox(height: 14),
 
             // Online SafeSolo Friends Strip (chỉ hiển thị bạn bè đã kết bạn 2 chiều)
             Row(
@@ -761,11 +1049,36 @@ class _MessengerPageState extends State<MessengerPage> {
                 strings.text('Cuộc trò chuyện trực tiếp', 'Direct & Family Chats'),
                 style: AppTextStyles.title.copyWith(fontSize: 15),
               ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 36,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    _buildInboxFilterChip('ALL', 'Tất cả', const Key('inbox_filter_all')),
+                    _buildInboxFilterChip('FAMILY', '🏠 Gia đình', const Key('inbox_filter_family')),
+                    _buildInboxFilterChip('FRIENDS', '🤝 Bạn bè', const Key('inbox_filter_friends')),
+                    _buildInboxFilterChip('SOS', '🚨 Khẩn cấp', const Key('inbox_filter_sos')),
+                  ],
+                ),
+              ),
               const SizedBox(height: 10),
-              for (final room in _rooms) ...[
-                _buildRealRoomTile(room),
-                const SizedBox(height: 10),
-              ],
+              if (_filteredRooms.isEmpty)
+                AppCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(
+                    _inboxFilter == 'FAMILY'
+                        ? 'Chưa có phòng chat Gia đình trong bộ lọc này. Chạm "Nhóm Gia đình" ở trên để mở ngay!'
+                        : 'Không có cuộc trò chuyện nào trong mục này.',
+                    textAlign: TextAlign.center,
+                    style: AppTextStyles.caption.copyWith(color: AppTheme.textSecondary(context)),
+                  ),
+                )
+              else
+                for (final room in _filteredRooms) ...[
+                  _buildRealRoomTile(room),
+                  const SizedBox(height: 10),
+                ],
             ] else if (!hasRealBackendData) ...[
               // Offline / Unauthenticated fallback threads so UI is always useful
               Text(
@@ -856,8 +1169,11 @@ class _MessengerPageState extends State<MessengerPage> {
     final peerPhone = (peer?['phoneNumber'] ?? '').toString();
     final isIncident = (room['roomType'] ?? '').toString() == 'INCIDENT';
     final isDirect = (room['roomType'] ?? 'DIRECT').toString() == 'DIRECT';
+    final isGroup = (room['roomType'] ?? '').toString() == 'GROUP';
+    final isFamilyRoom = room['isFamilyRoom'] == true || isGroup;
+    final memberCount = (room['memberCount'] as num?)?.toInt() ?? 0;
     final isFriend = isDirect ? (room['isFriend'] != false) : true;
-    final canCall = !isIncident && peerId.isNotEmpty && isFriend && room['canCall'] != false;
+    final canCall = !isIncident && !isGroup && peerId.isNotEmpty && isFriend && room['canCall'] != false;
     final initials = title.trim().isNotEmpty ? title.trim()[0].toUpperCase() : 'G';
     final appProvider = context.read<AppProvider>();
     final liveUnread = appProvider.unreadCountForRoom(roomId);
@@ -878,16 +1194,20 @@ class _MessengerPageState extends State<MessengerPage> {
                 radius: 24,
                 backgroundColor: isIncident
                     ? AppColors.destructive.withValues(alpha: 0.14)
-                    : AppColors.primarySoft,
-                child: Text(
-                  initials,
-                  style: AppTextStyles.title.copyWith(
-                    color: isIncident ? AppColors.destructive : AppColors.primary,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
+                    : isFamilyRoom
+                        ? const Color(0xFF059669).withValues(alpha: 0.15)
+                        : AppColors.primarySoft,
+                child: isFamilyRoom
+                    ? const Icon(Icons.family_restroom_rounded, color: Color(0xFF059669), size: 24)
+                    : Text(
+                        initials,
+                        style: AppTextStyles.title.copyWith(
+                          color: isIncident ? AppColors.destructive : AppColors.primary,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
               ),
-              if (isOnline)
+              if (isOnline || (isFamilyRoom && ((room['onlineCount'] as num?)?.toInt() ?? 0) > 0))
                 Positioned(
                   right: 0,
                   bottom: 0,
@@ -911,14 +1231,38 @@ class _MessengerPageState extends State<MessengerPage> {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.title.copyWith(
-                          fontSize: 15,
-                          fontWeight: hasUnread ? FontWeight.w800 : FontWeight.w700,
-                        ),
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyles.title.copyWith(
+                                fontSize: 15,
+                                fontWeight: hasUnread ? FontWeight.w800 : FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (isFamilyRoom) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF059669).withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                memberCount > 0 ? 'Gia đình · $memberCount' : 'Gia đình',
+                                style: const TextStyle(
+                                  color: Color(0xFF047857),
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                     if (timeStr.isNotEmpty)
@@ -1037,6 +1381,11 @@ class RealChatRoomScreen extends StatefulWidget {
     this.relationStatus = 'ACCEPTED',
     this.isReadOnly = false,
     this.friendConnectionId,
+    this.isFamilyRoom = false,
+    this.isFamilyContact = false,
+    this.participants = const [],
+    this.memberCount = 0,
+    this.onlineCount = 0,
   });
 
   final String roomId;
@@ -1051,6 +1400,11 @@ class RealChatRoomScreen extends StatefulWidget {
   final String relationStatus;
   final bool isReadOnly;
   final String? friendConnectionId;
+  final bool isFamilyRoom;
+  final bool isFamilyContact;
+  final List<Map<String, dynamic>> participants;
+  final int memberCount;
+  final int onlineCount;
 
   @override
   State<RealChatRoomScreen> createState() => _RealChatRoomScreenState();
@@ -1064,6 +1418,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
   final AudioNoteService _audioNoteService = AudioNoteService();
 
   List<Map<String, dynamic>> _messages = [];
+  final Set<String> _respondingMsgIds = {};
   bool _isLoading = false;
   bool _isSending = false;
   bool _isRecording = false;
@@ -1076,6 +1431,9 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
   String? _friendConnectionId;
   bool _sendingFriendAction = false;
   AppProvider? _appProviderRef;
+
+  bool get _isFamilyContext =>
+      widget.roomType == 'GROUP' || widget.isFamilyRoom || widget.isFamilyContact;
 
   @override
   void initState() {
@@ -1096,6 +1454,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       _loadRemoteMessages();
       ChatService.instance.joinRoom(widget.roomId);
       ChatService.instance.addMessageListener(_onRealtimeMessage);
+      ChatService.instance.addFamilyCardUpdateListener(_onFamilyCardUpdated);
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1131,6 +1490,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
     }
     if (widget.localThreadId == null && widget.initialMessages == null && !WatchSyncManager.kIsTesting) {
       ChatService.instance.removeMessageListener(_onRealtimeMessage);
+      ChatService.instance.removeFamilyCardUpdateListener(_onFamilyCardUpdated);
       ChatService.instance.leaveRoom(widget.roomId);
     }
     _recordTimer?.cancel();
@@ -1198,6 +1558,185 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       unawaited(_appProviderRef?.markChatRoomAsRead(widget.roomId) ?? Future<void>.value());
     }
     _scrollToBottom();
+  }
+
+  void _onFamilyCardUpdated(Map<String, dynamic> data) {
+    if (!mounted) return;
+    final roomId = (data['roomId'] ?? '').toString();
+    if (roomId.isNotEmpty && roomId != widget.roomId) return;
+    final updatedMsg = data['message'] is Map
+        ? Map<String, dynamic>.from(data['message'] as Map)
+        : null;
+    if (updatedMsg == null) return;
+    final updatedId = (updatedMsg['id'] ?? updatedMsg['_id'] ?? '').toString();
+    if (updatedId.isEmpty) return;
+    setState(() {
+      final idx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == updatedId);
+      if (idx >= 0) {
+        _messages[idx] = updatedMsg;
+      }
+    });
+  }
+
+  Future<void> _sendFamilyPulseCard(String emoji, String text) async {
+    if (_isSending) return;
+    final appProvider = context.read<AppProvider>();
+    if (widget.localThreadId != null) {
+      await appProvider.sendQuickMessage(widget.localThreadId!, '$emoji $text');
+      if (mounted) setState(_loadLocalFallback);
+      _scrollToBottom();
+      return;
+    }
+    setState(() => _isSending = true);
+    try {
+      final msg = await ChatService.instance.sendMessage(
+        roomId: widget.roomId,
+        messageType: 'SAFETY_CARD',
+        content: text,
+        metadata: {
+          'cardType': 'FAMILY_STATUS_PULSE',
+          'emoji': emoji,
+          'sentAt': DateTime.now().toIso8601String(),
+        },
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      _onRealtimeMessage(msg);
+      unawaited(appProvider.refreshUser());
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể gửi cập nhật bình an: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  Future<void> _sendFamilyRollCallCard() async {
+    if (_isSending) return;
+    final appProvider = context.read<AppProvider>();
+    setState(() => _isSending = true);
+    try {
+      final msg = await ChatService.instance.sendMessage(
+        roomId: widget.roomId,
+        messageType: 'SAFETY_CARD',
+        content: 'Cả nhà ơi điểm danh bình an nào! Chạm 1 nút bên dưới nhé 👋',
+        metadata: {
+          'cardType': 'FAMILY_ROLLCALL',
+          'sentAt': DateTime.now().toIso8601String(),
+          'responses': <Map<String, dynamic>>[],
+        },
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      _onRealtimeMessage(msg);
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể gửi thẻ điểm danh: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  Future<void> _sendFamilyMedicationCard() async {
+    final result = await showFamilyMedicationReminderDialog(context);
+    if (result == null || !mounted || _isSending) return;
+    final appProvider = context.read<AppProvider>();
+    final medName = result['medicationName'] ?? '';
+    final dosage = result['dosage'] ?? '';
+    final scheduleTime = result['scheduleTime'] ?? '';
+    setState(() => _isSending = true);
+    try {
+      final msg = await ChatService.instance.sendMessage(
+        roomId: widget.roomId,
+        messageType: 'SAFETY_CARD',
+        content: 'Nhắc người thân uống thuốc: $medName${dosage.isNotEmpty ? " ($dosage)" : ""}',
+        metadata: {
+          'cardType': 'MEDICATION_REMINDER',
+          'medicationName': medName,
+          'dosage': dosage,
+          'scheduleTime': scheduleTime,
+          'completed': false,
+          'responses': <Map<String, dynamic>>[],
+        },
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      _onRealtimeMessage(msg);
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể gửi thẻ nhắc thuốc: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  Future<void> _respondToFamilyCard(String msgId, String action, String label) async {
+    if (msgId.isEmpty || _respondingMsgIds.contains(msgId)) return;
+    final appProvider = context.read<AppProvider>();
+    if (widget.initialMessages != null || WatchSyncManager.kIsTesting) {
+      // Local optimistic update in test / offline preview mode
+      setState(() {
+        final idx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == msgId);
+        if (idx >= 0) {
+          final current = Map<String, dynamic>.from(_messages[idx]);
+          final meta = current['metadata'] is Map
+              ? Map<String, dynamic>.from(current['metadata'] as Map)
+              : <String, dynamic>{};
+          final prev = meta['responses'] is List ? List<Map<String, dynamic>>.from(
+            (meta['responses'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)),
+          ) : <Map<String, dynamic>>[];
+          final myId = appProvider.user?.id ?? 'me';
+          prev.removeWhere((r) => (r['userId'] ?? '').toString() == myId);
+          prev.add({
+            'userId': myId,
+            'userName': appProvider.user?.name ?? 'Bạn',
+            'action': action,
+            'label': label,
+            'respondedAt': DateTime.now().toIso8601String(),
+          });
+          meta['responses'] = prev;
+          if (action == 'MED_TAKEN') meta['completed'] = true;
+          if (action == 'WELFARE_CONFIRMED') {
+            meta['welfareResolved'] = true;
+            meta['resolvedBy'] = appProvider.user?.name ?? 'Bạn';
+          }
+          current['metadata'] = meta;
+          _messages[idx] = current;
+        }
+      });
+      return;
+    }
+
+    setState(() => _respondingMsgIds.add(msgId));
+    try {
+      final res = await ChatService.instance.respondToFamilyCard(
+        messageId: msgId,
+        action: action,
+        label: label,
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      if (!mounted) return;
+      if (res['message'] is Map) {
+        _onFamilyCardUpdated({
+          'roomId': widget.roomId,
+          'message': Map<String, dynamic>.from(res['message'] as Map),
+        });
+      }
+      if (res['safetyDeadlineExtended'] == true) {
+        unawaited(appProvider.refreshUser());
+      }
+      TopToast.show(context, message: '✅ Đã phản hồi: $label', icon: Icons.check_circle_rounded);
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể gửi phản hồi: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _respondingMsgIds.remove(msgId));
+    }
   }
 
   void _scrollToBottom() {
@@ -1441,6 +1980,30 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
               ),
               ListTile(
                 leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF4F46E5),
+                  child: Icon(Icons.waving_hand_rounded, color: Colors.white),
+                ),
+                title: const Text('Điểm danh Gia đình (Roll-Call)', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Gửi thẻ điểm danh để mọi người chạm 1 nút báo bình an'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _sendFamilyRollCallCard();
+                },
+              ),
+              ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF0D9488),
+                  child: Icon(Icons.medication_rounded, color: Colors.white),
+                ),
+                title: const Text('Nhắc người thân uống thuốc', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Gửi thẻ thuốc có nút xác nhận "Đã uống xong"'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _sendFamilyMedicationCard();
+                },
+              ),
+              ListTile(
+                leading: const CircleAvatar(
                   backgroundColor: Color(0xFF3B82F6),
                   child: Icon(Icons.camera_alt_rounded, color: Colors.white),
                 ),
@@ -1614,11 +2177,15 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
           children: [
             CircleAvatar(
               radius: 18,
-              backgroundColor: isDark ? AppDarkColors.primarySoft : AppColors.primarySoft,
-              child: Text(
-                widget.roomTitle.trim().isNotEmpty ? widget.roomTitle.trim()[0].toUpperCase() : 'S',
-                style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800),
-              ),
+              backgroundColor: (widget.isFamilyRoom || widget.roomType == 'GROUP')
+                  ? const Color(0xFF059669).withValues(alpha: 0.16)
+                  : (isDark ? AppDarkColors.primarySoft : AppColors.primarySoft),
+              child: (widget.isFamilyRoom || widget.roomType == 'GROUP')
+                  ? const Icon(Icons.family_restroom_rounded, color: Color(0xFF059669), size: 20)
+                  : Text(
+                      widget.roomTitle.trim().isNotEmpty ? widget.roomTitle.trim()[0].toUpperCase() : 'S',
+                      style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800),
+                    ),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -1632,18 +2199,22 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                     style: AppTextStyles.title.copyWith(fontSize: 15.5, color: textPrimary),
                   ),
                   Text(
-                    widget.roomType == 'DIRECT' && !_isFriend
-                        ? '🔒 Chưa kết bạn · Chế độ chỉ xem'
-                        : widget.peerOnline
-                            ? '● Đang hoạt động'
-                            : 'SafeSolo Messenger · Mã hóa',
+                    widget.roomType == 'GROUP'
+                        ? (widget.memberCount > 0 || widget.participants.isNotEmpty
+                            ? '${widget.memberCount > 0 ? widget.memberCount : widget.participants.length} thành viên · ${widget.onlineCount} đang hoạt động'
+                            : 'Nhóm Gia đình SafeSolo · Mã hóa')
+                        : widget.roomType == 'DIRECT' && !_isFriend
+                            ? '🔒 Chưa kết bạn · Chế độ chỉ xem'
+                            : widget.peerOnline
+                                ? '● Đang hoạt động'
+                                : 'SafeSolo Messenger · Mã hóa',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11,
                       color: widget.roomType == 'DIRECT' && !_isFriend
                           ? const Color(0xFFD97706)
-                          : widget.peerOnline
+                          : (widget.peerOnline || (widget.roomType == 'GROUP' && widget.onlineCount > 0))
                               ? const Color(0xFF16A34A)
                               : textSecondary,
                       fontWeight: FontWeight.w600,
@@ -1655,6 +2226,83 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
           ],
         ),
         actions: [
+          if (widget.roomType == 'GROUP' || widget.isFamilyRoom) ...[
+            IconButton(
+              key: const Key('chat_family_rollcall_btn'),
+              tooltip: 'Điểm danh cả nhà',
+              icon: const Icon(Icons.waving_hand_rounded, color: Color(0xFF4F46E5)),
+              onPressed: _isSending ? null : _sendFamilyRollCallCard,
+            ),
+            IconButton(
+              key: const Key('chat_family_members_btn'),
+              tooltip: 'Thành viên gia đình',
+              icon: const Icon(Icons.groups_rounded, color: Color(0xFF059669)),
+              onPressed: () => showFamilyMembersSheet(
+                context,
+                participants: widget.participants,
+                onCallVoice: (m) {
+                  final me = context.read<AppProvider>().user;
+                  final id = (m['id'] ?? '').toString();
+                  if (me == null || id.isEmpty) return;
+                  SafeCallService.instance.startOutgoingCall(
+                    callerId: me.id,
+                    callerName: me.name,
+                    callerPhone: me.phoneNumber,
+                    calleeId: id,
+                    calleeName: (m['fullName'] ?? 'Người thân').toString(),
+                    type: SafeCallType.voice,
+                    context: context,
+                  );
+                },
+                onCallVideo: (m) {
+                  final me = context.read<AppProvider>().user;
+                  final id = (m['id'] ?? '').toString();
+                  if (me == null || id.isEmpty) return;
+                  SafeCallService.instance.startOutgoingCall(
+                    callerId: me.id,
+                    callerName: me.name,
+                    callerPhone: me.phoneNumber,
+                    calleeId: id,
+                    calleeName: (m['fullName'] ?? 'Người thân').toString(),
+                    type: SafeCallType.video,
+                    context: context,
+                  );
+                },
+                onDirectMessage: (m) async {
+                  final id = (m['id'] ?? '').toString();
+                  final name = (m['fullName'] ?? 'Người thân').toString();
+                  if (id.isEmpty) return;
+                  final appProvider = context.read<AppProvider>();
+                  try {
+                    final room = await ChatService.instance.getOrCreateDirectRoom(
+                      token: appProvider.authToken,
+                      userId: appProvider.user?.id,
+                      targetUserId: id,
+                    );
+                    if (!context.mounted) return;
+                    final rid = (room['id'] ?? room['_id'] ?? '').toString();
+                    if (rid.isEmpty) return;
+                    await Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => RealChatRoomScreen(
+                          roomId: rid,
+                          roomTitle: name,
+                          roomType: 'DIRECT',
+                          peerId: id,
+                          peerOnline: m['isOnline'] == true,
+                          isFamilyContact: true,
+                        ),
+                      ),
+                    );
+                  } catch (e) {
+                    if (context.mounted) {
+                      TopToast.show(context, message: 'Không thể mở chat 1-1: $e', icon: Icons.error_outline_rounded);
+                    }
+                  }
+                },
+              ),
+            ),
+          ],
           if (canCallPeer) ...[
             IconButton(
               key: const Key('chat_safety_ping_btn'),
@@ -1747,6 +2395,16 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                   ),
                 ],
               ),
+            ),
+
+          // Thanh tương tác gia đình 1 chạm (trong Nhóm Gia đình hoặc chat với Người bảo hộ)
+          if (_isFamilyContext && _canCommunicateInDirectRoom)
+            FamilyQuickActionBar(
+              disabled: _isSending,
+              onQuickPulse: _sendFamilyPulseCard,
+              onRollCall: _sendFamilyRollCallCard,
+              onMedReminder: _sendFamilyMedicationCard,
+              onShareLocation: () => _sendSafetyCard('LOCATION'),
             ),
 
           // Composer Bar hoặc Khóa yêu cầu kết bạn
@@ -2131,88 +2789,15 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
         );
         break;
       case 'SAFETY_CARD':
-        final cardType = (meta['cardType'] ?? 'LOCATION').toString();
-        final lat = double.tryParse(meta['lat']?.toString() ?? '');
-        final lng = double.tryParse(meta['lng']?.toString() ?? '');
-        final battery = meta['batteryLevel'];
-        final hr = meta['heartRateBpm'];
-        final isCheckin = cardType == 'SAFE_CHECKIN';
-        body = Container(
-          key: Key('msg_safety_card_$msgId'),
-          constraints: const BoxConstraints(maxWidth: 270),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: isCheckin ? const Color(0xFFECFDF5) : const Color(0xFFEFF6FF),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: isCheckin ? const Color(0xFF10B981) : const Color(0xFF3B82F6),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    isCheckin ? Icons.verified_user_rounded : Icons.my_location_rounded,
-                    color: isCheckin ? const Color(0xFF059669) : const Color(0xFF2563EB),
-                    size: 18,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      isCheckin ? 'Thẻ Check-in Bình An' : 'Vị trí & Trạng thái An Toàn',
-                      style: TextStyle(
-                        color: isCheckin ? const Color(0xFF065F46) : const Color(0xFF1E3A8A),
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                content,
-                style: const TextStyle(color: Color(0xFF1E293B), fontSize: 13),
-              ),
-              if (battery != null || hr != null || (lat != null && lng != null)) ...[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    if (battery != null) _miniChip('🔋 Pin $battery%'),
-                    if (hr != null) _miniChip('❤️ $hr BPM'),
-                    if (lat != null && lng != null)
-                      _miniChip('📍 ${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}'),
-                  ],
-                ),
-              ],
-              if (lat != null && lng != null) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: () async {
-                      final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng');
-                      if (await canLaunchUrl(uri)) {
-                        await launchUrl(uri, mode: LaunchMode.externalApplication);
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF2563EB),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    icon: const Icon(Icons.map_rounded, size: 16),
-                    label: const Text('Mở Google Maps', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                  ),
-                ),
-              ],
-            ],
-          ),
+        final myUserId = context.read<AppProvider>().user?.id ?? 'me';
+        body = InteractiveFamilyCardBubble(
+          msgId: msgId,
+          content: content,
+          meta: meta,
+          myUserId: myUserId,
+          isResponding: _respondingMsgIds.contains(msgId),
+          onRespond: (action, label) => _respondToFamilyCard(msgId, action, label),
+          onOpenSos: () => Navigator.of(context).pushNamed('/sos'),
         );
         break;
 
@@ -2284,11 +2869,45 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
         );
     }
 
+    final showGroupSender = !isMine && (widget.roomType == 'GROUP' || widget.roomType == 'INCIDENT');
+    final senderName = (msg['senderName'] ?? msg['sender']?['fullName'] ?? 'Thành viên').toString();
+    final senderInitial = senderName.trim().isNotEmpty ? senderName.trim()[0].toUpperCase() : 'G';
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Column(
         crossAxisAlignment: align,
         children: [
+          if (showGroupSender)
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    radius: 10,
+                    backgroundColor: const Color(0xFF059669).withValues(alpha: 0.16),
+                    child: Text(
+                      senderInitial,
+                      style: const TextStyle(
+                        color: Color(0xFF047857),
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    senderName,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.textSecondary(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           body,
         ],
       ),
@@ -2351,21 +2970,6 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
             ],
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _miniChip(String text) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: const Color(0xFFCBD5E1)),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
       ),
     );
   }

@@ -61,6 +61,7 @@ dependencies:
   tflite_flutter: ^0.12.1
   connectivity_plus: ^7.3.1
   video_player: ^2.9.2
+  flutter_webrtc: ^0.14.2
 
 dev_dependencies:
   flutter_test:

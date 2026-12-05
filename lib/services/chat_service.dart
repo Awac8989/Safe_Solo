@@ -42,6 +42,7 @@ class ChatService {
   final _client = http.Client();
 
   final List<Function(Map<String, dynamic>)> _messageListeners = [];
+  final List<Function(Map<String, dynamic>)> _familyCardUpdateListeners = [];
   final List<Function(String, Map<String, dynamic>)> _inboxListeners = [];
   final List<Function(Map<String, dynamic>)> _momentListeners = [];
   final List<Function(String, Map<String, dynamic>)> _momentUpdateListeners = [];
@@ -118,6 +119,16 @@ class ChatService {
 
   void removeMessageListener(Function(Map<String, dynamic>) listener) {
     _messageListeners.remove(listener);
+  }
+
+  void addFamilyCardUpdateListener(Function(Map<String, dynamic>) listener) {
+    if (!_familyCardUpdateListeners.contains(listener)) {
+      _familyCardUpdateListeners.add(listener);
+    }
+  }
+
+  void removeFamilyCardUpdateListener(Function(Map<String, dynamic>) listener) {
+    _familyCardUpdateListeners.remove(listener);
   }
 
   String get _socketUrl {
@@ -242,7 +253,16 @@ class ChatService {
       }
     });
 
-    // SafeCall 2-Way Voice & Video Call Events
+    _socket!.on('family:card_updated', (data) {
+      if (data is Map) {
+        final payload = Map<String, dynamic>.from(data);
+        for (final listener in List.of(_familyCardUpdateListeners)) {
+          listener(payload);
+        }
+      }
+    });
+
+    // SafeCall 2-Way Voice & Video Call Events (bao gồm WebRTC Signaling HD Nhóm 48)
     const callEvents = [
       'call:incoming',
       'call:ringing',
@@ -254,6 +274,10 @@ class ChatService {
       'call:video_frame',
       'call:toggle_video',
       'call:sos_alert',
+      'call:webrtc_offer',
+      'call:webrtc_answer',
+      'call:webrtc_ice',
+      'call:quality_mode',
     ];
     for (final event in callEvents) {
       _socket!.on(event, (data) {
@@ -513,6 +537,49 @@ class ChatService {
       }
     }
     throw Exception('Failed to open family room: ${response.body}');
+  }
+
+  Future<Map<String, dynamic>> getFamilyHub({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/family-hub');
+    final response = await _client.get(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data'] is Map) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      }
+    }
+    throw Exception('Failed to load family hub: ${response.statusCode}');
+  }
+
+  Future<Map<String, dynamic>> respondToFamilyCard({
+    required String messageId,
+    required String action,
+    String? label,
+    String? note,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/family-card/$messageId/respond');
+    final response = await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({
+        'action': action,
+        if (label != null && label.isNotEmpty) 'label': label,
+        if (note != null && note.isNotEmpty) 'note': note,
+      }),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data'] is Map) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      }
+    }
+    _throwIfFriendshipError(response);
+    throw Exception('Failed to respond to family card: ${response.body}');
   }
 
   Future<List<Map<String, dynamic>>> getMessages(

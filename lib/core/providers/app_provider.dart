@@ -5803,8 +5803,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (eventName == 'GUARDIAN_WELFARE_CHECK') {
       final targetUserId = '${data['targetUserId'] ?? ''}';
       if (targetUserId.isNotEmpty && targetUserId == myId) return;
-      _pendingWelfareCheck = Map<String, dynamic>.from(data);
-      final targetName = '${data['targetName'] ?? 'Người thân'}';
+      final normalized = Map<String, dynamic>.from(data);
+      final targetName = '${data['targetName'] ?? data['fullName'] ?? 'Người thân'}';
+      final targetPhone = '${data['targetPhone'] ?? data['phoneNumber'] ?? ''}';
+      normalized['targetName'] = targetName;
+      normalized['targetPhone'] = targetPhone;
+      _pendingWelfareCheck = normalized;
       final overdueMin = data['overdueMinutes'] ?? 0;
       unawaited(
         _notifications.showNotification(
@@ -6143,6 +6147,23 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         final cardType = (meta['cardType'] ?? '').toString().toUpperCase();
         if (cardType == 'SAFE_CHECKIN') return '✅ Xác nhận Bình An';
         if (cardType == 'SAFETY_TIMER') return '⏱️ Đã chia sẻ Hẹn giờ An toàn';
+        if (cardType == 'FAMILY_ROLLCALL') return '👋 Đã mở Điểm danh Gia đình';
+        if (cardType == 'CARE_PING') {
+          return content.isNotEmpty ? '💌 Hỏi thăm: $content' : '💌 Đã gửi lời hỏi thăm người thân';
+        }
+        if (cardType == 'MEDICATION_REMINDER') {
+          final med = (meta['medicationName'] ?? '').toString().trim();
+          return med.isNotEmpty ? '💊 Nhắc uống thuốc: $med' : '💊 Nhắc lịch uống thuốc';
+        }
+        if (cardType == 'MEDICATION_TAKEN') {
+          final med = (meta['medicationName'] ?? '').toString().trim();
+          return med.isNotEmpty ? '✅ Đã uống thuốc: $med' : '✅ Đã uống thuốc đúng giờ';
+        }
+        if (cardType == 'FAMILY_STATUS_PULSE') {
+          return content.isNotEmpty ? '💚 $content' : '💚 Cập nhật trạng thái bình an';
+        }
+        if (cardType == 'WELFARE_CHECK') return '💛 Yêu cầu hỏi thăm quá hạn check-in';
+        if (cardType == 'SOS_EMERGENCY_CARD') return '🚨 KHẨN CẤP SOS — Cần hỗ trợ ngay!';
         return '📍 Đã chia sẻ vị trí & pin an toàn';
       case 'CALL_LOG':
         return content.isNotEmpty ? '📞 $content' : '📞 Nhật ký cuộc gọi';

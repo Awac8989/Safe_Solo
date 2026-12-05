@@ -95,6 +95,10 @@ services:
       - NODE_ENV=production
       - PORT=4000
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - TURN_URL=${TURN_URL:-}
+      - TURN_SECRET=${TURN_SECRET:-}
+      - TURN_USERNAME=${TURN_USERNAME:-}
+      - TURN_CREDENTIAL=${TURN_CREDENTIAL:-}
     volumes:
       - uploads_data:/app/uploads
     networks:
@@ -165,6 +169,26 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # 6. Optional Coturn STUN/TURN Server for Strict 4G/5G CGNAT WebRTC Video Calls (--profile turn)
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: safesolo-coturn
+    profiles: ["turn"]
+    restart: always
+    network_mode: host
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--listening-port=3478"
+      - "--min-port=49152"
+      - "--max-port=49252"
+      - "--realm=${TURN_REALM:-safesolo.vn}"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${TURN_SECRET:-safesolo-turn-dev-secret}"
+      - "--fingerprint"
+      - "--no-multicast-peers"
+      - "--no-cli"
 
 volumes:
   mongo_data:

@@ -3707,6 +3707,33 @@ class ApiService {
     _throwIfFailed(response);
   }
 
+  /// Nhóm 48: Lấy danh sách máy chủ ICE (STUN/TURN) + cấu hình chất lượng HD cho SafeCall WebRTC.
+  Future<List<Map<String, dynamic>>> getCallIceServers({String? userId}) async {
+    try {
+      final uri = Uri.parse('${AppConstants.backendBaseUrl}/calls/ice-servers');
+      final response = await _safeRequest(
+        _client.get(uri, headers: _userHeaders(userId ?? '')),
+        timeout: const Duration(seconds: 5),
+      );
+      if (response.statusCode == 200) {
+        final json = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = json['data'] as Map<String, dynamic>?;
+        final servers = data?['iceServers'];
+        if (servers is List) {
+          return servers
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+    } catch (_) {}
+    return const [
+      {'urls': 'stun:stun.l.google.com:19302'},
+      {'urls': 'stun:stun1.l.google.com:19302'},
+      {'urls': 'stun:stun.cloudflare.com:3478'},
+    ];
+  }
+
   Future<List<Map<String, dynamic>>> getSoloCareHistory(String userId, {int limit = 40}) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/ai/solocare/history?limit=$limit');
     final response = await _safeRequest(_client.get(uri, headers: _userHeaders(userId)));

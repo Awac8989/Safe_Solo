@@ -23,10 +23,20 @@ router.get('/contacts', chatController.getContacts);
 // @access  Private
 router.post('/direct-room', chatController.getOrCreateDirectRoom);
 
+// @route   GET /api/chat/family-hub
+// @desc    Get Family Messenger Hub (synced family group room + live member presence + welfare alerts)
+// @access  Private
+router.get('/family-hub', chatController.getFamilyHub);
+
 // @route   POST /api/chat/family-room
-// @desc    Get or create family room
+// @desc    Get or create synced family group room
 // @access  Private
 router.post('/family-room', chatController.getOrCreateFamilyRoom);
+
+// @route   POST /api/chat/family-card/:messageId/respond
+// @desc    Respond 1-tap to an interactive family SAFETY_CARD inside chat
+// @access  Private
+router.post('/family-card/:messageId/respond', chatController.respondToFamilyCard);
 
 // @route   POST /api/chat/:roomId/upload-image
 // @desc    Upload image message to chat room

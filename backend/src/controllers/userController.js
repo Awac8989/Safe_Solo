@@ -1888,10 +1888,43 @@ async function sendFamilyPing(req, res) {
     io.to(`user:${id}`).emit('family:ping_received', payload);
   }
 
+  // Nhóm 48: Đồng bộ thẻ CARE_PING trực tiếp vào phòng chat 1-1 trong Messenger
+  // để người thân thấy thẻ tương tác 1 chạm ngay cả khi bỏ qua popup!
+  let chatMessageId = null;
+  if (resolvedFromUserId && resolvedFromUserId !== String(id)) {
+    try {
+      const chatService = require('../services/chatService');
+      const directRoom = await chatService
+        .getOrCreateDirectRoom(resolvedFromUserId, String(id), { systemSosBypass: true })
+        .catch(() => null);
+      if (directRoom) {
+        const pingMsg = await chatService.createMessage(
+          directRoom._id,
+          resolvedFromUserId,
+          'SAFETY_CARD',
+          pingItem.message,
+          {
+            cardType: 'CARE_PING',
+            pingId,
+            fromUserId: resolvedFromUserId,
+            fromName: resolvedFromName,
+            targetUserId: String(id),
+            targetName: targetUser.fullName || 'Người thân',
+            sentAt: now.toISOString(),
+            responses: [],
+          },
+        );
+        chatMessageId = String(pingMsg.id || pingMsg._id || '');
+        await chatService.broadcastMessage(io, directRoom._id, pingMsg);
+      }
+    } catch (_) {}
+  }
+
   return res.status(201).json({
     success: true,
     message: 'Family ping sent successfully',
     ping: pingItem,
+    chatMessageId,
     user: mapUserDoc(targetUser),
   });
 }

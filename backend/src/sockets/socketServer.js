@@ -425,8 +425,8 @@ function initializeSocket(server) {
         callType: session.callType,
         connectedAt: session.connectedAt,
       };
-      ioInstance.to(`call:${callId}`).emit('call:accepted', acceptPayload);
-      ioInstance.to(`user:${session.callerId}`).emit('call:accepted', acceptPayload);
+      // Nhóm 48: Chain .to().to() để chống gửi trùng call:accepted 2 lần tới người gọi
+      ioInstance.to(`call:${callId}`).to(`user:${session.callerId}`).emit('call:accepted', acceptPayload);
     });
 
     socket.on('call:reject', async (payload = {}) => {
@@ -439,9 +439,11 @@ function initializeSocket(server) {
         callId,
         reason: payload.reason || 'REJECTED',
       };
-      ioInstance.to(`call:${callId}`).emit('call:rejected', rejectPayload);
-      ioInstance.to(`user:${session.callerId}`).emit('call:rejected', rejectPayload);
-      ioInstance.to(`user:${session.calleeId}`).emit('call:rejected', rejectPayload);
+      ioInstance
+        .to(`call:${callId}`)
+        .to(`user:${session.callerId}`)
+        .to(`user:${session.calleeId}`)
+        .emit('call:rejected', rejectPayload);
 
       await persistCallLog(ioInstance, session, 'REJECTED', 0);
     });
@@ -464,18 +466,78 @@ function initializeSocket(server) {
         durationSeconds,
         endedBy: socket.userId || null,
       };
-      ioInstance.to(`call:${callId}`).emit('call:ended', endPayload);
-      ioInstance.to(`user:${session.callerId}`).emit('call:ended', endPayload);
-      ioInstance.to(`user:${session.calleeId}`).emit('call:ended', endPayload);
+      ioInstance
+        .to(`call:${callId}`)
+        .to(`user:${session.callerId}`)
+        .to(`user:${session.calleeId}`)
+        .emit('call:ended', endPayload);
 
       await persistCallLog(ioInstance, session, finalStatus, durationSeconds);
+    });
+
+    // Nhóm 48: WebRTC Hardware HD Signaling (SDP Offer / Answer / ICE Candidate / Quality Sync)
+    socket.on('call:webrtc_offer', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !payload.sdp || !isCallParticipant(session)) return;
+      socket.to(`call:${callId}`).emit('call:webrtc_offer', {
+        callId,
+        fromUserId: socket.userId || null,
+        sdp: payload.sdp,
+        type: payload.type || 'offer',
+        quality: payload.quality || 'HD',
+        ts: Date.now(),
+      });
+    });
+
+    socket.on('call:webrtc_answer', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !payload.sdp || !isCallParticipant(session)) return;
+      socket.to(`call:${callId}`).emit('call:webrtc_answer', {
+        callId,
+        fromUserId: socket.userId || null,
+        sdp: payload.sdp,
+        type: payload.type || 'answer',
+        quality: payload.quality || 'HD',
+        ts: Date.now(),
+      });
+    });
+
+    socket.on('call:webrtc_ice', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !payload.candidate || !isCallParticipant(session)) return;
+      socket.to(`call:${callId}`).emit('call:webrtc_ice', {
+        callId,
+        fromUserId: socket.userId || null,
+        candidate: payload.candidate,
+        sdpMid: payload.sdpMid || null,
+        sdpMLineIndex: payload.sdpMLineIndex ?? 0,
+        ts: Date.now(),
+      });
+    });
+
+    socket.on('call:quality_mode', (payload = {}) => {
+      const callId = String(payload.callId || '').trim();
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !isCallParticipant(session)) return;
+      const quality = ['SD', 'HD', 'ULTRA'].includes(String(payload.quality || '').toUpperCase())
+        ? String(payload.quality).toUpperCase()
+        : 'HD';
+      socket.to(`call:${callId}`).emit('call:quality_mode', {
+        callId,
+        fromUserId: socket.userId || null,
+        quality,
+        ts: Date.now(),
+      });
     });
 
     socket.on('call:audio_chunk', (payload = {}) => {
       const callId = String(payload.callId || '').trim();
       const session = activeSafeCalls.get(callId);
       if (!callId || !payload.pcmBase64 || !isCallParticipant(session)) return;
-      socket.to(`call:${callId}`).emit('call:audio_chunk', {
+      socket.volatile.to(`call:${callId}`).emit('call:audio_chunk', {
         callId,
         fromUserId: socket.userId || null,
         pcmBase64: payload.pcmBase64,
@@ -487,12 +549,17 @@ function initializeSocket(server) {
     socket.on('call:video_frame', (payload = {}) => {
       const callId = String(payload.callId || '').trim();
       const session = activeSafeCalls.get(callId);
-      if (!callId || !payload.frameBase64 || !isCallParticipant(session)) return;
-      socket.to(`call:${callId}`).emit('call:video_frame', {
+      if (!callId || (!payload.frameBytes && !payload.frameBase64) || !isCallParticipant(session)) return;
+      // Nhóm 48: Dùng volatile + hỗ trợ binary frameBytes để tránh dồn khung hình gây lag/mờ
+      socket.volatile.to(`call:${callId}`).emit('call:video_frame', {
         callId,
         fromUserId: socket.userId || null,
-        frameBase64: payload.frameBase64,
+        ...(payload.frameBytes ? { frameBytes: payload.frameBytes } : {}),
+        ...(payload.frameBase64 ? { frameBase64: payload.frameBase64 } : {}),
         facing: payload.facing || 'front',
+        quality: payload.quality || 'HD',
+        width: payload.width || null,
+        height: payload.height || null,
         ts: Date.now(),
       });
     });

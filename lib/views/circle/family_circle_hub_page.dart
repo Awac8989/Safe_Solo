@@ -3,8 +3,11 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/providers/app_provider.dart';
+import '../../core/widgets/top_toast.dart';
 import '../../services/api_service.dart';
+import '../../services/chat_service.dart';
 import '../../services/family_circle_service.dart';
+import '../messenger/messenger_page.dart';
 
 /// Màn hình Vòng Tròn Gia Đình — hiển thị 100% thành viên thật & Chỉ số An tâm từ Backend
 class FamilyCircleHubPage extends StatefulWidget {
@@ -58,6 +61,73 @@ class _FamilyCircleHubPageState extends State<FamilyCircleHubPage> {
     try {
       await launchUrl(uri);
     } catch (_) {}
+  }
+
+  Future<void> _openFamilyGroupChat() async {
+    final provider = context.read<AppProvider>();
+    try {
+      final room = await ChatService.instance.getOrCreateFamilyRoom(
+        token: provider.authToken,
+        userId: provider.user?.id,
+      );
+      if (!mounted) return;
+      final roomId = (room['id'] ?? room['_id'] ?? '').toString();
+      if (roomId.isEmpty) return;
+      final rawParticipants = room['participants'] is List ? room['participants'] as List : const [];
+      final participants = rawParticipants
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RealChatRoomScreen(
+            roomId: roomId,
+            roomTitle: (room['displayTitle'] ?? room['title'] ?? 'Gia đình SafeSolo').toString(),
+            roomType: 'GROUP',
+            isFamilyRoom: true,
+            participants: participants,
+            memberCount: (room['memberCount'] as num?)?.toInt() ?? participants.length,
+            onlineCount: (room['onlineCount'] as num?)?.toInt() ?? 0,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể mở Nhóm Gia đình: $e', icon: Icons.error_outline_rounded);
+      }
+    }
+  }
+
+  Future<void> _openDirectChatWithMember(FamilyMemberProfile member) async {
+    final provider = context.read<AppProvider>();
+    try {
+      final room = await ChatService.instance.getOrCreateDirectRoom(
+        token: provider.authToken,
+        userId: provider.user?.id,
+        targetUserId: member.userId,
+        targetPhone: (member.userId == null || member.userId!.isEmpty) ? member.phone : null,
+      );
+      if (!mounted) return;
+      final roomId = (room['id'] ?? room['_id'] ?? '').toString();
+      if (roomId.isEmpty) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RealChatRoomScreen(
+            roomId: roomId,
+            roomTitle: member.name,
+            roomType: 'DIRECT',
+            peerId: member.userId,
+            peerPhone: member.phone,
+            peerOnline: member.isOnline,
+            isFamilyContact: true,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể nhắn tin trực tiếp: $e', icon: Icons.info_outline_rounded);
+      }
+    }
   }
 
   @override
@@ -120,7 +190,26 @@ class _FamilyCircleHubPageState extends State<FamilyCircleHubPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                key: const Key('family_circle_open_group_chat_btn'),
+                onPressed: _openFamilyGroupChat,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF059669),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                icon: const Icon(Icons.forum_rounded, size: 19),
+                label: const Text(
+                  'Mở Nhóm Chat Gia Đình trong Messenger',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
             if (members.isEmpty)
               Container(
                 padding: const EdgeInsets.all(20),
@@ -209,6 +298,12 @@ class _FamilyCircleHubPageState extends State<FamilyCircleHubPage> {
               ],
             ),
           ),
+          if (!isSelf && (member.userId != null || member.phone.isNotEmpty))
+            IconButton(
+              tooltip: 'Nhắn tin',
+              icon: const Icon(Icons.chat_bubble_rounded, color: Color(0xFF60A5FA)),
+              onPressed: () => _openDirectChatWithMember(member),
+            ),
           if (!isSelf && member.phone.isNotEmpty)
             IconButton(
               tooltip: 'Gọi điện',

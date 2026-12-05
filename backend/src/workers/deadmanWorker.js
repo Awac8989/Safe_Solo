@@ -247,6 +247,8 @@ function startDeadManWorker(io) {
 
           const welfarePayload = {
             targetUserId: String(user._id),
+            targetName: user.fullName,
+            targetPhone: user.phoneNumber,
             fullName: user.fullName,
             phoneNumber: user.phoneNumber,
             personaType: user.personaType,
@@ -285,11 +287,39 @@ function startDeadManWorker(io) {
           } catch (_) {}
 
           // Gửi thẻ Hỏi thăm nhẹ tới đúng danh sách Người bảo hộ thật (KHÔNG hú còi SOS!)
+          // + Đồng bộ thẻ WELFARE_CHECK vào Nhóm Chat Gia đình để cả nhà nhìn thấy và phản hồi 1 chạm
           try {
             const guardians = await resolveGuardiansForUser(user._id);
+            const registeredGuardianIds = [];
             for (const g of guardians || []) {
               if (g.userId && String(g.userId) !== String(user._id)) {
+                registeredGuardianIds.push(String(g.userId));
                 io?.to(`user:${g.userId}`).emit('GUARDIAN_WELFARE_CHECK', welfarePayload);
+              }
+            }
+            if (registeredGuardianIds.length > 0) {
+              const chatService = require('../services/chatService');
+              const familyRoom = await chatService.syncFamilyRoomParticipants(String(user._id), io);
+              if (familyRoom) {
+                const welfareCard = await chatService.createMessage(
+                  familyRoom._id,
+                  null,
+                  'SAFETY_CARD',
+                  welfarePayload.message,
+                  {
+                    cardType: 'WELFARE_CHECK',
+                    targetUserId: String(user._id),
+                    targetName: user.fullName,
+                    targetPhone: user.phoneNumber || '',
+                    overdueMinutes,
+                    batteryLevel: user.batteryLevel,
+                    approxAddress: user.approxAddress || '',
+                    location: user.lastKnownLocation || null,
+                    sentAt: toIso(now),
+                    responses: [],
+                  },
+                );
+                await chatService.broadcastMessage(io, familyRoom._id, welfareCard);
               }
             }
           } catch (gErr) {

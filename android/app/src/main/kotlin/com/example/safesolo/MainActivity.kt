@@ -46,6 +46,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val METHOD_CHANNEL = "com.example.safesolo/watch_native"
     private val EVENT_CHANNEL = "com.example.safesolo/watch_sensors"
+    private val CALL_MEDIA_EVENT_CHANNEL = "com.example.safesolo/call_media_stream"
     private val AUTH_METHOD_CHANNEL = "com.example.safesolo/auth_native"
 
     private var sensorManager: SensorManager? = null
@@ -90,6 +91,10 @@ class MainActivity : FlutterActivity() {
     private val REQ_CODE_PICK_RINGTONE = 2027
     private val REQ_CODE_PICK_MUSIC_FILE = 2028
     private val REQ_CODE_VOICE_DICTATION = 2029
+    private val REQ_CODE_CAMERA_STREAM = 1012
+    private var pendingCameraFacing: String = "back"
+    private var pendingCameraQuality: String? = null
+    private var pendingCameraIncludeB64: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,6 +119,14 @@ class MainActivity : FlutterActivity() {
         } else if (requestCode == 1003) {
             pendingCallPermissionResult?.success(granted)
             pendingCallPermissionResult = null
+        } else if (requestCode == REQ_CODE_CAMERA_STREAM && granted) {
+            // Nhóm 48: Tự động bật lại Camera HD ngay khi người dùng bấm Cho phép quyền Camera
+            FieldCameraStreamer.start(
+                this,
+                facing = pendingCameraFacing,
+                quality = pendingCameraQuality,
+                includeBase64 = pendingCameraIncludeB64
+            )
         }
     }
 
@@ -561,12 +574,49 @@ class MainActivity : FlutterActivity() {
                     }
                     "startFieldCameraStream" -> {
                         val facing = call.argument<String>("facing") ?: "back"
+                        val quality = call.argument<String>("quality")
+                        val includeBase64 = call.argument<Boolean>("includeBase64") ?: true
                         if (!FieldCameraStreamer.hasCameraPermission(this)) {
-                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1003)
+                            pendingCameraFacing = facing
+                            pendingCameraQuality = quality
+                            pendingCameraIncludeB64 = includeBase64
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.CAMERA),
+                                REQ_CODE_CAMERA_STREAM
+                            )
                             result.success(mapOf("started" to false, "code" to "PERMISSION_REQUESTED"))
                         } else {
-                            result.success(FieldCameraStreamer.start(this, facing))
+                            result.success(
+                                FieldCameraStreamer.start(
+                                    this,
+                                    facing = facing,
+                                    quality = quality,
+                                    includeBase64 = includeBase64
+                                )
+                            )
                         }
+                    }
+                    "setFieldCameraQuality" -> {
+                        val quality = call.argument<String>("quality") ?: "HD"
+                        result.success(FieldCameraStreamer.setQualityPreset(this, quality))
+                    }
+                    "setFieldCameraTorch" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        result.success(FieldCameraStreamer.setTorch(enabled))
+                    }
+                    "setCallKeepScreenOn" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            try {
+                                if (enabled) {
+                                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                } else {
+                                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        result.success(true)
                     }
                     "switchFieldCamera" -> {
                         if (!FieldCameraStreamer.hasCameraPermission(this)) {
@@ -1111,6 +1161,18 @@ class MainActivity : FlutterActivity() {
                     stopSensorListening()
                     WatchNativeBridgeBus.attachEventSink(null)
                     eventSink = null
+                }
+            })
+
+        // Nhóm 48: Kênh EventChannel tách riêng cho luồng Video/Audio SafeCall (chống mất luồng khi sensor/NFC hủy)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, CALL_MEDIA_EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    WatchNativeBridgeBus.attachCallMediaSink(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    WatchNativeBridgeBus.attachCallMediaSink(null)
                 }
             })
     }

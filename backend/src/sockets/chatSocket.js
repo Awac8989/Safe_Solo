@@ -228,6 +228,15 @@ function initializeChatSocket(io) {
           metadata || null,
         );
 
+        // Extend Dead-Man countdown when sending safe check-in or family status pulse card over socket
+        const cardType = String(metadata?.cardType || '').toUpperCase();
+        if (
+          messageType === 'SAFETY_CARD' &&
+          ['SAFE_CHECKIN', 'FAMILY_STATUS_PULSE', 'MEDICATION_TAKEN'].includes(cardType)
+        ) {
+          await chatService._extendUserSafetyDeadline(socket.userId);
+        }
+
         // Broadcast to room AND every participant's user:<id> room
         await chatService.broadcastMessage(io, roomId, message);
 
