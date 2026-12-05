@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "nodemon server.js",
     "start": "node server.js",
+    "test": "node --test tests/nhom*.test.js",
     "seed:demo-users": "node scripts/seedDemoUsers.js",
     "migrate:encrypt-sensitive": "node scripts/migrateLegacySensitiveData.js"
   },

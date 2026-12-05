@@ -80,3 +80,9 @@ scratch/
 tools/
 *.exe
 ~$*
+
+# Thesis Word outputs & local thesis builder scripts
+/*.docx
+scripts/thesis_220/
+__pycache__/
+**/__pycache__/

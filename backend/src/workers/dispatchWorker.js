@@ -235,7 +235,7 @@ async function processDispatchLifecycle() {
             },
             { issuedBy: 'DispatchWorker', replaceKey: 'RESCUE_HUD' },
           );
-        } catch (_) {}
+        } catch (_) { }
 
         console.log(
           `[DispatchWorker] Incident ${incident._id} escalated to 115 emergency services`,
@@ -314,7 +314,7 @@ async function processDispatchLifecycle() {
                   },
                   { issuedBy: 'DispatchWorker', replaceKey: 'HERO_WELFARE_PING', ttlMs: 45000 },
                 );
-              } catch (_) {}
+              } catch (_) { }
               continue;
             }
 
@@ -473,7 +473,7 @@ async function processDispatchLifecycle() {
             },
             { issuedBy: 'HeroShield Watchdog', replaceKey: 'HEROSHIELD_DUE', ttlMs: 5 * 60 * 1000 },
           );
-        } catch (_) {}
+        } catch (_) { }
       }
     } catch (shieldErr) {
       console.error('[DispatchWorker] HeroShield on-scene watchdog error:', shieldErr.message);
@@ -578,7 +578,7 @@ async function processDispatchLifecycle() {
                   },
                   { issuedBy: 'PHTLS Watchdog', replaceKey: 'TOURNIQUET_ALERT' },
                 );
-              } catch (_) {}
+              } catch (_) { }
             }
           }
         } else if (elapsedMinutes >= maxSafeMinutes) {
@@ -620,7 +620,7 @@ async function processDispatchLifecycle() {
                   },
                   { issuedBy: 'PHTLS Watchdog', replaceKey: 'TOURNIQUET_ALERT' },
                 );
-              } catch (_) {}
+              } catch (_) { }
             }
           }
         }

@@ -1367,11 +1367,10 @@ function DispatchCenter() {
                       const score = Number(ml.ambushRiskScore || 0);
                       const high = score >= 60;
                       return (
-                        <div className={`rounded-xl border p-3 text-xs space-y-1.5 ${
-                          high
-                            ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
-                            : "border-emerald-500/30 bg-emerald-950/20 text-emerald-200"
-                        }`}>
+                        <div className={`rounded-xl border p-3 text-xs space-y-1.5 ${high
+                          ? "border-rose-500/40 bg-rose-950/30 text-rose-200"
+                          : "border-emerald-500/30 bg-emerald-950/20 text-emerald-200"
+                          }`}>
                           <div className="flex items-center justify-between font-bold">
                             <span className="flex items-center gap-1.5">
                               <Brain className="h-3.5 w-3.5" />

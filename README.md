@@ -3,49 +3,71 @@
 > *Hệ sinh thái Cứu hộ Đa nền tảng: Flutter Mobile (Android/iOS) • Samsung Galaxy Watch 5 (Wear OS 4.0) • Web Admin Dispatch Portal • Cloud Backend Node.js / MongoDB • SoloCare AI & DSP Signal Processing*
 
 <p align="center">
-  <a href="https://awac8989.github.io/Safe_Solo/"><img src="https://img.shields.io/badge/🌐_Official_Showcase_Website-awac8989.github.io%2FSafe__Solo-EF4444?style=for-the-badge&logo=googlechrome&logoColor=white" alt="SafeSolo Showcase Website" /></a>
+  <a href="https://safesolo-102342.eastasia.cloudapp.azure.com"><img src="https://img.shields.io/badge/☁️_Azure_Web_Admin_TOC-LIVE_24%2F7-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white" alt="Azure Live 24/7" /></a>
+  <a href="https://safesolo-102342.eastasia.cloudapp.azure.com/api/health"><img src="https://img.shields.io/badge/⚡_Backend_API_Health-HTTP_200_OK-10B981?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Azure API Health" /></a>
+  <a href="https://awac8989.github.io/Safe_Solo/"><img src="https://img.shields.io/badge/🌐_Showcase_Website-GitHub_Pages-EF4444?style=for-the-badge&logo=googlechrome&logoColor=white" alt="SafeSolo Showcase Website" /></a>
   <a href="https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html"><img src="https://img.shields.io/badge/📽️_Slide_Bảo_Vệ_F11-Interactive_Deck-F59E0B?style=for-the-badge&logo=slideshare&logoColor=white" alt="Slide Bảo Vệ F11" /></a>
-  <a href="https://awac8989.github.io/Safe_Solo/BANG_TONG_HOP_TEST_CASES_CHI_TIET_TAT_CA_TINH_NANG_SAFESOLO.xlsx"><img src="https://img.shields.io/badge/🧪_Master_Tests-513%2F513_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="Tests Passing" /></a>
-  <a href="#-phân-hệ-nghiệp-vụ-và-phác-đồ"><img src="https://img.shields.io/badge/🏥_Phân_hệ-128_Chuyên_Khoa-06B6D4?style=for-the-badge&logo=hospital&logoColor=white" alt="Phân hệ y tế" /></a>
-  <a href="#-131-phác-đồ-chống-chỉ-định-tử-vong"><img src="https://img.shields.io/badge/⚠️_Phác_đồ_Chống_Chỉ_Định-131_Phác_đồ-8B5CF6?style=for-the-badge&logo=shield&logoColor=white" alt="Phác đồ chống chỉ định" /></a>
+  <a href="https://awac8989.github.io/Safe_Solo/TEST_CASE_MATRIX_INTERACTIVE.html"><img src="https://img.shields.io/badge/🧪_Automated_Tests-457%2F457_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="Tests Passing" /></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Flutter-3.24+-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Flutter" />
-  <img src="https://img.shields.io/badge/Wear_OS-4.0_OneUI-4285F4?style=for-the-badge&logo=wear-os&logoColor=white" alt="Wear OS" />
-  <img src="https://img.shields.io/badge/Node.js-18.x_%2F_20.x-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js" />
-  <img src="https://img.shields.io/badge/MongoDB-Atlas_%2F_Mongoose-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB" />
-  <img src="https://img.shields.io/badge/Socket.IO-4.8.x-010101?style=for-the-badge&logo=socketdotio&logoColor=white" alt="Socket.IO" />
-  <img src="https://img.shields.io/badge/React_19-Vite_%2B_TanStack-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React Vite" />
-  <img src="https://img.shields.io/badge/AI_Engine-SoloCare_AI_24%2F7-10B981?style=for-the-badge&logo=openai&logoColor=white" alt="SoloCare AI" />
-  <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License" />
+  <img src="https://img.shields.io/badge/Flutter_3-Dart_3.9-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Flutter" />
+  <img src="https://img.shields.io/badge/Wear_OS-4.0_Watch_5-4285F4?style=for-the-badge&logo=wear-os&logoColor=white" alt="Wear OS" />
+  <img src="https://img.shields.io/badge/Node.js-20_LTS_%2B_Express_4.22-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js" />
+  <img src="https://img.shields.io/badge/MongoDB_7-2dsphere_%2B_Redis_BullMQ-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB" />
+  <img src="https://img.shields.io/badge/React_19-TanStack_%2B_MapLibre_GL-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React 19" />
+  <img src="https://img.shields.io/badge/Edge_TinyML-TFLite_%2B_6_ML_Models-FF6F00?style=for-the-badge&logo=tensorflow&logoColor=white" alt="TFLite ML" />
+  <img src="https://img.shields.io/badge/Security-8_Shields_%2B_AES--256--GCM-8B5CF6?style=for-the-badge&logo=shield&logoColor=white" alt="Security" />
 </p>
 
 ---
 
-## 🚀 CỔNG TRUY CẬP TRỰC TUYẾN & TÀI NGUYÊN KHÓA LUẬN
-> 🌐 **Website Giới thiệu & Trình Mô phỏng Tác chiến Cứu nạn Trực tuyến:**  
-> 👉 [https://awac8989.github.io/Safe_Solo/](https://awac8989.github.io/Safe_Solo/) *(Tích hợp Live Emergency Pipeline Simulator, Âm thanh Báo động Web Audio, Bộ lọc 128 Phân hệ & 131 Phác đồ chống tử vong, Thư viện 36 Màn hình thiết bị thật)*
->
-> 📽️ **Slide Thuyết trình Bảo vệ Khóa luận (Chế độ F11 Toàn màn hình):**  
-> 👉 [https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html](https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html)
->
-> 🧪 **Bảng Tổng hợp 513 Test Cases Chi tiết (File Excel chính thức):**  
-> 👉 [Tải file BANG_TONG_HOP_TEST_CASES_CHI_TIET_TAT_CA_TINH_NANG_SAFESOLO.xlsx](docs/BANG_TONG_HOP_TEST_CASES_CHI_TIET_TAT_CA_TINH_NANG_SAFESOLO.xlsx) *(466 KB - 100% PASS)*
+## ☁️ TRUY CẬP HỆ THỐNG LIVE 24/7 TRÊN MICROSOFT AZURE & TÀI KHOẢN KIỂM THỬ HỘI ĐỒNG
+
+Hệ thống **SafeSolo** (Backend Node.js + Socket.IO + Workers + Telegram Bot `@SFESOLOBot` + Cổng Quản trị Web Admin TOC + MongoDB) đang được triển khai vận hành **24/7 qua HTTPS trên Microsoft Azure** để Quý Thầy/Cô Hội đồng có thể truy cập và kiểm thử trực tiếp:
+
+| Thành phần triển khai | Đường dẫn truy cập trực tuyến (HTTPS) | Ghi chú |
+| :--- | :--- | :--- |
+| **Cổng Điều hành Web Admin TOC (Azure 24/7)** | 👉 [https://safesolo-102342.eastasia.cloudapp.azure.com](https://safesolo-102342.eastasia.cloudapp.azure.com) | Bản đồ GIS MapLibre GL, Hàng đợi SOS, KYC 6 Ngạch, AI Copilot, Công văn A4 HMAC, 8 Lá chắn bảo mật |
+| **Kiểm tra Trạng thái Máy chủ API (Health Check)** | 👉 [https://safesolo-102342.eastasia.cloudapp.azure.com/api/health](https://safesolo-102342.eastasia.cloudapp.azure.com/api/health) | Trả về JSON thời gian hoạt động (uptime) & trạng thái kết nối MongoDB |
+| **Địa chỉ API cho Mobile / Watch 5** | `https://safesolo-102342.eastasia.cloudapp.azure.com/api` | Nhập trực tiếp trong mục *Cài đặt → Máy chủ Backend* trên ứng dụng Flutter |
+| **Trang Giới thiệu & Mô phỏng (GitHub Pages)** | 👉 [https://awac8989.github.io/Safe_Solo/](https://awac8989.github.io/Safe_Solo/) | Trình mô phỏng trực quan và thư viện ảnh thiết bị thật |
+| **Slide Thuyết trình Bảo vệ (F11)** | 👉 [https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html](https://awac8989.github.io/Safe_Solo/SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html) | Bộ slide tương tác thuyết trình trước Hội đồng |
+| **Ma trận 245 Kịch bản Kiểm thử (HTML & Excel)** | 👉 [Ma trận HTML tương tác](https://awac8989.github.io/Safe_Solo/TEST_CASE_MATRIX_INTERACTIVE.html) · [Tải file Excel (.xlsx)](docs/KICH_BAN_TEST_CASE_TOAN_HE_THONG_SAFESOLO_CHI_TIET.xlsx) | 245 kịch bản đặc tả siêu chi tiết ánh xạ 457/457 test tự động PASS |
+
+### 🔐 Tài khoản Đăng nhập Cổng Quản trị Web Admin TOC (Azure Live)
+
+> Truy cập [https://safesolo-102342.eastasia.cloudapp.azure.com](https://safesolo-102342.eastasia.cloudapp.azure.com) và đăng nhập bằng một trong 03 vai trò phân quyền RBAC sau:
+
+| Vai trò (RBAC) | Email đăng nhập | Mật khẩu | Quyền hạn chính |
+| :--- | :--- | :--- | :--- |
+| **Tổng Chỉ Huy (`Super Admin`)** | `admin@safesolo.vn` | `admin123` | Toàn quyền bản đồ TOC, điều phối 115, Công văn A4 ký số, 8 Lá chắn bảo mật, xoay khóa AES-256, PDPD & chính sách động |
+| **Trưởng Ca Điều Phối (`Dispatcher`)** | `dispatch@safesolo.vn` | `dispatch123` | Tiếp nhận sự cố SOS P0–P3, điều động Hiệp sĩ 6 Ngạch, theo dõi sinh hiệu Watch 5, thảm họa MCI & AI Copilot |
+| **Kiểm Duyệt Viên (`Moderator`)** | `moderator@safesolo.vn` | `mod123` | Thẩm định hồ sơ KYC 6 Ngạch Hiệp sĩ tình nguyện, rà soát hồ sơ y tế & báo cáo sự cố cộng đồng |
+
+### 📱 Tài khoản Kiểm thử Ứng dụng Di động & Telegram Bot (`@SFESOLOBot`)
+
+| Vai trò sử dụng | Số điện thoại | Tên hiển thị | Ghi chú kiểm thử |
+| :--- | :--- | :--- | :--- |
+| **Người dùng / Nạn nhân** | `0908889999` | Nguyễn Văn An | Điểm danh 7 cơ chế, Quả cầu sinh tồn, Mã PIN chống cưỡng ép (`Duress PIN` demo: `9999`), Hộ tống hành trình |
+| **Hiệp sĩ Cứu hộ (Đã duyệt KYC)** | `0913843958` | Đoàn Minh Quân | Trực chiến Radar 2dsphere, nhận ca Atomic Lock, dẫn đường, bàn giao lâm sàng SBAR (QR) |
+| **Người bảo hộ (Gia đình)** | `0901112222` | Người bảo hộ | Nhận cảnh báo đa kênh, liên kết Telegram Bot `@SFESOLOBot` qua mã QR 2 chiều |
 
 ---
 
-## 📌 THÔNG TIN ĐỒ ÁN TỐT NGHIỆP
-* **Tên đề tài:** Thiết kế và xây dựng hệ thống cảnh báo khẩn cấp tự động và điều phối cứu hộ thời gian thực - SafeSolo
-* **Sinh viên thực hiện:** **Đoàn Minh Quân**
-* **Mã số sinh viên:** **2224801030137**
-* **Lớp:** **KTPM03**
-* **Chuyên ngành:** Kỹ thuật Phần mềm (Software Engineering)
-* **Khóa học:** 2022 - 2026
+## 📌 THÔNG TIN BÁO CÁO TỐT NGHIỆP
+* **Đơn vị đào tạo:** Trường Đại học Thủ Dầu Một (TDMU) – **Viện Công nghệ số**
+* **Tên đề tài:** Thiết kế và xây dựng hệ thống cảnh báo khẩn cấp tự động và điều phối cứu hộ thời gian thực – SafeSolo
+* **Sinh viên thực hiện:** **Đoàn Minh Quân** — **MSSV:** `2224801030137` — **Lớp:** `D22KTPM03` (`KTPM03`)
+* **Ngành / Chương trình đào tạo:** Kỹ thuật phần mềm (Khóa `2022 – 2026`)
+* **Giảng viên hướng dẫn:** **Cao Thanh Xuân**
 
-### 📚 TÀI LIỆU NGHIỆP VỤ & HÀNH LANG PHÁP LÝ CHÍNH THỨC
-* [Quy trình Vận hành Thực tế & Pháp lý Ngoại viện (Zero Blind Spots)](docs/QUY_TRINH_VAN_HANH_THUC_TE_VA_PHAP_LY_NGOAI_VIEN.md): **Căn cứ pháp lý Điều 87 Luật Khám bệnh, chữa bệnh 2023, Điều 132/23 BLHS, 6 luồng tác chiến người dùng thực, kịch bản chống bẫy cướp và ranh giới đỏ hành nghề.**
-* [Tài liệu Đặc tả Nghiệp vụ Cứu hộ Toàn diện](docs/QUY_TRINH_NGHIEP_VU_CUU_HO_THUC_TE_TOAN_DIEN.md): **Đặc tả chuyên sâu 24 kịch bản thực tế, Skill-Based Dispatch và SBAR 115 Handoff.**
+### 📚 TÀI LIỆU KỸ THUẬT & BẢO VỆ CHÍNH THỨC (`docs/`)
+* [Cẩm nang Bảo vệ Đồ án Tốt nghiệp Toàn diện](docs/CAM_NANG_BAO_VE_DO_AN_TOT_NGHIEP_DIEM_10.md) — Kiến trúc, pháp lý Việt Nam (Luật KCB 2023, NĐ 13/2023/NĐ-CP) & bộ câu hỏi vấn đáp Hội đồng.
+* [Kịch bản Demo Thực tế 3 Thiết bị Thật](docs/KICH_BAN_DEMO_THUC_TE_3_THIET_BI_SAFESOLO.md) — Quy trình trình diễn Samsung Galaxy A71, Galaxy A53 5G, Galaxy Watch 5 & Web Admin TOC.
+* [Hướng dẫn Triển khai 24/7 trên Microsoft Azure](docs/HUONG_DAN_TRIEN_KHAI_AZURE_24_7.md) — Docker Compose, Caddy HTTPS tự động, Azure Blob Storage & sao lưu định kỳ.
+* [Báo cáo Thực nghiệm 06 Mô hình Học máy (ML-0 đến ML-5)](docs/ML_MODEL_BENCHMARK_SUMMARY.md) — Kết quả đối chiếu đa thuật toán từ pipeline tái lập `scripts/ml/train_all_safesolo_ml.py`.
+* [Đặc tả 245 Kịch bản Kiểm thử Toàn hệ thống](docs/KICH_BAN_TEST_CASE_TOAN_HE_THONG_SAFESOLO_CHI_TIET.md) — Kèm [File Excel (.xlsx)](docs/KICH_BAN_TEST_CASE_TOAN_HE_THONG_SAFESOLO_CHI_TIET.xlsx) và [Ma trận HTML tương tác](docs/TEST_CASE_MATRIX_INTERACTIVE.html).
 
 ---
 
@@ -353,7 +375,7 @@ Trong kỷ nguyên đô thị hóa và xu hướng sống độc thân (solo liv
 
 ## 📸 BỘ SƯU TẬP ẢNH CHỤP THỰC TẾ CHỨC NĂNG (DEMO SCREENSHOTS GALLERY)
 
-> 💡 **Tài liệu đặc tả siêu chi tiết toàn bộ 45 màn hình:** Xem chi tiết tại [**`docs/DANH_SACH_TINH_NANG_VA_MAN_HINH_CHI_TIET.md`**](docs/DANH_SACH_TINH_NANG_VA_MAN_HINH_CHI_TIET.md).  
+> 💡 **Ma trận kiểm thử tương tác toàn bộ chức năng & màn hình:** Xem chi tiết tại [**`docs/TEST_CASE_MATRIX_INTERACTIVE.html`**](docs/TEST_CASE_MATRIX_INTERACTIVE.html) và [**`docs/KICH_BAN_TEST_CASE_TOAN_HE_THONG_SAFESOLO_CHI_TIET.md`**](docs/KICH_BAN_TEST_CASE_TOAN_HE_THONG_SAFESOLO_CHI_TIET.md).  
 > Toàn bộ ảnh chụp thực tế đã được chuẩn hóa độ phân giải cao và lưu trữ trong thư mục [`docs/screenshots/`](docs/screenshots/).
 
 ### A. Giao diện Ứng dụng Di động SafeSolo (Flutter Mobile App - 29 Màn hình)
@@ -463,13 +485,15 @@ npm run dev
 > ```
 > Ứng dụng đã được tích hợp sẵn quyền `android:usesCleartextTraffic="true"` và `<uses-permission android:name="android.permission.INTERNET" />` để liên lạc thông suốt.
 
-#### B. Khởi chạy Trung tâm Điều phối Web Admin (React 18 • Vite)
+#### B. Khởi chạy Trung tâm Điều phối Web Admin (React 19 • TanStack Start • Vite)
 ```bash
 cd web-admin
 npm install
 npm run dev
 
-# Cổng truy cập Web Admin: http://localhost:8080
+# Cổng truy cập Web Admin cục bộ: http://localhost:5173
+# Hoặc truy cập trực tiếp bản triển khai 24/7 trên Microsoft Azure:
+# https://safesolo-102342.eastasia.cloudapp.azure.com
 ```
 
 #### C. Khởi chạy Ứng dụng Di động SafeSolo (Flutter Mobile)
@@ -489,37 +513,21 @@ flutter run -d <wear-os-device-id> --route /wear-os
 
 ## 🧪 HỆ THỐNG KIỂM THỬ TỰ ĐỘNG & CHẤT LƯỢNG MÃ NGUỒN
 
-Dự án được bảo chứng chất lượng nghiêm ngặt với bộ kiểm thử tự động toàn diện:
+Dự án được kiểm chứng toàn diện với **457/457 ca kiểm thử tự động PASS (100%)** và **245 kịch bản kiểm thử đặc tả chi tiết**:
 
-### 1. Kết quả Kiểm thử Tự động (Flutter Test Suite)
+### 1. Kiểm thử Tự động Ứng dụng Di động & Đồng hồ (`flutter test` — 372/372 PASS trên 65 tệp)
 ```bash
 flutter test
 ```
-* **Toàn bộ 100% Tests ĐẠT (PASS)** trên toàn bộ các bộ kiểm thử:
-  - `circle_orbit_and_shield_test.dart`: Kiểm thử Quỹ đạo Orbit, Thanh Khóa đêm, Buồng lái hộ tống ảo, Bưu thiếp AI Capsule và trang Alive Circle.
-  - `home_checkin_comprehensive_test.dart`: Kiểm thử Quả cầu an toàn, Bộ đếm giờ Dead-man, Thẻ người bảo hộ online, Các phím chọn tâm trạng và thẻ sức khỏe.
-  - `disaster_alert_test.dart`: Kiểm thử tiếp nhận và render banner cảnh báo thiên tai khẩn cấp.
-  - `accident_report_page_test.dart`: Kiểm thử bố cục và luồng gửi tin báo sự cố tai nạn.
-  - `auth_portal_redesign_test.dart`: Kiểm thử chọn tài khoản Google/Telegram và hoàn tất hồ sơ an toàn.
-  - `ai_signal_processor_test.dart`: Kiểm thử lọc Butterworth, dò đỉnh BPM, tính SpO2, gia tốc SVM và Shake-to-SOS.
-  - `hrv_stroke_test.dart`: Kiểm thử phân tích biến thiên nhịp tim HRV và mô hình dự đoán đột quỵ / AFib.
-  - `solocare_ai_test.dart`: Kiểm thử khởi tạo trợ lý SoloCare AI và nhịp metronome CPR.
-  - `walkie_talkie_test.dart`: Kiểm thử bộ đàm Push-to-Talk và luồng âm thanh khẩn cấp.
-  - `fake_call_test.dart`: Kiểm thử bộ đếm giây và kịch bản cuộc gọi thoát hiểm.
-  - `watch_sync_manager_test.dart`: Kiểm thử giao thức SSWP v1.0 và đồng bộ hóa hai chiều.
-  - `galaxy_watch5_interface_test.dart`: Kiểm thử 7 màn hình tròn Wear OS One UI Watch.
-  - `defense_demo_sandbox_test.dart`: Kiểm thử Hộp cát Trình diễn Hội đồng (Defense Demo Sandbox), ma trận viễn thám HUD, 4 kịch bản bơm sự kiện khẩn cấp và bảng số liệu khoa học.
-  - `lockscreen_medical_and_offline_sos_test.dart`: Kiểm thử Thẻ Y tế Cấp cứu Màn hình Khóa chuẩn ICE, Mã QR Cấp cứu 115 độ tương phản cao, và cơ chế phát SMS GSM Ngoại tuyến khi mất mạng.
-
-### 2. Phân tích Chất lượng Mã nguồn Tĩnh (Static Code Analysis)
+### 2. Kiểm thử Tự động Máy chủ Backend (`npm test` — 13 bộ Nhóm 29–43 / 85/85 PASS)
 ```bash
-flutter analyze lib/
+cd backend && npm test
 ```
+### 3. Kiểm thử Chịu tải Máy chủ (Grafana k6) & Build Production Web Admin
+```bash
+cd web-admin && npm run build   # 2.792 modules, 0 lỗi TypeScript
+# Bộ kịch bản chịu tải Grafana k6 nằm tại: backend/tests/k6/ (p95 = 84,5 ms @ 100 VUs)
 ```
-Analyzing lib...
-No issues found! (ran in 48.9s)
-```
-* **0 Lỗi cú pháp (Errors)**, **0 Cảnh báo (Warnings)**, tuân thủ tuyệt đối quy chuẩn mã nguồn Dart & Flutter Linter.
 
 ---
 
@@ -527,53 +535,46 @@ No issues found! (ran in 48.9s)
 
 ```
 SafeSolo/
-├── android/                         # Cấu hình Gradle, quyền hệ thống và mã nguồn gốc Android
-│   └── app/src/main/AndroidManifest.xml  # Khai báo quyền 24/7, Doze bypass, cleartext & intents
-├── assets/                          # Âm thanh còi hú, kịch bản Fake Call, âm metronome CPR, icon
-├── backend/                         # Máy chủ điều phối Node.js Express REST API & Socket.IO
-│   ├── docker-compose.yml           # Cấu hình triển khai nhanh Docker Compose
-│   ├── Dockerfile                   # Docker image tiêu chuẩn sản xuất
-│   ├── scripts/                     # Kịch bản nạp dữ liệu demo và kiểm thử API
-│   ├── src/
-│   │   ├── controllers/             # Bộ điều khiển SOS, Auth, User, KYC, Admin Portal, Hazard
-│   │   ├── models/                  # Mongoose Schemas (User, EmergencyLog, DisasterAlert, ...)
-│   │   ├── routes/                  # Định tuyến REST APIs
-│   │   ├── services/                # sosService, notificationService, heroRadarService, ...
-│   │   └── workers/                 # deadmanWorker, duressWorker
-│   └── server.js                    # Điểm khởi chạy máy chủ Backend (Port 4000)
-├── docs/                            # Tài liệu đặc tả kỹ thuật và học thuật đồ án
-│   ├── screenshots/                 # 22+ ảnh chụp thực tế màn hình Mobile App & Web Admin
-│   ├── TEST_CASES.md                # Ma trận kiểm thử toàn diện hệ thống
-│   └── thuat-toan-ai-chi-tiet.md    # Đặc tả chi tiết 13 thuật toán AI & DSP
-├── lib/                             # Toàn bộ mã nguồn ứng dụng đa nền tảng Flutter
-│   ├── core/                        # Theme giao diện, hằng số cấu hình, AppProvider quản lý trạng thái
-│   ├── models/                      # User, Contact, DisasterAlert, CircleOrbitMember, SSWP protocol
-│   ├── services/                    # Tầng dịch vụ nghiệp vụ (AI, API, PTT, Smartwatch, Export)
-│   └── views/                       # 5 Tab chính và các màn hình vệ tinh:
-│       ├── home/                    # Tab 1: Điểm danh, Safety Orb, Banner thiên tai Prenn KM 226
-│       ├── circle/                  # Tab 2: Quỹ đạo The Orbit, Khóa đêm, Buồng lái hộ tống ảo
-│       ├── messenger/               # Tab 3: Hộp thư, Bộ đàm PTT, Cuộc gọi thoát hiểm
-│       ├── heroes/                  # Tab 4: Mạng lưới Hiệp sĩ, Bàn tác chiến, Bảng vàng vinh danh
-│       ├── settings/                # Tab 5: Cài đặt, Hạn điểm danh an toàn, Khung giờ yên tĩnh
-│       ├── emergency/               # Bảng trợ lý sơ cứu SoloCare AI Thuần Việt 24/7
-│       ├── auth/                    # Đăng nhập & Thiết lập hồ sơ an toàn ban đầu
-│       ├── community/               # Báo cáo tai nạn & dòng sự kiện hiểm họa
-│       └── wear_os/                 # 7 màn hình tròn Wear OS Samsung Galaxy Watch 5
-├── test/                            # Bộ kiểm thử tự động toàn diện (Unit & Widget tests)
-├── web-admin/                       # Trung tâm điều phối Web Admin Portal (React 18 + Vite)
-├── run_docker_backend.bat           # Script 1-click khởi chạy Backend Docker
-├── run_safesolo_android.bat         # Script 1-click khởi chạy Flutter Mobile App
-└── README.md                        # Tài liệu hướng dẫn toàn diện hệ thống (File này)
+├── .github/workflows/               # CI/CD: Flutter, Backend Node 20, Deploy Azure 24/7, GitHub Pages
+├── android/                         # Mã nguồn gốc Android Kotlin (Foreground Service, SMS GSM, Còi 115dB, BLE, NFC)
+├── assets/models/                   # 03 mô hình Edge TinyML (.tflite) & metadata JSON (ML-0, ML-1, ML-2)
+├── azure/                           # Hạ tầng Azure 24/7 (Bicep IaC, Caddy HTTPS, Docker Compose, Backup script)
+├── backend/                         # Máy chủ Node.js v20 / Express 4.22 / Socket.IO 4.8 / BullMQ
+│   ├── src/models/                  # 49 Mongoose Schemas (chỉ mục 2dsphere & TTL)
+│   ├── src/routes/                  # 32 phân hệ REST API (508 endpoints)
+│   ├── src/services/                # 55 dịch vụ nghiệp vụ, AES-256-GCM, 8 Lá chắn, Telegram 3.0, Gemini RAG
+│   ├── src/ml/                      # Bộ suy luận ML-3, ML-4, ML-5 (mlRuntime.js & models/*.json)
+│   ├── src/workers/                 # 04 Workers: deadmanWorker, dispatchWorker, duressWorker, certWatchdog
+│   ├── scripts/                     # 06 script seed dữ liệu & di trú MongoDB / Azure Blob
+│   └── tests/                       # 13 bộ kiểm thử tự động (nhom29..43) + bộ chịu tải Grafana k6
+├── docs/                            # Tài liệu bảo vệ cuối cùng, Slide F11, 245 Test Cases, GitHub Pages
+│   ├── index.html                   # Trang Showcase trực tuyến
+│   ├── SLIDE_THUYET_TRINH_BAO_VE_KHOA_LUAN_SAFESOLO.html
+│   ├── CAM_NANG_BAO_VE_DO_AN_TOT_NGHIEP_DIEM_10.md
+│   ├── KICH_BAN_DEMO_THUC_TE_3_THIET_BI_SAFESOLO.md
+│   ├── HUONG_DAN_TRIEN_KHAI_AZURE_24_7.md
+│   ├── ML_MODEL_BENCHMARK_SUMMARY.md
+│   ├── KICH_BAN_TEST_CASE_TOAN_HE_THONG_SAFESOLO_CHI_TIET.{md,xlsx,csv}
+│   ├── TEST_CASE_MATRIX_INTERACTIVE.html
+│   └── screenshots/                 # 46 ảnh chụp màn hình thiết bị thật & Web TOC
+├── lib/                             # Mã nguồn ứng dụng Flutter (Mobile + Wear OS 4 Galaxy Watch 5)
+├── scripts/                         # Pipeline huấn luyện 6 mô hình ML (scripts/ml/), sinh 245 Test Cases & Demo orchestrator
+├── test/                            # 65 tệp kiểm thử tự động Flutter (372/372 PASS)
+├── web-admin/                       # Cổng Điều hành Web Admin TOC (React 19, TanStack Start, MapLibre GL)
+├── START_DEMO_KHOALUAN.bat          # Khởi chạy nhanh toàn bộ sân khấu Demo 3 thiết bị + Web TOC
+├── CAI_DAT_VA_CHAY_DEMO.bat         # Build/cài APK mới nhất & cấp quyền tự động cho thiết bị thật
+├── KET_NOI_TAT_CA_THIET_BI.bat      # Tự động kết nối ADB USB (A71, A53) & Wi-Fi (Galaxy Watch 5)
+├── run_docker_backend.bat           # Khởi chạy cụm Backend Docker Compose
+└── README.md                        # Tài liệu tổng quan dự án (tệp này)
 ```
 
 ---
 
 ## 👨‍💻 TÁC GIẢ & BẢN QUYỀN
 
-* **Sinh viên thực hiện:** **Đoàn Minh Quân**
-* **Mã số sinh viên:** **2224801030137**
-* **Lớp:** **KTPM03**
-* **Khoa:** Khoa Công nghệ Thông tin - Chuyên ngành Kỹ thuật Phần mềm
-* **Phiên bản:** **1.0.0 (Release Candidate)**
-* **Năm hoàn thành:** **2026**
-* **Giấy phép:** Bản quyền mã nguồn mở theo giấy phép [MIT License](LICENSE).
+* **Trường:** Trường Đại học Thủ Dầu Một (TDMU) – **Viện Công nghệ số**
+* **Sinh viên thực hiện:** **Đoàn Minh Quân** — **MSSV:** `2224801030137` — **Lớp:** `D22KTPM03` (`KTPM03`)
+* **Ngành / Chương trình đào tạo:** Kỹ thuật phần mềm (Khóa `2022 – 2026`)
+* **Giảng viên hướng dẫn:** **Cao Thanh Xuân**
+* **Phiên bản:** **1.0.0 (Final Graduation Thesis Release — 12/2026)**
+* **Giấy phép:** Bản quyền mã nguồn mở phục vụ nghiên cứu học thuật (MIT License).
