@@ -81,8 +81,9 @@ tools/
 *.exe
 ~$*
 
-# Thesis Word outputs & local thesis builder scripts
+# Thesis Word/Slide outputs & local thesis builder scripts
 /*.docx
+/*.pptx
 scripts/thesis_220/
 __pycache__/
 **/__pycache__/
