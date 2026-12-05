@@ -101,58 +101,62 @@ class CustomBottomNav extends StatelessWidget {
                 child: InkWell(
                   onTap: () => onChanged(item.tab),
                   borderRadius: BorderRadius.circular(AppRadius.lg),
-                  child: SizedBox(
-                    height: 58,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        AnimatedScale(
-                          scale: isActive ? 0.95 : 1,
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOut,
-                          child: AnimatedContainer(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 58),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          AnimatedScale(
+                            scale: isActive ? 0.95 : 1,
                             duration: const Duration(milliseconds: 180),
                             curve: Curves.easeOut,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 7,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              curve: Curves.easeOut,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isActive
+                                    ? activeBg
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(18),
+                                boxShadow: isActive && !isDark ? AppShadows.card : const [],
+                                border: isActive && isDark
+                                    ? Border.all(color: AppDarkColors.border)
+                                    : null,
+                              ),
+                              child: Icon(
+                                isActive ? item.activeIcon : item.icon,
+                                size: 22,
+                                color: isActive
+                                    ? activeColor
+                                    : inactiveColor,
+                              ),
                             ),
-                            decoration: BoxDecoration(
-                              color: isActive
-                                  ? activeBg
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(18),
-                              boxShadow: isActive && !isDark ? AppShadows.card : const [],
-                              border: isActive && isDark
-                                  ? Border.all(color: AppDarkColors.border)
-                                  : null,
-                            ),
-                            child: Icon(
-                              isActive ? item.activeIcon : item.icon,
-                              size: 22,
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.caption.copyWith(
+                              fontSize: 10.5,
+                              letterSpacing: 0.1,
                               color: isActive
                                   ? activeColor
                                   : inactiveColor,
+                              fontWeight: isActive
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyles.caption.copyWith(
-                            fontSize: 10.5,
-                            letterSpacing: 0.1,
-                            color: isActive
-                                ? activeColor
-                                : inactiveColor,
-                            fontWeight: isActive
-                                ? FontWeight.w700
-                                : FontWeight.w600,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

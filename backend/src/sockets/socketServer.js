@@ -79,34 +79,49 @@ function initializeSocket(server) {
     console.log('Socket connected:', socket.id);
 
     // 1. Walkie-Talkie Push-To-Talk (PTT) & WebRTC Room Audio
-    socket.on('ptt:join_channel', ({ channelId, roomId, userId, userName, role }) => {
+    socket.on('ptt:join_channel', async ({ channelId, roomId, userId, userName, role } = {}) => {
       const target = roomId || channelId;
       if (!target) return;
+      if (!socket.userId && !socket.isAdmin && !socket.isWebRtcPeer) {
+        socket.emit('ptt:error', { code: 'UNAUTHORIZED', message: 'Vui lòng đăng nhập để sử dụng Bộ đàm PTT.' });
+        return;
+      }
+      if (roomId && socket.userId && !String(roomId).startsWith('incident_')) {
+        try {
+          await chatService.checkUserAccessToRoom(socket.userId, roomId);
+        } catch (err) {
+          socket.emit('ptt:error', {
+            code: err.details?.code || 'FRIENDSHIP_REQUIRED',
+            message: err.message || 'Bạn cần kết bạn trước khi dùng Bộ đàm trong phòng này.',
+          });
+          return;
+        }
+      }
       socket.join(target);
       socket.to(target).emit('ptt:member_joined', {
-        userId,
+        userId: socket.userId || userId,
         userName,
         role: role || 'member',
         socketId: socket.id,
       });
     });
 
-    socket.on('ptt:talk_start', ({ channelId, roomId, userId, userName, role }) => {
+    socket.on('ptt:talk_start', ({ channelId, roomId, userId, userName, role } = {}) => {
       const target = roomId || channelId;
-      if (!target) return;
+      if (!target || !socket.rooms.has(target)) return;
       socket.to(target).emit('ptt:talk_start', {
-        userId,
+        userId: socket.userId || userId,
         userName,
         role: role || 'member',
         ts: Date.now(),
       });
     });
 
-    socket.on('ptt:audio_chunk', ({ channelId, roomId, userId, userName, role, chunkBase64, mimeType }) => {
+    socket.on('ptt:audio_chunk', ({ channelId, roomId, userId, userName, role, chunkBase64, mimeType } = {}) => {
       const target = roomId || channelId;
-      if (!target || !chunkBase64) return;
+      if (!target || !chunkBase64 || !socket.rooms.has(target)) return;
       socket.to(target).emit('ptt:audio_chunk', {
-        userId,
+        userId: socket.userId || userId,
         userName,
         role: role || 'member',
         chunkBase64,
@@ -115,11 +130,11 @@ function initializeSocket(server) {
       });
     });
 
-    socket.on('ptt:talk_end', ({ channelId, roomId, userId, userName, role, durationSeconds }) => {
+    socket.on('ptt:talk_end', ({ channelId, roomId, userId, userName, role, durationSeconds } = {}) => {
       const target = roomId || channelId;
-      if (!target) return;
+      if (!target || !socket.rooms.has(target)) return;
       socket.to(target).emit('ptt:talk_end', {
-        userId,
+        userId: socket.userId || userId,
         userName,
         role: role || 'member',
         durationSeconds: durationSeconds || 0,
@@ -236,27 +251,98 @@ function initializeSocket(server) {
       }
     });
 
-    // 3. SafeCall 2-Way Voice & Video Calling (Galaxy A53 <-> Galaxy A71)
-    socket.on('call:invite', async (payload = {}) => {
-      const callerId = String(socket.userId || payload.callerId || '').trim();
-      const calleeId = String(payload.calleeId || '').trim();
-      if (!callerId || !calleeId) return;
+    function isCallParticipant(session) {
+      if (!session) return false;
+      const uid = String(socket.userId || '').trim();
+      if (uid && (uid === session.callerId || uid === session.calleeId)) return true;
+      return socket.id === session.callerSocketId || socket.id === session.calleeSocketId;
+    }
 
-      // Nhóm 31 P0: Chặn gọi nếu người nhận đã chặn người gọi trong blockedHeroIds
+    // 3. SafeCall 2-Way Voice & Video Calling (Bắt buộc kết bạn 2 chiều)
+    socket.on('call:invite', async (payload = {}) => {
+      const callerId = String(socket.userId || '').trim();
+      const calleeId = String(payload.calleeId || '').trim();
+      if (!callerId || !calleeId) {
+        socket.emit('call:rejected', {
+          callId: payload.callId || null,
+          calleeId,
+          reason: 'UNAUTHORIZED',
+          message: 'Vui lòng đăng nhập hợp lệ trước khi gọi điện.',
+        });
+        return;
+      }
+      if (callerId === calleeId) {
+        socket.emit('call:rejected', {
+          callId: payload.callId || null,
+          calleeId,
+          reason: 'INVALID_TARGET',
+          message: 'Không thể tự gọi cho chính mình.',
+        });
+        return;
+      }
+
+      // Nhóm 31 P0: Chặn gọi nếu một trong hai người đã chặn nhau trong blockedHeroIds
       try {
         const UserModel = require('../models/User');
-        const calleeDoc = await UserModel.findById(calleeId).select('blockedHeroIds').lean();
-        if (Array.isArray(calleeDoc?.blockedHeroIds) && calleeDoc.blockedHeroIds.includes(callerId)) {
+        const [callerDoc, calleeDoc] = await Promise.all([
+          UserModel.findById(callerId).select('blockedHeroIds').lean(),
+          UserModel.findById(calleeId).select('blockedHeroIds').lean(),
+        ]);
+        const blocked =
+          (Array.isArray(calleeDoc?.blockedHeroIds) && calleeDoc.blockedHeroIds.includes(callerId)) ||
+          (Array.isArray(callerDoc?.blockedHeroIds) && callerDoc.blockedHeroIds.includes(calleeId));
+        if (blocked) {
           socket.emit('call:rejected', {
             callId: payload.callId || null,
             calleeId,
             reason: 'BLOCKED_BY_USER',
-            message: 'Người nhận đã bật chế độ chặn an toàn.',
+            message: 'Không thể gọi điện vì một trong hai người đã bật chế độ chặn an toàn.',
           });
           return;
         }
       } catch (_e) {
-        // non-blocking
+        // continue to friendship check
+      }
+
+      // Bắt buộc kết bạn 2 chiều (FriendConnection.status === 'ACCEPTED') mới được nghe/gọi
+      try {
+        const friendService = require('../services/friendService');
+        const rel = await friendService.getRelationshipState(callerId, calleeId);
+        if (rel.status === 'BLOCKED') {
+          socket.emit('call:rejected', {
+            callId: payload.callId || null,
+            calleeId,
+            reason: 'BLOCKED_BY_USER',
+            relationStatus: 'BLOCKED',
+            message: 'Không thể gọi điện vì kết nối giữa hai người đang bị chặn.',
+          });
+          return;
+        }
+        if (rel.status !== 'ACCEPTED') {
+          const msg =
+            rel.status === 'PENDING_OUTGOING'
+              ? 'Lời mời kết bạn đang chờ chấp nhận. Hai bạn phải là bạn bè mới có thể nghe gọi.'
+              : rel.status === 'PENDING_INCOMING'
+                ? 'Người này đã gửi lời mời kết bạn cho bạn. Hãy chấp nhận kết bạn trước khi gọi điện.'
+                : 'Bạn cần kết bạn với người này trước khi gọi thoại hoặc gọi video.';
+          socket.emit('call:rejected', {
+            callId: payload.callId || null,
+            calleeId,
+            reason: 'FRIENDSHIP_REQUIRED',
+            relationStatus: rel.status,
+            connectionId: rel.connection?._id ? String(rel.connection._id) : null,
+            message: msg,
+          });
+          return;
+        }
+      } catch (_err) {
+        socket.emit('call:rejected', {
+          callId: payload.callId || null,
+          calleeId,
+          reason: 'FRIENDSHIP_REQUIRED',
+          message: 'Không thể xác minh trạng thái bạn bè. Vui lòng kết bạn trước khi gọi điện.',
+        });
+        return;
       }
 
       const callId = String(payload.callId || crypto.randomUUID());
@@ -324,7 +410,7 @@ function initializeSocket(server) {
     socket.on('call:accept', (payload = {}) => {
       const callId = String(payload.callId || '').trim();
       const session = activeSafeCalls.get(callId);
-      if (!session) return;
+      if (!session || String(socket.userId || '') !== session.calleeId) return;
 
       session.status = 'CONNECTED';
       session.connectedAt = Date.now();
@@ -346,7 +432,7 @@ function initializeSocket(server) {
     socket.on('call:reject', async (payload = {}) => {
       const callId = String(payload.callId || '').trim();
       const session = activeSafeCalls.get(callId);
-      if (!session) return;
+      if (!session || !isCallParticipant(session)) return;
       activeSafeCalls.delete(callId);
 
       const rejectPayload = {
@@ -363,7 +449,7 @@ function initializeSocket(server) {
     socket.on('call:end', async (payload = {}) => {
       const callId = String(payload.callId || '').trim();
       const session = activeSafeCalls.get(callId);
-      if (!session) return;
+      if (!session || !isCallParticipant(session)) return;
       activeSafeCalls.delete(callId);
 
       const computedDuration = session.connectedAt
@@ -387,7 +473,8 @@ function initializeSocket(server) {
 
     socket.on('call:audio_chunk', (payload = {}) => {
       const callId = String(payload.callId || '').trim();
-      if (!callId || !payload.pcmBase64) return;
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !payload.pcmBase64 || !isCallParticipant(session)) return;
       socket.to(`call:${callId}`).emit('call:audio_chunk', {
         callId,
         fromUserId: socket.userId || null,
@@ -399,7 +486,8 @@ function initializeSocket(server) {
 
     socket.on('call:video_frame', (payload = {}) => {
       const callId = String(payload.callId || '').trim();
-      if (!callId || !payload.frameBase64) return;
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !payload.frameBase64 || !isCallParticipant(session)) return;
       socket.to(`call:${callId}`).emit('call:video_frame', {
         callId,
         fromUserId: socket.userId || null,
@@ -411,7 +499,8 @@ function initializeSocket(server) {
 
     socket.on('call:toggle_video', (payload = {}) => {
       const callId = String(payload.callId || '').trim();
-      if (!callId) return;
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !isCallParticipant(session)) return;
       socket.to(`call:${callId}`).emit('call:toggle_video', {
         callId,
         fromUserId: socket.userId || null,
@@ -421,7 +510,8 @@ function initializeSocket(server) {
 
     socket.on('call:sos_alert', (payload = {}) => {
       const callId = String(payload.callId || '').trim();
-      if (!callId) return;
+      const session = activeSafeCalls.get(callId);
+      if (!callId || !isCallParticipant(session)) return;
       socket.to(`call:${callId}`).emit('call:sos_alert', {
         callId,
         fromUserId: socket.userId || null,

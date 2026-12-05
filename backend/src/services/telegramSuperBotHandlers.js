@@ -371,20 +371,27 @@ async function sendFamilyCircleCard(bot, chatId, user, activePersona) {
 async function handleSoloCareAiQuery(bot, chatId, user, question, activePersona) {
   const soloCareAiService = require('./soloCareAiService');
   const replyRes = await soloCareAiService
-    .chat({
-      userId: user ? String(user._id) : null,
+    .chat(user ? String(user._id) : 'telegram_guest', {
       message: question,
-      mode: 'FIRST_AID',
+      mode: 'WOUND',
     })
     .catch((err) => ({
       reply: `Hiện chưa kết nối được mô hình AI (${err.message}). Nếu đang có dấu hiệu nguy cấp, hãy gọi ngay 115 hoặc bấm nút SOS!`,
     }));
 
   const rawText = String(replyRes?.reply || replyRes?.answer || 'Đã tiếp nhận câu hỏi của bạn.');
-  const drugWarnings = Array.isArray(replyRes?.drugConflicts) ? replyRes.drugConflicts : [];
-  const warningBlock = drugWarnings.length
-    ? `\n\n⛔ <b>CẢNH BÁO AN TOÀN THUỐC &amp; DỊ ỨNG:</b>\n${drugWarnings.map((w) => `• ${escapeHtml(w.message || w)}`).join('\n')}`
-    : '';
+  const allergyWarning = String(replyRes?.allergyWarning || '').trim();
+  const contraindications = Array.isArray(replyRes?.contraindications) ? replyRes.contraindications : [];
+  const warningParts = [];
+  if (allergyWarning) {
+    warningParts.push(`\n\n⛔ <b>CẢNH BÁO AN TOÀN THUỐC &amp; DỊ ỨNG:</b>\n• ${escapeHtml(allergyWarning)}`);
+  }
+  if (contraindications.length > 0) {
+    warningParts.push(
+      `\n\n🚫 <b>CHỐNG CHỈ ĐỊNH (TUYỆT ĐỐI KHÔNG LÀM):</b>\n${contraindications.map((c) => `• ${escapeHtml(c)}`).join('\n')}`,
+    );
+  }
+  const warningBlock = warningParts.join('');
 
   await bot.sendMessage({
     chatId,

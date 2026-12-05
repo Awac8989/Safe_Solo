@@ -3219,7 +3219,14 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(_activeMission?.victimName.toUpperCase() ?? 'HOÀNG THỊ MAI', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                      Expanded(
+                        child: Text(
+                          _activeMission?.victimName.toUpperCase() ?? 'HOÀNG THỊ MAI',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
@@ -3289,16 +3296,22 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: const [
-                  Icon(Icons.home_work_rounded, color: Color(0xFF10B981), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'VI ĐỊA CHỈ & CHỈ DẪN TIẾP CẬN TẬN PHÒNG',
-                    style: TextStyle(color: Color(0xFF10B981), fontSize: 11, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.home_work_rounded, color: Color(0xFF10B981), size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'VI ĐỊA CHỈ & CHỈ DẪN TIẾP CẬN TẬN PHÒNG',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Color(0xFF10B981), fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -3457,16 +3470,22 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: const [
-                  Icon(Icons.health_and_safety_rounded, color: Color(0xFFF59E0B), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'KIỂM ĐỊNH AN TOÀN HIỆN TRƯỜNG (3S SOP)',
-                    style: TextStyle(color: Color(0xFFF59E0B), fontSize: 11, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.health_and_safety_rounded, color: Color(0xFFF59E0B), size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'KIỂM ĐỊNH AN TOÀN HIỆN TRƯỜNG (3S SOP)',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Color(0xFFF59E0B), fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -3607,16 +3626,22 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: const [
-                  Icon(Icons.volume_up_rounded, color: Color(0xFFA855F7), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'LOA NGOÀI CHỈ DẪN SƠ CỨU T+0S (BYSTANDER CO-PILOT)',
-                    style: TextStyle(color: Color(0xFFA855F7), fontSize: 10.5, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.volume_up_rounded, color: Color(0xFFA855F7), size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'LOA NGOÀI CHỈ DẪN SƠ CỨU T+0S (BYSTANDER CO-PILOT)',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Color(0xFFA855F7), fontSize: 10.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -3697,16 +3722,22 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.medical_services_rounded, color: Color(0xFF10B981), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'BỘ CÔNG CỤ LÂM SÀNG & SƠ CẤP CỨU',
-                    style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.medical_services_rounded, color: Color(0xFF10B981), size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'BỘ CÔNG CỤ LÂM SÀNG & SƠ CẤP CỨU',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -3988,20 +4019,26 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.timer_rounded,
-                    color: hasApplied ? (isDanger ? const Color(0xFFEF4444) : const Color(0xFFF59E0B)) : Colors.white54,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'ĐỒNG HỒ KHÓA GIỜ GA-RÔ C-A-T',
-                    style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              Expanded(
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.timer_rounded,
+                      color: hasApplied ? (isDanger ? const Color(0xFFEF4444) : const Color(0xFFF59E0B)) : Colors.white54,
+                      size: 16,
+                    ),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'ĐỒNG HỒ KHÓA GIỜ GA-RÔ C-A-T',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -4064,24 +4101,27 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    hasApplied ? 'Đã khóa: $timeStr (Trôi qua: $elapsedMin phút)' : 'Chưa kích hoạt ga-rô',
-                    style: TextStyle(
-                      color: hasApplied ? (isDanger ? const Color(0xFFEF4444) : const Color(0xFF38BDF8)) : Colors.white54,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: 'monospace',
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      hasApplied ? 'Đã khóa: $timeStr (Trôi qua: $elapsedMin phút)' : 'Chưa kích hoạt ga-rô',
+                      style: TextStyle(
+                        color: hasApplied ? (isDanger ? const Color(0xFFEF4444) : const Color(0xFF38BDF8)) : Colors.white54,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'monospace',
+                      ),
                     ),
-                  ),
-                  const Text(
-                    'PHTLS SOP: Tự động khóa bất biến chuyển kíp mổ 115',
-                    style: TextStyle(color: Colors.white38, fontSize: 8.5),
-                  ),
-                ],
+                    const Text(
+                      'PHTLS SOP: Tự động khóa bất biến chuyển kíp mổ 115',
+                      style: TextStyle(color: Colors.white38, fontSize: 8.5),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: _isTourniquetActive ? const Color(0xFFEF4444) : const Color(0xFFF59E0B),
@@ -4117,16 +4157,22 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.psychology_rounded, color: Color(0xFF38BDF8), size: 16),
-                  SizedBox(width: 6),
-                  Text(
-                    'TRI GIÁC AVPU & CỘT SỐNG CỔ (C-SPINE)',
-                    style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.psychology_rounded, color: Color(0xFF38BDF8), size: 16),
+                    SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'TRI GIÁC AVPU & CỘT SỐNG CỔ (C-SPINE)',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -5157,23 +5203,29 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF38BDF8).withValues(alpha: 0.2),
-                          shape: BoxShape.circle,
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF38BDF8).withValues(alpha: 0.2),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.send_rounded, color: Color(0xFF38BDF8), size: 18),
                         ),
-                        child: const Icon(Icons.send_rounded, color: Color(0xFF38BDF8), size: 18),
-                      ),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'BÀN TÁC CHIẾN TELEGRAM BOT',
-                        style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'BÀN TÁC CHIẾN TELEGRAM BOT',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
@@ -5231,13 +5283,22 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.card_giftcard_rounded, color: Color(0xFFF59E0B), size: 18),
-                      SizedBox(width: 8),
-                      Text('VOUCHER HOÀN VẬT TƯ HEROSHIELD', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
-                    ],
+                  const Expanded(
+                    child: Row(
+                      children: [
+                        Icon(Icons.card_giftcard_rounded, color: Color(0xFFF59E0B), size: 18),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'VOUCHER HOÀN VẬT TƯ HEROSHIELD',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
@@ -5548,30 +5609,36 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     final formatted = balance.toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]}.');
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF0F172A),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'RÚT QUỸ TRỢ CẤP CỨU NẠN',
-                    style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, color: Colors.white70),
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'RÚT QUỸ TRỢ CẤP CỨU NẠN',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
               const SizedBox(height: 8),
               Text(
                 'Số dư khả dụng: $formatted VNĐ',
@@ -5617,7 +5684,8 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                 },
               ),
               const SizedBox(height: 16),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -5708,9 +5776,19 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                   TextField(
                     controller: notesCtrl,
                     style: const TextStyle(color: Colors.white, fontSize: 12),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Ghi chú hiện trường / vật tư tiêu hao',
-                      labelStyle: TextStyle(color: Colors.white60, fontSize: 12),
+                      labelStyle: const TextStyle(color: Colors.white70, fontSize: 12),
+                      filled: true,
+                      fillColor: const Color(0xFF1E293B),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: Color(0xFF334155)),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(color: Color(0xFF334155)),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -5794,32 +5872,44 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       ),
       builder: (sheetCtx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
-          return Padding(
-            padding: EdgeInsets.only(
-              left: 18,
-              right: 18,
-              top: 18,
-              bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'PHÂN LOẠI ĐA NẠN NHÂN (START TRIAGE / MCI)',
-                  style: TextStyle(color: Color(0xFFFBBF24), fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: tagController,
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
-                  decoration: const InputDecoration(
-                    labelText: 'Mã thẻ nạn nhân (VD: TAG-001)',
-                    labelStyle: TextStyle(color: Colors.white70, fontSize: 12),
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: 18,
+                right: 18,
+                top: 18,
+                bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'PHÂN LOẠI ĐA NẠN NHÂN (START TRIAGE / MCI)',
+                      style: TextStyle(color: Color(0xFFFBBF24), fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: tagController,
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                      decoration: InputDecoration(
+                        labelText: 'Mã thẻ nạn nhân (VD: TAG-001)',
+                        labelStyle: const TextStyle(color: Colors.white70, fontSize: 12),
+                        filled: true,
+                        fillColor: const Color(0xFF1E293B),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFF334155)),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: Color(0xFF334155)),
+                        ),
+                        isDense: true,
+                      ),
+                    ),
                 SwitchListTile(
                   dense: true,
                   contentPadding: EdgeInsets.zero,
@@ -5910,6 +6000,8 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
                   child: Text(submitting ? 'ĐANG CHẤM START...' : 'GỬI THẺ START VỀ TOC', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                 ),
               ],
+            ),
+            ),
             ),
           );
         },

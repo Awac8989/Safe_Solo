@@ -777,8 +777,15 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        // Nhóm 22C + 27: Native Emergency Alarm, Check-in 3-Tier Alarm, Ringtone Picker, Torch Strobe, Bilingual TTS & Direct Call
+        // Nhóm 22C + 27 + 44: Native Emergency Alarm, Check-in 3-Tier Alarm, Contextual Clinical TTS & Direct Call
         alarmMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.safesolo/alarm_native")
+        EmergencyAlarmHelper.setAiTtsEventListener { payload ->
+            mainHandler.post {
+                try {
+                    alarmMethodChannel?.invokeMethod("onAiTtsEvent", payload)
+                } catch (_: Exception) {}
+            }
+        }
         alarmMethodChannel?.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "startSiren" -> {
@@ -1032,7 +1039,32 @@ class MainActivity : FlutterActivity() {
                     "speakAiText" -> {
                         val text = call.argument<String>("text") ?: ""
                         val language = call.argument<String>("language") ?: "vi-VN"
-                        result.success(EmergencyAlarmHelper.speakAiReply(this, text, language))
+                        val speechRate = (call.argument<Number>("speechRate")?.toFloat()) ?: 0.94f
+                        val pitch = (call.argument<Number>("pitch")?.toFloat()) ?: 0.98f
+                        val pauseMs = (call.argument<Number>("pauseMs")?.toLong()) ?: 320L
+                        val voiceName = call.argument<String>("voiceName")
+                        val usageType = call.argument<String>("usageType") ?: "clinical"
+                        @Suppress("UNCHECKED_CAST")
+                        val chunks = (call.argument<List<*>>("chunks"))?.mapNotNull { it?.toString() }
+                        result.success(
+                            EmergencyAlarmHelper.speakAiReply(
+                                context = this,
+                                rawText = text,
+                                languageTag = language,
+                                speechRate = speechRate,
+                                pitch = pitch,
+                                pauseMs = pauseMs,
+                                voiceName = voiceName,
+                                usageType = usageType,
+                                preChunkedSegments = chunks
+                            )
+                        )
+                    }
+                    "getAvailableAiVoices" -> {
+                        val language = call.argument<String>("language") ?: "vi-VN"
+                        EmergencyAlarmHelper.getAvailableAiVoices(this, language) { voices ->
+                            result.success(voices)
+                        }
                     }
                     "stopAiSpeech" -> {
                         EmergencyAlarmHelper.stopAiSpeech()
@@ -1507,6 +1539,8 @@ class MainActivity : FlutterActivity() {
         EmergencyAlarmHelper.stopSiren(this)
         EmergencyAlarmHelper.stopTorchStrobe(this)
         EmergencyAlarmHelper.stopBystanderBroadcast()
+        EmergencyAlarmHelper.stopAiSpeech()
+        EmergencyAlarmHelper.setAiTtsEventListener(null)
         EmergencyAlarmHelper.stopIncomingCallRingtone(this)
         BleMeshGattManager.stopBroadcast(this)
         NfcHardwareReader.stopReader(this)

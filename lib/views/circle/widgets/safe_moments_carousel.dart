@@ -62,189 +62,204 @@ class _SafeMomentsCarouselState extends State<SafeMomentsCarousel> {
     String selectedMood = 'calm';
     bool attachVoice = false;
 
+    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.surface,
+      backgroundColor: isDarkMode ? AppDarkColors.surfaceElevated : AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) {
+        final isDark = Theme.of(sheetContext).brightness == Brightness.dark;
+        final borderCol = isDark ? AppDarkColors.border : AppColors.border;
+        final inputBg = isDark ? AppDarkColors.input : Colors.white;
+        final textPri = AppTheme.textPrimary(sheetContext);
+        final primarySoftBg = isDark ? AppDarkColors.primarySoft : AppColors.primarySoft;
         return StatefulBuilder(
           builder: (context, setSheetState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 20,
-                right: 20,
-                top: 20,
-                bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 24,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 44,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: AppColors.border,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: 20,
+                  right: 20,
+                  top: 20,
+                  bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 24,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: AppColors.primarySoft,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.camera_alt_rounded,
-                          color: AppColors.primary,
-                          size: 20,
+                      Center(
+                        child: Container(
+                          width: 44,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: borderCol,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          strings.text('Điểm danh bình an 24h', '24h Safe Moment Check-in'),
-                          style: AppTextStyles.h2.copyWith(fontSize: 20),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: textController,
-                    maxLines: 3,
-                    style: AppTextStyles.bodyLarge,
-                    decoration: InputDecoration(
-                      hintText: strings.text(
-                        'Ví dụ: "Đã về phòng trọ an toàn...", "Đang ở thư viện"',
-                        'e.g. "Arrived home safely", "Studying in library"',
-                      ),
-                      filled: true,
-                      fillColor: Colors.white,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        borderSide: const BorderSide(color: AppColors.border),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    strings.text('Cảm xúc hiện tại:', 'Current mood:'),
-                    style: AppTextStyles.title.copyWith(fontSize: 14),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _moodChip('calm', 'Bình an', Icons.sentiment_satisfied_rounded, selectedMood, (m) {
-                        setSheetState(() => selectedMood = m);
-                      }),
-                      const SizedBox(width: 8),
-                      _moodChip('vigilant', 'Cảnh giác', Icons.remove_red_eye_rounded, selectedMood, (m) {
-                        setSheetState(() => selectedMood = m);
-                      }),
-                      const SizedBox(width: 8),
-                      _moodChip('energized', 'Vui vẻ', Icons.mood_rounded, selectedMood, (m) {
-                        setSheetState(() => selectedMood = m);
-                      }),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  InkWell(
-                    onTap: () {
-                      setSheetState(() => attachVoice = !attachVoice);
-                    },
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: attachVoice ? AppColors.primarySoft : Colors.white,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: attachVoice ? AppColors.primary : AppColors.border,
-                        ),
-                      ),
-                      child: Row(
+                      const SizedBox(height: 18),
+                      Row(
                         children: [
-                          Icon(
-                            Icons.mic_rounded,
-                            color: attachVoice ? AppColors.primary : AppColors.textMuted,
-                            size: 20,
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: primarySoftBg,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.camera_alt_rounded,
+                              color: AppColors.primary,
+                              size: 20,
+                            ),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              attachVoice
-                                  ? strings.text('Đã kèm tin nhắn thoại 5s', '5s Voice note attached')
-                                  : strings.text('Kèm tin nhắn thoại điểm danh', 'Attach voice check-in note'),
-                              style: AppTextStyles.body.copyWith(
-                                color: attachVoice ? AppColors.primary : AppColors.textPrimary,
-                                fontWeight: attachVoice ? FontWeight.w600 : FontWeight.normal,
-                              ),
+                              strings.text('Điểm danh bình an 24h', '24h Safe Moment Check-in'),
+                              style: AppTextStyles.h2.copyWith(fontSize: 20, color: textPri),
                             ),
-                          ),
-                          Checkbox(
-                            value: attachVoice,
-                            activeColor: AppColors.primary,
-                            onChanged: (val) {
-                              setSheetState(() => attachVoice = val ?? false);
-                            },
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: () {
-                        final text = textController.text.trim();
-                        final newMoment = SafeMomentModel(
-                          id: 'moment-${DateTime.now().millisecondsSinceEpoch}',
-                          authorName: context.read<AppProvider>().user?.name ?? 'Bạn',
-                          mood: selectedMood,
-                          caption: text.isNotEmpty
-                              ? text
-                              : strings.text('Điểm danh an toàn', 'Checked in safe'),
-                          voiceNoteUrl: attachVoice ? 'user_voice_moment.aac' : null,
-                          createdAt: DateTime.now(),
-                        );
-                        setState(() {
-                          _moments.insert(0, newMoment);
-                        });
-                        Navigator.pop(sheetContext);
-                        TopToast.show(
-                          context,
-                          message: strings.text(
-                            'Đã đăng khoảnh khắc bình an 24h!',
-                            '24h Safe Moment posted!',
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: textController,
+                        maxLines: 3,
+                        style: AppTextStyles.bodyLarge.copyWith(color: textPri),
+                        decoration: InputDecoration(
+                          hintText: strings.text(
+                            'Ví dụ: "Đã về phòng trọ an toàn...", "Đang ở thư viện"',
+                            'e.g. "Arrived home safely", "Studying in library"',
                           ),
-                          icon: Icons.check_circle_outline_rounded,
-                        );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                          filled: true,
+                          fillColor: inputBg,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: BorderSide(color: borderCol),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: BorderSide(color: borderCol),
+                          ),
                         ),
                       ),
-                      child: Text(
-                        strings.text('Đăng điểm danh 24h', 'Post 24h Check-in'),
-                        style: AppTextStyles.title.copyWith(color: Colors.white),
+                      const SizedBox(height: 16),
+                      Text(
+                        strings.text('Cảm xúc hiện tại:', 'Current mood:'),
+                        style: AppTextStyles.title.copyWith(fontSize: 14, color: textPri),
                       ),
-                    ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          _moodChip('calm', 'Bình an', Icons.sentiment_satisfied_rounded, selectedMood, (m) {
+                            setSheetState(() => selectedMood = m);
+                          }),
+                          const SizedBox(width: 8),
+                          _moodChip('vigilant', 'Cảnh giác', Icons.remove_red_eye_rounded, selectedMood, (m) {
+                            setSheetState(() => selectedMood = m);
+                          }),
+                          const SizedBox(width: 8),
+                          _moodChip('energized', 'Vui vẻ', Icons.mood_rounded, selectedMood, (m) {
+                            setSheetState(() => selectedMood = m);
+                          }),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      InkWell(
+                        onTap: () {
+                          setSheetState(() => attachVoice = !attachVoice);
+                        },
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: attachVoice ? primarySoftBg : inputBg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: attachVoice ? AppColors.primary : borderCol,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.mic_rounded,
+                                color: attachVoice ? AppColors.primary : AppTheme.textMuted(sheetContext),
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  attachVoice
+                                      ? strings.text('Đã kèm tin nhắn thoại 5s', '5s Voice note attached')
+                                      : strings.text('Kèm tin nhắn thoại điểm danh', 'Attach voice check-in note'),
+                                  style: AppTextStyles.body.copyWith(
+                                    color: attachVoice ? AppColors.primary : textPri,
+                                    fontWeight: attachVoice ? FontWeight.w600 : FontWeight.normal,
+                                  ),
+                                ),
+                              ),
+                              Checkbox(
+                                value: attachVoice,
+                                activeColor: AppColors.primary,
+                                onChanged: (val) {
+                                  setSheetState(() => attachVoice = val ?? false);
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton(
+                          onPressed: () {
+                            final text = textController.text.trim();
+                            final newMoment = SafeMomentModel(
+                              id: 'moment-${DateTime.now().millisecondsSinceEpoch}',
+                              authorName: context.read<AppProvider>().user?.name ?? 'Bạn',
+                              mood: selectedMood,
+                              caption: text.isNotEmpty
+                                  ? text
+                                  : strings.text('Điểm danh an toàn', 'Checked in safe'),
+                              voiceNoteUrl: attachVoice ? 'user_voice_moment.aac' : null,
+                              createdAt: DateTime.now(),
+                            );
+                            setState(() {
+                              _moments.insert(0, newMoment);
+                            });
+                            Navigator.pop(sheetContext);
+                            TopToast.show(
+                              context,
+                              message: strings.text(
+                                'Đã đăng khoảnh khắc bình an 24h!',
+                                '24h Safe Moment posted!',
+                              ),
+                              icon: Icons.check_circle_outline_rounded,
+                            );
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: Text(
+                            strings.text('Đăng điểm danh 24h', 'Post 24h Check-in'),
+                            style: AppTextStyles.title.copyWith(color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             );
           },

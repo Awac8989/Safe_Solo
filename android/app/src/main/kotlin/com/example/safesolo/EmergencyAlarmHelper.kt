@@ -8,6 +8,7 @@ import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -22,6 +23,8 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import java.io.File
@@ -57,6 +60,16 @@ object EmergencyAlarmHelper {
     private var isCheckinChimeRunning = false
     @Volatile
     private var isHeroDispatchChimeRunning = false
+    @Volatile
+    private var aiSpeechSessionSeq: Long = 0L
+    @Volatile
+    private var activeAiTotalChunks: Int = 0
+    @Volatile
+    private var aiAudioFocusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var aiAudioManagerRef: AudioManager? = null
+    private var aiTtsEventListener: ((Map<String, Any?>) -> Unit)? = null
+    private var aiUtteranceListenerAttached = false
 
     private var sirenThread: Thread? = null
     private var strobeThread: Thread? = null
@@ -835,35 +848,319 @@ object EmergencyAlarmHelper {
         }
     }
 
-    /**
-     * Nhóm 30: Đọc phản hồi của Trợ lý SoloCare AI bằng giọng nói tự nhiên (Android TTS).
-     * Tự động làm sạch ký tự Markdown/Emoji và không bao giờ cắt ngang loa cứu hộ SOS đang phát.
-     */
-    fun speakAiReply(context: Context, rawText: String, languageTag: String = "vi-VN"): Boolean {
-        if (isBystanderSpeaking) return false
-        val cleanText = rawText
+    fun setAiTtsEventListener(listener: ((Map<String, Any?>) -> Unit)?) {
+        aiTtsEventListener = listener
+    }
+
+    private fun emitAiTtsEvent(
+        state: String,
+        chunkIndex: Int = 0,
+        totalChunks: Int = activeAiTotalChunks,
+        error: String? = null
+    ) {
+        val cb = aiTtsEventListener ?: return
+        mainHandler.post {
+            try {
+                cb(
+                    mapOf(
+                        "state" to state,
+                        "chunkIndex" to chunkIndex,
+                        "totalChunks" to totalChunks,
+                        "sessionId" to aiSpeechSessionSeq,
+                        "error" to error
+                    )
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun requestAiAudioFocus(context: Context) {
+        try {
+            val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            aiAudioManagerRef = am
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                aiAudioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun abandonAiAudioFocus() {
+        try {
+            val am = aiAudioManagerRef ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                aiAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                aiAudioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun ensureAiUtteranceListener(engine: TextToSpeech) {
+        if (aiUtteranceListenerAttached) return
+        aiUtteranceListenerAttached = true
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                val id = utteranceId ?: return
+                if (!id.startsWith("safesolo_ai_")) return
+                val parts = id.split("_")
+                // Format: safesolo_ai_<sessionSeq>_<chunkIndex>_<totalChunks>
+                if (parts.size >= 5) {
+                    val seq = parts[2].toLongOrNull() ?: return
+                    if (seq != aiSpeechSessionSeq) return
+                    val idx = parts[3].toIntOrNull() ?: 0
+                    val total = parts[4].toIntOrNull() ?: activeAiTotalChunks
+                    emitAiTtsEvent("chunk_started", idx, total)
+                }
+            }
+
+            override fun onDone(utteranceId: String?) {
+                val id = utteranceId ?: return
+                if (!id.startsWith("safesolo_ai_")) return
+                val parts = id.split("_")
+                if (parts.size >= 5) {
+                    val seq = parts[2].toLongOrNull() ?: return
+                    if (seq != aiSpeechSessionSeq) return
+                    val idx = parts[3].toIntOrNull() ?: 0
+                    val total = parts[4].toIntOrNull() ?: activeAiTotalChunks
+                    if (idx + 1 >= total) {
+                        abandonAiAudioFocus()
+                        emitAiTtsEvent("completed", idx, total)
+                    }
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                if (utteranceId?.startsWith("safesolo_ai_") == true) {
+                    abandonAiAudioFocus()
+                    emitAiTtsEvent("error", 0, activeAiTotalChunks, "TTS_ENGINE_ERROR")
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                if (utteranceId?.startsWith("safesolo_ai_") == true) {
+                    abandonAiAudioFocus()
+                    emitAiTtsEvent("error", 0, activeAiTotalChunks, "TTS_ERROR_$errorCode")
+                }
+            }
+        })
+    }
+
+    private fun stripTextForSpeech(rawText: String): String {
+        return rawText
             .replace(Regex("```[\\s\\S]*?```"), " ")
-            .replace(Regex("[*_`#~>|\\[\\]]+"), " ")
+            .replace(Regex("https?://\\S+"), " ")
+            .replace(Regex("[*_`#~>|\\[\\]•▪►]+"), " ")
+            // Strip surrogate-pair emojis & pictographs so TTS never reads emoji names
+            .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
+            .replace(Regex("[\\u2600-\\u27BF\\uFE0F]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(1200)
-        if (cleanText.isEmpty()) return false
+    }
+
+    private fun splitIntoSpeechChunks(cleanText: String, maxChunkLen: Int = 260): List<String> {
+        if (cleanText.length <= maxChunkLen) return listOf(cleanText)
+        val sentences = cleanText.split(Regex("(?<=[.!?;:\\n])\\s+"))
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+        for (sentence in sentences) {
+            val s = sentence.trim()
+            if (s.isEmpty()) continue
+            if (current.isNotEmpty() && current.length + s.length + 1 > maxChunkLen) {
+                chunks.add(current.toString().trim())
+                current.clear()
+            }
+            if (s.length > maxChunkLen) {
+                // Split overlong sentence on commas/spaces cleanly
+                var start = 0
+                while (start < s.length) {
+                    val end = minOf(start + maxChunkLen, s.length)
+                    chunks.add(s.substring(start, end).trim())
+                    start = end
+                }
+            } else {
+                if (current.isNotEmpty()) current.append(' ')
+                current.append(s)
+            }
+        }
+        if (current.isNotEmpty()) chunks.add(current.toString().trim())
+        return chunks.filter { it.isNotEmpty() }
+    }
+
+    private fun selectBestVoice(engine: TextToSpeech, locale: Locale, requestedVoiceName: String?): Voice? {
+        val voices = try {
+            engine.voices
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        if (!requestedVoiceName.isNullOrBlank()) {
+            val exact = voices.firstOrNull { it.name.equals(requestedVoiceName, ignoreCase = true) }
+            if (exact != null) return exact
+        }
+
+        val targetLang = locale.language.lowercase(Locale.US)
+        val matching = voices.filter {
+            it.locale?.language?.lowercase(Locale.US) == targetLang && !it.isNetworkConnectionRequired
+        }.ifEmpty {
+            voices.filter { it.locale?.language?.lowercase(Locale.US) == targetLang }
+        }
+        if (matching.isEmpty()) return null
+
+        // Prefer highest quality local/neural voice
+        return matching.sortedWith(
+            compareByDescending<Voice> { it.quality }
+                .thenBy { it.latency }
+                .thenBy { it.isNetworkConnectionRequired }
+        ).firstOrNull()
+    }
+
+    fun getAvailableAiVoices(context: Context, languageTag: String = "vi-VN", callback: (List<Map<String, Any>>) -> Unit) {
+        val targetLang = if (languageTag.lowercase(Locale.US).startsWith("en")) "en" else "vi"
+        val readVoices = {
+            mainHandler.post {
+                val engine = tts
+                val result = mutableListOf<Map<String, Any>>()
+                if (engine != null) {
+                    try {
+                        val voices = engine.voices?.filter {
+                            it.locale?.language?.lowercase(Locale.US) == targetLang
+                        }?.sortedWith(
+                            compareByDescending<Voice> { it.quality }
+                                .thenBy { it.isNetworkConnectionRequired }
+                                .thenBy { it.name }
+                        ) ?: emptyList()
+
+                        voices.forEachIndexed { idx, v ->
+                            val qualityLabel = when {
+                                v.quality >= Voice.QUALITY_VERY_HIGH -> "Rất cao"
+                                v.quality >= Voice.QUALITY_HIGH -> "Cao"
+                                else -> "Tiêu chuẩn"
+                            }
+                            val offlineLabel = if (v.isNetworkConnectionRequired) "Online" else "Offline"
+                            result.add(
+                                mapOf(
+                                    "name" to v.name,
+                                    "locale" to (v.locale?.toLanguageTag() ?: languageTag),
+                                    "quality" to v.quality,
+                                    "isNetwork" to v.isNetworkConnectionRequired,
+                                    "label" to "Giọng ${targetLang.uppercase(Locale.US)} #${idx + 1} ($qualityLabel · $offlineLabel)"
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "getAvailableAiVoices error: ${e.message}")
+                    }
+                }
+                callback(result)
+            }
+        }
+
+        if (tts != null && ttsReady) {
+            readVoices()
+            return
+        }
+        tts = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                readVoices()
+            } else {
+                mainHandler.post { callback(emptyList()) }
+            }
+        }
+    }
+
+    /**
+     * Nhóm 44: Giọng đọc ngữ cảnh chuyên môn SoloCare AI (Android TextToSpeech).
+     * Hỗ trợ cấu hình tốc độ/cao độ/nhịp nghỉ theo ngữ cảnh lâm sàng, đọc nối câu không cắt cụt,
+     * UtteranceProgressListener phản hồi trạng thái thời gian thực và AudioFocus ducking.
+     */
+    fun speakAiReply(
+        context: Context,
+        rawText: String,
+        languageTag: String = "vi-VN",
+        speechRate: Float = 0.94f,
+        pitch: Float = 0.98f,
+        pauseMs: Long = 320L,
+        voiceName: String? = null,
+        usageType: String = "clinical",
+        preChunkedSegments: List<String>? = null
+    ): Boolean {
+        if (isBystanderSpeaking) return false
+
+        val segments = if (!preChunkedSegments.isNullOrEmpty()) {
+            preChunkedSegments.map { stripTextForSpeech(it) }.filter { it.isNotEmpty() }
+        } else {
+            val cleaned = stripTextForSpeech(rawText)
+            if (cleaned.isEmpty()) emptyList() else splitIntoSpeechChunks(cleaned)
+        }
+        if (segments.isEmpty()) return false
 
         val locale = if (languageTag.lowercase(Locale.US).startsWith("en")) {
             Locale.US
         } else {
             Locale("vi", "VN")
         }
+        val clampedRate = speechRate.coerceIn(0.65f, 1.35f)
+        val clampedPitch = pitch.coerceIn(0.75f, 1.30f)
+        val clampedPause = pauseMs.coerceIn(120L, 1200L)
+        val sessionSeq = ++aiSpeechSessionSeq
+        activeAiTotalChunks = segments.size
 
         val speakNow = {
             mainHandler.post {
                 try {
                     val engine = tts ?: return@post
+                    ensureAiUtteranceListener(engine)
+                    requestAiAudioFocus(context)
+                    engine.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(
+                                if (usageType == "emergency") AudioAttributes.USAGE_ASSISTANCE_SONIFICATION
+                                else AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+                            )
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
                     engine.language = locale
-                    engine.setSpeechRate(0.98f)
-                    engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "safesolo_ai_reply")
+                    val bestVoice = selectBestVoice(engine, locale, voiceName)
+                    if (bestVoice != null) {
+                        engine.voice = bestVoice
+                    }
+                    engine.setSpeechRate(clampedRate)
+                    engine.setPitch(clampedPitch)
+
+                    val total = segments.size
+                    segments.forEachIndexed { idx, chunk ->
+                        val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                        val uttId = "safesolo_ai_${sessionSeq}_${idx}_${total}"
+                        engine.speak(chunk, queueMode, null, uttId)
+                        if (idx + 1 < total && clampedPause > 0L) {
+                            engine.playSilentUtterance(
+                                clampedPause,
+                                TextToSpeech.QUEUE_ADD,
+                                "safesolo_pause_${sessionSeq}_${idx}"
+                            )
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "AI TTS speak error: ${e.message}")
+                    abandonAiAudioFocus()
+                    emitAiTtsEvent("error", 0, segments.size, e.message)
                 }
             }
         }
@@ -872,10 +1169,13 @@ object EmergencyAlarmHelper {
             speakNow()
             return true
         }
+        aiUtteranceListenerAttached = false
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 ttsReady = true
                 speakNow()
+            } else {
+                emitAiTtsEvent("error", 0, segments.size, "TTS_INIT_FAILED_$status")
             }
         }
         return true
@@ -883,9 +1183,12 @@ object EmergencyAlarmHelper {
 
     fun stopAiSpeech() {
         if (isBystanderSpeaking) return
+        aiSpeechSessionSeq++
         try {
             tts?.stop()
         } catch (_: Exception) {}
+        abandonAiAudioFocus()
+        emitAiTtsEvent("stopped", 0, 0)
     }
 
     fun showCheckinAlarmNotification(

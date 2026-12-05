@@ -1695,15 +1695,32 @@ class ApiService {
     return decoded is Map<String, dynamic> ? decoded : {};
   }
 
-  Future<List<dynamic>> getMoments({String? authorId, int limit = 30}) async {
-    final res = await getMomentsWithMeta(authorId: authorId, limit: limit);
+  Future<List<dynamic>> getMoments({
+    String? authorId,
+    String? viewerId,
+    String? scope,
+    int limit = 30,
+  }) async {
+    final res = await getMomentsWithMeta(
+      authorId: authorId,
+      viewerId: viewerId,
+      scope: scope,
+      limit: limit,
+    );
     return (res['moments'] as List<dynamic>? ?? []);
   }
 
-  Future<Map<String, dynamic>> getMomentsWithMeta({String? authorId, int limit = 30}) async {
+  Future<Map<String, dynamic>> getMomentsWithMeta({
+    String? authorId,
+    String? viewerId,
+    String? scope,
+    int limit = 30,
+  }) async {
     final params = <String, String>{
       'limit': '$limit',
       if (authorId != null && authorId.isNotEmpty) 'authorId': authorId,
+      if (viewerId != null && viewerId.isNotEmpty) 'viewerId': viewerId,
+      if (scope != null && scope.isNotEmpty) 'scope': scope,
     };
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/v1/moments').replace(queryParameters: params);
     final response = await _safeRequest(

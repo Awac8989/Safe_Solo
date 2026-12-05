@@ -1650,48 +1650,52 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
             children: [
               Icon(Icons.lock_rounded, color: Color(0xFF38BDF8), size: 22),
               SizedBox(width: 8),
-              Text(
-                'Xác nhận Giải trừ SOS',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Nhập mã PIN an toàn để thông báo kết thúc ca cứu nạn hoặc mã ngụy trang khẩn cấp:',
-                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: pinController,
-                obscureText: true,
-                autofocus: true,
-                keyboardType: TextInputType.number,
-                maxLength: 6,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 22,
-                  letterSpacing: 6,
-                ),
-                textAlign: TextAlign.center,
-                decoration: InputDecoration(
-                  counterText: '',
-                  hintText: '••••',
-                  hintStyle: const TextStyle(color: Colors.white24),
-                  filled: true,
-                  fillColor: const Color(0xFF0F172A),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
+              Expanded(
+                child: Text(
+                  'Xác nhận Giải trừ SOS',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
             ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Nhập mã PIN an toàn để thông báo kết thúc ca cứu nạn hoặc mã ngụy trang khẩn cấp:',
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: pinController,
+                  obscureText: true,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    letterSpacing: 6,
+                  ),
+                  textAlign: TextAlign.center,
+                  decoration: InputDecoration(
+                    counterText: '',
+                    hintText: '••••',
+                    hintStyle: const TextStyle(color: Colors.white24),
+                    filled: true,
+                    fillColor: const Color(0xFF0F172A),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(

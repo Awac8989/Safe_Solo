@@ -230,14 +230,16 @@ class _UniversalQrScannerScreenState extends State<UniversalQrScannerScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Nhập SafeID hoặc SĐT'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'VD: SS-843958 hoặc 0913843958',
-            prefixIcon: Icon(Icons.badge_outlined),
+        content: SingleChildScrollView(
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: 'VD: SS-843958 hoặc 0913843958',
+              prefixIcon: Icon(Icons.badge_outlined),
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
           ),
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Hủy')),

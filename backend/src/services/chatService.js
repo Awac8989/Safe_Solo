@@ -39,6 +39,13 @@ class ChatService {
       if (!room.participantIds.includes(userId)) {
         throw new AppError('Unauthorized access to chat room', 403);
       }
+      if (room.roomType === 'DIRECT' && !allowReadOnly) {
+        const peerId = (room.participantIds || []).find((pid) => String(pid) !== String(userId));
+        if (peerId) {
+          const friendService = require('./friendService');
+          await friendService.assertAcceptedFriends(userId, peerId, 'nhắn tin trực tiếp');
+        }
+      }
       return { room, incident: null };
     }
 
@@ -103,7 +110,7 @@ class ChatService {
     return room;
   }
 
-  async getOrCreateDirectRoom(userIdA, userIdB) {
+  async getOrCreateDirectRoom(userIdA, userIdB, { systemSosBypass = false } = {}) {
     const cleanA = String(userIdA || '').trim();
     const cleanB = String(userIdB || '').trim();
     if (!cleanA || !cleanB) {
@@ -119,7 +126,17 @@ class ChatService {
     const userABlocked = Array.isArray(userMap.get(cleanA)?.blockedHeroIds) && userMap.get(cleanA).blockedHeroIds.includes(cleanB);
     const userBBlocked = Array.isArray(userMap.get(cleanB)?.blockedHeroIds) && userMap.get(cleanB).blockedHeroIds.includes(cleanA);
     if (userABlocked || userBBlocked) {
-      throw new AppError('Không thể nhắn tin vì một trong hai người đã bật chế độ chặn an toàn.', 403);
+      throw new AppError(
+        'Không thể nhắn tin vì một trong hai người đã bật chế độ chặn an toàn.',
+        403,
+        { code: 'BLOCKED_BY_USER', targetUserId: cleanB },
+      );
+    }
+
+    // Yêu cầu kết bạn 2 chiều (FriendConnection.status === 'ACCEPTED') trước khi nhắn tin trực tiếp
+    if (!systemSosBypass) {
+      const friendService = require('./friendService');
+      await friendService.assertAcceptedFriends(cleanA, cleanB, 'nhắn tin trực tiếp');
     }
 
     let room = await ChatRoom.findOne({
@@ -138,6 +155,11 @@ class ChatService {
         responderIds: [],
         status: 'ACTIVE',
       });
+    } else if (room.status === 'READ_ONLY' && !systemSosBypass) {
+      // Re-friended pair -> reactivate existing direct room cleanly
+      room.status = 'ACTIVE';
+      room.closedAt = null;
+      await room.save();
     }
     return room;
   }
@@ -371,40 +393,43 @@ class ChatService {
     );
     const onlineSet = this.getOnlineUserIdSet(io);
 
-    // Load real accepted FriendConnections first so accepted friends appear at the top!
+    // Chỉ hiển thị danh sách BẠN BÈ ĐÃ KẾT BẠN 2 CHIỀU (ACCEPTED) — không trả về người lạ
     const acceptedConns = await FriendConnection.find({
       status: 'ACCEPTED',
       $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
     }).lean();
     const friendMap = new Map();
+    const friendIds = [];
     for (const c of acceptedConns) {
-      const otherId = c.requesterId === cleanUserId ? c.recipientId : c.requesterId;
-      friendMap.set(String(otherId), c);
+      const otherId = String(c.requesterId === cleanUserId ? c.recipientId : c.requesterId);
+      if (otherId && otherId !== cleanUserId) {
+        friendMap.set(otherId, c);
+        friendIds.push(otherId);
+      }
     }
 
-    const candidateUsers = await User.find({ _id: { $ne: cleanUserId } })
-      .sort({ updatedAt: -1 })
-      .limit(30)
-      .lean();
+    if (friendIds.length === 0) {
+      return [];
+    }
 
+    const friendUsers = await User.find({ _id: { $in: friendIds } }).lean();
     const nowMs = Date.now();
-    const contacts = candidateUsers.map((u) => {
+    const contacts = friendUsers.map((u) => {
       const id = String(u._id);
       const phone = String(u.phoneNumber || '').trim();
       const digits = phone.replace(/\D/g, '');
-      const friendConn = friendMap.get(id) || null;
-      const isFriend = Boolean(friendConn);
-      const relType = friendConn?.relationshipType || null;
+      const friendConn = friendMap.get(id);
+      const relType = friendConn?.relationshipType || 'CLOSE_FRIEND';
       const isFavorite = Boolean(
         friendConn && Array.isArray(friendConn.favoriteByUsers) && friendConn.favoriteByUsers.includes(cleanUserId),
       );
       const isEmergencyContact = (digits && emergencyPhones.has(digits)) || relType === 'GUARDIAN_SOS';
-      const isHero = u.role === 'VOLUNTEER' || u.role === 'HERO' || u.role === 'hero' || u.isHero === true || u.isVolunteer === true;
       const isSleeping = Boolean(u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > nowMs);
       return {
         id,
+        connectionId: friendConn?._id ? String(friendConn._id) : '',
         safeId: u.safeId || '',
-        fullName: u.fullName || u.email || phone || 'Người dùng SafeSolo',
+        fullName: u.fullName || u.email || phone || 'Bạn bè SafeSolo',
         phoneNumber: phone,
         avatar: u.avatar || null,
         role: u.role || 'USER',
@@ -413,14 +438,10 @@ class ChatService {
           ? '🛡️ Bảo hộ SOS'
           : relType === 'NEIGHBOR'
             ? '🏘️ Hàng xóm'
-            : isFriend
-              ? '🤝 Bạn thân'
-              : isEmergencyContact
-                ? 'Người thân khẩn cấp'
-                : isHero
-                  ? 'Hiệp sĩ SafeSolo'
-                  : 'Gợi ý SafeSolo',
-        isFriend,
+            : '🤝 Bạn bè',
+        isFriend: true,
+        canMessage: true,
+        canCall: true,
         isFavorite,
         isEmergencyContact: Boolean(isEmergencyContact),
         isOnline: onlineSet.has(id),
@@ -431,7 +452,6 @@ class ChatService {
     });
 
     contacts.sort((a, b) => {
-      if (a.isFriend !== b.isFriend) return a.isFriend ? -1 : 1;
       if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
       if (a.isEmergencyContact !== b.isEmergencyContact) return a.isEmergencyContact ? -1 : 1;
@@ -442,13 +462,34 @@ class ChatService {
   }
 
   async getInbox(userId, io = null) {
+    const FriendConnection = require('../models/FriendConnection');
     const cleanUserId = String(userId || '').trim();
     const onlineSet = this.getOnlineUserIdSet(io);
 
-    const directRooms = await ChatRoom.find({
-      roomType: { $in: ['DIRECT', 'GROUP'] },
-      participantIds: cleanUserId,
-    }).sort({ updatedAt: -1 }).lean();
+    const [directRooms, friendConns] = await Promise.all([
+      ChatRoom.find({
+        roomType: { $in: ['DIRECT', 'GROUP'] },
+        participantIds: cleanUserId,
+      }).sort({ updatedAt: -1 }).lean(),
+      FriendConnection.find({
+        $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
+      }).lean(),
+    ]);
+
+    const relationByPeer = new Map();
+    for (const c of friendConns) {
+      const otherId = String(c.requesterId === cleanUserId ? c.recipientId : c.requesterId);
+      if (!otherId) continue;
+      let status = c.status || 'NONE';
+      if (status === 'PENDING') {
+        status = c.requesterId === cleanUserId ? 'PENDING_OUTGOING' : 'PENDING_INCOMING';
+      }
+      relationByPeer.set(otherId, {
+        status,
+        connectionId: String(c._id),
+        relationshipType: c.relationshipType || 'CLOSE_FRIEND',
+      });
+    }
 
     const incidentInfo = await this.getAccessibleIncidentUserIds(cleanUserId).catch(() => null);
     const incidentRooms = incidentInfo
@@ -478,13 +519,22 @@ class ChatService {
           ? { ...lastRaw, ...decryptMessagePayload(lastRaw) }
           : null;
 
+        const isIncident = room.roomType === 'INCIDENT';
+        const isDirect = room.roomType === 'DIRECT';
         const otherId = (room.participantIds || []).find((pid) => pid && pid !== cleanUserId) || null;
         const peerDoc = otherId ? peerMap.get(String(otherId)) : null;
+        const rel = otherId ? relationByPeer.get(String(otherId)) : null;
+        const relationStatus = isDirect ? (rel?.status || 'NONE') : 'GROUP';
+        const isFriend = isDirect ? relationStatus === 'ACCEPTED' : false;
+        const isRoomActive = room.status !== 'READ_ONLY';
+
+        // Không lộ SĐT thô trên phòng sự cố INCIDENT (bảo vệ quyền riêng tư nạn nhân/Hiệp sĩ)
         const peer = peerDoc
           ? {
               id: String(peerDoc._id),
+              safeId: peerDoc.safeId || '',
               fullName: peerDoc.fullName || peerDoc.phoneNumber || 'Người thân',
-              phoneNumber: peerDoc.phoneNumber || '',
+              phoneNumber: isIncident ? '' : (isFriend ? (peerDoc.phoneNumber || '') : ''),
               avatar: peerDoc.avatar || null,
               role: peerDoc.role || 'USER',
               isOnline: onlineSet.has(String(peerDoc._id)),
@@ -492,15 +542,21 @@ class ChatService {
           : null;
 
         const displayTitle =
-          room.roomType === 'DIRECT' && peer
+          isDirect && peer
             ? peer.fullName
-            : room.title || (room.roomType === 'INCIDENT' ? 'Phòng Cứu Hộ SOS' : 'Gia đình');
+            : room.title || (isIncident ? 'Phòng Cứu Hộ SOS' : 'Gia đình');
 
         return {
           ...room,
           id: room._id,
           displayTitle,
           peer,
+          isIncidentChannel: isIncident,
+          isFriend,
+          relationStatus,
+          friendConnectionId: rel?.connectionId || null,
+          canMessage: isDirect ? (isFriend && isRoomActive) : isRoomActive,
+          canCall: isDirect ? (isFriend && isRoomActive) : false,
           lastMessagePreview: this.formatPreviewText(lastDecoded),
           lastMessageType: lastDecoded?.messageType || null,
           lastMessageAt: lastDecoded?.createdAt || room.updatedAt || room.createdAt,

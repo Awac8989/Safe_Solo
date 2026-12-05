@@ -27,6 +27,7 @@ class FriendService extends ChangeNotifier {
   List<Map<String, dynamic>> _outgoingRequests = [];
   List<Map<String, dynamic>> _speedDial = [];
   bool _isLoading = false;
+  bool _hasLoadedFriends = false;
   String? _lastError;
 
   Map<String, dynamic>? get myCard => _myCard;
@@ -38,7 +39,49 @@ class FriendService extends ChangeNotifier {
   List<Map<String, dynamic>> get speedDial => List.unmodifiable(_speedDial);
   int get pendingRequestCount => _incomingRequests.length;
   bool get isLoading => _isLoading;
+  bool get hasLoadedFriends => _hasLoadedFriends;
   String? get lastError => _lastError;
+
+  bool isAcceptedFriend(String userId) {
+    final clean = userId.trim();
+    if (clean.isEmpty) return false;
+    return _friends.any((f) => (f['id'] ?? '').toString() == clean);
+  }
+
+  String relationStatusFor(String userId) {
+    final clean = userId.trim();
+    if (clean.isEmpty) return 'NONE';
+    if (_userId != null && _userId == clean) return 'SELF';
+    if (_friends.any((f) => (f['id'] ?? '').toString() == clean)) return 'ACCEPTED';
+    if (_incomingRequests.any((r) => (r['id'] ?? '').toString() == clean)) return 'PENDING_INCOMING';
+    if (_outgoingRequests.any((r) => (r['id'] ?? '').toString() == clean)) return 'PENDING_OUTGOING';
+    return 'NONE';
+  }
+
+  String? incomingConnectionIdFor(String userId) {
+    final clean = userId.trim();
+    for (final req in _incomingRequests) {
+      if ((req['id'] ?? '').toString() == clean) {
+        final cid = (req['connectionId'] ?? '').toString();
+        return cid.isNotEmpty ? cid : null;
+      }
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  void seedFriendsForTest({
+    List<Map<String, dynamic>> friends = const [],
+    List<Map<String, dynamic>> incomingRequests = const [],
+    List<Map<String, dynamic>> outgoingRequests = const [],
+    bool loaded = true,
+  }) {
+    _friends = List<Map<String, dynamic>>.from(friends);
+    _incomingRequests = List<Map<String, dynamic>>.from(incomingRequests);
+    _outgoingRequests = List<Map<String, dynamic>>.from(outgoingRequests);
+    _hasLoadedFriends = loaded;
+    notifyListeners();
+  }
 
   void bindSession({String? token, required String userId}) {
     _token = token;
@@ -64,6 +107,7 @@ class FriendService extends ChangeNotifier {
     _incomingRequests = [];
     _outgoingRequests = [];
     _speedDial = [];
+    _hasLoadedFriends = false;
     notifyListeners();
   }
 
@@ -112,6 +156,10 @@ class FriendService extends ChangeNotifier {
             icon: Icons.verified_user_rounded,
           );
         }
+        break;
+
+      case 'friend:removed':
+        unawaited(refreshFriends());
         break;
 
       case 'family:ping_received':
@@ -222,6 +270,7 @@ class FriendService extends ChangeNotifier {
               .whereType<Map>()
               .map((e) => Map<String, dynamic>.from(e))
               .toList();
+          _hasLoadedFriends = true;
           _lastError = null;
         }
       } else if (res.statusCode == 401) {

@@ -183,16 +183,21 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
       builder: (context, _) {
         final svc = FriendService.instance;
         final pendingCount = svc.incomingRequests.length;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final textPrimary = AppTheme.textPrimary(context);
+        final textSecondary = AppTheme.textSecondary(context);
 
         return Scaffold(
           key: const Key('friends_hub_page'),
-          backgroundColor: AppColors.background,
+          backgroundColor: isDark ? AppDarkColors.background : AppColors.background,
           appBar: AppBar(
-            backgroundColor: Colors.white,
+            backgroundColor: isDark ? AppDarkColors.surface : Colors.white,
+            foregroundColor: textPrimary,
+            iconTheme: IconThemeData(color: textPrimary),
             elevation: 0.5,
-            title: const Text(
+            title: Text(
               'Bạn bè & Người bảo hộ',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: textPrimary),
             ),
             actions: [
               IconButton(
@@ -209,7 +214,7 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
             bottom: TabBar(
               controller: _tabCtrl,
               labelColor: AppColors.primary,
-              unselectedLabelColor: AppColors.textSecondary,
+              unselectedLabelColor: textSecondary,
               indicatorColor: AppColors.primary,
               tabs: [
                 Tab(text: 'Bạn bè (${svc.friends.length})'),
@@ -309,16 +314,17 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
                   ? '🏘️ Hàng xóm'
                   : '🤝 Bạn thân';
 
+          final isDark = Theme.of(context).brightness == Brightness.dark;
           return Container(
             key: Key('friend_card_${f['id']}'),
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: isDark ? AppDarkColors.card : Colors.white,
               borderRadius: BorderRadius.circular(18),
               border: Border.all(
                 color: relType == 'GUARDIAN_SOS'
                     ? AppColors.primary.withValues(alpha: 0.45)
-                    : AppColors.border,
+                    : (isDark ? AppDarkColors.border : AppColors.border),
               ),
             ),
             child: Column(
@@ -387,6 +393,7 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
                       ),
                     ),
                     PopupMenuButton<String>(
+                      iconColor: AppTheme.textSecondary(context),
                       onSelected: (value) async {
                         try {
                           if (value == 'toggle_fav') {
@@ -569,10 +576,21 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
           const SizedBox(height: 8),
           for (final req in svc.outgoingRequests) ...[
             ListTile(
-              tileColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              title: Text((req['fullName'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
-              subtitle: Text('${req['safeId'] ?? ''} · Đang chờ xác nhận'),
+              tileColor: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.card : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.border : AppColors.border,
+                ),
+              ),
+              title: Text(
+                (req['fullName'] ?? '').toString(),
+                style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.textPrimary(context)),
+              ),
+              subtitle: Text(
+                '${req['safeId'] ?? ''} · Đang chờ xác nhận',
+                style: TextStyle(color: AppTheme.textSecondary(context)),
+              ),
               trailing: TextButton(
                 onPressed: () => svc.removeConnection((req['connectionId'] ?? '').toString()),
                 child: const Text('Thu hồi', style: TextStyle(color: AppColors.destructive)),
@@ -765,10 +783,11 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
               child: TextField(
                 key: const Key('friend_lookup_input'),
                 controller: _searchCtrl,
+                style: TextStyle(color: AppTheme.textPrimary(context)),
                 decoration: InputDecoration(
                   hintText: 'Nhập SS-843958 hoặc 0913843958',
                   filled: true,
-                  fillColor: Colors.white,
+                  fillColor: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.input : Colors.white,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 ),

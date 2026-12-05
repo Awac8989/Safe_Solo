@@ -1915,9 +1915,11 @@ class _HeroesPageState extends State<HeroesPage> {
                   children: [
                     Icon(Icons.school_rounded, color: Color(0xFF38BDF8), size: 18),
                     SizedBox(width: 8),
-                    Text(
-                      'ÔN LUYỆN SƠ CỨU & DIỄN TẬP CPR 110 BPM',
-                      style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800),
+                    Expanded(
+                      child: Text(
+                        'ÔN LUYỆN SƠ CỨU & DIỄN TẬP CPR 110 BPM',
+                        style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800),
+                      ),
                     ),
                   ],
                 ),
@@ -1974,6 +1976,7 @@ class _HeroesPageState extends State<HeroesPage> {
                           Container(
                             width: 56,
                             height: 56,
+                            alignment: Alignment.center,
                             decoration: const BoxDecoration(
                               color: AppColors.primarySoft,
                               shape: BoxShape.circle,

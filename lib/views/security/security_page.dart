@@ -192,43 +192,45 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
               ),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: oldPasswordController,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: strings.text('Mật khẩu hiện tại', 'Current password'),
-                  hintText: 'Nhập mật khẩu cũ',
-                  prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: newPasswordController,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: strings.text('Mật khẩu mới', 'New password'),
-                  hintText: 'Tối thiểu 6 ký tự',
-                  prefixIcon: const Icon(Icons.key_rounded, size: 20),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: confirmPasswordController,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: strings.text('Xác nhận mật khẩu mới', 'Confirm new password'),
-                  hintText: 'Nhập lại mật khẩu mới',
-                  prefixIcon: const Icon(Icons.check_circle_outline_rounded, size: 20),
-                  suffixIcon: IconButton(
-                    icon: Icon(obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 20),
-                    onPressed: () => setDialogState(() => obscure = !obscure),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: oldPasswordController,
+                  obscureText: obscure,
+                  decoration: InputDecoration(
+                    labelText: strings.text('Mật khẩu hiện tại', 'Current password'),
+                    hintText: 'Nhập mật khẩu cũ',
+                    prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: newPasswordController,
+                  obscureText: obscure,
+                  decoration: InputDecoration(
+                    labelText: strings.text('Mật khẩu mới', 'New password'),
+                    hintText: 'Tối thiểu 6 ký tự',
+                    prefixIcon: const Icon(Icons.key_rounded, size: 20),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: confirmPasswordController,
+                  obscureText: obscure,
+                  decoration: InputDecoration(
+                    labelText: strings.text('Xác nhận mật khẩu mới', 'Confirm new password'),
+                    hintText: 'Nhập lại mật khẩu mới',
+                    prefixIcon: const Icon(Icons.check_circle_outline_rounded, size: 20),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 20),
+                      onPressed: () => setDialogState(() => obscure = !obscure),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -293,6 +295,8 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
   @override
   Widget build(BuildContext context) {
     final strings = _strings(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentColor = isDark ? AppDarkColors.primary : AppColors.primary;
 
     return Scaffold(
       appBar: AppBar(
@@ -306,15 +310,16 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
             onPressed: _saveSecuritySettings,
             child: Text(
               strings.text('Lưu', 'Save'),
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              style: TextStyle(color: accentColor, fontWeight: FontWeight.bold),
             ),
           ),
         ],
         bottom: TabBar(
           controller: _tabController,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white70,
-          indicatorColor: Colors.white,
+          isScrollable: false,
+          labelColor: accentColor,
+          unselectedLabelColor: AppTheme.textSecondary(context),
+          indicatorColor: accentColor,
           indicatorWeight: 3,
           tabs: [
             Tab(
@@ -544,13 +549,16 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
             ? Icons.laptop_chromebook_rounded
             : Icons.phone_android_rounded);
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: isDark ? AppDarkColors.surface : AppColors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isCurrent ? const Color(0xFF10B981).withValues(alpha: 0.5) : AppColors.border,
+          color: isCurrent
+              ? const Color(0xFF10B981).withValues(alpha: 0.5)
+              : (isDark ? AppDarkColors.border : AppColors.border),
           width: isCurrent ? 1.5 : 1,
         ),
       ),
@@ -637,11 +645,15 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
                       color: isCurrent ? const Color(0xFF10B981) : AppColors.textMuted,
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      lastActive,
-                      style: AppTextStyles.caption.copyWith(
-                        color: isCurrent ? const Color(0xFF059669) : AppColors.textMuted,
-                        fontWeight: isCurrent ? FontWeight.w600 : FontWeight.normal,
+                    Expanded(
+                      child: Text(
+                        lastActive,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.caption.copyWith(
+                          color: isCurrent ? const Color(0xFF059669) : AppTheme.textMuted(context),
+                          fontWeight: isCurrent ? FontWeight.w600 : FontWeight.normal,
+                        ),
                       ),
                     ),
                   ],
@@ -937,35 +949,43 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
     final options = <int>{0, 7, 30, 60, 90, 365, _autoWipeDays}.toList()..sort();
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(strings.text('Tự huỷ dữ liệu', 'Auto wipe')),
-        content: DropdownButtonFormField<int>(
-          initialValue: _autoWipeDays,
-          items: options
-              .map(
-                (days) => DropdownMenuItem(
-                  value: days,
-                  child: Text(
-                    days == 0
-                        ? strings.text('Không bao giờ', 'Never')
-                        : strings.text('$days ngày', '$days days'),
+      builder: (dialogContext) {
+        final isDark = Theme.of(dialogContext).brightness == Brightness.dark;
+        final textColor = AppTheme.textPrimary(dialogContext);
+        return AlertDialog(
+          title: Text(strings.text('Tự huỷ dữ liệu', 'Auto wipe')),
+          content: DropdownButtonFormField<int>(
+            isExpanded: true,
+            initialValue: _autoWipeDays,
+            dropdownColor: isDark ? AppDarkColors.surfaceElevated : AppColors.surface,
+            style: AppTextStyles.bodyLarge.copyWith(color: textColor),
+            items: options
+                .map(
+                  (days) => DropdownMenuItem<int>(
+                    value: days,
+                    child: Text(
+                      days == 0
+                          ? strings.text('Không bao giờ', 'Never')
+                          : strings.text('$days ngày', '$days days'),
+                      style: AppTextStyles.bodyLarge.copyWith(color: textColor),
+                    ),
                   ),
-                ),
-              )
-              .toList(),
-          onChanged: (value) => setState(() => _autoWipeDays = value ?? 0),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(strings.text('Hủy', 'Cancel')),
+                )
+                .toList(),
+            onChanged: (value) => setState(() => _autoWipeDays = value ?? 0),
           ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(strings.text('Hủy', 'Cancel')),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        );
+      },
     );
   }
 

@@ -5,6 +5,27 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../core/constants.dart';
 import 'watch_sync_manager.dart';
 
+class FriendshipRequiredException implements Exception {
+  const FriendshipRequiredException({
+    required this.message,
+    this.code = 'FRIENDSHIP_REQUIRED',
+    this.relationStatus = 'NONE',
+    this.targetUserId,
+    this.connectionId,
+  });
+
+  final String message;
+  final String code;
+  final String relationStatus;
+  final String? targetUserId;
+  final String? connectionId;
+
+  bool get isBlocked => code == 'BLOCKED_BY_USER' || relationStatus == 'BLOCKED';
+
+  @override
+  String toString() => message;
+}
+
 class ChatService {
   static final ChatService _instance = ChatService._internal();
   static ChatService get instance => _instance;
@@ -232,6 +253,7 @@ class ChatService {
     const socialEvents = [
       'friend:request_received',
       'friend:request_accepted',
+      'friend:removed',
       'family:ping_received',
       'family:ping_responded',
       'toc:official_document_issued',
@@ -379,6 +401,31 @@ class ChatService {
     throw Exception('Failed to load contacts: ${response.statusCode}');
   }
 
+  void _throwIfFriendshipError(http.Response response) {
+    if (response.statusCode != 403) return;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        final details = decoded['details'] is Map
+            ? Map<String, dynamic>.from(decoded['details'] as Map)
+            : <String, dynamic>{};
+        final code = (decoded['code'] ?? details['code'] ?? '').toString();
+        if (code == 'FRIENDSHIP_REQUIRED' || code == 'BLOCKED_BY_USER') {
+          throw FriendshipRequiredException(
+            message: (decoded['error'] ?? decoded['message'] ?? 'Bạn cần kết bạn trước khi nhắn tin và gọi điện.')
+                .toString(),
+            code: code,
+            relationStatus: (decoded['relationStatus'] ?? details['relationStatus'] ?? 'NONE').toString(),
+            targetUserId: (details['targetUserId'] ?? decoded['targetUserId'])?.toString(),
+            connectionId: (details['connectionId'] ?? decoded['connectionId'])?.toString(),
+          );
+        }
+      }
+    } catch (e) {
+      if (e is FriendshipRequiredException) rethrow;
+    }
+  }
+
   Future<Map<String, dynamic>> getOrCreateDirectRoom({
     String? token,
     String? userId,
@@ -400,6 +447,7 @@ class ChatService {
         return Map<String, dynamic>.from(data['data']['room'] as Map);
       }
     }
+    _throwIfFriendshipError(response);
     throw Exception('Failed to open direct room: ${response.body}');
   }
 
@@ -464,6 +512,7 @@ class ChatService {
         return Map<String, dynamic>.from(data['data']['message'] as Map);
       }
     }
+    _throwIfFriendshipError(response);
     throw Exception('Failed to send message: ${response.body}');
   }
 
@@ -489,6 +538,7 @@ class ChatService {
         return Map<String, dynamic>.from(data['data']['message'] as Map);
       }
     }
+    _throwIfFriendshipError(response);
     throw Exception('Failed to upload image: ${response.body}');
   }
 
@@ -514,6 +564,7 @@ class ChatService {
         return Map<String, dynamic>.from(data['data']['message'] as Map);
       }
     }
+    _throwIfFriendshipError(response);
     throw Exception('Failed to upload voice: ${response.body}');
   }
 }

@@ -301,6 +301,211 @@ function inferUiActions(message, mode = 'COMPANION', liveContext = {}, triageLev
   return actions.slice(0, 3);
 }
 
+const VALID_VOICE_PROFILES = new Set([
+  'EMERGENCY_CPR',
+  'CALM_REASSURANCE',
+  'CLINICAL_FIRST_AID',
+  'MEDICATION_PHARMACIST',
+  'STEALTH_SAFETY',
+  'GENERAL_CARE',
+]);
+
+function inferClinicalVoiceMetadata({
+  message = '',
+  mode = 'COMPANION',
+  triageLevel = 'NONE',
+  allergyWarning = '',
+  suggestBreathing = false,
+  suggest115 = false,
+  reply = '',
+}) {
+  const lower = `${message} ${reply}`.toLowerCase();
+  const ascii = normalizeVietnamese(`${message} ${reply}`);
+
+  if (ascii.includes('dot quy') || ascii.includes('meo mieng') || ascii.includes('yeu nua nguoi') || ascii.includes('noi ngong')) {
+    return {
+      voiceProfile: 'EMERGENCY_CPR',
+      clinicalDomain: 'STROKE_BEFAST',
+      protocolReference: 'Giao thức Đột quỵ BE-FAST · Cửa sổ vàng < 4,5 giờ (Bộ Y tế VN)',
+      contraindications: [
+        'Tuyệt đối KHÔNG cho nạn nhân uống nước, uống thuốc hạ áp hoặc ăn bất kỳ thứ gì (nguy cơ sặc đường thở)',
+        'KHÔNG chích máu đầu ngón tay hay đánh gió làm mất giờ vàng cấp cứu',
+      ],
+      spokenScript:
+        'Cảnh báo nghi ngờ đột quỵ cấp. Hãy gọi ngay cấp cứu một một năm và ghi nhớ chính xác thời điểm khởi phát triệu chứng. Đặt người bệnh nằm nghiêng an toàn, nới lỏng cổ áo, tuyệt đối không cho uống nước hay thuốc và không chích máu đầu ngón tay.',
+    };
+  }
+
+  if (ascii.includes('ngung tim') || ascii.includes('ngung tho') || ascii.includes('ep tim') || lower.includes('cpr')) {
+    return {
+      voiceProfile: 'EMERGENCY_CPR',
+      clinicalDomain: 'CARDIAC_CPR',
+      protocolReference: 'Chuẩn Hồi sinh Tim Phổi AHA 2025 (100–120 nhịp/phút, sâu 5–6 cm)',
+      contraindications: [
+        'KHÔNG dừng ép tim quá 10 giây khi đang chờ xe cấp cứu 115 hoặc máy AED',
+        'KHÔNG đặt tay quá thấp xuống vùng bụng gây tổn thương tạng',
+      ],
+      spokenScript:
+        'Khẩu lệnh cấp cứu ngừng tim. Gọi ngay một một năm và bật loa ngoài. Đặt nạn nhân nằm ngửa trên nền cứng, chồng hai tay vào chính giữa xương ức, ép mạnh sâu năm đến sáu xen-ti-mét theo nhịp một trăm mười nhịp mỗi phút, giữ đều tay cho tới khi có máy khử rung tim tự động hoặc đội một một năm tới nơi.',
+    };
+  }
+
+  if (ascii.includes('hoc di vat') || ascii.includes('nghen') || lower.includes('heimlich') || ascii.includes('mac xuong')) {
+    return {
+      voiceProfile: 'EMERGENCY_CPR',
+      clinicalDomain: 'CHOKING_HEIMLICH',
+      protocolReference: 'Nghiệm pháp Heimlich · Hướng dẫn Sơ cấp cứu Hội Chữ thập đỏ',
+      contraindications: [
+        'KHÔNG thọc tay mù vào họng khi không nhìn thấy dị vật (dễ đẩy dị vật vào sâu hơn)',
+        'KHÔNG cho uống nước để trôi khi nạn nhân đang khó thở hoặc không ho được',
+      ],
+      spokenScript:
+        'Hướng dẫn xử trí hóc dị vật đường thở. Nếu nạn nhân không nói và không ho được, hãy đứng phía sau vòng hai tay qua eo, đặt nắm đấm ngay trên rốn dưới xương ức, giật mạnh và dứt khoát hướng vào trong và lên trên năm lần liên tiếp. Nếu nạn nhân bất tỉnh, đặt nằm ngửa, gọi một một năm và ép tim ngay.',
+    };
+  }
+
+  if (ascii.includes('soc phan ve') || (allergyWarning && triageLevel === 'RED_CALL_115_NOW')) {
+    return {
+      voiceProfile: 'EMERGENCY_CPR',
+      clinicalDomain: 'ANAPHYLAXIS',
+      protocolReference: 'Phác đồ xử trí Phản vệ (Thông tư 51/2017/TT-BYT)',
+      contraindications: [
+        'KHÔNG để nạn nhân đứng dậy hoặc đi lại đột ngột khi đang tụt huyết áp',
+        'KHÔNG tự ý dùng thêm liều thuốc nghi gây dị ứng',
+      ],
+      spokenScript:
+        'Cảnh báo nguy cơ sốc phản vệ. Ngừng tiếp xúc dị nguyên ngay lập tức và gọi cấp cứu một một năm. Đặt nạn nhân nằm ngửa, kê cao hai chân nếu không khó thở; nếu có bút tiêm Adrenaline kê đơn hãy tiêm vào mặt ngoài đùi ngay.',
+    };
+  }
+
+  if (triageLevel === 'RED_CALL_115_NOW' || suggest115 || ascii.includes('chay mau thanh tia') || ascii.includes('mau phun')) {
+    return {
+      voiceProfile: 'EMERGENCY_CPR',
+      clinicalDomain: 'BLEEDING_TRAUMA',
+      protocolReference: 'Chuẩn Cầm máu Chấn thương PHTLS / Bộ Y tế VN',
+      contraindications: [
+        'KHÔNG rút dị vật lớn đang cắm sâu trong vết thương (giữ cố định dị vật và băng chèn xung quanh)',
+        'KHÔNG tháo lớp gạc đầu tiên khi máu thấm qua mà hãy chồng thêm gạc sạch và ép chặt hơn',
+      ],
+      spokenScript:
+        'Cảnh báo tình trạng nguy kịch. Hãy bấm gọi cấp cứu một một năm ngay bây giờ. Dùng gạc sạch ép chặt trực tiếp và liên tục lên vị trí chảy máu, mở chốt cửa chính nếu còn sức để đội cứu hộ tiếp cận nhanh nhất.',
+    };
+  }
+
+  if (ascii.includes('bam duoi') || ascii.includes('theo doi') || ascii.includes('khong che') || ascii.includes('de doa') || ascii.includes('ve khuya')) {
+    return {
+      voiceProfile: 'STEALTH_SAFETY',
+      clinicalDomain: 'PERSONAL_SECURITY',
+      protocolReference: 'Giao thức An toàn Cá nhân & Phản ứng Kín đáo SafeSolo',
+      contraindications: [
+        'KHÔNG đi vào ngõ cụt hoặc khu vực vắng tối; ưu tiên cửa hàng tiện lợi, chốt bảo vệ sáng đèn',
+        'KHÔNG mở loa ngoài to nếu đối tượng đang đứng sát bên cạnh',
+      ],
+      spokenScript:
+        'Hãy giữ bình tĩnh và di chuyển ngay về nơi đông người có ánh sáng. Bạn có thể kích hoạt cuộc gọi thoát hiểm giả lập, bật hộ tống trực tiếp để người thân theo dõi tọa độ, hoặc nhập mã PIN khẩn bí mật nếu bị ép buộc.',
+    };
+  }
+
+  if (ascii.includes('bong') || ascii.includes('bo xe') || ascii.includes('nuoc soi')) {
+    return {
+      voiceProfile: 'CLINICAL_FIRST_AID',
+      clinicalDomain: 'BURN_CARE',
+      protocolReference: 'Hướng dẫn Sơ cứu Bỏng nhiệt · Viện Bỏng Quốc gia & WHO',
+      contraindications: [
+        'TUYỆT ĐỐI KHÔNG bôi kem đánh răng, nước mắm, mỡ trăn hay lòng trắng trứng lên vết bỏng',
+        'KHÔNG chườm đá lạnh trực tiếp và KHÔNG tự ý chọc vỡ bọng nước',
+      ],
+      spokenScript:
+        'Hướng dẫn sơ cứu bỏng chuẩn y khoa. Bước 1: xả nhẹ vùng bỏng dưới vòi nước mát sạch liên tục mười lăm đến hai mươi phút để hạ nhiệt sâu. Bước 2: tháo nhẫn hoặc đồng hồ trước khi sưng phù. Bước 3: che phủ lỏng bằng gạc vô khuẩn sạch. Tuyệt đối không bôi kem đánh răng, nước mắm hay chườm đá lạnh.',
+    };
+  }
+
+  if (ascii.includes('gay xuong') || ascii.includes('bong gan') || ascii.includes('trat khop')) {
+    return {
+      voiceProfile: 'CLINICAL_FIRST_AID',
+      clinicalDomain: 'FRACTURE',
+      protocolReference: 'Nguyên tắc Bất động Chấn thương & RICE Lâm sàng',
+      contraindications: [
+        'KHÔNG tự ý nắn kéo, bẻ khớp hoặc xoa dầu nóng lên vùng nghi gãy xương',
+        'KHÔNG di chuyển nạn nhân nếu nghi ngờ chấn thương cột sống cổ',
+      ],
+      spokenScript:
+        'Hướng dẫn sơ cứu chấn thương cơ xương khớp. Giữ bất động tuyệt đối vùng chi bị đau, chườm lạnh bọc khăn trong mười lăm phút để giảm sưng. Tuyệt đối không xoa dầu nóng hay tự ý nắn bẻ khớp. Nếu biến dạng chi hoặc đau dữ dội, hãy đi chụp X-quang ngay.',
+    };
+  }
+
+  if (ascii.includes('ngo doc') || ascii.includes('uong nham') || ascii.includes('hoa chat')) {
+    return {
+      voiceProfile: 'CLINICAL_FIRST_AID',
+      clinicalDomain: 'POISONING',
+      protocolReference: 'Trung tâm Chống độc · Phác đồ xử trí Ngộ độc Cấp',
+      contraindications: [
+        'KHÔNG tự ý móc họng gây nôn nếu nạn nhân lơ mơ hoặc nghi nuốt hóa chất axit, kiềm, xăng dầu',
+        'KHÔNG bỏ vỏ bao bì hay mẫu thực phẩm nghi gây ngộ độc (giữ lại cho bác sĩ)',
+      ],
+      spokenScript:
+        'Hướng dẫn xử trí nghi ngờ ngộ độc. Gọi cấp cứu một một năm nếu có khó thở, co giật hoặc lơ mơ. Giữ lại vỏ thuốc, hóa chất hoặc mẫu thực phẩm để cung cấp cho bác sĩ. Tuyệt đối không tự gây nôn nếu nghi uống nhầm hóa chất ăn mòn hoặc khi người bệnh không tỉnh táo.',
+    };
+  }
+
+  const msgAscii = normalizeVietnamese(message);
+  if (
+    mode === 'MEDICATION' ||
+    Boolean(allergyWarning) ||
+    msgAscii.includes('thuoc') ||
+    msgAscii.includes('paracetamol') ||
+    msgAscii.includes('ibuprofen') ||
+    msgAscii.includes('khang sinh') ||
+    msgAscii.includes('lieu luong')
+  ) {
+    return {
+      voiceProfile: 'MEDICATION_PHARMACIST',
+      clinicalDomain: 'MEDICATION_SAFETY',
+      protocolReference: 'Lá chắn An toàn Thuốc DrugShield · Dược thư Quốc gia VN',
+      contraindications: [
+        'KHÔNG dùng trùng lặp nhiều thuốc hạ sốt, cảm cúm cùng chứa hoạt chất Paracetamol',
+        'KHÔNG dùng thuốc kháng viêm NSAID hoặc Aspirin khi nghi sốt xuất huyết hoặc loét dạ dày',
+      ],
+      spokenScript: allergyWarning
+        ? `Cảnh báo an toàn thuốc từ hệ thống DrugShield. Phát hiện xung đột với hồ sơ dị ứng hoặc bệnh nền của bạn. Vui lòng ngừng tự dùng thuốc này và hỏi ý kiến bác sĩ hoặc dược sĩ chuyên môn.`
+        : 'Tư vấn an toàn sử dụng thuốc. Hãy kiểm tra kỹ tên hoạt chất trên vỉ thuốc, đối chiếu tiền sử dị ứng và không dùng đồng thời hai sản phẩm cùng chứa Paracetamol. Nếu sốt cao kéo dài hoặc có phát ban, khó thở sau uống thuốc, hãy đến cơ sở y tế ngay.',
+    };
+  }
+
+  if (suggestBreathing || msgAscii.includes('hoang loan') || msgAscii.includes('lo au') || msgAscii.includes('kho ngu') || msgAscii.includes('met moi') || msgAscii.includes('co don') || ascii.includes('hoang loan')) {
+    return {
+      voiceProfile: 'CALM_REASSURANCE',
+      clinicalDomain: 'PANIC_BREATHING',
+      protocolReference: 'Kỹ thuật điều hòa thần kinh phế vị 4-7-8 & Neo cảm giác 5-4-3-2-1',
+      contraindications: [],
+      spokenScript:
+        'Mình đang ở ngay đây cùng bạn. Hãy thả lỏng hai vai và thở thật chậm cùng mình nhé. Hít vào thật êm qua mũi trong bốn giây. Giữ nhẹ hơi thở trong bảy giây. Rồi thở ra thật dài qua miệng trong tám giây. Bạn đang an toàn, hãy lặp lại thêm ba nhịp nữa.',
+    };
+  }
+
+  if (mode === 'WOUND' || ascii.includes('vet thuong') || ascii.includes('dut tay') || ascii.includes('chay mau')) {
+    return {
+      voiceProfile: 'CLINICAL_FIRST_AID',
+      clinicalDomain: 'BLEEDING_TRAUMA',
+      protocolReference: 'Hướng dẫn Sơ cứu Vết thương Phần mềm · Bộ Y tế VN',
+      contraindications: [
+        'KHÔNG rắc thuốc lào, bột kháng sinh hay đắp lá cây chưa vô khuẩn trực tiếp lên vết thương hở',
+        'KHÔNG dùng oxy già hoặc cồn nồng độ cao đổ trực tiếp vào mô sâu gây tổn thương tế bào lành',
+      ],
+      spokenScript:
+        'Hướng dẫn sơ cứu vết thương hở chuẩn y khoa. Bước 1: dùng gạc sạch ép trực tiếp lên vết thương năm đến mười phút để cầm máu. Bước 2: rửa dịu nhẹ bằng nước muối sinh lý. Bước 3: sát khuẩn quanh mép vết thương và băng vô khuẩn. Không rắc bột lạ hay đắp lá lên vết thương hở.',
+    };
+  }
+
+  return {
+    voiceProfile: 'GENERAL_CARE',
+    clinicalDomain: 'GENERAL_CARE',
+    protocolReference: 'Trợ lý Sức khỏe & An toàn Cá nhân SoloCare AI 3.0',
+    contraindications: [],
+    spokenScript: '',
+  };
+}
+
 function buildStructuredFallback({ message, mode, hasImage, userName, allergies, conditions, medications, liveContext = {}, nearestAed = null }) {
   const lower = String(message || '').toLowerCase();
   const ascii = normalizeVietnamese(message);
@@ -565,7 +770,15 @@ function buildStructuredFallback({ message, mode, hasImage, userName, allergies,
     };
   }
 
-  if (lower.includes('cô đơn') || lower.includes('buồn') || lower.includes('mệt') || lower.includes('áp lực') || lower.includes('stress')) {
+  if (
+    lower.includes('hoảng loạn') ||
+    lower.includes('lo âu') ||
+    lower.includes('cô đơn') ||
+    lower.includes('buồn') ||
+    lower.includes('mệt') ||
+    lower.includes('áp lực') ||
+    lower.includes('stress')
+  ) {
     return {
       reply:
         `🫂 **Cảm ơn ${userName} đã chia sẻ thật lòng với mình.**\n\n` +
@@ -923,17 +1136,22 @@ class SoloCareAiService {
       `Ngữ cảnh thời gian thực: ${enriched.contextSummary || 'Bình thường'}.\n` +
       `TRẢ VỀ DUY NHẤT JSON HỢP LỆ theo schema:\n` +
       `{\n` +
-      `  "reply": "Câu trả lời thân thiện (dùng **đậm** gọn nhẹ, đánh số bước rõ ràng nếu sơ cứu)",\n` +
+      `  "reply": "Câu trả lời chuyên môn, ấm áp, rành mạch (dùng **đậm** gọn nhẹ, đánh số bước 1. 2. 3. nếu sơ cứu)",\n` +
       `  "triageLevel": "NONE | GREEN_HOME_CARE | YELLOW_SEE_DOCTOR_24H | RED_CALL_115_NOW",\n` +
       `  "triageTitle": "Nhãn mức độ ngắn hoặc chuỗi rỗng",\n` +
       `  "allergyWarning": "Cảnh báo dị ứng/thuốc nếu có hoặc chuỗi rỗng",\n` +
       `  "careChecklist": ["Bước ngắn 1", "Bước ngắn 2"],\n` +
+      `  "contraindications": ["Điều tuyệt đối KHÔNG làm 1", "Điều tuyệt đối KHÔNG làm 2"],\n` +
       `  "followUpSuggestions": ["Gợi ý 1", "Gợi ý 2"],\n` +
+      `  "voiceProfile": "EMERGENCY_CPR | CALM_REASSURANCE | CLINICAL_FIRST_AID | MEDICATION_PHARMACIST | STEALTH_SAFETY | GENERAL_CARE",\n` +
+      `  "clinicalDomain": "CARDIAC_CPR | STROKE_BEFAST | BLEEDING_TRAUMA | BURN_CARE | CHOKING_HEIMLICH | ANAPHYLAXIS | FRACTURE | POISONING | MEDICATION_SAFETY | PANIC_BREATHING | PERSONAL_SECURITY | GENERAL_CARE",\n` +
+      `  "spokenScript": "Kịch bản giọng đọc tiếng Việt tự nhiên 2–4 câu theo văn phong chuyên môn y tế/an toàn (KHÔNG Markdown, KHÔNG emoji, đọc số cấp cứu 115 thành một một năm)",\n` +
+      `  "protocolReference": "Tên chuẩn y khoa tham chiếu (VD: Chuẩn AHA 2025 / Bộ Y tế VN / DrugShield)",\n` +
       `  "suggestBreathing": false,\n` +
       `  "suggest115": false,\n` +
       `  "actions": [{ "type": "CHECK_IN_NOW|OPEN_RINGTONE_SETTINGS|OPEN_SCHEDULE_SETTINGS|SET_GRACE_HOURS|TOGGLE_DARK_MODE|TOGGLE_NIGHT_SHIELD|START_SAFETY_TIMER|START_LIVE_JOURNEY|TRIGGER_FAKE_CALL|OPEN_SAFEPOINTS_MAP|OPEN_CPR_COACH|OPEN_DRUG_SHIELD|OPEN_FIRST_AID|OPEN_MEDICAL_PROFILE|OPEN_SETTINGS|CALL_115|TRIGGER_SOS", "label": "Nhãn nút ngắn", "subtitle": "Mô tả 1 dòng", "params": {} }]\n` +
       `}\n` +
-      `Nguyên tắc an toàn: Nếu ảnh vết thương hoặc triệu chứng nguy kịch (máu phun, khó thở, bỏng sâu rộng, bất tỉnh) -> đặt triageLevel="RED_CALL_115_NOW", suggest115=true. Luôn đối chiếu DỊ ỨNG & THUỐC đang dùng.`;
+      `Nguyên tắc an toàn: Nếu ảnh vết thương hoặc triệu chứng nguy kịch (máu phun, khó thở, bỏng sâu rộng, bất tỉnh, đột quỵ, hóc dị vật) -> đặt triageLevel="RED_CALL_115_NOW", suggest115=true, voiceProfile="EMERGENCY_CPR". Luôn đối chiếu DỊ ỨNG & THUỐC đang dùng, nêu rõ chống chỉ định (KHÔNG LÀM) và viết spokenScript thật dễ nghe khi phát TTS.`;
 
     const llmJson = await this._callGeminiStructured({
       systemPrompt,
@@ -964,7 +1182,37 @@ class SoloCareAiService {
         ? llmJson.followUpSuggestions.map(String).slice(0, 3)
         : structured.followUpSuggestions;
     const finalSuggest115 = Boolean(structured.suggest115 || llmJson?.suggest115 || finalTriage === 'RED_CALL_115_NOW');
-    const finalSuggestBreathing = Boolean(structured.suggestBreathing || llmJson?.suggestBreathing);
+    const preSuggestBreathing = Boolean(structured.suggestBreathing || llmJson?.suggestBreathing);
+
+    const clinicalVoice = inferClinicalVoiceMetadata({
+      message: effectiveMessage,
+      mode,
+      triageLevel: finalTriage,
+      allergyWarning: finalAllergyWarning,
+      suggestBreathing: preSuggestBreathing,
+      suggest115: finalSuggest115,
+      reply: finalReply,
+    });
+    const finalSuggestBreathing = Boolean(
+      preSuggestBreathing || clinicalVoice.clinicalDomain === 'PANIC_BREATHING',
+    );
+    const rawLlmProfile = String(llmJson?.voiceProfile || '').toUpperCase();
+    const finalVoiceProfile =
+      finalTriage === 'RED_CALL_115_NOW' || finalSuggest115
+        ? 'EMERGENCY_CPR'
+        : VALID_VOICE_PROFILES.has(rawLlmProfile)
+          ? rawLlmProfile
+          : clinicalVoice.voiceProfile;
+    const finalClinicalDomain =
+      String(llmJson?.clinicalDomain || '').trim() || clinicalVoice.clinicalDomain;
+    const finalSpokenScript =
+      String(llmJson?.spokenScript || '').trim() || clinicalVoice.spokenScript;
+    const finalProtocolReference =
+      String(llmJson?.protocolReference || '').trim() || clinicalVoice.protocolReference;
+    const finalContraindications =
+      Array.isArray(llmJson?.contraindications) && llmJson.contraindications.length > 0
+        ? [...new Set([...clinicalVoice.contraindications, ...llmJson.contraindications.map(String)])].slice(0, 4)
+        : clinicalVoice.contraindications;
 
     // Merge sanitized LLM actions with deterministic inferred actions (deduplicated)
     const mergedActions = [];
@@ -995,7 +1243,12 @@ class SoloCareAiService {
         triageTitle: finalTriageTitle,
         allergyWarning: finalAllergyWarning,
         careChecklist: finalChecklist,
+        contraindications: finalContraindications,
         followUpSuggestions: finalFollowUps,
+        voiceProfile: finalVoiceProfile,
+        clinicalDomain: finalClinicalDomain,
+        spokenScript: finalSpokenScript,
+        protocolReference: finalProtocolReference,
         suggestBreathing: finalSuggestBreathing,
         suggest115: finalSuggest115,
         actions: mergedActions,
@@ -1013,7 +1266,12 @@ class SoloCareAiService {
       triageTitle: finalTriageTitle,
       allergyWarning: finalAllergyWarning,
       careChecklist: finalChecklist,
+      contraindications: finalContraindications,
       followUpSuggestions: finalFollowUps,
+      voiceProfile: finalVoiceProfile,
+      clinicalDomain: finalClinicalDomain,
+      spokenScript: finalSpokenScript,
+      protocolReference: finalProtocolReference,
       suggestBreathing: finalSuggestBreathing,
       suggest115: finalSuggest115,
       actions: mergedActions,

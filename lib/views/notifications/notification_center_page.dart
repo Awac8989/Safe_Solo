@@ -123,10 +123,14 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
             ),
             title: Row(
               children: [
-                Text(
-                  strings.text('Thông báo', 'Notifications'),
-                  style: AppTextStyles.h3.copyWith(
-                    color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                Flexible(
+                  child: Text(
+                    strings.text('Thông báo', 'Notifications'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.h3.copyWith(
+                      color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                    ),
                   ),
                 ),
                 if (unreadCount > 0) ...[

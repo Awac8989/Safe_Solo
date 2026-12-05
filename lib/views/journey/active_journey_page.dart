@@ -107,15 +107,17 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Xác nhận PIN đến nơi an toàn'),
-          content: TextField(
-            key: const Key('journey_finish_pin_field'),
-            controller: pinCtrl,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            maxLength: 6,
-            decoration: const InputDecoration(
-              hintText: 'Nhập mã PIN thật (hoặc mã PIN khẩn bí mật nếu bị ép)',
-              border: OutlineInputBorder(),
+          content: SingleChildScrollView(
+            child: TextField(
+              key: const Key('journey_finish_pin_field'),
+              controller: pinCtrl,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              decoration: const InputDecoration(
+                hintText: 'Nhập mã PIN thật (hoặc mã PIN khẩn bí mật nếu bị ép)',
+                border: OutlineInputBorder(),
+              ),
             ),
           ),
           actions: [
@@ -213,103 +215,119 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Container(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: AppColors.border,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
+        builder: (ctx, setModalState) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final sheetBg = isDark ? AppDarkColors.surfaceElevated : AppColors.surface;
+          final borderCol = isDark ? AppDarkColors.border : AppColors.border;
+          final textPri = AppTheme.textPrimary(ctx);
+          final textSec = AppTheme.textSecondary(ctx);
+          return SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              decoration: BoxDecoration(
+                color: sheetBg,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
               ),
-              const SizedBox(height: 14),
-              const Text(
-                'Chia sẻ Chuyến Đi An Toàn (/journey)',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Người thân mở trên trình duyệt không cần đăng nhập. Tọa độ GPS tự khóa ngay khi bạn đến nơi an toàn.',
-                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 14),
-              Center(
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.border),
-                  ),
-                  child: QrImageView(
-                    key: const Key('active_journey_qr_code'),
-                    data: publicUrl,
-                    version: QrVersions.auto,
-                    size: 148,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              SelectableText(
-                publicUrl,
-                key: const Key('active_journey_public_url'),
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace', color: AppColors.primary),
-              ),
-              const SizedBox(height: 14),
-              ElevatedButton.icon(
-                key: const Key('active_journey_copy_zalo_btn'),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: message));
-                  Navigator.pop(ctx);
-                  TopToast.show(context, message: 'Đã sao chép link /journey & biển số để dán vào Zalo/Messenger!');
-                },
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                label: const Text('Chép tin nhắn kèm biển số (Gửi Zalo / SMS)'),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                key: const Key('active_journey_share_telegram_btn'),
-                onPressed: sendingTelegram || userId == null
-                    ? null
-                    : () async {
-                        setModalState(() => sendingTelegram = true);
-                        try {
-                          await ApiService.instance.shareJourneyViaTelegram(
-                            journeyId: journey.id,
-                            userId: userId,
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx);
-                          if (mounted) {
-                            TopToast.show(context, message: 'Đã gửi link hộ tống chuyến đi qua Telegram Bot!');
-                          }
-                        } catch (_) {
-                          Clipboard.setData(ClipboardData(text: message));
-                          if (ctx.mounted) Navigator.pop(ctx);
-                          if (mounted) {
-                            TopToast.show(context, message: 'Đã sao chép sẵn link hành trình để bạn gửi ngay!');
-                          }
-                        } finally {
-                          if (ctx.mounted) setModalState(() => sendingTelegram = false);
-                        }
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: borderCol,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Chia sẻ Chuyến Đi An Toàn (/journey)',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: textPri),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Người thân mở trên trình duyệt không cần đăng nhập. Tọa độ GPS tự khóa ngay khi bạn đến nơi an toàn.',
+                      style: TextStyle(fontSize: 12, color: textSec),
+                    ),
+                    const SizedBox(height: 14),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: borderCol),
+                        ),
+                        child: QrImageView(
+                          key: const Key('active_journey_qr_code'),
+                          data: publicUrl,
+                          version: QrVersions.auto,
+                          size: 148,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SelectableText(
+                      publicUrl,
+                      key: const Key('active_journey_public_url'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace', color: AppColors.primary),
+                    ),
+                    const SizedBox(height: 14),
+                    ElevatedButton.icon(
+                      key: const Key('active_journey_copy_zalo_btn'),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: message));
+                        Navigator.pop(ctx);
+                        TopToast.show(context, message: 'Đã sao chép link /journey & biển số để dán vào Zalo/Messenger!');
                       },
-                icon: const Icon(Icons.send_rounded, size: 18),
-                label: Text(sendingTelegram ? 'Đang gửi Telegram...' : 'Gửi ngay cho Người Bảo Hộ qua Telegram'),
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                      label: const Text('Chép tin nhắn kèm biển số (Gửi Zalo / SMS)'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      key: const Key('active_journey_share_telegram_btn'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: textPri,
+                        side: BorderSide(color: borderCol),
+                      ),
+                      onPressed: sendingTelegram || userId == null
+                          ? null
+                          : () async {
+                              setModalState(() => sendingTelegram = true);
+                              try {
+                                await ApiService.instance.shareJourneyViaTelegram(
+                                  journeyId: journey.id,
+                                  userId: userId,
+                                );
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (mounted) {
+                                  TopToast.show(context, message: 'Đã gửi link hộ tống chuyến đi qua Telegram Bot!');
+                                }
+                              } catch (_) {
+                                Clipboard.setData(ClipboardData(text: message));
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (mounted) {
+                                  TopToast.show(context, message: 'Đã sao chép sẵn link hành trình để bạn gửi ngay!');
+                                }
+                              } finally {
+                                if (ctx.mounted) setModalState(() => sendingTelegram = false);
+                              }
+                            },
+                      icon: const Icon(Icons.send_rounded, size: 18),
+                      label: Text(sendingTelegram ? 'Đang gửi Telegram...' : 'Gửi ngay cho Người Bảo Hộ qua Telegram'),
+                    ),
+                  ],
+                ),
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -347,10 +365,17 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
     final s = (absSeconds % 60).toString().padLeft(2, '0');
     final timerText = isOverdue ? '-$m:$s' : '$m:$s';
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scaffoldBg = isOverdue
+        ? (isDark ? const Color(0xFF2B1215) : const Color(0xFFFEF2F2))
+        : (isDark ? AppDarkColors.background : AppColors.background);
+
     return Scaffold(
-      backgroundColor: isOverdue ? const Color(0xFFFEF2F2) : AppColors.background,
+      backgroundColor: scaffoldBg,
       appBar: AppBar(
-        title: const Text('Live Journey Guard'),
+        title: Text('Live Journey Guard', style: TextStyle(color: AppTheme.textPrimary(context))),
+        foregroundColor: AppTheme.textPrimary(context),
+        iconTheme: IconThemeData(color: AppTheme.textPrimary(context)),
         backgroundColor: Colors.transparent,
         elevation: 0,
         actions: [
@@ -362,10 +387,14 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
         ],
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Column(
-            children: [
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight - 32),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
               // Banner tình trạng
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -453,7 +482,7 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
                   ],
                 ),
               ),
-              const Spacer(),
+              const SizedBox(height: 16),
 
               AnimatedBuilder(
                 animation: JourneyAnomalyService.instance,
@@ -599,7 +628,7 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
                 },
               ),
 
-              const Spacer(),
+              const SizedBox(height: 20),
 
               // Nút mở Share Sheet (Link /journey/:token + QR + Telegram)
               OutlinedButton.icon(
@@ -681,7 +710,9 @@ class _ActiveJourneyPageState extends State<ActiveJourneyPage> with SingleTicker
                   ),
                 ),
               ),
-            ],
+                ],
+              ),
+            ),
           ),
         ),
       ),

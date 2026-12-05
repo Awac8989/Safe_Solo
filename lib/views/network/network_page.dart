@@ -134,9 +134,11 @@ class NetworkPage extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: AppColors.primarySoft.withValues(alpha: 0.5),
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? AppDarkColors.primarySoft.withValues(alpha: 0.45)
+                  : AppColors.primarySoft.withValues(alpha: 0.5),
               borderRadius: BorderRadius.circular(AppRadius.lg),
-              border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
+              border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
             ),
             child: Row(
               children: [
@@ -148,7 +150,7 @@ class NetworkPage extends StatelessWidget {
                       'Tối đa 3 người bảo hộ được phân cấp ưu tiên (Cấp 1 là người đầu tiên nhận SMS & cuộc gọi cứu hộ).',
                       'Up to 3 guardians prioritized (Priority 1 receives emergency SMS & rescue call first).',
                     ),
-                    style: AppTextStyles.body.copyWith(fontSize: 12, color: AppColors.textPrimary),
+                    style: AppTextStyles.body.copyWith(fontSize: 12, color: AppTheme.textPrimary(context)),
                   ),
                 ),
               ],
@@ -400,7 +402,11 @@ class NetworkPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
+                  isExpanded: true,
                   initialValue: selectedPriority,
+                  dropdownColor: Theme.of(context).brightness == Brightness.dark
+                      ? AppDarkColors.surfaceElevated
+                      : AppColors.surface,
                   decoration: InputDecoration(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
@@ -410,6 +416,7 @@ class NetworkPage extends StatelessWidget {
                       value: 1,
                       child: Text(
                         strings.text('Cấp 1 - Chính (Liên hệ đầu tiên)', 'Priority 1 - Primary (First contact)'),
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0284C7)),
                       ),
                     ),
@@ -417,6 +424,7 @@ class NetworkPage extends StatelessWidget {
                       value: 2,
                       child: Text(
                         strings.text('Cấp 2 (Liên hệ thứ hai)', 'Priority 2 (Second contact)'),
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 13, color: Color(0xFF8B5CF6)),
                       ),
                     ),
@@ -424,7 +432,8 @@ class NetworkPage extends StatelessWidget {
                       value: 3,
                       child: Text(
                         strings.text('Cấp 3 (Liên hệ dự phòng)', 'Priority 3 (Backup contact)'),
-                        style: const TextStyle(fontSize: 13, color: Colors.grey),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: AppTheme.textSecondary(context)),
                       ),
                     ),
                   ],

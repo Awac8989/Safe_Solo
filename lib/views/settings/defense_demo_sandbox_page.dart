@@ -551,6 +551,8 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
       backgroundColor: const Color(0xFF0A0F1D), // Dark Command Center Slate
       appBar: AppBar(
         backgroundColor: const Color(0xFF10192E),
+        foregroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Colors.white),
         elevation: 0,
         centerTitle: false,
         title: Column(
@@ -1360,13 +1362,16 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
                   children: [
                     Row(
                       children: [
-                        Text(
-                          'ĐỘT PHÁ 2: F.A.S.T AI CHECK',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.8,
-                            color: riskColor,
+                        Flexible(
+                          child: Text(
+                            'ĐỘT PHÁ 2: F.A.S.T AI CHECK',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.8,
+                              color: riskColor,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -1561,13 +1566,16 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
                   children: [
                     Row(
                       children: [
-                        Text(
-                          'ĐỘT PHÁ 3: BLE MESH RELAY',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.8,
-                            color: statusColor,
+                        Flexible(
+                          child: Text(
+                            'ĐỘT PHÁ 3: BLE MESH RELAY',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.8,
+                              color: statusColor,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -1753,13 +1761,16 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
                   children: [
                     Row(
                       children: [
-                        Text(
-                          'ĐỘT PHÁ 4: SLEEP APNEA & HAPTIC',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.8,
-                            color: statusColor,
+                        Flexible(
+                          child: Text(
+                            'ĐỘT PHÁ 4: SLEEP APNEA & HAPTIC',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.8,
+                              color: statusColor,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -1922,13 +1933,16 @@ class _DefenseDemoSandboxPageState extends State<DefenseDemoSandboxPage>
                   children: [
                     Row(
                       children: [
-                        Text(
-                          'ĐỘT PHÁ 5: GHOST BREADCRUMBS',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.8,
-                            color: color,
+                        Flexible(
+                          child: Text(
+                            'ĐỘT PHÁ 5: GHOST BREADCRUMBS',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.8,
+                              color: color,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),

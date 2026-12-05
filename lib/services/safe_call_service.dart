@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/constants.dart';
+import '../core/widgets/top_toast.dart';
 import '../views/messenger/safe_call_screen.dart';
 import 'chat_service.dart';
+import 'friend_service.dart';
 import 'native_alarm_bridge.dart';
 import 'watch_sync_manager.dart';
 
@@ -38,6 +40,8 @@ class SafeCallService extends ChangeNotifier {
   bool _calleeOnline = true;
   String _statusSubtitle = '';
   String? _sosBannerText;
+  String? _lastRejectReason;
+  String? _lastRejectMessage;
   Uint8List? _remoteVideoFrame;
   Uint8List? _localVideoFrame;
   int _elapsedSeconds = 0;
@@ -64,6 +68,8 @@ class SafeCallService extends ChangeNotifier {
   bool get calleeOnline => _calleeOnline;
   String get statusSubtitle => _statusSubtitle;
   String? get sosBannerText => _sosBannerText;
+  String? get lastRejectReason => _lastRejectReason;
+  String? get lastRejectMessage => _lastRejectMessage;
   Uint8List? get remoteVideoFrame => _remoteVideoFrame;
   Uint8List? get localVideoFrame => _localVideoFrame;
   int get elapsedSeconds => _elapsedSeconds;
@@ -143,8 +149,19 @@ class SafeCallService extends ChangeNotifier {
         break;
 
       case 'call:rejected':
-        if (incomingId != _callId) return;
-        _finishWithMessage('$_peerName đã từ chối cuộc gọi');
+        if (incomingId.isNotEmpty && _callId != null && incomingId != _callId) return;
+        final reason = payload['reason']?.toString() ?? 'REJECTED';
+        final serverMsg = payload['message']?.toString().trim() ?? '';
+        _lastRejectReason = reason;
+        final displayMsg = serverMsg.isNotEmpty
+            ? serverMsg
+            : reason == 'FRIENDSHIP_REQUIRED'
+                ? 'Bạn cần kết bạn với $_peerName trước khi nghe gọi.'
+                : reason == 'BLOCKED_BY_USER'
+                    ? 'Không thể gọi điện vì một trong hai người đã chặn nhau.'
+                    : '$_peerName đã từ chối cuộc gọi';
+        _lastRejectMessage = displayMsg;
+        _finishWithMessage(displayMsg);
         break;
 
       case 'call:ended':
@@ -189,8 +206,16 @@ class SafeCallService extends ChangeNotifier {
     }
   }
 
+  /// Kiểm tra nhanh trạng thái kết bạn 2 chiều trước khi cho phép thực hiện cuộc gọi.
+  bool isFriendshipRequiredForCall(String calleeId) {
+    final friendSvc = FriendService.instance;
+    if (!friendSvc.hasLoadedFriends) return false;
+    return !friendSvc.isAcceptedFriend(calleeId);
+  }
+
   /// Start an outgoing 2-way voice or video call to another SafeSolo user.
-  Future<void> startOutgoingCall({
+  /// Strictly enforces mutual friendship (`FriendConnection.ACCEPTED`) on both client & server.
+  Future<bool> startOutgoingCall({
     required String callerId,
     required String callerName,
     String callerPhone = '',
@@ -201,6 +226,32 @@ class SafeCallService extends ChangeNotifier {
     required SafeCallType type,
     BuildContext? context,
   }) async {
+    _lastRejectReason = null;
+    _lastRejectMessage = null;
+
+    if (isFriendshipRequiredForCall(calleeId)) {
+      final relStatus = FriendService.instance.relationStatusFor(calleeId);
+      final targetLabel = calleeName.isNotEmpty ? calleeName : 'người dùng này';
+      final msg = relStatus == 'PENDING_OUTGOING'
+          ? 'Đã gửi lời mời kết bạn cho $targetLabel. Vui lòng đợi chấp nhận trước khi nghe gọi.'
+          : relStatus == 'PENDING_INCOMING'
+              ? '$targetLabel đã gửi lời mời kết bạn. Hãy chấp nhận kết bạn trước khi gọi điện.'
+              : 'Bạn cần kết bạn với $targetLabel trước khi gọi thoại hoặc gọi video.';
+      _lastRejectReason = 'FRIENDSHIP_REQUIRED';
+      _lastRejectMessage = msg;
+      notifyListeners();
+      final toastCtx = context ?? AppConstants.navigatorKey.currentContext;
+      if (toastCtx != null && toastCtx.mounted) {
+        TopToast.show(
+          toastCtx,
+          message: msg,
+          icon: Icons.person_add_alt_1_rounded,
+          duration: const Duration(seconds: 4),
+        );
+      }
+      return false;
+    }
+
     final nav = context != null ? Navigator.of(context) : null;
     bindSocket();
     if (_phase != SafeCallPhase.idle) {
@@ -248,6 +299,7 @@ class SafeCallService extends ChangeNotifier {
     });
 
     _presentCallScreenIfNeeded(navigator: nav);
+    return true;
   }
 
   Future<void> acceptIncomingCall() async {

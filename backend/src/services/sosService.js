@@ -198,7 +198,11 @@ async function postSosCardsToGuardianDirectChats(io, {
   let sentCount = 0;
   for (const guardian of linkedGuardians) {
     try {
-      const room = await chatService.getOrCreateDirectRoom(String(victim._id), String(guardian.userId));
+      const room = await chatService.getOrCreateDirectRoom(
+        String(victim._id),
+        String(guardian.userId),
+        { systemSosBypass: true },
+      );
       const msg = await chatService.createMessage(
         String(room._id),
         null,
@@ -689,7 +693,11 @@ async function dispatchSosCancelledNotifications(
   for (const g of guardians) {
     if (!g.userId || g.userId === cleanUserId) continue;
     try {
-      const room = await chatService.getOrCreateDirectRoom(cleanUserId, String(g.userId));
+      const room = await chatService.getOrCreateDirectRoom(
+        cleanUserId,
+        String(g.userId),
+        { systemSosBypass: true },
+      );
       const msg = await chatService.createMessage(String(room._id), null, 'SYSTEM', chatNotice, {
         cardType: 'SOS_CANCELLED_NOTICE',
         incidentId,

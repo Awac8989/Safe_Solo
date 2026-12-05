@@ -188,9 +188,8 @@ class _FirstAidGuidePageState extends State<FirstAidGuidePage> with SingleTicker
               const SizedBox(height: 12),
 
               // Nút mở Huấn luyện Ép tim Cảm biến Chuyên sâu (Phân hệ 139)
-              SizedBox(
-                width: double.infinity,
-                height: 48,
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 48),
                 child: OutlinedButton.icon(
                   onPressed: () {
                     Navigator.push(
@@ -201,9 +200,11 @@ class _FirstAidGuidePageState extends State<FirstAidGuidePage> with SingleTicker
                   icon: const Icon(Icons.speed_rounded, color: AppColors.primary),
                   label: const Text(
                     'HUẤN LUYỆN ÉP TIM CẢM BIẾN AHA (PHÂN HỆ 139)',
+                    textAlign: TextAlign.center,
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.primary),
                   ),
                   style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     side: const BorderSide(color: AppColors.primary, width: 1.5),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
@@ -281,17 +282,19 @@ class _FirstAidGuidePageState extends State<FirstAidGuidePage> with SingleTicker
   }
 
   Widget _buildHeimlichTab() {
+    final textPrimary = AppTheme.textPrimary(context);
+    final textSecondary = AppTheme.textSecondary(context);
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        const Text(
+        Text(
           'Nghiệm pháp Heimlich - Xử lý hóc dị vật đường thở',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: textPrimary),
         ),
         const SizedBox(height: 8),
-        const Text(
+        Text(
           'Dấu hiệu: Nạn nhân ôm cổ họng, mặt tím tái, không nói và không ho được.',
-          style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+          style: TextStyle(fontSize: 13, color: textSecondary),
         ),
         const SizedBox(height: 16),
         _stepItem('1', 'Đứng phía sau nạn nhân, vòng 2 tay qua eo của họ.'),
@@ -324,42 +327,45 @@ class _FirstAidGuidePageState extends State<FirstAidGuidePage> with SingleTicker
   }
 
   Widget _statBadge(String label, String value) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-        color: AppColors.secondary,
+        color: isDark ? AppDarkColors.secondary : AppColors.secondary,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Column(
         children: [
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppColors.textPrimary)),
-          Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+          Text(value, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppTheme.textPrimary(context))),
+          Text(label, style: TextStyle(fontSize: 11, color: AppTheme.textSecondary(context))),
         ],
       ),
     );
   }
 
   Widget _fastCard(String title, String desc) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? AppDarkColors.card : Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border),
+        border: Border.all(color: isDark ? AppDarkColors.border : AppColors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: AppColors.destructive)),
           const SizedBox(height: 6),
-          Text(desc, style: const TextStyle(fontSize: 13, color: AppColors.textPrimary, height: 1.4)),
+          Text(desc, style: TextStyle(fontSize: 13, color: AppTheme.textPrimary(context), height: 1.4)),
         ],
       ),
     );
   }
 
   Widget _stepItem(String index, String text) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
@@ -370,13 +376,13 @@ class _FirstAidGuidePageState extends State<FirstAidGuidePage> with SingleTicker
             height: 24,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: AppColors.primarySoft,
+              color: isDark ? AppDarkColors.primarySoft : AppColors.primarySoft,
               shape: BoxShape.circle,
             ),
             child: Text(index, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12, color: AppColors.primary)),
           ),
           const SizedBox(width: 10),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 13, color: AppColors.textPrimary, height: 1.4))),
+          Expanded(child: Text(text, style: TextStyle(fontSize: 13, color: AppTheme.textPrimary(context), height: 1.4))),
         ],
       ),
     );

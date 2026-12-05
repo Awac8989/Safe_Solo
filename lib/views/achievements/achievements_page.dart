@@ -429,10 +429,12 @@ class _AchievementsPageState extends State<AchievementsPage> {
               key: const Key('weekly_family_digest_card'),
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.card,
+                color: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.card : AppColors.card,
                 borderRadius: BorderRadius.circular(AppRadius.xl),
-                border: Border.all(color: AppColors.border),
-                boxShadow: AppShadows.card,
+                border: Border.all(
+                  color: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.border : AppColors.border,
+                ),
+                boxShadow: Theme.of(context).brightness == Brightness.dark ? const [] : AppShadows.card,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -441,12 +443,13 @@ class _AchievementsPageState extends State<AchievementsPage> {
                     children: [
                       const Icon(Icons.family_restroom_rounded, color: AppColors.primary, size: 22),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Báo Cáo Tuần Bình An Cho Gia Đình',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppTheme.textPrimary(context)),
                         ),
                       ),
+                      const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
@@ -478,12 +481,18 @@ class _AchievementsPageState extends State<AchievementsPage> {
                           key: const Key('send_weekly_digest_telegram_btn'),
                           onPressed: _sendingDigest ? null : () => _sendWeeklyDigestTelegram(shareMessage),
                           icon: const Icon(Icons.send_rounded, size: 16),
-                          label: Text(_sendingDigest ? 'Đang gửi...' : 'Gửi Bố/Mẹ (Telegram)'),
+                          label: Text(
+                            _sendingDigest ? 'Đang gửi...' : 'Gửi Bố/Mẹ (Telegram)',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       OutlinedButton.icon(
                         key: const Key('copy_weekly_digest_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.textPrimary(context),
+                        ),
                         onPressed: () {
                           Clipboard.setData(ClipboardData(text: shareMessage));
                           TopToast.show(context, message: 'Đã sao chép Báo Cáo Tuần Bình An để dán vào Zalo!');
@@ -501,7 +510,14 @@ class _AchievementsPageState extends State<AchievementsPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('10 Huy Hiệu Thực Chiến', style: AppTextStyles.title),
+                Expanded(
+                  child: Text(
+                    '10 Huy Hiệu Thực Chiến',
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.title,
+                  ),
+                ),
+                const SizedBox(width: 8),
                 if (_loading)
                   const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                 else

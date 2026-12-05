@@ -54,7 +54,7 @@ class _PushToTalkButtonState extends State<PushToTalkButton> {
   Future<void> _begin(Offset globalPosition) async {
     final started = await _audioNoteService.start();
     if (!started) {
-      widget.onError?.call('Microphone permission is required to record audio.');
+      widget.onError?.call('Cần cấp quyền Micro để ghi âm tin nhắn thoại.');
       return;
     }
 
@@ -133,11 +133,12 @@ class _PushToTalkButtonState extends State<PushToTalkButton> {
 
     _overlayEntry = OverlayEntry(
       builder: (context) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         return IgnorePointer(
           child: Material(
             color: Colors.transparent,
             child: Container(
-              color: AppColors.background.withValues(alpha: 0.95),
+              color: (isDark ? AppDarkColors.background : AppColors.background).withValues(alpha: 0.95),
               alignment: Alignment.center,
               child: Column(
                 mainAxisSize: MainAxisSize.min,

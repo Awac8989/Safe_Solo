@@ -68,112 +68,130 @@ class _QuickSafetyConvenienceDockState extends State<QuickSafetyConvenienceDock>
 
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(color: AppColors.border, borderRadius: BorderRadius.circular(999)),
-              ),
-              const SizedBox(height: 12),
-              Text(friendName, style: AppTextStyles.title.copyWith(fontSize: 17)),
-              if (isSleeping)
-                const Padding(
-                  padding: EdgeInsets.only(top: 4),
-                  child: Text(
-                    '🌙 Hiện đang bật chế độ ngủ — Nên dùng "Hỏi thăm nhẹ" thay vì gọi nếu không gấp',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Color(0xFF6D28D9), fontSize: 12, fontWeight: FontWeight.w600),
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        final chatBtnColor = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0F172A);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: isDark ? AppDarkColors.border : AppColors.border,
+                    borderRadius: BorderRadius.circular(999),
                   ),
                 ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  _sheetActionBtn(
-                    icon: Icons.call_rounded,
-                    label: 'Gọi thoại',
-                    color: const Color(0xFF10B981),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      if (me == null) return;
-                      SafeCallService.instance.startOutgoingCall(
-                        callerId: me.id,
-                        callerName: me.name,
-                        callerPhone: me.phoneNumber,
-                        calleeId: friendId,
-                        calleeName: friendName,
-                        calleePhone: friendPhone,
-                        type: SafeCallType.voice,
-                      );
-                    },
+                const SizedBox(height: 12),
+                Text(
+                  friendName,
+                  style: AppTextStyles.title.copyWith(
+                    fontSize: 17,
+                    color: AppTheme.textPrimary(ctx),
                   ),
-                  const SizedBox(width: 8),
-                  _sheetActionBtn(
-                    icon: Icons.videocam_rounded,
-                    label: 'Video',
-                    color: const Color(0xFF2563EB),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      if (me == null) return;
-                      SafeCallService.instance.startOutgoingCall(
-                        callerId: me.id,
-                        callerName: me.name,
-                        callerPhone: me.phoneNumber,
-                        calleeId: friendId,
-                        calleeName: friendName,
-                        calleePhone: friendPhone,
-                        type: SafeCallType.video,
-                      );
-                    },
+                ),
+                if (isSleeping)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '🌙 Hiện đang bật chế độ ngủ — Nên dùng "Hỏi thăm nhẹ" thay vì gọi nếu không gấp',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 8),
-                  _sheetActionBtn(
-                    icon: Icons.waving_hand_rounded,
-                    label: 'Hỏi thăm',
-                    color: const Color(0xFFD97706),
-                    onTap: () async {
-                      Navigator.pop(ctx);
-                      if (me == null) return;
-                      try {
-                        await FriendService.instance.sendSafetyPing(
-                          targetUserId: friendId,
-                          fromUserId: me.id,
-                          fromName: me.name,
-                          fromPhone: me.phoneNumber,
-                          message: 'Bạn đang ổn chứ? Chạm 1 lần báo bình an nhé! 💚',
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    _sheetActionBtn(
+                      icon: Icons.call_rounded,
+                      label: 'Gọi thoại',
+                      color: const Color(0xFF10B981),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        if (me == null) return;
+                        SafeCallService.instance.startOutgoingCall(
+                          callerId: me.id,
+                          callerName: me.name,
+                          callerPhone: me.phoneNumber,
+                          calleeId: friendId,
+                          calleeName: friendName,
+                          calleePhone: friendPhone,
+                          type: SafeCallType.voice,
                         );
-                        if (mounted) {
-                          TopToast.show(context, message: '👋 Đã gửi hỏi thăm tới $friendName!', icon: Icons.waving_hand_rounded);
-                        }
-                      } catch (_) {}
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  _sheetActionBtn(
-                    icon: Icons.chat_bubble_rounded,
-                    label: 'Nhắn tin',
-                    color: const Color(0xFF0F172A),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      context.read<AppProvider>().requestOpenMessagesTab(
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _sheetActionBtn(
+                      icon: Icons.videocam_rounded,
+                      label: 'Video',
+                      color: const Color(0xFF2563EB),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        if (me == null) return;
+                        SafeCallService.instance.startOutgoingCall(
+                          callerId: me.id,
+                          callerName: me.name,
+                          callerPhone: me.phoneNumber,
+                          calleeId: friendId,
+                          calleeName: friendName,
+                          calleePhone: friendPhone,
+                          type: SafeCallType.video,
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _sheetActionBtn(
+                      icon: Icons.waving_hand_rounded,
+                      label: 'Hỏi thăm',
+                      color: const Color(0xFFD97706),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        if (me == null) return;
+                        try {
+                          await FriendService.instance.sendSafetyPing(
                             targetUserId: friendId,
-                            targetName: friendName,
+                            fromUserId: me.id,
+                            fromName: me.name,
+                            fromPhone: me.phoneNumber,
+                            message: 'Bạn đang ổn chứ? Chạm 1 lần báo bình an nhé! 💚',
                           );
-                    },
-                  ),
-                ],
-              ),
-            ],
+                          if (mounted) {
+                            TopToast.show(context, message: '👋 Đã gửi hỏi thăm tới $friendName!', icon: Icons.waving_hand_rounded);
+                          }
+                        } catch (_) {}
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _sheetActionBtn(
+                      icon: Icons.chat_bubble_rounded,
+                      label: 'Nhắn tin',
+                      color: chatBtnColor,
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        context.read<AppProvider>().requestOpenMessagesTab(
+                              targetUserId: friendId,
+                              targetName: friendName,
+                            );
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -219,20 +237,23 @@ class _QuickSafetyConvenienceDockState extends State<QuickSafetyConvenienceDock>
         final speedDial = svc.speedDial;
         final pendingCount = svc.pendingRequestCount;
 
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         return Container(
           key: const Key('quick_safety_convenience_dock'),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: isDark ? AppDarkColors.card : Colors.white,
             borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: AppColors.border),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            border: Border.all(color: isDark ? AppDarkColors.border : AppColors.border),
+            boxShadow: isDark
+                ? const []
+                : [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.04),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

@@ -229,7 +229,9 @@ class _CprCoachScreenState extends State<CprCoachScreen> {
           children: [
             Icon(Icons.assessment_rounded, color: Color(0xFF10B981)),
             SizedBox(width: 10),
-            Text('Báo Cáo Chất Lượng CPR', style: TextStyle(color: Colors.white, fontSize: 17)),
+            Expanded(
+              child: Text('Báo Cáo Chất Lượng CPR', style: TextStyle(color: Colors.white, fontSize: 17)),
+            ),
           ],
         ),
         content: Column(

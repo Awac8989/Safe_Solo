@@ -136,9 +136,17 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
     final appProvider = context.watch<AppProvider>();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textPrimary = AppTheme.textPrimary(context);
+    final textSecondary = AppTheme.textSecondary(context);
+    final cardColor = isDark ? AppDarkColors.card : AppColors.card;
+    final borderColor = isDark ? AppDarkColors.border : AppColors.border;
+    final surfaceAltColor = isDark ? AppDarkColors.cardSoft : AppColors.backgroundAlt;
+    final dropdownBg = isDark ? AppDarkColors.surfaceElevated : AppColors.surface;
 
     return Scaffold(
       body: AppPage(
+        safeBottom: true,
         child: Form(
           key: _formKey,
           child: ListView(
@@ -160,11 +168,15 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Text(
-                    'SafeSolo Protection',
-                    style: AppTextStyles.title.copyWith(
-                      color: AppColors.primary,
-                      fontSize: 15,
+                  Expanded(
+                    child: Text(
+                      'SafeSolo Protection',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.title.copyWith(
+                        color: AppColors.primary,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
                 ],
@@ -181,7 +193,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                   'Welcome to SafeSolo! Please complete your protection profile so our emergency network can assist and notify loved ones in distress.',
                 ),
                 style: AppTextStyles.bodyLarge.copyWith(
-                  color: AppColors.textSecondary,
+                  color: textSecondary,
                   height: 1.45,
                 ),
               ),
@@ -208,10 +220,10 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                           decoration: BoxDecoration(
-                            color: selected ? AppColors.primary.withValues(alpha: 0.14) : AppColors.card,
+                            color: selected ? AppColors.primary.withValues(alpha: 0.14) : cardColor,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
-                              color: selected ? AppColors.primary : AppColors.border,
+                              color: selected ? AppColors.primary : borderColor,
                               width: selected ? 1.6 : 1,
                             ),
                           ),
@@ -220,7 +232,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                             children: [
                               Icon(
                                 opt['icon'] as IconData,
-                                color: selected ? AppColors.primary : AppColors.textMuted,
+                                color: selected ? AppColors.primary : AppTheme.textMuted(context),
                                 size: 18,
                               ),
                               const SizedBox(width: 6),
@@ -233,12 +245,12 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w800,
-                                      color: selected ? AppColors.primary : AppColors.textPrimary,
+                                      color: selected ? AppColors.primary : textPrimary,
                                     ),
                                   ),
                                   Text(
                                     opt['subtitle'] as String,
-                                    style: const TextStyle(fontSize: 9.5, color: AppColors.textSecondary),
+                                    style: TextStyle(fontSize: 9.5, color: textSecondary),
                                   ),
                                 ],
                               ),
@@ -327,7 +339,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         'When check-in expires or SOS is pressed, SafeSolo will notify this contact with your live GPS:',
                       ),
                       style: AppTextStyles.caption.copyWith(
-                        color: AppColors.textSecondary,
+                        color: textSecondary,
                         height: 1.4,
                       ),
                     ),
@@ -377,14 +389,27 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                     DropdownButtonFormField<String>(
                       isExpanded: true,
                       initialValue: _selectedRelation,
+                      dropdownColor: dropdownBg,
+                      iconEnabledColor: textSecondary,
+                      style: AppTextStyles.bodyLarge.copyWith(
+                        color: textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
                       decoration: InputDecoration(
                         labelText: strings.text('Mối quan hệ', 'Relationship'),
                         prefixIcon: const Icon(Icons.people_outline_rounded),
                       ),
                       items: _relations.map((relation) {
-                        return DropdownMenuItem(
+                        return DropdownMenuItem<String>(
                           value: relation,
-                          child: Text(relation),
+                          child: Text(
+                            relation,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.bodyLarge.copyWith(
+                              color: textPrimary,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
                         );
                       }).toList(),
                       onChanged: (val) {
@@ -419,10 +444,13 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         return ChoiceChip(
                           label: Text(type),
                           selected: isSelected,
-                          selectedColor: const Color(0xFFEF4444).withValues(alpha: 0.15),
+                          backgroundColor: isDark ? AppDarkColors.secondary : AppColors.secondary,
+                          selectedColor: const Color(0xFFEF4444).withValues(alpha: isDark ? 0.28 : 0.15),
                           labelStyle: TextStyle(
                             fontWeight: FontWeight.bold,
-                            color: isSelected ? const Color(0xFFB91C1C) : AppColors.textPrimary,
+                            color: isSelected
+                                ? (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
+                                : textPrimary,
                           ),
                           onSelected: (selected) {
                             setState(() {
@@ -467,7 +495,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         'Thời gian tối đa giữa các lần chạm điểm danh an toàn:',
                         'Max time between safe check-in taps:',
                       ),
-                      style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary),
+                      style: AppTextStyles.caption.copyWith(color: textSecondary),
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -483,17 +511,17 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                               child: Container(
                                 padding: const EdgeInsets.symmetric(vertical: 10),
                                 decoration: BoxDecoration(
-                                  color: isSelected ? AppColors.primary : AppColors.backgroundAlt,
+                                  color: isSelected ? AppColors.primary : surfaceAltColor,
                                   borderRadius: BorderRadius.circular(10),
                                   border: Border.all(
-                                    color: isSelected ? AppColors.primary : AppColors.border,
+                                    color: isSelected ? AppColors.primary : borderColor,
                                   ),
                                 ),
                                 child: Center(
                                   child: Text(
                                     '${hours}h',
                                     style: TextStyle(
-                                      color: isSelected ? Colors.white : AppColors.textPrimary,
+                                      color: isSelected ? Colors.white : textPrimary,
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13,
                                     ),
@@ -537,14 +565,18 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                           children: [
                             const Icon(Icons.check_circle_rounded, size: 20, color: Colors.white),
                             const SizedBox(width: 8),
-                            Text(
-                              strings.text(
-                                'Hoàn tất hồ sơ & Vào SafeSolo',
-                                'Complete Profile & Enter SafeSolo',
-                              ),
-                              style: AppTextStyles.title.copyWith(
-                                color: Colors.white,
-                                fontSize: 16,
+                            Flexible(
+                              child: Text(
+                                strings.text(
+                                  'Hoàn tất hồ sơ & Vào SafeSolo',
+                                  'Complete Profile & Enter SafeSolo',
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.title.copyWith(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                ),
                               ),
                             ),
                           ],

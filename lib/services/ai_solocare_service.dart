@@ -120,9 +120,14 @@ class SoloCareMessage {
   final String triageTitle;
   final String allergyWarning;
   final List<String> careChecklist;
+  final List<String> contraindications;
   final List<String> followUpSuggestions;
   final List<SoloCareUiAction> actions;
   final String contextSummary;
+  final String voiceProfile; // EMERGENCY_CPR | CALM_REASSURANCE | CLINICAL_FIRST_AID | MEDICATION_PHARMACIST | STEALTH_SAFETY | GENERAL_CARE
+  final String clinicalDomain;
+  final String spokenScript;
+  final String protocolReference;
   final bool suggestBreathing;
   final bool suggest115;
   final bool isEmergencyTrigger;
@@ -138,9 +143,14 @@ class SoloCareMessage {
     this.triageTitle = '',
     this.allergyWarning = '',
     this.careChecklist = const [],
+    this.contraindications = const [],
     this.followUpSuggestions = const [],
     this.actions = const [],
     this.contextSummary = '',
+    this.voiceProfile = '',
+    this.clinicalDomain = '',
+    this.spokenScript = '',
+    this.protocolReference = '',
     this.suggestBreathing = false,
     this.suggest115 = false,
     this.isEmergencyTrigger = false,
@@ -162,9 +172,14 @@ class SoloCareMessage {
         'triageTitle': triageTitle,
         'allergyWarning': allergyWarning,
         'careChecklist': careChecklist,
+        'contraindications': contraindications,
         'followUpSuggestions': followUpSuggestions,
         'actions': actions.map((a) => a.toJson()).toList(),
         'contextSummary': contextSummary,
+        'voiceProfile': voiceProfile,
+        'clinicalDomain': clinicalDomain,
+        'spokenScript': spokenScript,
+        'protocolReference': protocolReference,
         'suggestBreathing': suggestBreathing,
         'suggest115': suggest115,
       };
@@ -188,10 +203,15 @@ class SoloCareMessage {
       triageTitle: json['triageTitle']?.toString() ?? '',
       allergyWarning: json['allergyWarning']?.toString() ?? '',
       careChecklist: (json['careChecklist'] as List? ?? []).map((e) => e.toString()).toList(),
+      contraindications: (json['contraindications'] as List? ?? []).map((e) => e.toString()).toList(),
       followUpSuggestions:
           (json['followUpSuggestions'] as List? ?? []).map((e) => e.toString()).toList(),
       actions: rawActions,
       contextSummary: json['contextSummary']?.toString() ?? '',
+      voiceProfile: json['voiceProfile']?.toString() ?? '',
+      clinicalDomain: json['clinicalDomain']?.toString() ?? '',
+      spokenScript: json['spokenScript']?.toString() ?? '',
+      protocolReference: json['protocolReference']?.toString() ?? '',
       suggestBreathing: json['suggestBreathing'] == true,
       suggest115: json['suggest115'] == true,
       isEmergencyTrigger: json['suggest115'] == true ||
@@ -535,11 +555,26 @@ class SoloCareAiService {
         careChecklist: (backendData['careChecklist'] as List? ?? []).isNotEmpty
             ? (backendData['careChecklist'] as List).map((e) => e.toString()).toList()
             : offlineFallback.careChecklist,
+        contraindications: (backendData['contraindications'] as List? ?? []).isNotEmpty
+            ? (backendData['contraindications'] as List).map((e) => e.toString()).toList()
+            : offlineFallback.contraindications,
         followUpSuggestions: (backendData['followUpSuggestions'] as List? ?? []).isNotEmpty
             ? (backendData['followUpSuggestions'] as List).map((e) => e.toString()).toList()
             : offlineFallback.followUpSuggestions,
         actions: mergedActions,
         contextSummary: backendData['contextSummary']?.toString() ?? '',
+        voiceProfile: (backendData['voiceProfile']?.toString().trim().isNotEmpty == true)
+            ? backendData['voiceProfile'].toString()
+            : offlineFallback.voiceProfile,
+        clinicalDomain: (backendData['clinicalDomain']?.toString().trim().isNotEmpty == true)
+            ? backendData['clinicalDomain'].toString()
+            : offlineFallback.clinicalDomain,
+        spokenScript: (backendData['spokenScript']?.toString().trim().isNotEmpty == true)
+            ? backendData['spokenScript'].toString()
+            : offlineFallback.spokenScript,
+        protocolReference: (backendData['protocolReference']?.toString().trim().isNotEmpty == true)
+            ? backendData['protocolReference'].toString()
+            : offlineFallback.protocolReference,
         suggestBreathing: backendData['suggestBreathing'] == true || offlineFallback.suggestBreathing,
         suggest115: suggest115,
         isEmergencyTrigger: suggest115,
@@ -607,11 +642,26 @@ class SoloCareAiService {
       careChecklist: (backendData?['careChecklist'] as List?)?.isNotEmpty == true
           ? (backendData!['careChecklist'] as List).map((e) => e.toString()).toList()
           : offlineFallback.careChecklist,
+      contraindications: (backendData?['contraindications'] as List?)?.isNotEmpty == true
+          ? (backendData!['contraindications'] as List).map((e) => e.toString()).toList()
+          : offlineFallback.contraindications,
       followUpSuggestions: (backendData?['followUpSuggestions'] as List?)?.isNotEmpty == true
           ? (backendData!['followUpSuggestions'] as List).map((e) => e.toString()).toList()
           : offlineFallback.followUpSuggestions,
       actions: mergedActions,
       contextSummary: backendData?['contextSummary']?.toString() ?? offlineFallback.contextSummary,
+      voiceProfile: (backendData?['voiceProfile']?.toString().trim().isNotEmpty == true)
+          ? backendData!['voiceProfile'].toString()
+          : offlineFallback.voiceProfile,
+      clinicalDomain: (backendData?['clinicalDomain']?.toString().trim().isNotEmpty == true)
+          ? backendData!['clinicalDomain'].toString()
+          : offlineFallback.clinicalDomain,
+      spokenScript: (backendData?['spokenScript']?.toString().trim().isNotEmpty == true)
+          ? backendData!['spokenScript'].toString()
+          : offlineFallback.spokenScript,
+      protocolReference: (backendData?['protocolReference']?.toString().trim().isNotEmpty == true)
+          ? backendData!['protocolReference'].toString()
+          : offlineFallback.protocolReference,
       suggestBreathing: backendData?['suggestBreathing'] == true || offlineFallback.suggestBreathing,
       suggest115: suggest115,
       isEmergencyTrigger: suggest115,
@@ -1169,7 +1219,7 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
     final allergyWarning = checkAllergyAndDrugConflict(query, appProvider);
     final actions = inferOfflineActions(query, appProvider);
 
-    // 1. Critical red flags (Emergency + Stroke FAST)
+    // 1. Critical red flags (Emergency + Stroke BE-FAST + CPR + Choking)
     if (norm.contains('chay mau thanh tia') ||
         norm.contains('kho tho') ||
         norm.contains('soc phan ve') ||
@@ -1178,14 +1228,53 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
         norm.contains('meo mieng') ||
         norm.contains('yeu nua nguoi') ||
         norm.contains('bat tinh') ||
-        norm.contains('ngung tho')) {
+        norm.contains('ngung tho') ||
+        norm.contains('ngung tim') ||
+        norm.contains('ep tim') ||
+        norm.contains('hoc di vat')) {
+      final isStroke = norm.contains('dot quy') || norm.contains('meo mieng') || norm.contains('yeu nua nguoi');
+      final isChoking = norm.contains('hoc di vat');
       return SoloCareMessage(
         role: 'assistant',
         mode: mode,
         timestamp: DateTime.now(),
         triageLevel: 'RED_CALL_115_NOW',
-        triageTitle: '🔴 NGUY KỊCH — GỌI 115 NGAY',
+        triageTitle: isStroke
+            ? '🔴 NGHI ĐỘT QUỴ CẤP — GỌI 115 NGAY (GIỜ VÀNG 4,5H)'
+            : isChoking
+                ? '🔴 HÓC DỊ VẬT ĐƯỜNG THỞ — XỬ TRÍ HEIMLICH & GỌI 115'
+                : '🔴 NGUY KỊCH — GỌI 115 NGAY',
         allergyWarning: allergyWarning,
+        voiceProfile: 'EMERGENCY_CPR',
+        clinicalDomain: isStroke
+            ? 'STROKE_BEFAST'
+            : isChoking
+                ? 'CHOKING_HEIMLICH'
+                : 'CARDIAC_CPR',
+        protocolReference: isStroke
+            ? 'Giao thức Đột quỵ BE-FAST · Cửa sổ vàng < 4,5 giờ (Bộ Y tế VN)'
+            : isChoking
+                ? 'Nghiệm pháp Heimlich · Hội Chữ thập đỏ'
+                : 'Chuẩn Cấp cứu Ngoại viện AHA 2025 / Bộ Y tế VN',
+        contraindications: isStroke
+            ? const [
+                'Tuyệt đối KHÔNG cho uống nước, ăn hay uống thuốc hạ huyết áp',
+                'KHÔNG chích máu đầu ngón tay hay đánh gió làm mất giờ vàng',
+              ]
+            : isChoking
+                ? const [
+                    'KHÔNG thọc tay mù vào họng khi không nhìn rõ dị vật',
+                    'KHÔNG cho uống nước khi nạn nhân đang khó thở hoặc không ho được',
+                  ]
+                : const [
+                    'KHÔNG tự ý di chuyển nạn nhân nếu nghi ngờ chấn thương cột sống cổ',
+                    'KHÔNG tháo bỏ lớp gạc cầm máu đầu tiên khi máu thấm qua',
+                  ],
+        spokenScript: isStroke
+            ? 'Cảnh báo nghi ngờ đột quỵ cấp. Gọi ngay cấp cứu một một năm và ghi nhớ giờ khởi phát. Đặt người bệnh nằm nghiêng an toàn, nới lỏng cổ áo, tuyệt đối không cho uống nước hay thuốc và không chích máu đầu ngón tay.'
+            : isChoking
+                ? 'Hướng dẫn cấp cứu hóc dị vật. Đứng sau lưng nạn nhân, vòng tay qua eo, đặt nắm đấm ngay trên rốn dưới xương ức, giật mạnh hướng vào trong và lên trên năm lần liên tiếp. Nếu nạn nhân bất tỉnh, đặt nằm ngửa, gọi một một năm và ép tim ngay.'
+                : 'Cảnh báo tình trạng nguy kịch mức đỏ. Hãy bấm gọi cấp cứu một một năm ngay lập tức. Giữ tư thế an toàn, mở chốt cửa chính nếu còn sức và ép gạc sạch trực tiếp nếu đang chảy máu nhiều.',
         suggest115: true,
         suggestBreathing: true,
         isEmergencyTrigger: true,
@@ -1208,8 +1297,11 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
           'Hướng dẫn cầm máu trong lúc chờ 115',
           'Giúp mình hít thở bình tĩnh lại',
         ],
-        content:
-            '🚨 **Đây là dấu hiệu NGUY KỊCH!** Hãy bấm thẻ **Gọi cấp cứu 115** ngay bên dưới và giữ tư thế an toàn. Mình vẫn ở đây đồng hành từng giây cùng bạn trong lúc chờ cứu hộ.',
+        content: isStroke
+            ? '🚨 **CẢNH BÁO NGHI NGỜ ĐỘT QUỴ (BE-FAST)!**\n1. Gọi ngay **115** và ghi lại chính xác mốc giờ khởi phát triệu chứng.\n2. Đặt người bệnh nằm nghiêng an toàn, nới lỏng cổ áo, giữ thông thoáng đường thở.\n3. Mở sẵn chốt cửa để xe cấp cứu tiếp cận trong cửa sổ vàng **< 4,5 giờ**.'
+            : isChoking
+                ? '🚨 **CẤP CỨU HÓC DỊ VẬT (HEIMLICH)!**\n1. Đứng phía sau nạn nhân, vòng hai tay qua eo.\n2. Đặt nắm đấm ngay trên rốn (dưới xương ức), giật mạnh **VÀO TRONG & LÊN TRÊN** 5 lần.\n3. Nếu nạn nhân bất tỉnh: đặt nằm ngửa, gọi **115** và tiến hành ép tim **CPR 110 BPM** ngay.'
+                : '🚨 **Đây là dấu hiệu NGUY KỊCH!** Hãy bấm thẻ **Gọi cấp cứu 115** ngay bên dưới và giữ tư thế an toàn. Mình vẫn ở đây đồng hành từng giây cùng bạn trong lúc chờ cứu hộ.',
       );
     }
 
@@ -1296,6 +1388,15 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
             'Tháo nhẫn, đồng hồ trước khi sưng nề',
             'Không chọc vỡ bọng nước, băng lỏng bằng gạc sạch',
           ],
+          contraindications: const [
+            'TUYỆT ĐỐI KHÔNG bôi kem đánh răng, nước mắm, mỡ trăn lên vết bỏng',
+            'KHÔNG chườm đá trực tiếp và KHÔNG tự chọc vỡ bọng nước',
+          ],
+          voiceProfile: 'CLINICAL_FIRST_AID',
+          clinicalDomain: 'BURN_CARE',
+          protocolReference: 'Hướng dẫn Sơ cứu Bỏng nhiệt · Viện Bỏng Quốc gia & WHO',
+          spokenScript:
+              'Hướng dẫn sơ cứu bỏng chuẩn y khoa. Bước 1: xả nhẹ vùng bỏng dưới vòi nước mát sạch mười lăm đến hai mươi phút. Bước 2: tháo nhẫn, đồng hồ trước khi sưng phù. Bước 3: che phủ lỏng bằng gạc vô khuẩn. Tuyệt đối không bôi kem đánh răng, nước mắm hay chườm đá lạnh.',
           followUpSuggestions: const [
             'Vết bỏng nổi bọng nước thì làm sao?',
             'Dấu hiệu vết bỏng bị nhiễm trùng?',
@@ -1322,6 +1423,15 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
           'Rửa sạch bằng nước muối sinh lý NaCl 0.9%',
           'Sát khuẩn Povidone Iodine & băng gạc vô khuẩn',
         ],
+        contraindications: const [
+          'KHÔNG rắc bột kháng sinh, thuốc lào hay đắp lá lên vết thương hở',
+          'KHÔNG đổ cồn hoặc oxy già trực tiếp vào mô sâu gây tổn thương tế bào lành',
+        ],
+        voiceProfile: 'CLINICAL_FIRST_AID',
+        clinicalDomain: 'BLEEDING_TRAUMA',
+        protocolReference: 'Hướng dẫn Sơ cứu Vết thương Phần mềm · Bộ Y tế VN',
+        spokenScript:
+            'Hướng dẫn sơ cứu vết thương hở. Bước 1: dùng gạc sạch ép trực tiếp năm đến mười phút để cầm máu. Bước 2: rửa dịu nhẹ bằng nước muối sinh lý. Bước 3: sát khuẩn quanh mép và băng vô khuẩn. Nếu máu chảy thành tia hoặc không cầm sau mười lăm phút, hãy gọi ngay một một năm.',
         followUpSuggestions: const [
           'Vết cắt do kim loại có cần tiêm uốn ván không?',
           'Bao lâu nên thay băng một lần?',
@@ -1363,6 +1473,16 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
           'Đọc kỹ thành phần hoạt chất trên vỉ thuốc',
           'Uống nhiều nước ấm / Oresol nếu sốt hoặc mất nước',
         ],
+        contraindications: const [
+          'KHÔNG dùng đồng thời 2 thuốc cảm cúm cùng chứa hoạt chất Paracetamol',
+          'KHÔNG dùng thuốc kháng viêm NSAID / Aspirin khi nghi sốt xuất huyết hoặc loét dạ dày',
+        ],
+        voiceProfile: 'MEDICATION_PHARMACIST',
+        clinicalDomain: 'MEDICATION_SAFETY',
+        protocolReference: 'Lá chắn An toàn Thuốc DrugShield · Dược thư Quốc gia VN',
+        spokenScript: allergyWarning.isNotEmpty
+            ? 'Cảnh báo an toàn thuốc từ hệ thống DrugShield. Phát hiện nguy cơ xung đột với hồ sơ dị ứng hoặc bệnh nền của bạn. Vui lòng ngừng tự dùng thuốc và tham vấn bác sĩ hoặc dược sĩ.'
+            : 'Tư vấn thuốc an toàn. Hãy đọc kỹ tên hoạt chất trên vỉ thuốc, đối chiếu tiền sử dị ứng và không uống đồng thời hai loại thuốc cùng chứa Paracetamol. Uống đủ nước ấm hoặc Oresol nếu bị sốt.',
         followUpSuggestions: const [
           'Thuốc giảm đau nào không kỵ dị ứng của tôi?',
           'Sốt bao nhiêu độ thì cần đi khám?',
@@ -1375,20 +1495,33 @@ Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và g�
       );
     }
 
-    // 5. Warm Empathetic Companion
+    // 5. Warm Empathetic Companion (hoặc Chế độ Kín đáo An ninh)
+    final isSecurityRisk = norm.contains('bam duoi') ||
+        norm.contains('theo doi') ||
+        norm.contains('de doa') ||
+        norm.contains('khong che');
     return SoloCareMessage(
       role: 'assistant',
       mode: SoloCareMode.companion,
       timestamp: DateTime.now(),
-      suggestBreathing: true,
+      suggestBreathing: !isSecurityRisk,
+      voiceProfile: isSecurityRisk ? 'STEALTH_SAFETY' : 'CALM_REASSURANCE',
+      clinicalDomain: isSecurityRisk ? 'PERSONAL_SECURITY' : 'PANIC_BREATHING',
+      protocolReference: isSecurityRisk
+          ? 'Giao thức An toàn Cá nhân & Phản ứng Kín đáo SafeSolo'
+          : 'Liệu pháp điều hòa nhịp thở 4-7-8 & Neo cảm giác 5-4-3-2-1',
+      spokenScript: isSecurityRisk
+          ? 'Giữ bình tĩnh và đi ngay tới khu vực đông người sáng đèn. Bạn có thể bật cuộc gọi thoát hiểm giả lập hoặc chia sẻ hành trình trực tiếp cho người thân.'
+          : 'Mình đang ở ngay đây lắng nghe bạn. Hãy thả lỏng hai vai, hít vào êm nhẹ bốn giây, giữ bảy giây, rồi thở ra thật chậm tám giây cùng mình nhé.',
       actions: actions,
       followUpSuggestions: const [
         'Mình muốn kể chuyện hôm nay làm mình mệt',
         'Điểm danh an toàn giúp mình nhé',
         'Cùng mình tập thở 4-7-8 hạ nhịp tim',
       ],
-      content:
-          '🫂 **Mình đang ở đây lắng nghe bạn đây.** Sống một mình đôi lúc mệt mỏi hoặc chênh vênh là điều hoàn toàn bình thường — bạn cứ chia sẻ thoải mái bất cứ điều gì đang nghĩ trong lòng, hoặc bấm bài **thở 4-7-8** / **Neo 5-4-3-2-1** bên dưới để thư giãn cùng mình nhé.',
+      content: isSecurityRisk
+          ? '🛡️ **Mình đang ở chế độ hỗ trợ an ninh kín đáo!** Hãy di chuyển ngay về cửa hàng sáng đèn hoặc nơi đông người, giảm âm lượng loa hoặc đeo tai nghe, rồi bấm **Cuộc gọi thoát hiểm** hoặc **Hộ tống hành trình** ngay nhé.'
+          : '🫂 **Mình đang ở đây lắng nghe bạn đây.** Sống một mình đôi lúc mệt mỏi hoặc chênh vênh là điều hoàn toàn bình thường — bạn cứ chia sẻ thoải mái bất cứ điều gì đang nghĩ trong lòng, hoặc bấm bài **thở 4-7-8** / **Neo 5-4-3-2-1** bên dưới để thư giãn cùng mình nhé.',
     );
   }
 }

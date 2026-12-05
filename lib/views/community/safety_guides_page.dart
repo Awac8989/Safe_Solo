@@ -355,15 +355,21 @@ class _SafetyGuidesPageState extends State<SafetyGuidesPage> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.card : Colors.white,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.border),
+              border: Border.all(
+                color: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.border : AppColors.border,
+              ),
             ),
             child: TextField(
+              style: TextStyle(color: AppTheme.textPrimary(context)),
               decoration: InputDecoration(
                 hintText: strings.text('Tìm kiếm cẩm nang (camera, bám đuôi, cháy...)', 'Search guides (camera, stalking, fire...)'),
+                filled: false,
                 border: InputBorder.none,
-                icon: const Icon(Icons.search_rounded, color: AppColors.textMuted),
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                icon: Icon(Icons.search_rounded, color: AppTheme.textMuted(context)),
               ),
               onChanged: (val) {
                 setState(() => _searchQuery = val.trim());

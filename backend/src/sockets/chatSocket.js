@@ -190,8 +190,8 @@ function initializeChatSocket(io) {
     // Join rescue room
     socket.on('join_rescue_room', async (roomId) => {
       try {
-        // Check user access to room
-        await chatService.checkUserAccessToRoom(socket.userId, roomId);
+        // Check user access to room (allow read-only view for unfriended history)
+        await chatService.checkUserAccessToRoom(socket.userId, roomId, { allowReadOnly: true });
 
         // Join the room
         socket.join(roomId);
@@ -199,7 +199,11 @@ function initializeChatSocket(io) {
 
         socket.emit('joined_room', { roomId, message: 'Successfully joined the chat room' });
       } catch (error) {
-        socket.emit('error', { message: error.message });
+        socket.emit('error', {
+          message: error.message,
+          code: error.details?.code || null,
+          details: error.details || null,
+        });
       }
     });
 
@@ -212,7 +216,7 @@ function initializeChatSocket(io) {
           return socket.emit('error', { message: 'Missing required fields: roomId, messageType' });
         }
 
-        // Check user access to room
+        // Check user access to room (strictly enforces mutual friendship for DIRECT rooms)
         await chatService.checkUserAccessToRoom(socket.userId, roomId);
 
         // Create message
@@ -231,7 +235,11 @@ function initializeChatSocket(io) {
         socket.emit('message_sent', message);
 
       } catch (error) {
-        socket.emit('error', { message: error.message });
+        socket.emit('error', {
+          message: error.message,
+          code: error.details?.code || null,
+          details: error.details || null,
+        });
       }
     });
 

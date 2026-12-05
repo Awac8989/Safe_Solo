@@ -14,6 +14,7 @@ import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../services/ai_solocare_service.dart';
 import '../../services/native_alarm_bridge.dart';
+import '../../services/solocare_voice_service.dart';
 import '../../services/watch_sync_manager.dart';
 import 'widgets/solocare_action_executor.dart';
 import 'widgets/solocare_markdown_text.dart';
@@ -74,7 +75,6 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
   bool _isLoading = false;
   bool _isExpanded = false;
   bool _isVoiceListening = false;
-  String? _speakingMessageKey;
   String? _lastFailedPrompt;
 
   // Bài tập thở 4-7-8
@@ -99,14 +99,21 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     duration: const Duration(milliseconds: 1400),
   )..repeat(reverse: true);
 
+  void _onVoiceStateChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
     _activeMode = widget.initialMode;
     _isExpanded = widget.fullScreen;
+    SoloCareVoiceService.instance.ensureBound();
+    SoloCareVoiceService.instance.addListener(_onVoiceStateChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _loadCheckedSteps();
       await _initConversation();
+      unawaited(SoloCareVoiceService.instance.refreshAvailableVoices());
       if (widget.initialPrompt != null && widget.initialPrompt!.trim().isNotEmpty && mounted) {
         await _handleSendMessage(widget.initialPrompt!.trim());
       }
@@ -115,12 +122,13 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
 
   @override
   void dispose() {
+    SoloCareVoiceService.instance.removeListener(_onVoiceStateChanged);
     _textController.dispose();
     _scrollController.dispose();
     _breathingTimer?.cancel();
     _pulseController.dispose();
     if (!WatchSyncManager.kIsTesting) {
-      NativeAlarmBridge.instance.stopAiSpeech();
+      SoloCareVoiceService.instance.stop();
     }
     super.dispose();
   }
@@ -251,6 +259,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
 
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: sheetBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
@@ -327,28 +336,267 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
   }
 
   Future<void> _toggleSpeakMessage(SoloCareMessage message, String msgKey) async {
-    if (_speakingMessageKey == msgKey) {
-      await NativeAlarmBridge.instance.stopAiSpeech();
-      if (mounted) setState(() => _speakingMessageKey = null);
+    final voiceSvc = SoloCareVoiceService.instance;
+    if (voiceSvc.isSpeaking && voiceSvc.speakingMessageKey == msgKey) {
+      await voiceSvc.stop();
       return;
     }
 
     final app = context.read<AppProvider>();
     final langTag = app.language.name == 'en' ? 'en-US' : 'vi-VN';
-    setState(() => _speakingMessageKey = msgKey);
-    final ok = await NativeAlarmBridge.instance.speakAiText(
-      message.content,
+    final ok = await voiceSvc.speakMessage(
+      message,
+      messageKey: msgKey,
       language: langTag,
     );
     if (!mounted) return;
     if (!ok) {
-      setState(() => _speakingMessageKey = null);
       TopToast.show(
         context,
         message: 'Đọc giọng nói khả dụng trên thiết bị Android thật.',
         icon: Icons.volume_up_rounded,
       );
     }
+  }
+
+  Future<void> _openVoiceStudioSheet() async {
+    final voiceSvc = SoloCareVoiceService.instance;
+    unawaited(voiceSvc.refreshAvailableVoices());
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => AnimatedBuilder(
+        animation: voiceSvc,
+        builder: (ctx, _) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final sheetBg = isDark ? const Color(0xFF0F172A) : Colors.white;
+          final cardBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
+          final borderCol = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+          final textPri = isDark ? Colors.white : AppColors.textPrimary;
+          final textSec = isDark ? Colors.white70 : AppColors.textSecondary;
+
+          return SafeArea(
+            top: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.84),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(18, 14, 18, 22),
+                decoration: BoxDecoration(
+                  color: sheetBg,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: borderCol,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981).withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(Icons.record_voice_over_rounded, color: Color(0xFF10B981), size: 22),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Giọng Đọc Ngữ Cảnh Chuyên Môn',
+                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: textPri),
+                                ),
+                                Text(
+                                  'Tự chỉnh tốc độ, ngữ điệu y khoa & phát âm thuật ngữ chuẩn',
+                                  style: TextStyle(fontSize: 11.5, color: textSec),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Text('Tốc độ đọc:', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: textPri)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (final opt in const [
+                            (0.85, 'Chậm (0.85x)'),
+                            (1.0, 'Chuẩn (1.0x)'),
+                            (1.15, 'Nhanh (1.15x)'),
+                          ])
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                child: ChoiceChip(
+                                  label: Text(opt.$2, overflow: TextOverflow.ellipsis),
+                                  selected: (voiceSvc.speedMultiplier - opt.$1).abs() < 0.04,
+                                  backgroundColor: cardBg,
+                                  selectedColor: const Color(0xFF10B981).withValues(alpha: 0.2),
+                                  labelStyle: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: (voiceSvc.speedMultiplier - opt.$1).abs() < 0.04
+                                        ? const Color(0xFF10B981)
+                                        : textPri,
+                                  ),
+                                  onSelected: (_) => voiceSvc.setSpeedMultiplier(opt.$1),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Text('Phong cách giọng đọc theo ngữ cảnh:', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: textPri)),
+                      const SizedBox(height: 8),
+                      _voiceProfileTile(
+                        title: 'Tự động theo ngữ cảnh AI (Khuyến nghị)',
+                        subtitle: 'Tự đổi sang Giọng Cấp cứu / Trấn an 4-7-8 / Lâm sàng / Dược lý theo từng câu trả lời',
+                        icon: Icons.auto_awesome_rounded,
+                        color: const Color(0xFF10B981),
+                        selected: voiceSvc.manualProfileOverride == null,
+                        cardBg: cardBg,
+                        borderCol: borderCol,
+                        textPri: textPri,
+                        textSec: textSec,
+                        onTap: () => voiceSvc.setManualProfileOverride(null),
+                      ),
+                      const SizedBox(height: 6),
+                      for (final p in SoloCareVoiceProfile.values) ...[
+                        _voiceProfileTile(
+                          title: p.labelVi,
+                          subtitle: p.descriptionVi,
+                          icon: p.icon,
+                          color: p.accentColor,
+                          selected: voiceSvc.manualProfileOverride == p,
+                          cardBg: cardBg,
+                          borderCol: borderCol,
+                          textPri: textPri,
+                          textSec: textSec,
+                          onTap: () => voiceSvc.setManualProfileOverride(p),
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                      if (voiceSvc.availableVoices.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Text('Giọng tiếng Việt trên thiết bị:', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: textPri)),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('Mặc định tốt nhất'),
+                              selected: voiceSvc.selectedVoiceName == null,
+                              backgroundColor: cardBg,
+                              selectedColor: const Color(0xFF0284C7).withValues(alpha: 0.2),
+                              labelStyle: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: voiceSvc.selectedVoiceName == null ? const Color(0xFF0284C7) : textPri,
+                              ),
+                              onSelected: (_) => voiceSvc.setSelectedVoiceName(null),
+                            ),
+                            for (final v in voiceSvc.availableVoices.take(6))
+                              ChoiceChip(
+                                label: Text((v['label'] ?? v['name'] ?? 'Voice').toString()),
+                                selected: voiceSvc.selectedVoiceName == v['name']?.toString(),
+                                backgroundColor: cardBg,
+                                selectedColor: const Color(0xFF0284C7).withValues(alpha: 0.2),
+                                labelStyle: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: voiceSvc.selectedVoiceName == v['name']?.toString()
+                                      ? const Color(0xFF0284C7)
+                                      : textPri,
+                                ),
+                                onSelected: (_) => voiceSvc.setSelectedVoiceName(v['name']?.toString()),
+                              ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            final profile = voiceSvc.manualProfileOverride ?? SoloCareVoiceProfile.clinicalFirstAid;
+                            voiceSvc.speakClinicalCue(
+                              'Xin chào, đây là giọng đọc ngữ cảnh ${profile.labelVi} của trợ lý SoloCare AI. Khi có dấu hiệu nguy kịch, hãy gọi ngay 115.',
+                              profile: profile,
+                              keyTag: 'voice_preview',
+                            );
+                          },
+                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                          label: const Text('Nghe thử giọng đọc hiện tại'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _voiceProfileTile({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required bool selected,
+    required Color cardBg,
+    required Color borderCol,
+    required Color textPri,
+    required Color textSec,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.14) : cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: selected ? color : borderCol, width: selected ? 1.4 : 1),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 18),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: selected ? color : textPri)),
+                  Text(subtitle, style: TextStyle(fontSize: 11, color: textSec)),
+                ],
+              ),
+            ),
+            if (selected) Icon(Icons.check_circle_rounded, color: color, size: 18),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _executeAction(SoloCareUiAction action, String actionKey) async {
@@ -418,12 +666,15 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
       });
       _scrollToBottom();
 
-      // Auto-speak AI reply if user enabled hands-free TTS in Settings or header
+      // Auto-speak AI reply with contextual clinical voice if user enabled hands-free TTS
       if (app.aiAutoSpeakEnabled && !WatchSyncManager.kIsTesting) {
         final langTag = app.language.name == 'en' ? 'en-US' : 'vi-VN';
         final msgKey = '${aiReply.timestamp.millisecondsSinceEpoch}:${aiReply.content.hashCode}';
-        setState(() => _speakingMessageKey = msgKey);
-        await NativeAlarmBridge.instance.speakAiText(aiReply.content, language: langTag);
+        await SoloCareVoiceService.instance.speakMessage(
+          aiReply,
+          messageKey: msgKey,
+          language: langTag,
+        );
       }
     } catch (_) {
       if (!mounted) return;
@@ -436,14 +687,13 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
 
   Future<void> _clearConversation() async {
     final userId = context.read<AppProvider>().user?.id;
-    await NativeAlarmBridge.instance.stopAiSpeech();
+    await SoloCareVoiceService.instance.stop();
     await SoloCareAiService.instance.clearHistory(userId);
     if (!mounted) return;
     setState(() {
       _messages.clear();
       _checkedSteps.clear();
       _executedActionKeys.clear();
-      _speakingMessageKey = null;
     });
     await _saveCheckedSteps();
     await _initConversation();
@@ -474,13 +724,30 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     });
   }
 
+  void _speakBreathingPhaseCue(int phase) {
+    if (WatchSyncManager.kIsTesting || !mounted) return;
+    if (!context.read<AppProvider>().aiAutoSpeakEnabled) return;
+    final cue = phase == 0
+        ? 'Hít vào thật chậm qua mũi bốn giây.'
+        : phase == 1
+            ? 'Giữ nhẹ hơi thở bảy giây.'
+            : 'Thở ra thật dài qua miệng tám giây.';
+    SoloCareVoiceService.instance.speakClinicalCue(
+      cue,
+      profile: SoloCareVoiceProfile.calmReassurance,
+      keyTag: 'breathing_478',
+    );
+  }
+
   void _startBreathingLoop() {
     _breathingTimer?.cancel();
+    _speakBreathingPhaseCue(_breathingPhase);
     _breathingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!_isBreathingActive || !mounted) {
         timer.cancel();
         return;
       }
+      int? transitionedPhase;
       setState(() {
         if (_breathingCountdown > 1) {
           _breathingCountdown--;
@@ -495,8 +762,12 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             _breathingPhase = 0;
             _breathingCountdown = 4;
           }
+          transitionedPhase = _breathingPhase;
         }
       });
+      if (transitionedPhase != null) {
+        _speakBreathingPhaseCue(transitionedPhase!);
+      }
     });
   }
 
@@ -698,9 +969,10 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                       size: 20,
                     ),
                     onPressed: () {
-                      provider.setAiAutoSpeakEnabled(!provider.aiAutoSpeakEnabled);
-                      if (provider.aiAutoSpeakEnabled) {
-                        NativeAlarmBridge.instance.stopAiSpeech();
+                      final nextEnabled = !provider.aiAutoSpeakEnabled;
+                      provider.setAiAutoSpeakEnabled(nextEnabled);
+                      if (!nextEnabled) {
+                        SoloCareVoiceService.instance.stop();
                       }
                     },
                   ),
@@ -791,6 +1063,9 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                 }).toList(),
               ),
             ),
+
+            // Contextual Clinical Voice Control Bar (Ngữ cảnh giọng đọc chuyên môn + Tiến độ đọc trực tiếp)
+            _buildClinicalVoiceBar(isDark),
 
             // Wound Camera Callout Banner when in WOUND mode
             if (_activeMode == SoloCareMode.wound)
@@ -1181,7 +1456,9 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
     final assistantText = isDark ? Colors.white : AppColors.textPrimary;
     final assistantBorder = isDark ? Colors.white12 : const Color(0xFFE2E8F0);
     final msgKey = '${message.timestamp.millisecondsSinceEpoch}:${message.content.hashCode}';
-    final isSpeaking = _speakingMessageKey == msgKey;
+    final voiceSvc = SoloCareVoiceService.instance;
+    final isSpeaking = voiceSvc.isSpeaking && voiceSvc.speakingMessageKey == msgKey;
+    final msgVoiceProfile = voiceSvc.inferVoiceProfile(message);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -1319,6 +1596,37 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                           ),
                         ),
 
+                      // Clinical Protocol Reference Badge
+                      if (!isUser && message.protocolReference.isNotEmpty)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 7),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: msgVoiceProfile.accentColor.withValues(alpha: isDark ? 0.18 : 0.09),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: msgVoiceProfile.accentColor.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(msgVoiceProfile.icon, size: 13, color: msgVoiceProfile.accentColor),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  message.protocolReference,
+                                  style: TextStyle(
+                                    color: msgVoiceProfile.accentColor,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
                       // Clean Markdown Text Renderer (Zero raw `**`)
                       SoloCareMarkdownText(
                         text: message.content,
@@ -1329,6 +1637,54 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                         ),
                         accentColor: isUser ? Colors.white : _modeAccent,
                       ),
+
+                      // Clinical Contraindications ("TUYỆT ĐỐI KHÔNG LÀM") Callout
+                      if (!isUser && message.contraindications.isNotEmpty)
+                        Container(
+                          margin: const EdgeInsets.only(top: 9),
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF7F1D1D).withValues(alpha: 0.36)
+                                : const Color(0xFFFFF1F2),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFF43F5E).withValues(alpha: 0.5)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.do_not_disturb_on_rounded, color: Color(0xFFE11D48), size: 14),
+                                  const SizedBox(width: 5),
+                                  Expanded(
+                                    child: Text(
+                                      'CHỐNG CHỈ ĐỊNH (TUYỆT ĐỐI KHÔNG LÀM):',
+                                      style: TextStyle(
+                                        color: isDark ? const Color(0xFFFDA4AF) : const Color(0xFFBE123C),
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              for (final item in message.contraindications)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: Text(
+                                    '• $item',
+                                    style: TextStyle(
+                                      color: isDark ? const Color(0xFFFECDD3) : const Color(0xFF9F1239),
+                                      fontSize: 11.5,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
 
                       // Interactive Care Checklist
                       if (!isUser && message.careChecklist.isNotEmpty) ...[
@@ -1477,43 +1833,48 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                         ),
                       ],
 
-                      // Per-Message Utility Bar (Speak TTS + Copy)
+                      // Per-Message Utility Bar (Contextual Voice TTS + Copy)
                       if (!isUser) ...[
                         const SizedBox(height: 6),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             InkWell(
+                              key: Key('solocare_speak_msg_${message.timestamp.millisecondsSinceEpoch}'),
                               borderRadius: BorderRadius.circular(8),
                               onTap: () => _toggleSpeakMessage(message, msgKey),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: (isSpeaking ? const Color(0xFFEF4444) : msgVoiceProfile.accentColor)
+                                      .withValues(alpha: isDark ? 0.18 : 0.10),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(
-                                      isSpeaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined,
+                                      isSpeaking ? Icons.stop_circle_rounded : Icons.volume_up_rounded,
                                       size: 14,
-                                      color: isSpeaking
-                                          ? const Color(0xFFEF4444)
-                                          : (isDark ? Colors.white54 : AppColors.textSecondary),
+                                      color: isSpeaking ? const Color(0xFFEF4444) : msgVoiceProfile.accentColor,
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
-                                      isSpeaking ? 'Dừng' : 'Nghe',
+                                      isSpeaking
+                                          ? 'Dừng (${voiceSvc.currentChunkIndex + 1}/${voiceSvc.totalChunks > 0 ? voiceSvc.totalChunks : 1})'
+                                          : 'Nghe · ${msgVoiceProfile.shortBadge}',
                                       style: TextStyle(
                                         fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: isSpeaking
-                                            ? const Color(0xFFEF4444)
-                                            : (isDark ? Colors.white54 : AppColors.textSecondary),
+                                        fontWeight: FontWeight.w700,
+                                        color: isSpeaking ? const Color(0xFFEF4444) : msgVoiceProfile.accentColor,
                                       ),
                                     ),
                                   ],
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () async {
@@ -1527,7 +1888,7 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
                                 }
                               },
                               child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -1711,6 +2072,130 @@ class _SoloCareAiSheetState extends State<SoloCareAiSheet> with SingleTickerProv
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildClinicalVoiceBar(bool isDark) {
+    final voiceSvc = SoloCareVoiceService.instance;
+    final profile = voiceSvc.manualProfileOverride ?? voiceSvc.activeProfile;
+    final isSpeaking = voiceSvc.isSpeaking;
+    final barBg = isDark ? const Color(0xFF131D31) : const Color(0xFFF1F8F5);
+    final borderCol = isSpeaking
+        ? profile.accentColor.withValues(alpha: 0.6)
+        : (isDark ? const Color(0xFF1E2D44) : const Color(0xFFDCEAE2));
+    final textPrimary = isDark ? Colors.white : AppColors.textPrimary;
+    final textSecondary = isDark ? Colors.white70 : AppColors.textSecondary;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+      child: Container(
+        key: const Key('solocare_clinical_voice_bar'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: barBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: borderCol),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              isSpeaking ? Icons.graphic_eq_rounded : profile.icon,
+              size: 16,
+              color: profile.accentColor,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: InkWell(
+                key: const Key('solocare_voice_studio_btn'),
+                onTap: _openVoiceStudioSheet,
+                borderRadius: BorderRadius.circular(8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isSpeaking
+                          ? 'Đang đọc (${voiceSvc.currentChunkIndex + 1}/${voiceSvc.totalChunks > 0 ? voiceSvc.totalChunks : 1}) · ${profile.shortBadge}'
+                          : voiceSvc.manualProfileOverride == null
+                              ? 'Giọng đọc ngữ cảnh: Tự động (${profile.shortBadge})'
+                              : 'Giọng đọc: ${profile.labelVi}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: isSpeaking ? profile.accentColor : textPrimary,
+                      ),
+                    ),
+                    if (isSpeaking && voiceSvc.currentChunkPreview.isNotEmpty)
+                      Text(
+                        voiceSvc.currentChunkPreview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 10, color: textSecondary),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            InkWell(
+              key: const Key('solocare_voice_speed_btn'),
+              onTap: voiceSvc.cycleSpeedMultiplier,
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: profile.accentColor.withValues(alpha: isDark ? 0.2 : 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${voiceSvc.speedMultiplier.toStringAsFixed(voiceSvc.speedMultiplier == 1.0 ? 1 : 2)}x',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: profile.accentColor,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            if (isSpeaking)
+              InkWell(
+                key: const Key('solocare_voice_stop_bar_btn'),
+                onTap: voiceSvc.stop,
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEF4444).withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.stop_rounded, size: 13, color: Color(0xFFEF4444)),
+                      SizedBox(width: 2),
+                      Text(
+                        'Dừng',
+                        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFFEF4444)),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              InkWell(
+                onTap: _openVoiceStudioSheet,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                  child: Icon(Icons.tune_rounded, size: 16, color: textSecondary),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

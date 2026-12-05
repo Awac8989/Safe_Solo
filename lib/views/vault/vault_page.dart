@@ -41,24 +41,26 @@ class _VaultPageState extends State<VaultPage> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Mở két sắt sinh tử'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: controller,
-                keyboardType: TextInputType.number,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: 'Nhập PIN chính',
-                  errorText: wrongPin ? 'PIN không đúng.' : null,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: controller,
+                  keyboardType: TextInputType.number,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: 'Nhập PIN chính',
+                    errorText: wrongPin ? 'PIN không đúng.' : null,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Két chỉ mở bằng mã PIN thật. Mã PIN khẩn bí mật không có tác dụng ở đây.',
-                style: AppTextStyles.caption,
-              ),
-            ],
+                const SizedBox(height: 12),
+                Text(
+                  'Két chỉ mở bằng mã PIN thật. Mã PIN khẩn bí mật không có tác dụng ở đây.',
+                  style: AppTextStyles.caption,
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -96,62 +98,73 @@ class _VaultPageState extends State<VaultPage> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (sheetContext) {
-        return Padding(
-          padding: EdgeInsets.only(
-            left: 16,
-            right: 16,
-            top: 16,
-            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 16,
-          ),
-          child: Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(AppRadius.xl),
+        final isDark = Theme.of(sheetContext).brightness == Brightness.dark;
+        final sheetBg = isDark ? AppDarkColors.surfaceElevated : AppColors.surface;
+        final inputBg = isDark ? AppDarkColors.input : AppColors.backgroundAlt;
+        final borderCol = isDark ? AppDarkColors.border : AppColors.border;
+        final textPri = AppTheme.textPrimary(sheetContext);
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: 16,
+              bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 16,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(entry.title, style: AppTextStyles.h3),
-                const SizedBox(height: 8),
-                Text(entry.hint, style: AppTextStyles.body),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: controller,
-                  minLines: 6,
-                  maxLines: 12,
-                  decoration: InputDecoration(
-                    hintText: 'Nhập nội dung cần Guardian nhận được...',
-                    filled: true,
-                    fillColor: AppColors.backgroundAlt,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      borderSide: const BorderSide(color: AppColors.border),
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: sheetBg,
+                borderRadius: BorderRadius.circular(AppRadius.xl),
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(entry.title, style: AppTextStyles.h3.copyWith(color: textPri)),
+                    const SizedBox(height: 8),
+                    Text(entry.hint, style: AppTextStyles.body.copyWith(color: AppTheme.textSecondary(sheetContext))),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: controller,
+                      style: TextStyle(color: textPri),
+                      minLines: 6,
+                      maxLines: 12,
+                      decoration: InputDecoration(
+                        hintText: 'Nhập nội dung cần Guardian nhận được...',
+                        filled: true,
+                        fillColor: inputBg,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          borderSide: BorderSide(color: borderCol),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          borderSide: BorderSide(color: borderCol),
+                        ),
+                      ),
                     ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      borderSide: const BorderSide(color: AppColors.border),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: () async {
+                          await context.read<AppProvider>().saveVaultEntry(
+                            entryId: entry.id,
+                            content: controller.text,
+                          );
+                          if (sheetContext.mounted) {
+                            Navigator.pop(sheetContext);
+                          }
+                        },
+                        child: const Text('Lưu vào két'),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      await context.read<AppProvider>().saveVaultEntry(
-                        entryId: entry.id,
-                        content: controller.text,
-                      );
-                      if (sheetContext.mounted) {
-                        Navigator.pop(sheetContext);
-                      }
-                    },
-                    child: const Text('Lưu vào két'),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         );
@@ -576,7 +589,7 @@ class _VaultSummaryCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Vault trạng thái', style: AppTextStyles.title),
+                      Text('Trạng thái Két sắt', style: AppTextStyles.title),
                       const SizedBox(height: 4),
                       Text(
                         releasedAt != null

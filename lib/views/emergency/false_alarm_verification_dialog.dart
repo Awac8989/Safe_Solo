@@ -147,23 +147,26 @@ class _FalseAlarmVerificationDialogState
             children: [
               Icon(Icons.shield_rounded, color: Color(0xFF38BDF8), size: 22),
               SizedBox(width: 8),
-              Text(
-                'Xác thực mã PIN an toàn',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+              Expanded(
+                child: Text(
+                  'Xác thực mã PIN an toàn',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Vui lòng nhập mã PIN bảo vệ để xác nhận an toàn hoặc mã bảo vệ khẩn cấp:',
-                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-              ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Vui lòng nhập mã PIN bảo vệ để xác nhận an toàn hoặc mã bảo vệ khẩn cấp:',
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                ),
               const SizedBox(height: 16),
               TextField(
                 controller: pinController,
@@ -189,6 +192,7 @@ class _FalseAlarmVerificationDialogState
                 ),
               ),
             ],
+          ),
           ),
           actions: [
             TextButton(

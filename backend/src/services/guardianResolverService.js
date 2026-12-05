@@ -81,7 +81,7 @@ async function resolveGuardiansForUser(victimId) {
       $or: [{ requesterId: cleanId }, { recipientId: cleanId }],
     }).lean(),
     GuardianRelationship.find({
-      $or: [{ userId: cleanId }, { seniorId: cleanId }],
+      $or: [{ requesterId: cleanId }, { userId: cleanId }, { seniorId: cleanId }],
       status: { $in: ['ACTIVE', 'ACCEPTED', 'VERIFIED'] },
     })
       .lean()

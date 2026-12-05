@@ -931,23 +931,25 @@ class _AuthPageState extends State<AuthPage> {
               Expanded(child: Text('Cấu hình Máy chủ SafeSolo', style: TextStyle(fontSize: 17))),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Nhập địa chỉ IP LAN (ví dụ 192.168.1.10:4000) hoặc URL máy chủ Backend:',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                decoration: InputDecoration(
-                  hintText: 'http://192.168.1.10:4000/api',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Nhập địa chỉ IP LAN (ví dụ 192.168.1.10:4000) hoặc URL máy chủ Backend:',
+                  style: TextStyle(fontSize: 13),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: ctrl,
+                  decoration: InputDecoration(
+                    hintText: 'http://192.168.1.10:4000/api',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(

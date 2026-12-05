@@ -1241,11 +1241,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> setAiAutoSpeakEnabled(bool enabled) async {
     _aiAutoSpeakEnabled = enabled;
+    notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('${_realSafetyPrefsKey}_ai_auto_speak', enabled);
     } catch (_) {}
-    notifyListeners();
   }
 
   /// Nhóm 30: Đóng gói ngữ cảnh sống thực tế gửi lên SoloCare AI 3.0 để cá nhân hóa & gợi ý thao tác 1 chạm.
@@ -1260,12 +1260,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     return {
       if (activeTab != null && activeTab.trim().isNotEmpty) 'activeTab': activeTab.trim(),
+      'language': _language == AppLanguage.en ? 'en' : 'vi',
       'userName': _user?.name ?? '',
       'graceHours': graceHours,
       'remainingMinutes': remainingMinutes,
       'streak': _streak,
       if (hr > 0) 'heartRate': hr,
       if (spo2 > 0) 'spo2': spo2,
+      'watchConnected': WearOsService.instance.isPaired,
+      'missedMedsCount': 0,
       'stepsToday': stepsToday,
       'isVacation': isVacation,
       'nightShieldActive': _isNightShieldActive,

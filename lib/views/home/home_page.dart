@@ -3021,9 +3021,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     key: const Key('home_ai_companion_btn'),
                     backgroundColor: const Color(0xFF8B5CF6).withValues(alpha: isDark ? 0.25 : 0.12),
                     side: BorderSide(color: const Color(0xFF8B5CF6).withValues(alpha: 0.4)),
-                    label: const Text(
+                    label: Text(
                       '💬 Tâm sự ngay',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF7C3AED)),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? const Color(0xFFC4B5FD) : const Color(0xFF7C3AED),
+                      ),
                     ),
                     onPressed: () => SoloCareAiSheet.show(context, initialMode: SoloCareMode.companion),
                   ),
@@ -3031,9 +3035,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     key: const Key('home_ai_wound_btn'),
                     backgroundColor: const Color(0xFF10B981).withValues(alpha: isDark ? 0.25 : 0.12),
                     side: BorderSide(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
-                    label: const Text(
+                    label: Text(
                       '📷 Soi vết thương',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF059669)),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? const Color(0xFF6EE7B7) : const Color(0xFF059669),
+                      ),
                     ),
                     onPressed: () => SoloCareAiSheet.show(context, initialMode: SoloCareMode.wound),
                   ),
@@ -3041,9 +3049,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     key: const Key('home_ai_med_btn'),
                     backgroundColor: const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.25 : 0.12),
                     side: BorderSide(color: const Color(0xFFF59E0B).withValues(alpha: 0.4)),
-                    label: const Text(
+                    label: Text(
                       '💊 Hỏi thuốc',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFD97706)),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? const Color(0xFFFCD34D) : const Color(0xFFD97706),
+                      ),
                     ),
                     onPressed: () => SoloCareAiSheet.show(
                       context,
@@ -3055,9 +3067,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     key: const Key('home_ai_copilot_btn'),
                     backgroundColor: const Color(0xFF0284C7).withValues(alpha: isDark ? 0.25 : 0.12),
                     side: BorderSide(color: const Color(0xFF0284C7).withValues(alpha: 0.4)),
-                    label: const Text(
+                    label: Text(
                       '✨ Điều khiển App',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF0284C7)),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0284C7),
+                      ),
                     ),
                     onPressed: () => SoloCareAiSheet.show(
                       context,
@@ -3805,6 +3821,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         onTap: () {
           showModalBottomSheet(
             context: context,
+            isScrollControlled: true,
             backgroundColor: isDark ? const Color(0xFF0F172A) : Colors.white,
             shape: const RoundedRectangleBorder(
               borderRadius: BorderRadius.vertical(top: Radius.circular(24)),

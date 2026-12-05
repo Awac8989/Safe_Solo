@@ -474,9 +474,13 @@ class _HealthHistoryPageState extends State<HealthHistoryPage> {
                         children: [
                           const Icon(Icons.date_range_rounded, size: 16, color: AppColors.primary),
                           const SizedBox(width: 6),
-                          Text(
-                            '${_formatDate(report.rangeStart)} - ${_formatDate(report.rangeEnd)}',
-                            style: AppTextStyles.bodyStrong.copyWith(color: AppColors.primary),
+                          Expanded(
+                            child: Text(
+                              '${_formatDate(report.rangeStart)} - ${_formatDate(report.rangeEnd)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyles.bodyStrong.copyWith(color: AppColors.primary),
+                            ),
                           ),
                         ],
                       ),
@@ -486,13 +490,15 @@ class _HealthHistoryPageState extends State<HealthHistoryPage> {
                 const SizedBox(height: 18),
 
                 // 6. THỐNG KÊ ĐIỂM DANH & CẢNH BÁO AN TOÀN
-                GridView.count(
-                  crossAxisCount: 2,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
+                GridView(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
-                  childAspectRatio: 1.45,
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                    mainAxisExtent: 142,
+                  ),
                   children: [
                     _HealthStatCard(
                       icon: Icons.check_circle_rounded,

@@ -43,41 +43,52 @@ class _CirclePageState extends State<CirclePage> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setState) {
+            final isDark = Theme.of(context).brightness == Brightness.dark;
+            final textColor = AppTheme.textPrimary(context);
             return AlertDialog(
               title: Text(strings.text('Đăng trạng thái', 'Post status')),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: controller,
-                    maxLines: 4,
-                    decoration: InputDecoration(
-                      hintText: strings.text(
-                        'Bạn muốn cả nhà biết điều gì hôm nay?',
-                        'What would you like everyone to know today?',
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: controller,
+                      maxLines: 4,
+                      decoration: InputDecoration(
+                        hintText: strings.text(
+                          'Bạn muốn cả nhà biết điều gì hôm nay?',
+                          'What would you like everyone to know today?',
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<Mood>(
-                    initialValue: selectedMood,
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                    decoration: InputDecoration(
-                      labelText: strings.text('Cảm xúc', 'Mood'),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<Mood>(
+                      isExpanded: true,
+                      initialValue: selectedMood,
+                      dropdownColor: isDark ? AppDarkColors.surfaceElevated : AppColors.surface,
+                      style: AppTextStyles.bodyLarge.copyWith(color: textColor),
+                      borderRadius: BorderRadius.circular(AppRadius.lg),
+                      decoration: InputDecoration(
+                        labelText: strings.text('Cảm xúc', 'Mood'),
+                      ),
+                      items: Mood.values
+                          .map(
+                            (mood) => DropdownMenuItem<Mood>(
+                              value: mood,
+                              child: Text(
+                                strings.moodLabel(mood),
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.bodyLarge.copyWith(color: textColor),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        setState(() => selectedMood = value ?? Mood.calm);
+                      },
                     ),
-                    items: Mood.values
-                        .map(
-                          (mood) => DropdownMenuItem<Mood>(
-                            value: mood,
-                            child: Text(strings.moodLabel(mood)),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      setState(() => selectedMood = value ?? Mood.calm);
-                    },
-                  ),
-                ],
+                  ],
+                ),
               ),
               actions: [
                 TextButton(
@@ -360,7 +371,7 @@ class _CirclePageState extends State<CirclePage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          strings.text('Đăng một status nhanh', 'Post a quick status'),
+                          strings.text('Chia sẻ trạng thái nhanh', 'Post a quick status'),
                           style: AppTextStyles.title,
                         ),
                         const SizedBox(height: 4),

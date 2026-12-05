@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../../core/providers/app_provider.dart';
 import '../../../core/widgets/top_toast.dart';
 import '../../../services/api_service.dart';
+import '../../../services/solocare_voice_service.dart';
 import '../../../services/watch_sync_manager.dart';
 
 /// ============================================================================
@@ -376,6 +377,64 @@ class _HeroAiTacticalChatSheetState extends State<_HeroAiTacticalChatSheet> {
                             m['text']?.toString() ?? '',
                             style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.35),
                           ),
+                          if (!isHero && (m['text']?.toString().trim().isNotEmpty ?? false)) ...[
+                            const SizedBox(height: 6),
+                            AnimatedBuilder(
+                              animation: SoloCareVoiceService.instance,
+                              builder: (context, _) {
+                                final voiceSvc = SoloCareVoiceService.instance;
+                                final keyTag = 'hero_copilot_$i';
+                                final speaking = voiceSvc.isSpeaking && voiceSvc.speakingMessageKey == keyTag;
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () {
+                                    if (speaking) {
+                                      voiceSvc.stop();
+                                    } else {
+                                      final spoken = [
+                                        ...alerts,
+                                        m['text']?.toString() ?? '',
+                                      ].join('. ');
+                                      voiceSvc.speakClinicalCue(
+                                        spoken,
+                                        profile: alerts.isNotEmpty
+                                            ? SoloCareVoiceProfile.emergencyCpr
+                                            : SoloCareVoiceProfile.clinicalFirstAid,
+                                        keyTag: keyTag,
+                                      );
+                                    }
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: (speaking ? const Color(0xFFEF4444) : const Color(0xFF38BDF8))
+                                          .withValues(alpha: 0.18),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          speaking ? Icons.stop_circle_rounded : Icons.volume_up_rounded,
+                                          color: speaking ? const Color(0xFFFCA5A5) : const Color(0xFF7DD3FC),
+                                          size: 14,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          speaking ? 'Dừng đọc khẩu lệnh' : 'Nghe chỉ dẫn chiến thuật',
+                                          style: TextStyle(
+                                            color: speaking ? const Color(0xFFFCA5A5) : const Color(0xFF7DD3FC),
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
                         ],
                       ),
                     ),

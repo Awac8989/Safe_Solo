@@ -298,6 +298,27 @@ exports.replyMoment = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Không tìm thấy khoảnh khắc Locket' });
     }
 
+    const isRealReplier = userId && userId !== 'anonymous' && userId !== 'guest_user';
+    const isRealAuthor =
+      moment.userId && moment.userId !== 'anonymous' && moment.userId !== 'guest_user';
+
+    // Bắt buộc đã kết bạn 2 chiều mới được trả lời / nhắn tin tới chủ bài đăng Khoảnh khắc
+    if (isRealReplier && isRealAuthor && String(moment.userId) !== String(userId)) {
+      const friendService = require('../services/friendService');
+      const rel = await friendService.getRelationshipState(userId, moment.userId);
+      if (rel.status !== 'ACCEPTED') {
+        return res.status(403).json({
+          success: false,
+          code: rel.status === 'BLOCKED' ? 'BLOCKED_BY_USER' : 'FRIENDSHIP_REQUIRED',
+          relationStatus: rel.status,
+          error:
+            rel.status === 'BLOCKED'
+              ? 'Không thể trả lời vì kết nối đang bị chặn.'
+              : 'Bạn cần kết bạn với người đăng trước khi trả lời và nhắn tin.',
+        });
+      }
+    }
+
     let userName = String(req.body?.userName || '').trim();
     if (!userName && userId && userId !== 'anonymous') {
       const user = await User.findById(userId).lean().catch(() => null);
@@ -331,9 +352,6 @@ exports.replyMoment = async (req, res) => {
     // Bridge Locket Story Reply -> real 1-1 DIRECT ChatRoom (or Family Room if replying to own moment)
     let chatRoomId = null;
     let chatMessage = null;
-    const isRealReplier = userId && userId !== 'anonymous' && userId !== 'guest_user';
-    const isRealAuthor =
-      moment.userId && moment.userId !== 'anonymous' && moment.userId !== 'guest_user';
     if (isRealReplier && isRealAuthor) {
       try {
         const room =

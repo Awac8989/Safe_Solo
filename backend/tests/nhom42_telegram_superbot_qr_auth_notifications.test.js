@@ -52,7 +52,9 @@ async function runTests() {
       assert.ok(session.deepLink.includes(session.startToken));
 
       // Forged signature must fail
-      const forged = telegramAuthSessionService.inspectAppStartToken(`${session.startToken.slice(0, -1)}0`, { chatId: '1001' });
+      const lastChar = session.startToken.slice(-1);
+      const flippedChar = lastChar === '0' ? '1' : '0';
+      const forged = telegramAuthSessionService.inspectAppStartToken(`${session.startToken.slice(0, -1)}${flippedChar}`, { chatId: '1001' });
       assert.strictEqual(forged.valid, false);
 
       // Valid /start tgauth_... triggers confirmation prompt

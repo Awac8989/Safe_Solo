@@ -380,12 +380,15 @@ class EmergencyIceSheet extends StatelessWidget {
                         children: [
                           Icon(Icons.shield_rounded, color: Color(0xFF10B981), size: 18),
                           SizedBox(width: 8),
-                          Text(
-                            'NGƯỜI BẢO TRỢ KHẨN CẤP (GUARDIANS)',
-                            style: TextStyle(
-                              color: Color(0xFF34D399),
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                          Expanded(
+                            child: Text(
+                              'NGƯỜI BẢO TRỢ KHẨN CẤP (GUARDIANS)',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Color(0xFF34D399),
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],

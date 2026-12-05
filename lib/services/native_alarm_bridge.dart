@@ -12,7 +12,19 @@ class NativeAlarmBridge {
 
   void Function(Map<String, dynamic> payload)? _checkinAlarmCallback;
   void Function(Map<String, dynamic> payload)? _emergencyLaunchCallback;
+  final List<void Function(Map<String, dynamic> event)> _aiTtsListeners = [];
   bool _handlerBound = false;
+
+  void addAiTtsListener(void Function(Map<String, dynamic> event) listener) {
+    _ensureMethodCallHandler();
+    if (!_aiTtsListeners.contains(listener)) {
+      _aiTtsListeners.add(listener);
+    }
+  }
+
+  void removeAiTtsListener(void Function(Map<String, dynamic> event) listener) {
+    _aiTtsListeners.remove(listener);
+  }
 
   void _ensureMethodCallHandler() {
     if (kIsWeb || _handlerBound) return;
@@ -24,6 +36,11 @@ class NativeAlarmBridge {
       } else if (call.method == 'onEmergencyLaunchAction') {
         final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
         _emergencyLaunchCallback?.call(_decodeAlarmPayload(raw));
+      } else if (call.method == 'onAiTtsEvent') {
+        final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
+        for (final listener in List.of(_aiTtsListeners)) {
+          listener(raw);
+        }
       }
     });
   }
@@ -379,17 +396,49 @@ class NativeAlarmBridge {
     }
   }
 
-  /// Nhóm 30: Đọc phản hồi SoloCare AI bằng Android TextToSpeech (Việt/Anh).
-  Future<bool> speakAiText(String text, {String language = 'vi-VN'}) async {
-    if (kIsWeb || text.trim().isEmpty) return false;
+  /// Nhóm 44: Đọc phản hồi SoloCare AI bằng Android TextToSpeech theo ngữ cảnh chuyên môn.
+  Future<bool> speakAiText(
+    String text, {
+    String language = 'vi-VN',
+    double speechRate = 0.94,
+    double pitch = 0.98,
+    int pauseMs = 320,
+    String? voiceName,
+    String usageType = 'clinical',
+    List<String>? chunks,
+  }) async {
+    if (kIsWeb || (text.trim().isEmpty && (chunks == null || chunks.isEmpty))) return false;
+    _ensureMethodCallHandler();
     try {
       final res = await _channel.invokeMethod<bool>('speakAiText', {
         'text': text,
         'language': language,
+        'speechRate': speechRate,
+        'pitch': pitch,
+        'pauseMs': pauseMs,
+        if (voiceName != null && voiceName.isNotEmpty) 'voiceName': voiceName,
+        'usageType': usageType,
+        if (chunks != null && chunks.isNotEmpty) 'chunks': chunks,
       });
       return res == true;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Lấy danh sách giọng đọc tiếng Việt có sẵn trên hệ thống Android TTS.
+  Future<List<Map<String, dynamic>>> getAvailableAiVoices({String language = 'vi-VN'}) async {
+    if (kIsWeb) return const [];
+    try {
+      final res = await _channel.invokeMethod<List<dynamic>>('getAvailableAiVoices', {
+        'language': language,
+      });
+      return (res ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return const [];
     }
   }
 

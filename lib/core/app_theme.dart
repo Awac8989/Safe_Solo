@@ -168,7 +168,6 @@ class AppTextStyles {
     fontSize: 40,
     height: 1.08,
     fontWeight: FontWeight.w800,
-    color: AppColors.textPrimary,
   );
 
   static const TextStyle h2 = TextStyle(
@@ -176,7 +175,6 @@ class AppTextStyles {
     fontSize: 30,
     height: 1.14,
     fontWeight: FontWeight.w800,
-    color: AppColors.textPrimary,
   );
 
   static const TextStyle h3 = TextStyle(
@@ -184,7 +182,6 @@ class AppTextStyles {
     fontSize: 24,
     height: 1.2,
     fontWeight: FontWeight.w700,
-    color: AppColors.textPrimary,
   );
 
   static const TextStyle title = TextStyle(
@@ -192,7 +189,6 @@ class AppTextStyles {
     fontSize: 18,
     height: 1.25,
     fontWeight: FontWeight.w700,
-    color: AppColors.textPrimary,
   );
 
   static const TextStyle bodyLarge = TextStyle(
@@ -200,7 +196,6 @@ class AppTextStyles {
     fontSize: 16,
     height: 1.45,
     fontWeight: FontWeight.w500,
-    color: AppColors.textPrimary,
   );
 
   static const TextStyle body = TextStyle(
@@ -208,7 +203,6 @@ class AppTextStyles {
     fontSize: 14,
     height: 1.5,
     fontWeight: FontWeight.w500,
-    color: AppColors.textPrimary,
   );
 
   static const TextStyle bodyStrong = TextStyle(
@@ -216,7 +210,6 @@ class AppTextStyles {
     fontSize: 14,
     height: 1.4,
     fontWeight: FontWeight.w700,
-    color: AppColors.textPrimary,
   );
 
   static const TextStyle caption = TextStyle(
@@ -240,7 +233,6 @@ class AppTextStyles {
     fontSize: 48,
     height: 1,
     fontWeight: FontWeight.w800,
-    color: AppColors.textPrimary,
   );
 
   static Color textPrimary(BuildContext context) =>
@@ -292,25 +284,66 @@ class AppTheme {
       fontFamily: AppTextStyles.fontFamily,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: AppColors.background,
-      canvasColor: AppColors.background,
+      canvasColor: AppColors.surface,
       splashFactory: InkRipple.splashFactory,
     );
 
+    final lightTextTheme = base.textTheme.copyWith(
+      displayLarge: AppTextStyles.h1,
+      displayMedium: AppTextStyles.h2,
+      displaySmall: AppTextStyles.h3,
+      headlineLarge: AppTextStyles.h2,
+      headlineMedium: AppTextStyles.h2,
+      headlineSmall: AppTextStyles.h3,
+      titleLarge: AppTextStyles.title,
+      titleMedium: AppTextStyles.bodyLarge.copyWith(fontWeight: FontWeight.w600),
+      titleSmall: AppTextStyles.bodyStrong,
+      bodyLarge: AppTextStyles.bodyLarge,
+      bodyMedium: AppTextStyles.body,
+      bodySmall: AppTextStyles.caption,
+      labelLarge: AppTextStyles.button,
+      labelMedium: AppTextStyles.caption.copyWith(fontWeight: FontWeight.w700),
+      labelSmall: AppTextStyles.caption,
+    ).apply(
+      bodyColor: AppColors.textPrimary,
+      displayColor: AppColors.textPrimary,
+    );
+
     return base.copyWith(
-      textTheme: const TextTheme(
-        displayLarge: AppTextStyles.h1,
-        displayMedium: AppTextStyles.h2,
-        headlineMedium: AppTextStyles.h2,
-        headlineSmall: AppTextStyles.h3,
-        titleLarge: AppTextStyles.title,
-        bodyLarge: AppTextStyles.bodyLarge,
-        bodyMedium: AppTextStyles.body,
-        labelLarge: AppTextStyles.button,
-        bodySmall: AppTextStyles.caption,
-        labelSmall: AppTextStyles.caption,
-      ).apply(
-        bodyColor: AppColors.textPrimary,
-        displayColor: AppColors.textPrimary,
+      textTheme: lightTextTheme,
+      primaryTextTheme: lightTextTheme,
+      popupMenuTheme: PopupMenuThemeData(
+        color: AppColors.surface,
+        surfaceTintColor: Colors.transparent,
+        textStyle: AppTextStyles.body.copyWith(color: AppColors.textPrimary),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          side: const BorderSide(color: AppColors.border),
+        ),
+      ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: AppTextStyles.bodyLarge.copyWith(color: AppColors.textPrimary),
+        menuStyle: MenuStyle(
+          backgroundColor: const WidgetStatePropertyAll(AppColors.surface),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              side: const BorderSide(color: AppColors.border),
+            ),
+          ),
+        ),
+      ),
+      tabBarTheme: TabBarThemeData(
+        labelColor: AppColors.primary,
+        unselectedLabelColor: AppColors.textSecondary,
+        indicatorColor: AppColors.primary,
+        labelStyle: AppTextStyles.bodyStrong.copyWith(color: AppColors.primary),
+        unselectedLabelStyle: AppTextStyles.body.copyWith(color: AppColors.textSecondary),
+      ),
+      listTileTheme: const ListTileThemeData(
+        textColor: AppColors.textPrimary,
+        iconColor: AppColors.textSecondary,
       ),
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
@@ -540,27 +573,79 @@ class AppTheme {
       fontFamily: AppTextStyles.fontFamily,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: AppDarkColors.background,
-      canvasColor: AppDarkColors.background,
+      canvasColor: AppDarkColors.surfaceElevated,
       cardColor: AppDarkColors.card,
       dividerColor: AppDarkColors.border,
       splashFactory: InkRipple.splashFactory,
     );
 
+    final darkTextTheme = base.textTheme.copyWith(
+      displayLarge: AppTextStyles.h1,
+      displayMedium: AppTextStyles.h2,
+      displaySmall: AppTextStyles.h3,
+      headlineLarge: AppTextStyles.h2,
+      headlineMedium: AppTextStyles.h2,
+      headlineSmall: AppTextStyles.h3,
+      titleLarge: AppTextStyles.title,
+      titleMedium: AppTextStyles.bodyLarge.copyWith(fontWeight: FontWeight.w600),
+      titleSmall: AppTextStyles.bodyStrong,
+      bodyLarge: AppTextStyles.bodyLarge,
+      bodyMedium: AppTextStyles.body,
+      bodySmall: AppTextStyles.caption.copyWith(color: AppDarkColors.textSecondary),
+      labelLarge: AppTextStyles.button,
+      labelMedium: AppTextStyles.caption.copyWith(
+        fontWeight: FontWeight.w700,
+        color: AppDarkColors.textSecondary,
+      ),
+      labelSmall: AppTextStyles.caption.copyWith(color: AppDarkColors.textSecondary),
+    ).apply(
+      bodyColor: AppDarkColors.textPrimary,
+      displayColor: AppDarkColors.textPrimary,
+    );
+
     return base.copyWith(
-      textTheme: const TextTheme(
-        displayLarge: AppTextStyles.h1,
-        displayMedium: AppTextStyles.h2,
-        headlineMedium: AppTextStyles.h2,
-        headlineSmall: AppTextStyles.h3,
-        titleLarge: AppTextStyles.title,
-        bodyLarge: AppTextStyles.bodyLarge,
-        bodyMedium: AppTextStyles.body,
-        labelLarge: AppTextStyles.button,
-        bodySmall: AppTextStyles.caption,
-        labelSmall: AppTextStyles.caption,
-      ).apply(
-        bodyColor: AppDarkColors.textPrimary,
-        displayColor: AppDarkColors.textPrimary,
+      textTheme: darkTextTheme,
+      primaryTextTheme: darkTextTheme,
+      popupMenuTheme: PopupMenuThemeData(
+        color: AppDarkColors.surfaceElevated,
+        surfaceTintColor: Colors.transparent,
+        textStyle: AppTextStyles.body.copyWith(color: AppDarkColors.textPrimary),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          side: const BorderSide(color: AppDarkColors.border),
+        ),
+      ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: AppTextStyles.bodyLarge.copyWith(color: AppDarkColors.textPrimary),
+        menuStyle: MenuStyle(
+          backgroundColor: const WidgetStatePropertyAll(AppDarkColors.surfaceElevated),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              side: const BorderSide(color: AppDarkColors.border),
+            ),
+          ),
+        ),
+      ),
+      tabBarTheme: TabBarThemeData(
+        labelColor: AppDarkColors.primary,
+        unselectedLabelColor: AppDarkColors.textSecondary,
+        indicatorColor: AppDarkColors.primary,
+        labelStyle: AppTextStyles.bodyStrong.copyWith(color: AppDarkColors.primary),
+        unselectedLabelStyle: AppTextStyles.body.copyWith(color: AppDarkColors.textSecondary),
+      ),
+      listTileTheme: const ListTileThemeData(
+        textColor: AppDarkColors.textPrimary,
+        iconColor: AppDarkColors.textSecondary,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: AppDarkColors.surfaceElevated,
+        contentTextStyle: AppTextStyles.body.copyWith(color: Colors.white),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+        ),
       ),
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,

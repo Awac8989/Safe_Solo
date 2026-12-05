@@ -77,7 +77,29 @@ class FriendController {
 
   async removeConnection(req, res, next) {
     try {
-      const data = await friendService.removeConnection(req.user.id, req.params.connectionId);
+      const io = getIoFromReq(req);
+      const data = await friendService.removeConnection(req.user.id, req.params.connectionId, io);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async blockUser(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const targetUserId = String(req.body?.targetUserId || req.params?.targetUserId || '').trim();
+      const data = await friendService.blockUser(req.user.id, targetUserId, io);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async unblockUser(req, res, next) {
+    try {
+      const targetUserId = String(req.body?.targetUserId || req.params?.targetUserId || '').trim();
+      const data = await friendService.unblockUser(req.user.id, targetUserId);
       res.json({ success: true, data });
     } catch (error) {
       next(error);

@@ -104,13 +104,16 @@ class SleepApneaMonitorCard extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            const Text(
-                              'ĐỘT PHÁ 4: CHỐNG ĐỘT TỬ BAN ĐÊM',
-                              style: TextStyle(
-                                color: Color(0xFF818CF8),
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.6,
+                            const Flexible(
+                              child: Text(
+                                'ĐỘT PHÁ 4: CHỐNG ĐỘT TỬ BAN ĐÊM',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Color(0xFF818CF8),
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.6,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 6),

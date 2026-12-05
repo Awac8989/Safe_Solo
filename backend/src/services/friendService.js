@@ -363,6 +363,13 @@ class FriendService {
 
     let autoAccepted = false;
     if (conn) {
+      if (conn.status === 'BLOCKED') {
+        throw new AppError(
+          'Không thể gửi lời mời kết bạn vì kết nối này đang bị chặn.',
+          403,
+          { code: 'BLOCKED_BY_USER', relationStatus: 'BLOCKED', targetUserId: targetId },
+        );
+      }
       if (conn.status === 'ACCEPTED') {
         conn.relationshipType = relationshipType;
         await conn.save();
@@ -655,15 +662,150 @@ class FriendService {
     return conn.toObject();
   }
 
-  async removeConnection(currentUserId, connectionId) {
+  async removeConnection(currentUserId, connectionId, io = null) {
     const cleanMe = String(currentUserId || '').trim();
     const conn = await FriendConnection.findById(connectionId);
     if (!conn) throw new AppError('Không tìm thấy kết nối bạn bè', 404);
     if (conn.requesterId !== cleanMe && conn.recipientId !== cleanMe) {
       throw new AppError('Không có quyền xóa kết nối này', 403);
     }
+    const otherId = conn.requesterId === cleanMe ? conn.recipientId : conn.requesterId;
     await FriendConnection.deleteOne({ _id: connectionId });
-    return { deletedId: String(connectionId) };
+
+    // Lock any existing 1-1 DIRECT ChatRoom to READ_ONLY so unfriended peers cannot message/call
+    const ChatRoom = require('../models/ChatRoom');
+    await ChatRoom.updateMany(
+      { roomType: 'DIRECT', participantIds: { $all: [cleanMe, otherId], $size: 2 } },
+      { $set: { status: 'READ_ONLY', closedAt: new Date() } },
+    ).catch(() => {});
+
+    if (io) {
+      const removedPayload = {
+        connectionId: String(connectionId),
+        removedBy: cleanMe,
+        peerId: otherId,
+      };
+      io.to(`user:${cleanMe}`).emit('friend:removed', removedPayload);
+      io.to(`user:${otherId}`).emit('friend:removed', {
+        connectionId: String(connectionId),
+        removedBy: cleanMe,
+        peerId: cleanMe,
+      });
+    }
+
+    return { deletedId: String(connectionId), peerId: otherId };
+  }
+
+  async blockUser(currentUserId, targetUserId, io = null) {
+    const cleanMe = String(currentUserId || '').trim();
+    const cleanTarget = String(targetUserId || '').trim();
+    if (!cleanTarget || cleanTarget === cleanMe) {
+      throw new AppError('Tài khoản cần chặn không hợp lệ', 400);
+    }
+    const pairKey = buildPairKey(cleanMe, cleanTarget);
+    let conn = await FriendConnection.findOne({ pairKey });
+    if (conn) {
+      conn.requesterId = cleanMe;
+      conn.recipientId = cleanTarget;
+      conn.status = 'BLOCKED';
+      await conn.save();
+    } else {
+      conn = await FriendConnection.create({
+        requesterId: cleanMe,
+        recipientId: cleanTarget,
+        pairKey,
+        status: 'BLOCKED',
+        relationshipType: 'CLOSE_FRIEND',
+        connectedVia: 'SAFE_ID',
+      });
+    }
+
+    const ChatRoom = require('../models/ChatRoom');
+    await ChatRoom.updateMany(
+      { roomType: 'DIRECT', participantIds: { $all: [cleanMe, cleanTarget], $size: 2 } },
+      { $set: { status: 'READ_ONLY', closedAt: new Date() } },
+    ).catch(() => {});
+
+    if (io) {
+      io.to(`user:${cleanMe}`).emit('friend:removed', { peerId: cleanTarget, reason: 'BLOCKED' });
+      io.to(`user:${cleanTarget}`).emit('friend:removed', { peerId: cleanMe, reason: 'BLOCKED' });
+    }
+
+    return { connection: conn.toObject() };
+  }
+
+  async unblockUser(currentUserId, targetUserId) {
+    const cleanMe = String(currentUserId || '').trim();
+    const cleanTarget = String(targetUserId || '').trim();
+    const pairKey = buildPairKey(cleanMe, cleanTarget);
+    const conn = await FriendConnection.findOne({ pairKey, status: 'BLOCKED' });
+    if (!conn) throw new AppError('Không tìm thấy trạng thái chặn', 404);
+    if (conn.requesterId !== cleanMe) {
+      throw new AppError('Chỉ người đã chặn mới có thể bỏ chặn', 403);
+    }
+    await FriendConnection.deleteOne({ _id: conn._id });
+    return { unblockedUserId: cleanTarget };
+  }
+
+  async getRelationshipState(userIdA, userIdB) {
+    const cleanA = String(userIdA || '').trim();
+    const cleanB = String(userIdB || '').trim();
+    if (!cleanA || !cleanB) return { status: 'NONE', connection: null };
+    if (cleanA === cleanB) return { status: 'SELF', connection: null };
+    const pairKey = buildPairKey(cleanA, cleanB);
+    const conn = await FriendConnection.findOne({ pairKey }).lean();
+    if (!conn) return { status: 'NONE', connection: null };
+    if (conn.status === 'ACCEPTED') return { status: 'ACCEPTED', connection: conn };
+    if (conn.status === 'BLOCKED') return { status: 'BLOCKED', connection: conn };
+    if (conn.status === 'PENDING') {
+      return {
+        status: conn.requesterId === cleanA ? 'PENDING_OUTGOING' : 'PENDING_INCOMING',
+        connection: conn,
+      };
+    }
+    return { status: conn.status || 'NONE', connection: conn };
+  }
+
+  async areAcceptedFriends(userIdA, userIdB) {
+    const state = await this.getRelationshipState(userIdA, userIdB);
+    return state.status === 'ACCEPTED';
+  }
+
+  async assertAcceptedFriends(userIdA, userIdB, actionLabel = 'nhắn tin và gọi điện') {
+    const cleanA = String(userIdA || '').trim();
+    const cleanB = String(userIdB || '').trim();
+    if (!cleanA || !cleanB) {
+      throw new AppError('Thiếu thông tin người dùng', 400);
+    }
+    if (cleanA === cleanB) return { status: 'SELF', connection: null };
+
+    const state = await this.getRelationshipState(cleanA, cleanB);
+    if (state.status === 'ACCEPTED') {
+      return state;
+    }
+    if (state.status === 'BLOCKED') {
+      throw new AppError(
+        `Không thể ${actionLabel} vì một trong hai người đã bật chế độ chặn.`,
+        403,
+        { code: 'BLOCKED_BY_USER', relationStatus: 'BLOCKED', targetUserId: cleanB },
+      );
+    }
+    const hint =
+      state.status === 'PENDING_OUTGOING'
+        ? 'Lời mời kết bạn đã được gửi. Vui lòng đợi đối phương chấp nhận trước khi'
+        : state.status === 'PENDING_INCOMING'
+          ? 'Người này đã gửi lời mời kết bạn cho bạn. Hãy chấp nhận kết bạn trước khi'
+          : 'Hai bạn chưa kết bạn trên SafeSolo. Vui lòng kết bạn trước khi';
+    throw new AppError(
+      `${hint} ${actionLabel}.`,
+      403,
+      {
+        code: 'FRIENDSHIP_REQUIRED',
+        relationStatus: state.status,
+        targetUserId: cleanB,
+        connectionId: state.connection?._id ? String(state.connection._id) : null,
+      },
+    );
   }
 
   async getAcceptedFriendIds(userId) {

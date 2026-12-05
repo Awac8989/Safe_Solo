@@ -9,6 +9,7 @@ import '../../../core/constants.dart';
 import '../../../core/providers/app_provider.dart';
 import '../../../core/widgets/top_toast.dart';
 import '../../../models/safe_moment.dart';
+import '../../../services/friend_service.dart';
 import '../../../services/safe_call_service.dart';
 
 /// Màn hình xem Khoảnh khắc Toàn Màn Hình — Vuốt dọc (Vertical Snap Pager)
@@ -167,6 +168,14 @@ class _LocketFullscreenViewerState extends State<LocketFullscreenViewer> {
   void _callAuthor(SafeMoment moment, SafeCallType type) {
     final me = context.read<AppProvider>().user;
     if (me == null || moment.userId.isEmpty || moment.userId == me.id) return;
+    if (FriendService.instance.hasLoadedFriends && !FriendService.instance.isAcceptedFriend(moment.userId)) {
+      TopToast.show(
+        context,
+        message: 'Bạn cần kết bạn với ${moment.authorName} trước khi nghe gọi.',
+        icon: Icons.person_add_alt_1_rounded,
+      );
+      return;
+    }
     SafeCallService.instance.startOutgoingCall(
       callerId: me.id,
       callerName: me.name,

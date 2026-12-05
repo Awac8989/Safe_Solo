@@ -167,6 +167,8 @@ class _FastAiAssessmentDialogState extends State<FastAiAssessmentDialog>
           // TAB BAR F - A - S - T
           TabBar(
             controller: _tabController,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
             indicatorColor: result.riskColor,
             indicatorWeight: 3,
             labelColor: result.riskColor,
@@ -604,16 +606,18 @@ class _FastAiAssessmentDialogState extends State<FastAiAssessmentDialog>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: const [
+              const Row(
+                children: [
                   Icon(Icons.mic_rounded, color: Color(0xFF38EF7D), size: 18),
                   SizedBox(width: 8),
-                  Text(
-                    'CÂU MẪU ĐÁNH GIÁ PHÁT ÂM TIẾNG VIỆT:',
-                    style: TextStyle(
-                      color: Color(0xFF38EF7D),
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
+                  Expanded(
+                    child: Text(
+                      'CÂU MẪU ĐÁNH GIÁ PHÁT ÂM TIẾNG VIỆT:',
+                      style: TextStyle(
+                        color: Color(0xFF38EF7D),
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],
@@ -799,13 +803,16 @@ class _FastAiAssessmentDialogState extends State<FastAiAssessmentDialog>
                 children: [
                   Icon(Icons.hourglass_top_rounded, color: result.riskColor, size: 20),
                   const SizedBox(width: 8),
-                  Text(
-                    'CỬA SỔ MỐC GIỜ VÀNG (GOLDEN WINDOW)',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.8,
-                      color: result.riskColor,
+                  Flexible(
+                    child: Text(
+                      'CỬA SỔ MỐC GIỜ VÀNG (GOLDEN WINDOW)',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.8,
+                        color: result.riskColor,
+                      ),
                     ),
                   ),
                 ],

@@ -10,6 +10,8 @@ router.get('/lookup', friendController.lookup);
 router.get('/', friendController.list);
 router.post('/request', friendController.sendRequest);
 router.post('/respond', friendController.respond);
+router.post('/block', friendController.blockUser);
+router.post('/unblock', friendController.unblockUser);
 router.patch('/:connectionId', friendController.updateConnection);
 router.delete('/:connectionId', friendController.removeConnection);
 

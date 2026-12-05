@@ -277,13 +277,21 @@ class _OmnichannelGuardianSheetState extends State<OmnichannelGuardianSheet> {
                             ),
                             const SizedBox(height: 6),
                             DropdownButtonFormField<String>(
+                              isExpanded: true,
                               initialValue: _selectedIncidentType,
                               dropdownColor: const Color(0xFF1E293B),
+                              iconEnabledColor: const Color(0xFF94A3B8),
                               style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
                               decoration: InputDecoration(
                                 isDense: true,
+                                filled: true,
+                                fillColor: const Color(0xFF0F172A),
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                 border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: const BorderSide(color: Color(0xFF475569)),
+                                ),
+                                enabledBorder: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(8),
                                   borderSide: const BorderSide(color: Color(0xFF475569)),
                                 ),
@@ -291,7 +299,11 @@ class _OmnichannelGuardianSheetState extends State<OmnichannelGuardianSheet> {
                               items: _incidentTypeLabels.entries.map((e) {
                                 return DropdownMenuItem(
                                   value: e.key,
-                                  child: Text(e.value),
+                                  child: Text(
+                                    e.value,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                                  ),
                                 );
                               }).toList(),
                               onChanged: (val) {
@@ -398,13 +410,15 @@ class _OmnichannelGuardianSheetState extends State<OmnichannelGuardianSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(Icons.timeline_rounded, color: Color(0xFF38BDF8), size: 16),
               SizedBox(width: 8),
-              Text(
-                'QUY TRÌNH LEO THANG PHẢN ỨNG (ESCALATION CHAIN)',
-                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontWeight: FontWeight.bold),
+              Expanded(
+                child: Text(
+                  'QUY TRÌNH LEO THANG PHẢN ỨNG (ESCALATION CHAIN)',
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontWeight: FontWeight.bold),
+                ),
               ),
             ],
           ),
@@ -675,14 +689,21 @@ class _OmnichannelGuardianSheetState extends State<OmnichannelGuardianSheet> {
             children: [
               const Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 14),
               const SizedBox(width: 6),
-              Text(
-                channelName.toString(),
-                style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+              Flexible(
+                child: Text(
+                  channelName.toString(),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                ),
               ),
-              const Spacer(),
-              Text(
-                '→ $recipient (${latency}ms)',
-                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  '→ $recipient (${latency}ms)',
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                ),
               ),
             ],
           ),

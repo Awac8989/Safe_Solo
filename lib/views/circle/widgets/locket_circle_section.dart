@@ -15,6 +15,7 @@ import '../../../core/widgets/top_toast.dart';
 import '../../../models/safe_moment.dart';
 import '../../../services/api_service.dart';
 import '../../../services/chat_service.dart';
+import '../../../services/friend_service.dart';
 import '../../../services/safe_call_service.dart';
 import '../../../services/watch_sync_manager.dart';
 import '../../../services/widget_service.dart';
@@ -138,7 +139,12 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
 
   Future<void> _fetchMoments() async {
     try {
-      final res = await ApiService.instance.getMomentsWithMeta(limit: 30);
+      final meId = context.read<AppProvider>().user?.id ?? '';
+      final res = await ApiService.instance.getMomentsWithMeta(
+        limit: 30,
+        viewerId: meId.isNotEmpty ? meId : null,
+        scope: meId.isNotEmpty ? 'friends' : null,
+      );
       final rawList = (res['moments'] as List<dynamic>? ?? []);
       final parsed = rawList
           .whereType<Map>()
@@ -460,6 +466,14 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
       appProvider.requestOpenMessagesTab();
       return;
     }
+    if (FriendService.instance.hasLoadedFriends && !FriendService.instance.isAcceptedFriend(moment.userId)) {
+      TopToast.show(
+        context,
+        message: 'Bạn cần kết bạn với ${moment.authorName} trước khi nhắn tin trực tiếp.',
+        icon: Icons.person_add_alt_1_rounded,
+      );
+      return;
+    }
     appProvider.requestOpenMessagesTab(
       targetUserId: moment.userId,
       targetName: moment.authorName,
@@ -472,7 +486,7 @@ class _LocketCircleSectionState extends State<LocketCircleSection> {
     if (me == null || moment.userId.isEmpty || moment.userId == 'anonymous' || moment.userId == me.id) {
       TopToast.show(
         context,
-        message: 'Chọn Khoảnh khắc của người thân để bắt đầu gọi nhé!',
+        message: 'Chọn Khoảnh khắc của bạn bè để bắt đầu gọi nhé!',
         icon: Icons.call_rounded,
       );
       return;

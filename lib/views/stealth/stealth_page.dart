@@ -310,32 +310,36 @@ class _StealthPageState extends State<StealthPage> {
           children: [
             Icon(Icons.lock_open_rounded, color: Color(0xFF38BDF8)),
             SizedBox(width: 8),
-            Text('Mở Khóa Khẩn Cấp', style: TextStyle(color: Colors.white, fontSize: 16)),
+            Expanded(
+              child: Text('Mở Khóa Khẩn Cấp', style: TextStyle(color: Colors.white, fontSize: 16)),
+            ),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Nhập mã PIN thật (Mặc định: 1909) hoặc bấm "Thoát ngay" để về màn hình chính SafeSolo:',
-              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: controller,
-              keyboardType: TextInputType.number,
-              obscureText: true,
-              style: const TextStyle(color: Colors.white, fontSize: 18, letterSpacing: 4),
-              decoration: InputDecoration(
-                hintText: 'Nhập mã PIN...',
-                hintStyle: const TextStyle(color: Colors.white38),
-                filled: true,
-                fillColor: const Color(0xFF0F172A),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Nhập mã PIN thật (Mặc định: 1909) hoặc bấm "Thoát ngay" để về màn hình chính SafeSolo:',
+                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
               ),
-            ),
-          ],
+              const SizedBox(height: 14),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                obscureText: true,
+                style: const TextStyle(color: Colors.white, fontSize: 18, letterSpacing: 4),
+                decoration: InputDecoration(
+                  hintText: 'Nhập mã PIN...',
+                  hintStyle: const TextStyle(color: Colors.white38),
+                  filled: true,
+                  fillColor: const Color(0xFF0F172A),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(

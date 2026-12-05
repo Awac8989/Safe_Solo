@@ -120,11 +120,90 @@ class _MessengerPageState extends State<MessengerPage> {
         fallbackPeerPhone: targetPhone,
       );
       unawaited(_refreshAll(silent: true));
+    } on FriendshipRequiredException catch (e) {
+      if (mounted) {
+        await _showFriendshipRequiredDialog(
+          targetUserId: e.targetUserId ?? targetUserId,
+          targetName: targetName,
+          relationStatus: e.relationStatus,
+          connectionId: e.connectionId,
+          message: e.message,
+        );
+      }
     } catch (e) {
       if (mounted) {
         TopToast.show(context, message: 'Không thể mở cuộc trò chuyện: $e', icon: Icons.error_outline_rounded);
       }
     }
+  }
+
+  Future<void> _showFriendshipRequiredDialog({
+    required String targetUserId,
+    required String targetName,
+    String relationStatus = 'NONE',
+    String? connectionId,
+    String? message,
+  }) async {
+    final isIncoming = relationStatus == 'PENDING_INCOMING' && connectionId != null && connectionId.isNotEmpty;
+    final isOutgoing = relationStatus == 'PENDING_OUTGOING';
+    final isBlocked = relationStatus == 'BLOCKED';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              isBlocked ? Icons.block_rounded : Icons.person_add_alt_1_rounded,
+              color: isBlocked ? AppColors.destructive : AppColors.primary,
+            ),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text('Cần kết bạn trước', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+        content: Text(
+          message ??
+              'Bạn cần kết bạn 2 chiều với $targetName trước khi nhắn tin hoặc nghe gọi trên SafeSolo.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Đóng'),
+          ),
+          if (!isBlocked && !isOutgoing && targetUserId.isNotEmpty)
+            ElevatedButton.icon(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                try {
+                  if (isIncoming) {
+                    await FriendService.instance.respondToRequest(
+                      connectionId: connectionId,
+                      action: 'ACCEPT',
+                    );
+                    if (mounted) {
+                      TopToast.show(context, message: '✅ Đã kết bạn với $targetName! Bạn có thể nhắn tin & gọi ngay.');
+                      unawaited(_refreshAll(silent: true));
+                    }
+                  } else {
+                    await FriendService.instance.sendFriendRequest(targetUserId: targetUserId);
+                    if (mounted) {
+                      TopToast.show(context, message: '🤝 Đã gửi lời mời kết bạn tới $targetName!');
+                    }
+                  }
+                } catch (err) {
+                  if (mounted) {
+                    TopToast.show(context, message: 'Không thể gửi yêu cầu: $err', icon: Icons.error_outline_rounded);
+                  }
+                }
+              },
+              icon: Icon(isIncoming ? Icons.check_rounded : Icons.person_add_rounded, size: 18),
+              label: Text(isIncoming ? 'Chấp nhận kết bạn' : 'Gửi lời mời kết bạn'),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _openRoomScreen(
@@ -141,16 +220,25 @@ class _MessengerPageState extends State<MessengerPage> {
     final peerId = (peer?['id'] ?? fallbackPeerId ?? '').toString();
     final peerPhone = (peer?['phoneNumber'] ?? fallbackPeerPhone ?? '').toString();
     final peerOnline = peer?['isOnline'] == true;
+    final roomType = (room['roomType'] ?? 'DIRECT').toString();
+    final isFriend = roomType != 'DIRECT' ? true : (room['isFriend'] != false);
+    final relationStatus = (room['relationStatus'] ?? (isFriend ? 'ACCEPTED' : 'NONE')).toString();
+    final isReadOnly = (room['status'] ?? 'ACTIVE').toString() == 'READ_ONLY' || room['canMessage'] == false;
+    final friendConnId = room['friendConnectionId']?.toString();
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => RealChatRoomScreen(
           roomId: roomId,
           roomTitle: title,
-          roomType: (room['roomType'] ?? 'DIRECT').toString(),
+          roomType: roomType,
           peerId: peerId.isNotEmpty ? peerId : null,
           peerPhone: peerPhone,
           peerOnline: peerOnline,
+          isFriend: isFriend,
+          relationStatus: relationStatus,
+          isReadOnly: isReadOnly,
+          friendConnectionId: friendConnId,
         ),
       ),
     );
@@ -435,23 +523,47 @@ class _MessengerPageState extends State<MessengerPage> {
             ),
             const SizedBox(height: 18),
 
-            // Online SafeSolo Contacts Strip (1-tap chat or voice call between 2 phones!)
-            if (_contacts.isNotEmpty) ...[
-              Row(
-                children: [
-                  const Icon(Icons.people_alt_rounded, color: AppColors.primary, size: 18),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      strings.text('Người thân & Liên hệ SafeSolo', 'SafeSolo Contacts'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTextStyles.title.copyWith(fontSize: 14.5),
-                    ),
+            // Online SafeSolo Friends Strip (chỉ hiển thị bạn bè đã kết bạn 2 chiều)
+            Row(
+              children: [
+                const Icon(Icons.people_alt_rounded, color: AppColors.primary, size: 18),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    strings.text('Bạn bè đã kết nối (Nhắn tin & Nghe gọi)', 'Connected Friends'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.title.copyWith(fontSize: 14.5),
                   ),
-                ],
-              ),
-              const SizedBox(height: 10),
+                ),
+                TextButton.icon(
+                  key: const Key('messenger_add_friend_btn'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () {
+                    Navigator.of(context)
+                        .push(MaterialPageRoute<void>(builder: (_) => const FriendsHubPage()))
+                        .then((_) {
+                      if (mounted && !WatchSyncManager.kIsTesting) {
+                        unawaited(_refreshAll(silent: true));
+                      }
+                    });
+                  },
+                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                  label: Text(
+                    FriendService.instance.pendingRequestCount > 0
+                        ? 'Kết bạn (${FriendService.instance.pendingRequestCount})'
+                        : 'Kết bạn',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (_contacts.isNotEmpty) ...[
               SizedBox(
                 height: 106,
                 child: ListView.separated(
@@ -466,6 +578,7 @@ class _MessengerPageState extends State<MessengerPage> {
                     final phone = (c['phoneNumber'] ?? '').toString();
                     final isOnline = c['isOnline'] == true;
                     final initials = name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : 'S';
+                    final isDark = Theme.of(context).brightness == Brightness.dark;
 
                     return GestureDetector(
                       key: Key('contact_chip_$id'),
@@ -478,10 +591,12 @@ class _MessengerPageState extends State<MessengerPage> {
                         width: 82,
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: isDark ? AppDarkColors.card : Colors.white,
                           borderRadius: BorderRadius.circular(18),
                           border: Border.all(
-                            color: isOnline ? AppColors.primary.withValues(alpha: 0.45) : AppColors.border,
+                            color: isOnline
+                                ? AppColors.primary.withValues(alpha: 0.45)
+                                : (isDark ? AppDarkColors.border : AppColors.border),
                           ),
                         ),
                         child: Column(
@@ -512,7 +627,10 @@ class _MessengerPageState extends State<MessengerPage> {
                                     decoration: BoxDecoration(
                                       color: isOnline ? const Color(0xFF22C55E) : const Color(0xFFCBD5E1),
                                       shape: BoxShape.circle,
-                                      border: Border.all(color: Colors.white, width: 2),
+                                      border: Border.all(
+                                        color: isDark ? AppDarkColors.card : Colors.white,
+                                        width: 2,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -526,7 +644,7 @@ class _MessengerPageState extends State<MessengerPage> {
                               textAlign: TextAlign.center,
                               style: AppTextStyles.caption.copyWith(
                                 fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
+                                color: AppTheme.textPrimary(context),
                                 fontSize: 11,
                               ),
                             ),
@@ -535,17 +653,17 @@ class _MessengerPageState extends State<MessengerPage> {
                                   ? '🌙 Ngủ'
                                   : isOnline
                                       ? 'Online'
-                                      : (c['roleLabel']?.toString().split(' ').first ?? 'SafeSolo'),
+                                      : (c['roleLabel']?.toString().split(' ').first ?? 'Bạn bè'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 9.5,
                                 fontWeight: FontWeight.w600,
                                 color: c['isSleeping'] == true
-                                    ? const Color(0xFF6D28D9)
+                                    ? const Color(0xFF8B5CF6)
                                     : isOnline
                                         ? const Color(0xFF16A34A)
-                                        : AppColors.textSecondary,
+                                        : AppTheme.textSecondary(context),
                               ),
                             ),
                           ],
@@ -553,6 +671,44 @@ class _MessengerPageState extends State<MessengerPage> {
                       ),
                     );
                   },
+                ),
+              ),
+              const SizedBox(height: 16),
+            ] else ...[
+              AppCard(
+                key: const Key('messenger_no_friends_banner'),
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.14),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.lock_person_rounded, color: AppColors.primary, size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            strings.text('Kết bạn để nhắn tin & nghe gọi', 'Add friends to chat & call'),
+                            style: AppTextStyles.bodyStrong,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            strings.text(
+                              'SafeSolo yêu cầu kết bạn 2 chiều (QR, SafeID hoặc SĐT) trước khi nhắn tin và gọi thoại/video.',
+                              'SafeSolo requires mutual friendship before messaging or calling.',
+                            ),
+                            style: AppTextStyles.caption.copyWith(color: AppTheme.textSecondary(context)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 16),
@@ -658,6 +814,9 @@ class _MessengerPageState extends State<MessengerPage> {
     final peerId = (peer?['id'] ?? '').toString();
     final peerPhone = (peer?['phoneNumber'] ?? '').toString();
     final isIncident = (room['roomType'] ?? '').toString() == 'INCIDENT';
+    final isDirect = (room['roomType'] ?? 'DIRECT').toString() == 'DIRECT';
+    final isFriend = isDirect ? (room['isFriend'] != false) : true;
+    final canCall = !isIncident && peerId.isNotEmpty && isFriend && room['canCall'] != false;
     final initials = title.trim().isNotEmpty ? title.trim()[0].toUpperCase() : 'G';
 
     return GestureDetector(
@@ -730,7 +889,7 @@ class _MessengerPageState extends State<MessengerPage> {
               ],
             ),
           ),
-          if (peerId.isNotEmpty) ...[
+          if (canCall) ...[
             const SizedBox(width: 6),
             IconButton(
               tooltip: 'Gọi thoại',
@@ -756,6 +915,19 @@ class _MessengerPageState extends State<MessengerPage> {
               ),
               icon: const Icon(Icons.videocam_rounded, color: Color(0xFF3B82F6), size: 21),
             ),
+          ] else if (isDirect && !isFriend) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Text(
+                'Cần kết bạn',
+                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFFB45309)),
+              ),
+            ),
           ],
         ],
       ),
@@ -777,6 +949,10 @@ class RealChatRoomScreen extends StatefulWidget {
     this.peerOnline = false,
     this.localThreadId,
     this.initialMessages,
+    this.isFriend = true,
+    this.relationStatus = 'ACCEPTED',
+    this.isReadOnly = false,
+    this.friendConnectionId,
   });
 
   final String roomId;
@@ -787,6 +963,10 @@ class RealChatRoomScreen extends StatefulWidget {
   final bool peerOnline;
   final String? localThreadId;
   final List<Map<String, dynamic>>? initialMessages;
+  final bool isFriend;
+  final String relationStatus;
+  final bool isReadOnly;
+  final String? friendConnectionId;
 
   @override
   State<RealChatRoomScreen> createState() => _RealChatRoomScreenState();
@@ -806,10 +986,19 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
   int _recordSeconds = 0;
   Timer? _recordTimer;
   String? _playingMsgId;
+  late bool _isFriend;
+  late String _relationStatus;
+  late bool _isReadOnly;
+  String? _friendConnectionId;
+  bool _sendingFriendAction = false;
 
   @override
   void initState() {
     super.initState();
+    _isFriend = widget.isFriend;
+    _relationStatus = widget.relationStatus;
+    _isReadOnly = widget.isReadOnly;
+    _friendConnectionId = widget.friendConnectionId;
     _audioPlayer.onPlayerComplete.listen((_) {
       if (mounted) setState(() => _playingMsgId = null);
     });
@@ -822,6 +1011,21 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       _loadRemoteMessages();
       ChatService.instance.joinRoom(widget.roomId);
       ChatService.instance.addMessageListener(_onRealtimeMessage);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant RealChatRoomScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.roomId != widget.roomId ||
+        oldWidget.isFriend != widget.isFriend ||
+        oldWidget.relationStatus != widget.relationStatus ||
+        oldWidget.isReadOnly != widget.isReadOnly ||
+        oldWidget.friendConnectionId != widget.friendConnectionId) {
+      _isFriend = widget.isFriend;
+      _relationStatus = widget.relationStatus;
+      _isReadOnly = widget.isReadOnly;
+      _friendConnectionId = widget.friendConnectionId;
     }
   }
 
@@ -927,6 +1131,16 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
         userId: appProvider.user?.id,
       );
       _onRealtimeMessage(msg);
+    } on FriendshipRequiredException catch (e) {
+      if (mounted) {
+        setState(() {
+          _isFriend = false;
+          _relationStatus = e.relationStatus;
+          _isReadOnly = true;
+          _friendConnectionId = e.connectionId ?? _friendConnectionId;
+        });
+        TopToast.show(context, message: e.message, icon: Icons.person_add_alt_1_rounded);
+      }
     } catch (e) {
       if (mounted) {
         TopToast.show(context, message: 'Gửi tin nhắn thất bại: $e', icon: Icons.error_outline_rounded);
@@ -1225,21 +1439,79 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
     );
   }
 
+  bool get _canCommunicateInDirectRoom {
+    if (widget.roomType != 'DIRECT') return !_isReadOnly;
+    return _isFriend && !_isReadOnly;
+  }
+
+  Future<void> _handleAddOrAcceptFriend() async {
+    final peerId = widget.peerId;
+    if (peerId == null || peerId.isEmpty || _sendingFriendAction) return;
+    setState(() => _sendingFriendAction = true);
+    try {
+      if (_relationStatus == 'PENDING_INCOMING' &&
+          _friendConnectionId != null &&
+          _friendConnectionId!.isNotEmpty) {
+        await FriendService.instance.respondToRequest(
+          connectionId: _friendConnectionId!,
+          action: 'ACCEPT',
+        );
+        if (mounted) {
+          setState(() {
+            _isFriend = true;
+            _relationStatus = 'ACCEPTED';
+            _isReadOnly = false;
+          });
+          TopToast.show(context, message: '✅ Đã kết bạn với ${widget.roomTitle}! Bạn có thể nhắn tin & gọi ngay.');
+        }
+      } else {
+        final res = await FriendService.instance.sendFriendRequest(targetUserId: peerId);
+        final accepted = res['autoAccepted'] == true;
+        if (mounted) {
+          setState(() {
+            _isFriend = accepted;
+            _relationStatus = accepted ? 'ACCEPTED' : 'PENDING_OUTGOING';
+            _isReadOnly = !accepted;
+          });
+          TopToast.show(
+            context,
+            message: accepted
+                ? '✅ Đã kết bạn với ${widget.roomTitle}!'
+                : '🤝 Đã gửi lời mời kết bạn tới ${widget.roomTitle}!',
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Không thể kết bạn: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _sendingFriendAction = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final myUserId = context.watch<AppProvider>().user?.id ?? '';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textPrimary = AppTheme.textPrimary(context);
+    final textSecondary = AppTheme.textSecondary(context);
+    final isIncident = widget.roomType == 'INCIDENT';
+    final canCallPeer = !isIncident && widget.peerId != null && widget.peerId!.isNotEmpty && _canCommunicateInDirectRoom;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: isDark ? AppDarkColors.background : AppColors.background,
       appBar: AppBar(
-        backgroundColor: Colors.white,
+        backgroundColor: isDark ? AppDarkColors.surface : Colors.white,
+        foregroundColor: textPrimary,
+        iconTheme: IconThemeData(color: textPrimary),
         elevation: 0.5,
         titleSpacing: 0,
         title: Row(
           children: [
             CircleAvatar(
               radius: 18,
-              backgroundColor: AppColors.primarySoft,
+              backgroundColor: isDark ? AppDarkColors.primarySoft : AppColors.primarySoft,
               child: Text(
                 widget.roomTitle.trim().isNotEmpty ? widget.roomTitle.trim()[0].toUpperCase() : 'S',
                 style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800),
@@ -1254,13 +1526,23 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                     widget.roomTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppTextStyles.title.copyWith(fontSize: 15.5),
+                    style: AppTextStyles.title.copyWith(fontSize: 15.5, color: textPrimary),
                   ),
                   Text(
-                    widget.peerOnline ? '● Đang hoạt động' : 'SafeSolo Messenger · Mã hóa',
+                    widget.roomType == 'DIRECT' && !_isFriend
+                        ? '🔒 Chưa kết bạn · Chế độ chỉ xem'
+                        : widget.peerOnline
+                            ? '● Đang hoạt động'
+                            : 'SafeSolo Messenger · Mã hóa',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11,
-                      color: widget.peerOnline ? const Color(0xFF16A34A) : AppColors.textSecondary,
+                      color: widget.roomType == 'DIRECT' && !_isFriend
+                          ? const Color(0xFFD97706)
+                          : widget.peerOnline
+                              ? const Color(0xFF16A34A)
+                              : textSecondary,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1270,7 +1552,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
           ],
         ),
         actions: [
-          if (widget.peerId != null && widget.peerId!.isNotEmpty) ...[
+          if (canCallPeer) ...[
             IconButton(
               key: const Key('chat_safety_ping_btn'),
               tooltip: 'Hỏi thăm nhanh (Bạn ổn không?)',
@@ -1325,7 +1607,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                           child: Text(
                             'Hãy gửi lời chào, ảnh chụp hoặc chia sẻ vị trí bình an với ${widget.roomTitle}!',
                             textAlign: TextAlign.center,
-                            style: AppTextStyles.body.copyWith(color: AppColors.textSecondary),
+                            style: AppTextStyles.body.copyWith(color: textSecondary),
                           ),
                         ),
                       )
@@ -1353,85 +1635,166 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                 children: [
                   const Icon(Icons.fiber_manual_record_rounded, color: AppColors.destructive, size: 16),
                   const SizedBox(width: 8),
-                  Text(
-                    'Đang ghi âm giọng nói... 00:${_recordSeconds.toString().padLeft(2, '0')} (Chạm nút Mic để gửi)',
-                    style: const TextStyle(color: AppColors.destructive, fontWeight: FontWeight.w700, fontSize: 12.5),
+                  Expanded(
+                    child: Text(
+                      'Đang ghi âm giọng nói... 00:${_recordSeconds.toString().padLeft(2, '0')} (Chạm nút Mic để gửi)',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: AppColors.destructive, fontWeight: FontWeight.w700, fontSize: 12.5),
+                    ),
                   ),
                 ],
               ),
             ),
 
-          // Composer Bar
+          // Composer Bar hoặc Khóa yêu cầu kết bạn
           SafeArea(
             top: false,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(8, 8, 10, 10),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                border: Border(top: BorderSide(color: AppColors.border.withValues(alpha: 0.7))),
-              ),
-              child: Row(
-                children: [
-                  IconButton(
-                    key: const Key('chat_safety_attach_btn'),
-                    tooltip: 'Gửi vị trí / Check-in / Ảnh',
-                    icon: const Icon(Icons.add_circle_rounded, color: AppColors.primary, size: 26),
-                    onPressed: _isSending ? null : _openSafetyAttachmentSheet,
-                  ),
-                  IconButton(
-                    key: const Key('chat_gallery_btn'),
-                    tooltip: 'Gửi ảnh',
-                    icon: const Icon(Icons.image_outlined, color: AppColors.textSecondary, size: 23),
-                    onPressed: _isSending ? null : () => _pickAndSendImage(ImageSource.gallery),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('chat_composer_input'),
-                      controller: _textCtrl,
-                      minLines: 1,
-                      maxLines: 4,
-                      decoration: InputDecoration(
-                        hintText: 'Nhập tin nhắn...',
-                        filled: true,
-                        fillColor: const Color(0xFFF1F5F9),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: BorderSide.none,
+            child: !_canCommunicateInDirectRoom
+                ? Container(
+                    key: const Key('chat_friendship_required_banner'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                    decoration: BoxDecoration(
+                      color: isDark ? AppDarkColors.surfaceElevated : Colors.white,
+                      border: Border(
+                        top: BorderSide(color: isDark ? AppDarkColors.border : AppColors.border),
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              _relationStatus == 'BLOCKED' ? Icons.block_rounded : Icons.person_add_alt_1_rounded,
+                              color: _relationStatus == 'BLOCKED' ? AppColors.destructive : const Color(0xFFD97706),
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _relationStatus == 'BLOCKED'
+                                    ? 'Kết nối này đang bị chặn — không thể nhắn tin hoặc gọi điện.'
+                                    : _relationStatus == 'PENDING_OUTGOING'
+                                        ? 'Đã gửi lời mời kết bạn cho ${widget.roomTitle}. Đợi chấp nhận để nhắn tin & gọi điện.'
+                                        : _relationStatus == 'PENDING_INCOMING'
+                                            ? '${widget.roomTitle} đã gửi lời mời kết bạn. Chấp nhận để mở khóa nhắn tin & gọi điện.'
+                                            : 'Hai bạn chưa kết bạn trên SafeSolo. Hãy kết bạn trước khi nhắn tin và gọi điện.',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: textPrimary),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_relationStatus != 'BLOCKED' &&
+                            _relationStatus != 'PENDING_OUTGOING' &&
+                            widget.peerId != null &&
+                            widget.peerId!.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              key: const Key('chat_send_friend_request_btn'),
+                              onPressed: _sendingFriendAction ? null : _handleAddOrAcceptFriend,
+                              icon: _sendingFriendAction
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                    )
+                                  : Icon(
+                                      _relationStatus == 'PENDING_INCOMING'
+                                          ? Icons.check_rounded
+                                          : Icons.person_add_rounded,
+                                      size: 18,
+                                    ),
+                              label: Text(
+                                _relationStatus == 'PENDING_INCOMING'
+                                    ? 'Chấp nhận kết bạn ngay'
+                                    : 'Gửi lời mời kết bạn',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  )
+                : Container(
+                    padding: const EdgeInsets.fromLTRB(8, 8, 10, 10),
+                    decoration: BoxDecoration(
+                      color: isDark ? AppDarkColors.surface : Colors.white,
+                      border: Border(
+                        top: BorderSide(
+                          color: (isDark ? AppDarkColors.border : AppColors.border).withValues(alpha: 0.7),
                         ),
                       ),
-                      onSubmitted: (_) => _sendText(),
+                    ),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          key: const Key('chat_safety_attach_btn'),
+                          tooltip: 'Gửi vị trí / Check-in / Ảnh',
+                          icon: const Icon(Icons.add_circle_rounded, color: AppColors.primary, size: 26),
+                          onPressed: _isSending ? null : _openSafetyAttachmentSheet,
+                        ),
+                        IconButton(
+                          key: const Key('chat_gallery_btn'),
+                          tooltip: 'Gửi ảnh',
+                          icon: Icon(Icons.image_outlined, color: textSecondary, size: 23),
+                          onPressed: _isSending ? null : () => _pickAndSendImage(ImageSource.gallery),
+                        ),
+                        Expanded(
+                          child: TextField(
+                            key: const Key('chat_composer_input'),
+                            controller: _textCtrl,
+                            style: TextStyle(color: textPrimary),
+                            minLines: 1,
+                            maxLines: 4,
+                            decoration: InputDecoration(
+                              hintText: 'Nhập tin nhắn...',
+                              filled: true,
+                              fillColor: isDark ? AppDarkColors.input : const Color(0xFFF1F5F9),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(22),
+                                borderSide: BorderSide.none,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(22),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                            onSubmitted: (_) => _sendText(),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          key: const Key('chat_voice_btn'),
+                          tooltip: _isRecording ? 'Dừng & gửi voice' : 'Ghi âm voice',
+                          icon: Icon(
+                            _isRecording ? Icons.stop_circle_rounded : Icons.mic_rounded,
+                            color: _isRecording ? AppColors.destructive : textSecondary,
+                            size: 24,
+                          ),
+                          onPressed: _isSending ? null : _toggleVoiceRecording,
+                        ),
+                        CircleAvatar(
+                          radius: 20,
+                          backgroundColor: AppColors.primary,
+                          child: IconButton(
+                            key: const Key('chat_send_btn'),
+                            icon: _isSending
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  )
+                                : const Icon(Icons.send_rounded, color: Colors.white, size: 18),
+                            onPressed: _isSending ? null : _sendText,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    key: const Key('chat_voice_btn'),
-                    tooltip: _isRecording ? 'Dừng & gửi voice' : 'Ghi âm voice',
-                    icon: Icon(
-                      _isRecording ? Icons.stop_circle_rounded : Icons.mic_rounded,
-                      color: _isRecording ? AppColors.destructive : AppColors.textSecondary,
-                      size: 24,
-                    ),
-                    onPressed: _isSending ? null : _toggleVoiceRecording,
-                  ),
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: AppColors.primary,
-                    child: IconButton(
-                      key: const Key('chat_send_btn'),
-                      icon: _isSending
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(Icons.send_rounded, color: Colors.white, size: 18),
-                      onPressed: _isSending ? null : _sendText,
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ),
         ],
       ),

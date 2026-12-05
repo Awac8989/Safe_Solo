@@ -153,13 +153,16 @@ class _GhostBreadcrumbsSheetState extends State<GhostBreadcrumbsSheet>
                 children: [
                   Row(
                     children: [
-                      const Text(
-                        'ĐỘT PHÁ 5: GHOST BREADCRUMBS',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.8,
-                          color: Color(0xFFA78BFA),
+                      const Flexible(
+                        child: Text(
+                          'ĐỘT PHÁ 5: GHOST BREADCRUMBS',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.8,
+                            color: Color(0xFFA78BFA),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -268,13 +271,16 @@ class _GhostBreadcrumbsSheetState extends State<GhostBreadcrumbsSheet>
                   children: [
                     const Icon(Icons.radar_rounded, size: 12, color: Color(0xFFA78BFA)),
                     const SizedBox(width: 4),
-                    Text(
-                      'TACTICAL PDR TRAIL (${waypoints.length} WAYPOINTS)',
-                      style: const TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFFA78BFA),
-                        letterSpacing: 0.5,
+                    Flexible(
+                      child: Text(
+                        'TACTICAL PDR TRAIL (${waypoints.length} WAYPOINTS)',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFFA78BFA),
+                          letterSpacing: 0.5,
+                        ),
                       ),
                     ),
                   ],

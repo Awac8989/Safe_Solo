@@ -126,10 +126,10 @@ class _BiometricResonanceSheetState extends State<BiometricResonanceSheet>
         top: 14,
         bottom: MediaQuery.of(context).viewInsets.bottom + 24,
       ),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        boxShadow: [
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.surfaceElevated : Colors.white,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        boxShadow: const [
           BoxShadow(
             color: Colors.black26,
             blurRadius: 20,
@@ -208,19 +208,27 @@ class _BiometricResonanceSheetState extends State<BiometricResonanceSheet>
                   children: [
                     Row(
                       children: [
-                        Text(member.name, style: AppTextStyles.h3),
+                        Flexible(
+                          child: Text(
+                            member.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.h3,
+                          ),
+                        ),
                         const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: AppColors.secondary,
+                            color: Theme.of(context).brightness == Brightness.dark
+                                ? AppDarkColors.secondary
+                                : AppColors.secondary,
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
                             member.relation,
                             style: AppTextStyles.caption.copyWith(
                               fontWeight: FontWeight.w600,
-                              color: AppColors.textSecondary,
+                              color: AppTheme.textSecondary(context),
                             ),
                           ),
                         ),
