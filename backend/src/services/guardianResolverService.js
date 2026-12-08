@@ -167,6 +167,9 @@ async function resolveGuardiansForUser(victimId) {
         telegramChatId: entry.telegramChatId ? String(entry.telegramChatId).trim() : null,
         pushTokens: Array.isArray(entry.pushTokens) ? [...entry.pushTokens] : [],
         sources: [entry.source || 'EMERGENCY_CONTACT'],
+        verificationStatus: entry.verificationStatus
+          ? String(entry.verificationStatus).toUpperCase()
+          : null,
       });
     } else {
       if (!existing.userId && uid) existing.userId = uid;
@@ -180,6 +183,13 @@ async function resolveGuardiansForUser(victimId) {
       }
       if (entry.source && !existing.sources.includes(entry.source)) {
         existing.sources.push(entry.source);
+      }
+      if (
+        entry.verificationStatus &&
+        (!existing.verificationStatus ||
+          String(entry.verificationStatus).toUpperCase() === 'VERIFIED')
+      ) {
+        existing.verificationStatus = String(entry.verificationStatus).toUpperCase();
       }
     }
   };
@@ -241,6 +251,7 @@ async function resolveGuardiansForUser(victimId) {
       telegramChatId: c.telegramChatId || matched?.telegramChatId || null,
       pushTokens: matched?.pushTokens || [],
       source: 'EMERGENCY_CONTACT',
+      verificationStatus: String(c.verificationStatus || 'PENDING').toUpperCase(),
     });
   }
 

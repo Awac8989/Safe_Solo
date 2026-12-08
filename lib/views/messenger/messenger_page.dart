@@ -46,6 +46,103 @@ class MessengerPage extends StatefulWidget {
   final Map<String, dynamic>? initialFamilyHub;
   final List<Map<String, dynamic>>? initialNotes;
 
+  /// Nhóm 52: Lọc triệt để danh bạ kết nối, loại bỏ người chưa kết bạn 2 chiều
+  /// (kể cả khi server chạy bản cũ chưa gắn cờ `isFriend: true`), đồng thời bổ sung
+  /// các bạn bè `ACCEPTED` đã đồng bộ từ `FriendService` nếu bị thiếu.
+  @visibleForTesting
+  static List<Map<String, dynamic>> filterAcceptedContacts(
+    List<Map<String, dynamic>> rawContacts, {
+    required bool hasLoadedFriends,
+    required bool Function(String userId) isAcceptedFriend,
+    List<Map<String, dynamic>> acceptedFriendsFallback = const [],
+  }) {
+    final result = <Map<String, dynamic>>[];
+    final seenIds = <String>{};
+
+    for (final raw in rawContacts) {
+      final id = (raw['id'] ?? raw['_id'] ?? '').toString().trim();
+      if (id.isEmpty || seenIds.contains(id)) continue;
+      if (raw['isFriend'] == false) continue;
+
+      final relStatus = (raw['relationStatus'] ?? '').toString().trim().toUpperCase();
+      if (relStatus.isNotEmpty && relStatus != 'ACCEPTED') continue;
+
+      final flaggedFriend = raw['isFriend'] == true;
+      final confirmedAccepted = hasLoadedFriends
+          ? isAcceptedFriend(id)
+          : flaggedFriend;
+      if (!confirmedAccepted) continue;
+
+      seenIds.add(id);
+      result.add(Map<String, dynamic>.from(raw));
+    }
+
+    if (hasLoadedFriends) {
+      for (final f in acceptedFriendsFallback) {
+        final id = (f['id'] ?? f['_id'] ?? '').toString().trim();
+        if (id.isEmpty || seenIds.contains(id)) continue;
+        seenIds.add(id);
+        final relType = (f['relationshipType'] ?? 'CLOSE_FRIEND').toString();
+        result.add({
+          'id': id,
+          'fullName': (f['fullName'] ?? f['phoneNumber'] ?? 'Bạn bè').toString(),
+          'phoneNumber': (f['phoneNumber'] ?? '').toString(),
+          'avatar': f['avatar'],
+          'isOnline': f['isOnline'] == true,
+          'isSleeping': f['isSleeping'] == true,
+          'relationshipType': relType,
+          'roleLabel': f['roleLabel'],
+          'isFriend': true,
+          'relationStatus': 'ACCEPTED',
+        });
+      }
+    }
+
+    return result;
+  }
+
+  /// Nhóm 52: Xác định phòng DIRECT đã là bạn bè 2 chiều chưa.
+  /// Khi server cũ không trả `isFriend` (`null`), đối chiếu `FriendService` nếu đã tải.
+  @visibleForTesting
+  static bool resolveDirectRoomIsFriend(
+    Map<String, dynamic> room, {
+    required String peerId,
+    required bool hasLoadedFriends,
+    required bool Function(String userId) isAcceptedFriend,
+  }) {
+    final roomType = (room['roomType'] ?? 'DIRECT').toString().toUpperCase();
+    if (roomType != 'DIRECT') return true;
+    if (room['isFriend'] is bool) return room['isFriend'] as bool;
+    final relStatus = (room['relationStatus'] ?? '').toString().trim().toUpperCase();
+    if (relStatus.isNotEmpty) return relStatus == 'ACCEPTED';
+    final cleanPeerId = peerId.trim();
+    if (hasLoadedFriends && cleanPeerId.isNotEmpty) {
+      return isAcceptedFriend(cleanPeerId);
+    }
+    return true;
+  }
+
+  /// Nhóm 52: Nhãn vai trò gọn dưới avatar chip, không cắt giữa từ ('Hiệp sĩ' -> 'Hiệp').
+  @visibleForTesting
+  static String formatContactRoleSubtitle(Map<String, dynamic> contact) {
+    final relType = (contact['relationshipType'] ?? '').toString().trim().toUpperCase();
+    switch (relType) {
+      case 'GUARDIAN_SOS':
+        return 'Gia đình';
+      case 'NEIGHBOR':
+        return 'Hàng xóm';
+      case 'CLOSE_FRIEND':
+        return 'Bạn bè';
+    }
+    final rawLabel = (contact['roleLabel'] ?? '').toString().trim();
+    if (rawLabel.isEmpty) return 'Bạn bè';
+    final lower = rawLabel.toLowerCase();
+    if (lower.contains('bảo hộ') || lower.contains('gia đình')) return 'Gia đình';
+    if (lower.contains('hàng xóm')) return 'Hàng xóm';
+    if (lower.contains('bạn')) return 'Bạn bè';
+    return rawLabel;
+  }
+
   @override
   State<MessengerPage> createState() => _MessengerPageState();
 }
@@ -115,10 +212,17 @@ class _MessengerPageState extends State<MessengerPage> {
         ChatService.instance.getContacts(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
         ChatService.instance.getFamilyHub(token: token, userId: userId).catchError((_) => <String, dynamic>{}),
         ChatService.instance.getActiveNotes(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
+        FriendService.instance.refreshAll(token: token, userId: userId).catchError((_) {}),
       ]);
       if (!mounted) return;
       final rooms = results[0] as List<Map<String, dynamic>>;
-      final contacts = results[1] as List<Map<String, dynamic>>;
+      final rawContacts = results[1] as List<Map<String, dynamic>>;
+      final contacts = MessengerPage.filterAcceptedContacts(
+        rawContacts,
+        hasLoadedFriends: FriendService.instance.hasLoadedFriends,
+        isAcceptedFriend: FriendService.instance.isAcceptedFriend,
+        acceptedFriendsFallback: FriendService.instance.friends,
+      );
       final hub = results[2] as Map<String, dynamic>;
       final notes = results[3] as List<Map<String, dynamic>>;
       appProvider.syncUnreadFromInbox(rooms);
@@ -257,14 +361,20 @@ class _MessengerPageState extends State<MessengerPage> {
     final peerPhone = (peer?['phoneNumber'] ?? fallbackPeerPhone ?? '').toString();
     final peerOnline = peer?['isOnline'] == true;
     final roomType = (room['roomType'] ?? 'DIRECT').toString();
-    final isFriend = roomType != 'DIRECT' ? true : (room['isFriend'] != false);
+    final isFriend = MessengerPage.resolveDirectRoomIsFriend(
+      room,
+      peerId: peerId,
+      hasLoadedFriends: FriendService.instance.hasLoadedFriends,
+      isAcceptedFriend: FriendService.instance.isAcceptedFriend,
+    );
     final relationStatus = (room['relationStatus'] ?? (isFriend ? 'ACCEPTED' : 'NONE')).toString();
     final isReadOnly = (room['status'] ?? 'ACTIVE').toString() == 'READ_ONLY' || room['canMessage'] == false;
     final friendConnId = room['friendConnectionId']?.toString();
     final isFamilyRoom = room['isFamilyRoom'] == true ||
         (roomType == 'GROUP' && (title.contains('Gia đình') || room['metadata']?['isFamilyCircle'] == true));
-    final isFamilyContact = room['isFamilyContact'] == true ||
-        (room['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS');
+    final isFamilyContact = isFriend &&
+        (room['isFamilyContact'] == true ||
+            (room['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS'));
     final rawParticipants = room['participants'] is List ? room['participants'] as List : const [];
     final participants = rawParticipants
         .whereType<Map>()
@@ -561,16 +671,25 @@ class _MessengerPageState extends State<MessengerPage> {
     if (_inboxFilter == 'ALL') return _rooms;
     return _rooms.where((r) {
       final type = (r['roomType'] ?? 'DIRECT').toString().toUpperCase();
-      final isFamily = r['isFamilyRoom'] == true ||
-          type == 'GROUP' ||
-          r['isFamilyContact'] == true ||
-          (r['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS');
+      final peer = r['peer'] is Map ? r['peer'] as Map : null;
+      final peerId = (peer?['id'] ?? '').toString();
+      final isFriend = MessengerPage.resolveDirectRoomIsFriend(
+        r,
+        peerId: peerId,
+        hasLoadedFriends: FriendService.instance.hasLoadedFriends,
+        isAcceptedFriend: FriendService.instance.isAcceptedFriend,
+      );
+      final isDirectFamily = type == 'DIRECT' &&
+          isFriend &&
+          (r['isFamilyContact'] == true ||
+              (r['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS'));
+      final isFamily = r['isFamilyRoom'] == true || type == 'GROUP' || isDirectFamily;
       final isSos = type == 'INCIDENT' || r['isIncidentChannel'] == true;
       switch (_inboxFilter) {
         case 'FAMILY':
           return isFamily;
         case 'FRIENDS':
-          return type == 'DIRECT' && !isFamily;
+          return type == 'DIRECT' && isFriend && !isFamily;
         case 'SOS':
           return isSos;
         default:
@@ -1058,7 +1177,7 @@ class _MessengerPageState extends State<MessengerPage> {
                                   ? '🌙 Ngủ'
                                   : isOnline
                                       ? 'Online'
-                                      : (c['roleLabel']?.toString().split(' ').first ?? 'Bạn bè'),
+                                      : MessengerPage.formatContactRoleSubtitle(c),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -1248,7 +1367,12 @@ class _MessengerPageState extends State<MessengerPage> {
     final isGroup = (room['roomType'] ?? '').toString() == 'GROUP';
     final isFamilyRoom = room['isFamilyRoom'] == true || isGroup;
     final memberCount = (room['memberCount'] as num?)?.toInt() ?? 0;
-    final isFriend = isDirect ? (room['isFriend'] != false) : true;
+    final isFriend = MessengerPage.resolveDirectRoomIsFriend(
+      room,
+      peerId: peerId,
+      hasLoadedFriends: FriendService.instance.hasLoadedFriends,
+      isAcceptedFriend: FriendService.instance.isAcceptedFriend,
+    );
     final canCall = !isIncident && !isGroup && peerId.isNotEmpty && isFriend && room['canCall'] != false;
     final initials = title.trim().isNotEmpty ? title.trim()[0].toUpperCase() : 'G';
     final appProvider = context.read<AppProvider>();
@@ -2747,7 +2871,10 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final myUserId = context.watch<AppProvider>().user?.id ?? '';
+    final rawProviderUid = (context.watch<AppProvider>().user?.id ?? '').trim();
+    final myUserId = rawProviderUid.isNotEmpty
+        ? rawProviderUid
+        : (ChatService.instance.userId ?? '').trim();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textPrimary = AppTheme.textPrimary(context);
     final textSecondary = AppTheme.textSecondary(context);
@@ -2758,7 +2885,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
     // Tìm tin nhắn mới nhất của chính mình để gắn ReadReceiptFooter
     int lastOwnIdx = -1;
     for (int i = _messages.length - 1; i >= 0; i--) {
-      final sid = (_messages[i]['senderId'] ?? '').toString();
+      final sid = (_messages[i]['senderId'] ?? '').toString().trim();
       final mine = myUserId.isNotEmpty ? sid == myUserId : sid == 'me';
       if (mine && (_messages[i]['messageType'] ?? '') != 'SYSTEM') {
         lastOwnIdx = i;
@@ -3062,7 +3189,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                             }
 
                             final msg = _messages[idx];
-                            final senderId = (msg['senderId'] ?? '').toString();
+                            final senderId = (msg['senderId'] ?? '').toString().trim();
                             final isMine = myUserId.isNotEmpty
                                 ? senderId == myUserId
                                 : senderId == 'me';
@@ -3411,7 +3538,11 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
         ? palette.myBubbleColor(isDark)
         : (isDark ? AppDarkColors.surfaceElevated : Colors.white);
     final textColor = isMine ? Colors.white : AppTheme.textPrimary(context);
-    final myUserId = context.read<AppProvider>().user?.id ?? 'me';
+    final rawUid = (context.read<AppProvider>().user?.id ?? '').trim();
+    final fallbackChatUid = (ChatService.instance.userId ?? '').trim();
+    final myUserId = rawUid.isNotEmpty
+        ? rawUid
+        : (fallbackChatUid.isNotEmpty ? fallbackChatUid : 'me');
 
     Widget body;
     if (isDeleted) {
@@ -3781,6 +3912,8 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
 
     final bubbleWidget = AnimatedContainer(
       duration: const Duration(milliseconds: 280),
+      width: double.infinity,
+      alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
       padding: EdgeInsets.only(
         bottom: 10,
         left: isHighlighted ? 6 : 0,
@@ -3859,14 +3992,20 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
             ReactionBadgesRow(
               reactions: reactions,
               myUserId: myUserId,
+              alignment: isMine ? WrapAlignment.end : WrapAlignment.start,
               onToggleEmoji: (emoji) => _handleReact(msgId, emoji),
             ),
         ],
       ),
     );
 
+    final stableSwipeKey = msgId.isNotEmpty
+        ? msgId
+        : '${msg['createdAt'] ?? ''}_${content.hashCode}';
+
     return SwipeToReplyWrapper(
       enabled: !isDeleted && _canCommunicateInDirectRoom,
+      itemKey: stableSwipeKey,
       onReply: () => setState(() {
         _editingMessage = null;
         _replyingTo = msg;

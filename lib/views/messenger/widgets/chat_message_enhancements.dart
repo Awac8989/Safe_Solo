@@ -273,17 +273,23 @@ class SwipeToReplyWrapper extends StatelessWidget {
     required this.child,
     required this.onReply,
     this.enabled = true,
+    this.itemKey,
   });
 
   final Widget child;
   final VoidCallback onReply;
   final bool enabled;
+  final String? itemKey;
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) return child;
+    final fullWidthChild = SizedBox(width: double.infinity, child: child);
+    if (!enabled) return fullWidthChild;
+    final stableKey = (itemKey != null && itemKey!.isNotEmpty)
+        ? itemKey!
+        : '${child.hashCode}';
     return Dismissible(
-      key: ValueKey('swipe_${child.hashCode}_${identityHashCode(this)}'),
+      key: ValueKey('swipe_$stableKey'),
       direction: DismissDirection.startToEnd,
       dismissThresholds: const {DismissDirection.startToEnd: 0.25},
       confirmDismiss: (_) async {
@@ -305,7 +311,7 @@ class SwipeToReplyWrapper extends StatelessWidget {
           ),
         ),
       ),
-      child: child,
+      child: fullWidthChild,
     );
   }
 }
@@ -382,11 +388,13 @@ class ReactionBadgesRow extends StatelessWidget {
     required this.reactions,
     required this.myUserId,
     required this.onToggleEmoji,
+    this.alignment = WrapAlignment.start,
   });
 
   final List<dynamic> reactions;
   final String myUserId;
   final void Function(String emoji) onToggleEmoji;
+  final WrapAlignment alignment;
 
   @override
   Widget build(BuildContext context) {
@@ -408,6 +416,7 @@ class ReactionBadgesRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 4),
       child: Wrap(
+        alignment: alignment,
         spacing: 4,
         runSpacing: 4,
         children: grouped.entries.map((entry) {

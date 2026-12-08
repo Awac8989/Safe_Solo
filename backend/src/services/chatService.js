@@ -224,10 +224,9 @@ class ChatService {
     const FriendConnection = require('../models/FriendConnection');
     const GuardianRelationship = require('../models/GuardianRelationship');
 
-    const [guardianFriends, guardianRels, resolvedGuardians] = await Promise.all([
+    const [friendConns, guardianRels, resolvedGuardians] = await Promise.all([
       FriendConnection.find({
-        status: 'ACCEPTED',
-        relationshipType: 'GUARDIAN_SOS',
+        status: { $in: ['ACCEPTED', 'BLOCKED'] },
         $or: [{ requesterId: cleanId }, { recipientId: cleanId }],
       })
         .lean()
@@ -241,16 +240,46 @@ class ChatService {
       resolveGuardiansForUser(cleanId).catch(() => []),
     ]);
 
-    for (const conn of guardianFriends || []) {
-      if (conn.requesterId) memberIds.add(String(conn.requesterId));
-      if (conn.recipientId) memberIds.add(String(conn.recipientId));
+    const blockedIds = new Set();
+    for (const conn of friendConns || []) {
+      const status = String(conn?.status || '').toUpperCase();
+      const reqId = conn?.requesterId ? String(conn.requesterId) : '';
+      const recId = conn?.recipientId ? String(conn.recipientId) : '';
+      const peerId = reqId === cleanId ? recId : reqId;
+      if (!peerId || peerId === cleanId) continue;
+      if (status === 'BLOCKED') {
+        blockedIds.add(peerId);
+      } else if (
+        status === 'ACCEPTED' &&
+        String(conn?.relationshipType || '').toUpperCase() === 'GUARDIAN_SOS'
+      ) {
+        memberIds.add(peerId);
+      }
     }
     for (const rel of guardianRels || []) {
+      const status = String(rel?.status || '').toUpperCase();
+      if (status && !['ACTIVE', 'ACCEPTED', 'VERIFIED'].includes(status)) continue;
       if (rel.requesterId) memberIds.add(String(rel.requesterId));
       if (rel.guardianId) memberIds.add(String(rel.guardianId));
     }
     for (const g of resolvedGuardians || []) {
-      if (g?.userId) memberIds.add(String(g.userId));
+      const uid = g?.userId ? String(g.userId).trim() : '';
+      if (!uid || uid === cleanId) continue;
+      const sources = Array.isArray(g.sources)
+        ? g.sources.map((s) => String(s || '').toUpperCase())
+        : (g.source ? [String(g.source).toUpperCase()] : []);
+      const isTrustedFriendOrRel =
+        sources.includes('FRIEND_GUARDIAN_SOS') ||
+        sources.includes('GUARDIAN_RELATIONSHIP');
+      const isVerifiedEmergency =
+        sources.includes('EMERGENCY_CONTACT') &&
+        String(g.verificationStatus || '').toUpperCase() === 'VERIFIED';
+      if (isTrustedFriendOrRel || isVerifiedEmergency) {
+        memberIds.add(uid);
+      }
+    }
+    for (const bid of blockedIds) {
+      if (bid !== cleanId) memberIds.delete(bid);
     }
 
     return [...memberIds];
@@ -1529,7 +1558,7 @@ class ChatService {
         const rel = otherId ? relationByPeer.get(String(otherId)) : null;
         const relationStatus = isDirect ? (rel?.status || 'NONE') : 'GROUP';
         const isFriend = isDirect ? relationStatus === 'ACCEPTED' : false;
-        const isFamilyContact = isDirect && rel?.relationshipType === 'GUARDIAN_SOS';
+        const isFamilyContact = isDirect && isFriend && rel?.relationshipType === 'GUARDIAN_SOS';
         const isRoomActive = room.status !== 'READ_ONLY';
 
         // Không lộ SĐT thô trên phòng sự cố INCIDENT (bảo vệ quyền riêng tư nạn nhân/Hiệp sĩ)
