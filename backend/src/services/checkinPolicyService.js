@@ -337,6 +337,8 @@ function applyActiveProofToUserDoc(userDoc, now = new Date(), confirmedBy = null
   userDoc.lastReminderAt = null;
   userDoc.lastWarningAt = null;
   userDoc.lastWelfareCheckAt = null;
+  userDoc.lastLevel4EscalationAt = null;
+  userDoc.vaultReleasedAt = null;
   userDoc.welfareConfirmedBy = confirmedBy;
   return userDoc.nextDeadline;
 }

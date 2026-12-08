@@ -87,3 +87,7 @@ tools/
 scripts/thesis_220/
 __pycache__/
 **/__pycache__/
+
+# Local AI agent skills & Graphify AST knowledge graph
+.agents/
+graphify-out/

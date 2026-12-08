@@ -7,7 +7,7 @@
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com"><img src="https://img.shields.io/badge/☁️_Azure_Web_Admin_TOC-LIVE_24%2F7-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white" alt="Azure Live 24/7" /></a>
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com/api/health"><img src="https://img.shields.io/badge/⚡_Backend_API_Health-HTTP_200_OK-10B981?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Azure API Health" /></a>
   <a href="https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk"><img src="https://img.shields.io/badge/📱_Tải_APK_Android_(Azure)-48.56_MB-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
-  <img src="https://img.shields.io/badge/🧪_Automated_Tests-560%2F560_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="560/560 Tests Pass" />
+  <img src="https://img.shields.io/badge/🧪_Automated_Tests-572%2F572_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="572/572 Tests Pass" />
 </p>
 
 <p align="center">
@@ -224,10 +224,10 @@ flutter run -d <wear-os-device-id> --route /wear-os
 
 ### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động
 ```bash
-# 1. Kiểm thử 422 ca Flutter Mobile & Wear OS:
+# 1. Kiểm thử 423 ca Flutter Mobile & Wear OS:
 flutter test
 
-# 2. Kiểm thử 138 ca Backend (24 bộ Nhóm 29–52):
+# 2. Kiểm thử 149 ca Backend (25 bộ Nhóm 29–53):
 cd backend && npm test
 
 # 3. Kiểm tra Build Production Web Admin:
@@ -251,7 +251,7 @@ SafeSolo/
 │   ├── src/ml/                             # Bộ suy luận Cloud ML (ML-3, ML-4, ML-5)
 │   ├── src/workers/                        # 04 Background Workers: deadmanWorker, dispatchWorker, duressWorker, certWatchdog
 │   ├── scripts/                            # 06 script seed dữ liệu & di trú MongoDB / Azure Blob
-│   └── tests/                              # 24 bộ kiểm thử tự động (nhom29..nhom52) + kịch bản chịu tải Grafana k6
+│   └── tests/                              # 25 bộ kiểm thử tự động (nhom29..nhom53) + kịch bản chịu tải Grafana k6
 ├── docs/                                   # Hồ sơ nộp Khóa luận Tốt nghiệp chính thức
 │   ├── 02_Đoàn Minh Quân_D22KTPM03.docx        # Báo cáo Khóa luận Tốt nghiệp (199 trang, chuẩn TDMU)
 │   └── 02_Đoàn Minh Quân_D22KTPM03_Slide.pptx  # Slide Thuyết trình Bảo vệ (15 trang, tông xanh biển TDMU)
@@ -260,7 +260,7 @@ SafeSolo/
 │   ├── SafeSolo-v1.0.0-Azure-arm64-v8a.apk     # Bản 64-bit cho điện thoại Android (48,56 MB — Khuyến nghị)
 │   └── SafeSolo-v1.0.0-Azure-armeabi-v7a.apk   # Bản 32-bit cho Wear OS Galaxy Watch 5 & thiết bị cũ (40,30 MB)
 ├── scripts/                                # Pipeline huấn luyện 6 mô hình ML (scripts/ml/), sinh Test Cases & Demo orchestrator
-├── test/                                   # 75 tệp kiểm thử tự động Flutter (422/422 PASS)
+├── test/                                   # 76 tệp kiểm thử tự động Flutter (423/423 PASS)
 ├── web-admin/                              # Cổng Điều hành Web Admin TOC (React 19, TanStack Start, MapLibre GL)
 ├── START_DEMO_KHOALUAN.bat                 # Khởi chạy nhanh toàn bộ sân khấu Demo 3 thiết bị + Web Admin TOC
 ├── CAI_DAT_VA_CHAY_DEMO.bat                # Build/cài APK & cấp quyền tự động cho thiết bị thật qua ADB

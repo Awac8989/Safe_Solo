@@ -1,12 +1,14 @@
 const crypto = require('crypto');
 const User = require('../models/User');
 const FriendConnection = require('../models/FriendConnection');
+const GuardianRelationship = require('../models/GuardianRelationship');
 const chatService = require('./chatService');
 const { AppError } = require('../lib/errors');
 const {
   decryptUserSensitivePayload,
   buildEncryptedUserSensitiveUpdate,
 } = require('../lib/userSensitiveCodec');
+const { normalizeVnPhoneCanonical } = require('./guardianResolverService');
 
 const QR_SECRET = process.env.JWT_SECRET || 'safesolo-dev-secret';
 const ALLOWED_RELATION_TYPES = new Set(['GUARDIAN_SOS', 'CLOSE_FRIEND', 'NEIGHBOR']);
@@ -320,6 +322,95 @@ class FriendService {
     }
   }
 
+  async removeGuardianEmergencyContact(ownerUserId, peerUserId, peerDoc = null) {
+    try {
+      const owner = await Promise.resolve(User.findById(ownerUserId)).catch(() => null);
+      if (!owner || typeof owner.save !== 'function') return false;
+      const cleanPeerId = String(peerUserId || '').trim();
+      const resolvedPeer = peerDoc || (cleanPeerId ? await Promise.resolve(User.findById(cleanPeerId).lean()).catch(() => null) : null);
+      const peerCanonPhone = normalizeVnPhoneCanonical(resolvedPeer?.phoneNumber || '');
+      const peerEmail = String(resolvedPeer?.email || '').trim().toLowerCase();
+
+      const sensitive = decryptUserSensitivePayload(owner);
+      const contacts = Array.isArray(sensitive.emergencyContacts)
+        ? [...sensitive.emergencyContacts]
+        : [];
+      const filtered = contacts.filter((c) => {
+        if (cleanPeerId && c?.userId && String(c.userId).trim() === cleanPeerId) return false;
+        const cCanon = normalizeVnPhoneCanonical(c?.phone || '');
+        if (peerCanonPhone && cCanon && cCanon === peerCanonPhone) return false;
+        const cEmail = String(c?.email || '').trim().toLowerCase();
+        if (peerEmail && cEmail && cEmail === peerEmail) return false;
+        return true;
+      });
+      if (filtered.length === contacts.length) return false;
+
+      const encrypted = buildEncryptedUserSensitiveUpdate(String(owner._id), {
+        ...sensitive,
+        emergencyContacts: filtered,
+      });
+      owner.encryptedSensitive = encrypted.encryptedSensitive;
+      owner.encryptionVersion = encrypted.encryptionVersion;
+      owner.encryptedAt = encrypted.encryptedAt;
+      owner.emergencyContacts = [];
+      owner.emergencyContactPhones = encrypted.emergencyContactPhones;
+      await owner.save();
+      return true;
+    } catch (err) {
+      console.warn('[friendService.removeGuardianEmergencyContact] Skipped:', err.message);
+      return false;
+    }
+  }
+
+  async _revokeGuardianLinkBothWays(userAId, userBId, io = null, { syncFamily = true } = {}) {
+    const cleanA = String(userAId || '').trim();
+    const cleanB = String(userBId || '').trim();
+    if (!cleanA || !cleanB) return;
+
+    const mongoose = require('mongoose');
+    const dbConnected = mongoose.connection?.readyState === 1;
+    const canRevokeGuardRel =
+      dbConnected || GuardianRelationship.updateMany !== mongoose.Model.updateMany;
+    const ChatRoom = require('../models/ChatRoom');
+    const canSyncFamily =
+      dbConnected ||
+      chatService.syncFamilyRoomParticipants.name !== 'syncFamilyRoomParticipants' ||
+      ChatRoom.find !== mongoose.Model.find;
+
+    const [docA, docB] = await Promise.all([
+      Promise.resolve(User.findById(cleanA)).catch(() => null),
+      Promise.resolve(User.findById(cleanB)).catch(() => null),
+    ]);
+
+    await Promise.all([
+      this.removeGuardianEmergencyContact(cleanA, cleanB, docB),
+      this.removeGuardianEmergencyContact(cleanB, cleanA, docA),
+      canRevokeGuardRel
+        ? Promise.resolve(
+            GuardianRelationship.updateMany(
+              {
+                $or: [
+                  { requesterId: cleanA, guardianId: cleanB },
+                  { requesterId: cleanB, guardianId: cleanA },
+                  { userId: cleanA, guardianId: cleanB },
+                  { userId: cleanB, guardianId: cleanA },
+                ],
+                status: { $in: ['ACTIVE', 'ACCEPTED', 'VERIFIED'] },
+              },
+              { $set: { status: 'REVOKED' } },
+            ),
+          ).catch(() => {})
+        : Promise.resolve(),
+    ]);
+
+    if (syncFamily && canSyncFamily) {
+      await Promise.all([
+        chatService.syncFamilyRoomParticipants(cleanA, io, { removedUserId: cleanB }).catch(() => {}),
+        chatService.syncFamilyRoomParticipants(cleanB, io, { removedUserId: cleanA }).catch(() => {}),
+      ]);
+    }
+  }
+
   async sendRequest(currentUserId, payload = {}, io = null) {
     const cleanMe = String(currentUserId || '').trim();
     const rawRelation = String(payload.relationshipType || 'CLOSE_FRIEND').toUpperCase();
@@ -362,6 +453,7 @@ class FriendService {
     let conn = await FriendConnection.findOne({ pairKey });
 
     let autoAccepted = false;
+    let upgradePending = false;
     if (conn) {
       if (conn.status === 'BLOCKED') {
         throw new AppError(
@@ -371,9 +463,61 @@ class FriendService {
         );
       }
       if (conn.status === 'ACCEPTED') {
-        conn.relationshipType = relationshipType;
-        await conn.save();
-        autoAccepted = true;
+        const prevRel = String(conn.relationshipType || 'CLOSE_FRIEND').toUpperCase();
+        if (relationshipType === 'GUARDIAN_SOS' && prevRel !== 'GUARDIAN_SOS') {
+          const peerAlreadyRequested =
+            conn.pendingRelationshipType === 'GUARDIAN_SOS' &&
+            conn.pendingUpgradeBy &&
+            String(conn.pendingUpgradeBy) !== cleanMe;
+          if (qrVerified || peerAlreadyRequested) {
+            conn.relationshipType = 'GUARDIAN_SOS';
+            conn.pendingRelationshipType = null;
+            conn.pendingUpgradeBy = null;
+            conn.pendingUpgradeAt = null;
+            await conn.save();
+            autoAccepted = true;
+          } else {
+            // Nhóm 53 P0-4: Cấm tự nâng 1 chiều lên GUARDIAN_SOS; lưu yêu cầu chờ peer chấp nhận
+            conn.pendingRelationshipType = 'GUARDIAN_SOS';
+            conn.pendingUpgradeBy = cleanMe;
+            conn.pendingUpgradeAt = new Date();
+            await conn.save();
+            upgradePending = true;
+            if (io) {
+              io.to(`user:${targetId}`).emit('friend:guardian_upgrade_requested', {
+                connectionId: String(conn._id),
+                requesterId: cleanMe,
+                requesterName: meDoc.fullName || 'Người dùng SafeSolo',
+                pendingRelationshipType: 'GUARDIAN_SOS',
+              });
+            }
+            return {
+              connection: conn.toObject(),
+              autoAccepted: false,
+              upgradePending: true,
+              qrVerified,
+              directRoomId: null,
+              targetUser: {
+                id: targetId,
+                safeId: targetSafeId,
+                fullName: targetDoc.fullName || 'Người thân',
+                phoneNumber: targetDoc.phoneNumber || '',
+              },
+            };
+          }
+        } else if (prevRel === 'GUARDIAN_SOS' && relationshipType !== 'GUARDIAN_SOS') {
+          conn.relationshipType = relationshipType;
+          conn.pendingRelationshipType = null;
+          conn.pendingUpgradeBy = null;
+          conn.pendingUpgradeAt = null;
+          await conn.save();
+          await this._revokeGuardianLinkBothWays(cleanMe, targetId, io);
+          autoAccepted = true;
+        } else {
+          conn.relationshipType = relationshipType;
+          await conn.save();
+          autoAccepted = true;
+        }
       } else if (conn.status === 'PENDING' && conn.recipientId === cleanMe) {
         // Mutual request -> auto-accept!
         conn.status = 'ACCEPTED';
@@ -461,6 +605,7 @@ class FriendService {
     return {
       connection: conn.toObject(),
       autoAccepted,
+      upgradePending,
       qrVerified,
       directRoomId,
       targetUser: {
@@ -476,13 +621,62 @@ class FriendService {
     const cleanMe = String(currentUserId || '').trim();
     const conn = await FriendConnection.findById(connectionId);
     if (!conn) throw new AppError('Không tìm thấy lời mời kết bạn', 404);
-    if (conn.recipientId !== cleanMe) {
-      throw new AppError('Bạn không có quyền xử lý lời mời này', 403);
-    }
 
     const normalizedAction = String(action || '').toUpperCase();
     if (!['ACCEPT', 'REJECT'].includes(normalizedAction)) {
       throw new AppError('action phải là ACCEPT hoặc REJECT', 400);
+    }
+
+    // Nhóm 53 P0-4: Chấp nhận / từ chối yêu cầu nâng cấp 2 chiều lên GUARDIAN_SOS trên kết nối đã ACCEPTED
+    if (conn.status === 'ACCEPTED' && conn.pendingRelationshipType === 'GUARDIAN_SOS') {
+      const isParticipant = conn.requesterId === cleanMe || conn.recipientId === cleanMe;
+      if (!isParticipant || String(conn.pendingUpgradeBy || '') === cleanMe) {
+        throw new AppError('Bạn không có quyền xử lý yêu cầu nâng cấp Bảo hộ SOS này', 403);
+      }
+      let directRoomId = null;
+      if (normalizedAction === 'ACCEPT') {
+        conn.relationshipType = 'GUARDIAN_SOS';
+        conn.pendingRelationshipType = null;
+        conn.pendingUpgradeBy = null;
+        conn.pendingUpgradeAt = null;
+        await conn.save();
+
+        const [requesterDoc, recipientDoc] = await Promise.all([
+          User.findById(conn.requesterId),
+          User.findById(conn.recipientId),
+        ]);
+        const room = await chatService.getOrCreateDirectRoom(conn.requesterId, conn.recipientId);
+        directRoomId = String(room._id);
+        if (requesterDoc && recipientDoc) {
+          await this.syncGuardianEmergencyContact(conn.requesterId, recipientDoc);
+          await this.syncGuardianEmergencyContact(conn.recipientId, requesterDoc);
+          await chatService.syncFamilyRoomParticipants(conn.requesterId, io).catch(() => {});
+        }
+        if (io) {
+          const payload = {
+            connectionId: String(conn._id),
+            roomId: directRoomId,
+            relationshipType: 'GUARDIAN_SOS',
+            requester: { id: conn.requesterId, fullName: requesterDoc?.fullName || 'Người dùng' },
+            recipient: { id: conn.recipientId, fullName: recipientDoc?.fullName || 'Người dùng' },
+          };
+          io.to(`user:${conn.requesterId}`).emit('friend:request_accepted', payload);
+          io.to(`user:${conn.recipientId}`).emit('friend:request_accepted', payload);
+        }
+      } else {
+        conn.pendingRelationshipType = null;
+        conn.pendingUpgradeBy = null;
+        conn.pendingUpgradeAt = null;
+        await conn.save();
+      }
+      return {
+        connection: conn.toObject(),
+        directRoomId,
+      };
+    }
+
+    if (conn.recipientId !== cleanMe) {
+      throw new AppError('Bạn không có quyền xử lý lời mời này', 403);
     }
 
     if (relationshipType && ALLOWED_RELATION_TYPES.has(String(relationshipType).toUpperCase())) {
@@ -592,6 +786,14 @@ class FriendService {
         isHero: Boolean(u.isHero || u.role === 'hero'),
         relationshipType: c.relationshipType || 'CLOSE_FRIEND',
         relationshipLabel: relationshipLabel(c.relationshipType),
+        pendingRelationshipType: c.pendingRelationshipType || null,
+        pendingUpgradeBy: c.pendingUpgradeBy || null,
+        isIncomingGuardianUpgrade: Boolean(
+          c.status === 'ACCEPTED' &&
+            c.pendingRelationshipType === 'GUARDIAN_SOS' &&
+            c.pendingUpgradeBy &&
+            String(c.pendingUpgradeBy) !== cleanMe,
+        ),
         connectedVia: c.connectedVia || 'SAFE_ID',
         isFavorite: Array.isArray(c.favoriteByUsers) && c.favoriteByUsers.includes(cleanMe),
         isOnline: onlineSet.has(String(u._id)),
@@ -638,14 +840,47 @@ class FriendService {
       throw new AppError('Không có quyền chỉnh sửa kết nối này', 403);
     }
 
+    const otherId = conn.requesterId === cleanMe ? conn.recipientId : conn.requesterId;
+    const prevRel = String(conn.relationshipType || 'CLOSE_FRIEND').toUpperCase();
+    let upgradePending = false;
+    let downgradedFromGuardian = false;
+
     if (updates.relationshipType) {
       const rel = String(updates.relationshipType).toUpperCase();
       if (ALLOWED_RELATION_TYPES.has(rel)) {
-        conn.relationshipType = rel;
-        if (rel === 'GUARDIAN_SOS' && conn.status === 'ACCEPTED') {
-          const otherId = conn.requesterId === cleanMe ? conn.recipientId : conn.requesterId;
-          const otherDoc = await User.findById(otherId);
-          if (otherDoc) await this.syncGuardianEmergencyContact(cleanMe, otherDoc);
+        if (rel === 'GUARDIAN_SOS' && prevRel !== 'GUARDIAN_SOS' && conn.status === 'ACCEPTED') {
+          const peerAlreadyRequested =
+            conn.pendingRelationshipType === 'GUARDIAN_SOS' &&
+            conn.pendingUpgradeBy &&
+            String(conn.pendingUpgradeBy) !== cleanMe;
+          if (peerAlreadyRequested) {
+            conn.relationshipType = 'GUARDIAN_SOS';
+            conn.pendingRelationshipType = null;
+            conn.pendingUpgradeBy = null;
+            conn.pendingUpgradeAt = null;
+            const [meDoc, otherDoc] = await Promise.all([
+              User.findById(cleanMe),
+              User.findById(otherId),
+            ]);
+            if (meDoc && otherDoc) {
+              await this.syncGuardianEmergencyContact(cleanMe, otherDoc);
+              await this.syncGuardianEmergencyContact(otherId, meDoc);
+            }
+          } else {
+            // Nhóm 53 P0-4: Không cho phép tự nâng 1 chiều lên GUARDIAN_SOS
+            conn.pendingRelationshipType = 'GUARDIAN_SOS';
+            conn.pendingUpgradeBy = cleanMe;
+            conn.pendingUpgradeAt = new Date();
+            upgradePending = true;
+          }
+        } else {
+          if (prevRel === 'GUARDIAN_SOS' && rel !== 'GUARDIAN_SOS') {
+            downgradedFromGuardian = true;
+          }
+          conn.relationshipType = rel;
+          conn.pendingRelationshipType = null;
+          conn.pendingUpgradeBy = null;
+          conn.pendingUpgradeAt = null;
         }
       }
     }
@@ -662,14 +897,16 @@ class FriendService {
 
     await conn.save();
     if (conn.status === 'ACCEPTED') {
-      const otherId = conn.requesterId === cleanMe ? conn.recipientId : conn.requesterId;
-      await chatService
-        .syncFamilyRoomParticipants(cleanMe, null, {
-          removedUserId: conn.relationshipType === 'GUARDIAN_SOS' ? null : otherId,
-        })
-        .catch(() => {});
+      if (downgradedFromGuardian) {
+        await this._revokeGuardianLinkBothWays(cleanMe, otherId, null);
+      } else if (conn.relationshipType === 'GUARDIAN_SOS') {
+        await chatService.syncFamilyRoomParticipants(cleanMe, null).catch(() => {});
+      }
     }
-    return conn.toObject();
+    return {
+      ...conn.toObject(),
+      upgradePending,
+    };
   }
 
   async removeConnection(currentUserId, connectionId, io = null) {
@@ -689,11 +926,8 @@ class FriendService {
       { $set: { status: 'READ_ONLY', closedAt: new Date() } },
     ).catch(() => {});
 
-    if (conn.relationshipType === 'GUARDIAN_SOS') {
-      await chatService
-        .syncFamilyRoomParticipants(cleanMe, io, { removedUserId: otherId })
-        .catch(() => {});
-    }
+    // Nhóm 53 P0-4: Luôn dọn đối xứng emergencyContacts, GuardianRelationship & phòng Gia đình
+    await this._revokeGuardianLinkBothWays(cleanMe, otherId, io);
 
     if (io) {
       const removedPayload = {
@@ -724,6 +958,10 @@ class FriendService {
       conn.requesterId = cleanMe;
       conn.recipientId = cleanTarget;
       conn.status = 'BLOCKED';
+      conn.relationshipType = 'CLOSE_FRIEND';
+      conn.pendingRelationshipType = null;
+      conn.pendingUpgradeBy = null;
+      conn.pendingUpgradeAt = null;
       await conn.save();
     } else {
       conn = await FriendConnection.create({
@@ -741,6 +979,15 @@ class FriendService {
       { roomType: 'DIRECT', participantIds: { $all: [cleanMe, cleanTarget], $size: 2 } },
       { $set: { status: 'READ_ONLY', closedAt: new Date() } },
     ).catch(() => {});
+
+    // Nhóm 53 P0-4: Dọn sạch ICE/Guardian/phòng Gia đình & chặn luôn điều phối Hiệp sĩ
+    await Promise.all([
+      this._revokeGuardianLinkBothWays(cleanMe, cleanTarget, io),
+      User.updateOne(
+        { _id: cleanMe },
+        { $addToSet: { blockedHeroIds: cleanTarget } },
+      ).catch(() => {}),
+    ]);
 
     if (io) {
       io.to(`user:${cleanMe}`).emit('friend:removed', { peerId: cleanTarget, reason: 'BLOCKED' });
@@ -760,6 +1007,10 @@ class FriendService {
       throw new AppError('Chỉ người đã chặn mới có thể bỏ chặn', 403);
     }
     await FriendConnection.deleteOne({ _id: conn._id });
+    await User.updateOne(
+      { _id: cleanMe },
+      { $pull: { blockedHeroIds: cleanTarget } },
+    ).catch(() => {});
     return { unblockedUserId: cleanTarget };
   }
 

@@ -231,6 +231,13 @@ async function postSosCardsToGuardianDirectChats(io, {
   return sentCount;
 }
 
+const SOS_DEDUP_TTL_MS = 60 * 1000;
+const recentSosDispatchMap = new Map();
+
+function _clearSosDedupCacheForTest() {
+  recentSosDispatchMap.clear();
+}
+
 async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
   const io = getSafeIo(ioArg);
   const user = mapUserDoc(userDoc);
@@ -240,6 +247,29 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
   // otherwise prevent duplicate storm when already in SOS status.
   if (user.currentStatus === 'SOS' && !options.forceAllowWhileSos) {
     return null;
+  }
+
+  const incidentType = String(options.incidentType || options.triggerSource || 'SOS_EMERGENCY').trim();
+  const covert = Boolean(options.covert || incidentType.includes('DURESS'));
+
+  // Nhóm 53 P0-1: Chống gửi trùng trong 60s theo khóa incidentId + COVERT/OVERT
+  // (tách riêng COVERT vs OVERT để Duress PIN sau SOS thường KHÔNG bao giờ bị chặn!)
+  const dedupIncidentId = options.incidentId ? String(options.incidentId).trim() : '';
+  if (dedupIncidentId && !options.skipDedup) {
+    const nowMs = Date.now();
+    if (recentSosDispatchMap.size > 500) {
+      for (const [k, ts] of recentSosDispatchMap.entries()) {
+        if (nowMs - ts >= SOS_DEDUP_TTL_MS) {
+          recentSosDispatchMap.delete(k);
+        }
+      }
+    }
+    const dedupKey = `${dedupIncidentId}:${covert ? 'COVERT' : 'OVERT'}`;
+    const lastSentMs = recentSosDispatchMap.get(dedupKey);
+    if (lastSentMs && nowMs - lastSentMs < SOS_DEDUP_TTL_MS) {
+      return null;
+    }
+    recentSosDispatchMap.set(dedupKey, nowMs);
   }
 
   const resolvedLocation =
@@ -257,9 +287,6 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
             address: user.lastKnownLocation?.address || null,
           }
         : null;
-
-  const incidentType = String(options.incidentType || options.triggerSource || 'SOS_EMERGENCY').trim();
-  const covert = Boolean(options.covert || incidentType.includes('DURESS'));
 
   const [guardians, medicalSnapshot] = await Promise.all([
     resolveGuardiansForUser(user._id),
@@ -621,16 +648,48 @@ async function dispatchSosCancelledNotifications(
   if (!cleanUserId) return { ok: false };
 
   const now = new Date();
+  const existingUser = await User.findById(cleanUserId).lean().catch(() => null);
+  const updateFields = {
+    currentStatus: 'SAFE',
+    checkinStage: 'SAFE',
+    lastReminderAt: null,
+    lastWarningAt: null,
+    lastWelfareCheckAt: null,
+    lastLevel4EscalationAt: null,
+    vaultReleasedAt: null,
+  };
+
+  // Nhóm 53 P0-2: Nếu nextDeadline đã quá hạn hoặc đang ở trạng thái leo thang Dead-Man,
+  // bắt buộc đẩy nextDeadline sang chu kỳ mới để chặn vòng lặp bắn lại SOS mỗi 60s.
+  // Nếu hủy SOS thủ công khi nextDeadline vẫn còn xa trong tương lai thì giữ nguyên mốc cũ.
+  const prevStage = String(existingUser?.checkinStage || '').toUpperCase();
+  const prevDeadlineMs = existingUser?.nextDeadline
+    ? new Date(existingUser.nextDeadline).getTime()
+    : NaN;
+  const isOverdueOrEscalated =
+    (Number.isFinite(prevDeadlineMs) && prevDeadlineMs <= now.getTime()) ||
+    ['WELFARE_CHECK', 'ESCALATED_SOS', 'VAULT_72H'].includes(prevStage);
+
+  if (existingUser && isOverdueOrEscalated) {
+    const { applyActiveProofToUserDoc } = require('./checkinPolicyService');
+    const scratchDoc = { ...existingUser };
+    applyActiveProofToUserDoc(
+      scratchDoc,
+      now,
+      resolvedByName || (isFalseAlarm ? 'Hủy báo động nhầm' : 'Xác nhận an toàn'),
+    );
+    updateFields.lastCheckinTime = scratchDoc.lastCheckinTime;
+    updateFields.lastActivityAt = scratchDoc.lastActivityAt;
+    updateFields.nextDeadline = scratchDoc.nextDeadline;
+    updateFields.consecutiveSoftCheckins = 0;
+    updateFields.snoozeCountToday = 0;
+    updateFields.welfareConfirmedBy = scratchDoc.welfareConfirmedBy;
+  }
+
   const [victimDoc, guardians] = await Promise.all([
     User.findByIdAndUpdate(
       cleanUserId,
-      {
-        $set: {
-          currentStatus: 'SAFE',
-          lastReminderAt: null,
-          lastWarningAt: null,
-        },
-      },
+      { $set: updateFields },
       { new: true },
     ).lean(),
     resolveGuardiansForUser(cleanUserId),
@@ -787,4 +846,5 @@ module.exports = {
   triggerSosForUser,
   resolveEmergency,
   dispatchSosCancelledNotifications,
+  _clearSosDedupCacheForTest,
 };

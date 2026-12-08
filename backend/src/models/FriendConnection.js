@@ -18,6 +18,13 @@ const FriendConnectionSchema = new mongoose.Schema(
       enum: ['GUARDIAN_SOS', 'CLOSE_FRIEND', 'NEIGHBOR'],
       default: 'CLOSE_FRIEND',
     },
+    pendingRelationshipType: {
+      type: String,
+      enum: ['GUARDIAN_SOS', null],
+      default: null,
+    },
+    pendingUpgradeBy: { type: String, default: null },
+    pendingUpgradeAt: { type: Date, default: null },
     connectedVia: {
       type: String,
       enum: ['QR_SCAN', 'SAFE_ID', 'PHONE'],

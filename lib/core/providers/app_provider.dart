@@ -1212,15 +1212,19 @@ class RadarIncident {
 }
 
 class AppProvider with ChangeNotifier, WidgetsBindingObserver {
-  AppProvider() {
+  AppProvider({
+    ApiService? apiService,
+    LocationService? locationService,
+  })  : _api = apiService ?? ApiService(),
+        _locationService = locationService ?? LocationService() {
     WidgetsBinding.instance.addObserver(this);
     _bootstrap();
   }
 
   static const _storageKey = 'safesolo_state_v3';
 
-  final ApiService _api = ApiService();
-  final LocationService _locationService = LocationService();
+  final ApiService _api;
+  final LocationService _locationService;
   final NotificationService _notifications = NotificationService.instance;
   final PushNotificationService _pushNotifications =
       PushNotificationService.instance;
@@ -5062,20 +5066,27 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       final batteryLvl = WearOsService.instance.battery;
 
       if (current != null) {
-        await _api.createInteraction(
-          userId: current.id,
-          type: 'EMERGENCY_SOS',
-          source: 'INCIDENT_VERIFICATION_TIMEOUT',
-          metadata: {
-            'incidentType': incidentType,
-            'details': details,
-            'lat': position.lat,
-            'lng': position.lng,
-            'severity': severity,
-            'severityLevel': severityLevel,
-            'batteryLevel': batteryLvl,
-            'triggeredAt': DateTime.now().toIso8601String(),
-          },
+        // Nhóm 53 P0-1: Telemetry createInteraction chạy best-effort không chặn SOS broadcast!
+        unawaited(
+          _api
+              .createInteraction(
+                userId: current.id,
+                type: 'EMERGENCY_SOS',
+                source: 'INCIDENT_VERIFICATION_TIMEOUT',
+                metadata: {
+                  'incidentType': incidentType,
+                  'details': details,
+                  'lat': position.lat,
+                  'lng': position.lng,
+                  'severity': severity,
+                  'severityLevel': severityLevel,
+                  'batteryLevel': batteryLvl,
+                  'triggeredAt': DateTime.now().toIso8601String(),
+                },
+              )
+              .catchError((Object e) {
+                debugPrint('[SOS] createInteraction skipped: $e');
+              }),
         );
 
         final res = await _api.broadcastRadarSOS(

@@ -285,24 +285,28 @@ class ChatService {
     return [...memberIds];
   }
 
-  async _extendUserSafetyDeadline(userId) {
+  async _extendUserSafetyDeadline(userId, { confirmedBy = null, skipIfSos = false } = {}) {
     const cleanId = String(userId || '').trim();
     if (!cleanId) return false;
-    const user = await User.findById(cleanId).catch(() => null);
+    const user = await Promise.resolve(User.findById(cleanId)).catch(() => null);
     if (!user) return false;
+    const wasSos = user.currentStatus === 'SOS';
+    const wasEscalated = user.checkinStage === 'ESCALATED_SOS';
+    if (wasSos && skipIfSos) {
+      return false;
+    }
     const now = new Date();
-    const intervalMin = Number(user.timerIntervalMinutes || 720);
-    user.lastCheckinTime = now;
-    user.lastActivityAt = now;
-    user.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
-    user.consecutiveSoftCheckins = 0;
-    if (user.currentStatus !== 'SOS') {
-      user.currentStatus = 'SAFE';
+    const { applyActiveProofToUserDoc } = require('./checkinPolicyService');
+    applyActiveProofToUserDoc(user, now, confirmedBy);
+    if (wasSos) {
+      user.currentStatus = 'SOS';
     }
-    if (user.checkinStage !== 'ESCALATED_SOS') {
-      user.checkinStage = 'SAFE';
+    if (wasEscalated) {
+      user.checkinStage = 'ESCALATED_SOS';
     }
-    await user.save().catch(() => {});
+    if (typeof user.save === 'function') {
+      await user.save().catch(() => {});
+    }
     return true;
   }
 
@@ -1778,6 +1782,23 @@ class ChatService {
       lastRespondedBy: responderName,
     };
 
+    let welfareTargetUserId = '';
+    if (action === 'WELFARE_CONFIRMED') {
+      welfareTargetUserId = String(existingMeta.targetUserId || '').trim();
+      if (welfareTargetUserId && welfareTargetUserId !== cleanUserId) {
+        const targetGuardians = await resolveGuardiansForUser(welfareTargetUserId).catch(() => []);
+        const isAuthorizedGuardian = (targetGuardians || []).some(
+          (g) => String(g?.userId || '').trim() === cleanUserId,
+        );
+        if (!isAuthorizedGuardian) {
+          throw new AppError(
+            'Chỉ người bảo hộ của người thân này mới được xác nhận an toàn',
+            403,
+          );
+        }
+      }
+    }
+
     if (action === 'MED_TAKEN') {
       nextMeta.completed = true;
       nextMeta.completedBy = responderName;
@@ -1800,6 +1821,41 @@ class ChatService {
     let safetyDeadlineExtended = false;
     if (['SAFE_OK', 'HOME_SAFE', 'PING_REPLY_OK', 'MED_TAKEN'].includes(action)) {
       safetyDeadlineExtended = await this._extendUserSafetyDeadline(cleanUserId);
+    } else if (action === 'WELFARE_CONFIRMED' && welfareTargetUserId) {
+      safetyDeadlineExtended = await this._extendUserSafetyDeadline(welfareTargetUserId, {
+        confirmedBy: responderName,
+        skipIfSos: true,
+      });
+      if (safetyDeadlineExtended) {
+        const { createAlertEvent } = require('./alertEventService');
+        await createAlertEvent({
+          userId: welfareTargetUserId,
+          level: 'INFO',
+          status: 'CHECKIN_CONFIRMED_BY_GUARDIAN',
+          source: 'GUARDIAN',
+          title: 'Người thân đã xác nhận an toàn',
+          message: `${responderName} đã gọi xác nhận an toàn và gia hạn chu kỳ điểm danh.`,
+          metadata: {
+            confirmedByUserId: cleanUserId,
+            confirmedByName: responderName,
+            roomId: String(room?._id || message.roomId),
+            messageId: String(message._id),
+          },
+        }).catch(() => {});
+        if (io) {
+          const confirmPayload = {
+            userId: welfareTargetUserId,
+            confirmedByUserId: cleanUserId,
+            confirmedByName: responderName,
+            confirmedAt: now.toISOString(),
+            roomId: String(room?._id || message.roomId),
+            messageId: String(message._id),
+          };
+          let confirmTarget = io.to(`user:${welfareTargetUserId}`);
+          if (room?._id) confirmTarget = confirmTarget.to(String(room._id));
+          confirmTarget.emit('CHECKIN_CONFIRMED_BY_GUARDIAN', confirmPayload);
+        }
+      }
     }
 
     const enriched = await this.enrichMessage(message);

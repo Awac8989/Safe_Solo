@@ -434,11 +434,13 @@ class RadarService {
                 distanceKm: volunteer.distanceKm ?? null,
                 responderRoleOffered: roleOffered,
                 approxAddress: fuzzedPayload.approxAddress || incident.address || 'Khu vực lân cận',
-                expiresAt: expiresAt.toISOString(),
+                expiresAt,
               },
               { issuedBy: 'Radar Dispatch', replaceKey: `HERO_DISPATCH_${incident._id}`, ttlMs: 35000 },
             );
-          } catch (_) {}
+          } catch (watchErr) {
+            console.warn('[radarService.dispatchCandidates] Watch enqueue failed:', watchErr?.message || watchErr);
+          }
         } catch (_err) {
           // non-blocking per-candidate dispatch
         }
@@ -741,7 +743,11 @@ class RadarService {
           exactLng,
           victimId,
           5.0,
-          { requiredSkillTier, requiredSkills },
+          {
+            requiredSkillTier,
+            requiredSkills,
+            excludeVolunteerIds: Array.isArray(victim.blockedHeroIds) ? victim.blockedHeroIds : [],
+          },
         );
         const existingIds = new Set(nearbyVolunteers.map((v) => v.id));
         for (const v2 of backupRing2) {
@@ -778,9 +784,10 @@ class RadarService {
                 ? { lat: Number(exactLat), lng: Number(exactLng), address: incident.approxAddress }
                 : null,
             skipRadarBroadcast: true,
+            forceAllowWhileSos: true,
           });
         } catch (_sosErr) {
-          // non-blocking background omnichannel notification
+          console.warn('[radarService.broadcastSOS] Omnichannel SOS failed:', _sosErr?.message || _sosErr);
         }
       });
     }
@@ -831,12 +838,30 @@ class RadarService {
       excludeSet.add(id);
     }
 
-    // Nhóm 31: Luôn đọc & lọc danh sách Hiệp sĩ bị chính nạn nhân chặn (blockedHeroIds)
+    // Nhóm 31 + Nhóm 53 P0-4: Luôn đọc & lọc danh sách Hiệp sĩ bị chặn (blockedHeroIds + FriendConnection BLOCKED)
     if (excludeUserId && !options.skipVictimBlockCheck) {
-      const victimDoc = await User.findById(excludeUserId).select('blockedHeroIds').lean().catch(() => null);
+      const FriendConnection = require('../models/FriendConnection');
+      const [victimDoc, blockedConns] = await Promise.all([
+        User.findById(excludeUserId).select('blockedHeroIds').lean().catch(() => null),
+        FriendConnection.find({
+          status: 'BLOCKED',
+          $or: [{ requesterId: String(excludeUserId) }, { recipientId: String(excludeUserId) }],
+        })
+          .lean()
+          .catch(() => []),
+      ]);
       if (Array.isArray(victimDoc?.blockedHeroIds)) {
         for (const bid of victimDoc.blockedHeroIds) {
           if (bid) excludeSet.add(String(bid));
+        }
+      }
+      for (const conn of blockedConns || []) {
+        if (String(conn?.status || '').toUpperCase() !== 'BLOCKED') continue;
+        const reqId = conn?.requesterId ? String(conn.requesterId) : '';
+        const recId = conn?.recipientId ? String(conn.recipientId) : '';
+        const peerId = reqId === String(excludeUserId) ? recId : reqId;
+        if (peerId && peerId !== String(excludeUserId)) {
+          excludeSet.add(peerId);
         }
       }
     }
@@ -2915,9 +2940,10 @@ class RadarService {
               covert: true,
               location: { lat: incident.exactLat, lng: incident.exactLng, address: incident.approxAddress },
               skipRadarBroadcast: true,
+              forceAllowWhileSos: true,
             });
           } catch (_e) {
-            // non-blocking
+            console.warn('[radarService.resolveIncident] Duress omnichannel SOS failed:', _e?.message || _e);
           }
         });
 

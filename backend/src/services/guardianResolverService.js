@@ -76,8 +76,7 @@ async function resolveGuardiansForUser(victimId) {
   const [victimDoc, friendConns, legacyRels] = await Promise.all([
     User.findById(cleanId).lean(),
     FriendConnection.find({
-      status: 'ACCEPTED',
-      relationshipType: 'GUARDIAN_SOS',
+      status: { $in: ['ACCEPTED', 'BLOCKED'] },
       $or: [{ requesterId: cleanId }, { recipientId: cleanId }],
     }).lean(),
     GuardianRelationship.find({
@@ -90,15 +89,26 @@ async function resolveGuardiansForUser(victimId) {
 
   const byKey = new Map();
   const candidateUserIds = new Set();
+  const blockedIds = new Set();
+  const acceptedFriendConns = [];
   const phoneVariants = new Set();
   const emailsToLookup = new Set();
 
   for (const conn of friendConns || []) {
+    const status = String(conn?.status || '').toUpperCase();
     const peerId =
       String(conn.requesterId) === cleanId
         ? String(conn.recipientId)
         : String(conn.requesterId);
-    if (peerId && peerId !== cleanId) {
+    if (!peerId || peerId === cleanId) continue;
+    if (status === 'BLOCKED') {
+      blockedIds.add(peerId);
+      candidateUserIds.add(peerId);
+    } else if (
+      status === 'ACCEPTED' &&
+      String(conn?.relationshipType || '').toUpperCase() === 'GUARDIAN_SOS'
+    ) {
+      acceptedFriendConns.push(conn);
       candidateUserIds.add(peerId);
     }
   }
@@ -195,7 +205,7 @@ async function resolveGuardiansForUser(victimId) {
   };
 
   // Priority 1: Accepted GUARDIAN_SOS friends
-  for (const conn of friendConns || []) {
+  for (const conn of acceptedFriendConns) {
     const peerId =
       String(conn.requesterId) === cleanId
         ? String(conn.recipientId)
@@ -252,6 +262,27 @@ async function resolveGuardiansForUser(victimId) {
       pushTokens: matched?.pushTokens || [],
       source: 'EMERGENCY_CONTACT',
       verificationStatus: String(c.verificationStatus || 'PENDING').toUpperCase(),
+    });
+  }
+
+  // Nhóm 53 P0-4: Lọc triệt để mọi người dùng đã bị BLOCKED (theo userId, SĐT chuẩn VN và email)
+  if (blockedIds.size > 0) {
+    const blockedPhones = new Set();
+    const blockedEmails = new Set();
+    for (const bid of blockedIds) {
+      const bu = userById.get(bid);
+      if (!bu) continue;
+      const bPhone = normalizeVnPhoneCanonical(bu.phoneNumber);
+      if (bPhone) blockedPhones.add(bPhone);
+      if (bu.email) blockedEmails.add(String(bu.email).trim().toLowerCase());
+    }
+    return [...byKey.values()].filter((g) => {
+      if (g.userId && blockedIds.has(String(g.userId))) return false;
+      const gPhone = normalizeVnPhoneCanonical(g.phone);
+      if (gPhone && blockedPhones.has(gPhone)) return false;
+      const gEmail = String(g.email || '').trim().toLowerCase();
+      if (gEmail && blockedEmails.has(gEmail)) return false;
+      return true;
     });
   }
 
