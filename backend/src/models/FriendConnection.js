@@ -43,6 +43,9 @@ const FriendConnectionSchema = new mongoose.Schema(
   },
 );
 
+FriendConnectionSchema.index({ requesterId: 1, status: 1 });
+FriendConnectionSchema.index({ recipientId: 1, status: 1 });
+
 module.exports =
   mongoose.models.FriendConnection ||
   mongoose.model('FriendConnection', FriendConnectionSchema);

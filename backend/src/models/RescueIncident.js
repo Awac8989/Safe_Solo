@@ -2101,6 +2101,9 @@ const RescueIncidentSchema = new mongoose.Schema(
   },
 );
 
+RescueIncidentSchema.index({ status: 1, createdAt: -1 });
+RescueIncidentSchema.index({ victimId: 1, status: 1 });
+
 RescueIncidentSchema.statics.ACTIVE_STATUSES = ACTIVE_STATUSES;
 RescueIncidentSchema.statics.TOC_VISIBLE_ACTIVE_STATUSES = TOC_VISIBLE_ACTIVE_STATUSES;
 

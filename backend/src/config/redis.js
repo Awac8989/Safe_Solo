@@ -9,16 +9,24 @@ if (redisUrl) {
     maxRetriesPerRequest: null,
     enableReadyCheck: false,
     retryStrategy(times) {
-      if (times > 2) {
-        if (!warnedOnce) {
-          warnedOnce = true;
-          // eslint-disable-next-line no-console
-          console.log('[SafeSolo] Redis connection unavailable. Background queue disabled.');
-        }
+      if (process.env.NODE_ENV === 'test' && times > 2) {
         return null;
       }
-      return 1000;
+      if (times === 3 && !warnedOnce) {
+        warnedOnce = true;
+        // eslint-disable-next-line no-console
+        console.log('[SafeSolo] Redis connection temporarily unavailable. Retrying with exponential backoff...');
+      }
+      return Math.min(30000, 1000 * Math.pow(2, Math.min(times, 5)));
     },
+  });
+
+  redisClient.on('ready', () => {
+    if (warnedOnce) {
+      // eslint-disable-next-line no-console
+      console.log('[SafeSolo] Redis connection restored.');
+    }
+    warnedOnce = false;
   });
 
   redisClient.on('error', (error) => {

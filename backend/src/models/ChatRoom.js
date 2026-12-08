@@ -42,4 +42,6 @@ const ChatRoomSchema = new mongoose.Schema(
   },
 );
 
+ChatRoomSchema.index({ participantIds: 1, roomType: 1, updatedAt: -1 });
+
 module.exports = mongoose.models.ChatRoom || mongoose.model('ChatRoom', ChatRoomSchema);

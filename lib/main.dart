@@ -122,15 +122,19 @@ class SafeSoloApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return ChangeNotifierProvider(
       create: (_) => AppProvider(),
-      child: Consumer<AppProvider>(
-        builder: (context, provider, _) {
+      child: Selector<AppProvider, ({bool isDarkMode, String languageName})>(
+        selector: (_, provider) => (
+          isDarkMode: provider.isDarkMode,
+          languageName: provider.language.name,
+        ),
+        builder: (context, themeLocale, _) {
           return MaterialApp(
             navigatorKey: AppConstants.navigatorKey,
             debugShowCheckedModeBanner: false,
             title: 'SafeSolo',
             theme: AppTheme.light,
             darkTheme: AppTheme.dark,
-            themeMode: provider.isDarkMode ? ThemeMode.dark : ThemeMode.light,
+            themeMode: themeLocale.isDarkMode ? ThemeMode.dark : ThemeMode.light,
             localizationsDelegates: [
               AppLocalizations.delegate,
               GlobalMaterialLocalizations.delegate,
@@ -141,7 +145,9 @@ class SafeSoloApp extends StatelessWidget {
               Locale('vi'),
               Locale('en'),
             ],
-            locale: provider.language.name == 'vi' ? const Locale('vi') : const Locale('en'),
+            locale: themeLocale.languageName == 'vi'
+                ? const Locale('vi')
+                : const Locale('en'),
             home: const _AppGate(),
             routes: {
               '/auth': (_) => const AuthPage(),

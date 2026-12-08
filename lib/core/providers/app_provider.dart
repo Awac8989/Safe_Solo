@@ -2038,11 +2038,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   DateTime? _lastFallSignalAt;
   bool _wasOutsideHome = false;
+  static const String _stepsStorageKey = 'safesolo_steps_v1';
   int _stepsToday = 0;
   double _caloriesBurnedToday = 0;
   int? _stepBaseline;
   String? _stepBaselineDayKey;
   int? _lastRawStepCount;
+  DateTime? _lastStepNotifyAt;
+  int _lastNotifiedSteps = 0;
+  DateTime? _lastStepPersistAt;
+  int _lastPersistedSteps = 0;
   AdaptiveRiskLevel? _simulatedAdaptiveRiskLevel;
 
   @override
@@ -2480,6 +2485,32 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         }
       } catch (error) {
         debugPrint('Failed to restore SafeSolo state: $error');
+      }
+    }
+
+    // Nhóm 56: Khôi phục bộ đếm bước chân nhẹ (tách khỏi JSON state lớn)
+    final stepsRaw = prefs.getString(_stepsStorageKey);
+    if (stepsRaw != null && stepsRaw.isNotEmpty) {
+      try {
+        final sData = jsonDecode(stepsRaw) as Map<String, dynamic>;
+        final savedDay = sData['stepBaselineDayKey'] as String?;
+        final todayKey = _todayKey(DateTime.now());
+        if (savedDay == todayKey) {
+          final savedSteps = sData['stepsToday'] as int? ?? 0;
+          if (savedSteps >= _stepsToday) {
+            _stepsToday = savedSteps;
+            _caloriesBurnedToday =
+                (sData['caloriesBurnedToday'] as num?)?.toDouble() ??
+                    _estimateCaloriesForSteps(savedSteps);
+            _stepBaseline = sData['stepBaseline'] as int? ?? _stepBaseline;
+            _stepBaselineDayKey = savedDay;
+            _lastRawStepCount = sData['lastRawStepCount'] as int? ?? _lastRawStepCount;
+            _lastNotifiedSteps = _stepsToday;
+            _lastPersistedSteps = _stepsToday;
+          }
+        }
+      } catch (e) {
+        debugPrint('Failed to restore lightweight steps state: $e');
       }
     }
 
@@ -6979,6 +7010,24 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
+  Future<void> _saveStepsLite() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _stepsStorageKey,
+        jsonEncode({
+          'stepsToday': _stepsToday,
+          'caloriesBurnedToday': _caloriesBurnedToday,
+          'stepBaseline': _stepBaseline,
+          'stepBaselineDayKey': _stepBaselineDayKey ?? _todayKey(DateTime.now()),
+          'lastRawStepCount': _lastRawStepCount,
+        }),
+      );
+    } catch (e) {
+      debugPrint('Failed to persist lightweight steps state: $e');
+    }
+  }
+
   Future<void> _handleStepCountEvent(StepCount event) async {
     PedometerService.instance.ingestPhoneHardwareSteps(
       event.steps,
@@ -6991,10 +7040,24 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     _stepsToday = unified;
     _caloriesBurnedToday = PedometerService.instance.caloriesBurned.toDouble();
-    notifyListeners();
+    final now = DateTime.now();
 
-    if (_stepsToday % 20 == 0 || _stepsToday < 20) {
-      await _saveToStorage();
+    final shouldNotify = _lastStepNotifyAt == null ||
+        (unified - _lastNotifiedSteps).abs() >= 10 ||
+        now.difference(_lastStepNotifyAt!) >= const Duration(seconds: 3);
+    if (shouldNotify) {
+      _lastStepNotifyAt = now;
+      _lastNotifiedSteps = unified;
+      notifyListeners();
+    }
+
+    final shouldPersist = _lastStepPersistAt == null ||
+        (unified - _lastPersistedSteps).abs() >= 20 ||
+        now.difference(_lastStepPersistAt!) >= const Duration(seconds: 30);
+    if (shouldPersist) {
+      _lastStepPersistAt = now;
+      _lastPersistedSteps = unified;
+      await _saveStepsLite();
     }
   }
 

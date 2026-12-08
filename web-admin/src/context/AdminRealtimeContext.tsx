@@ -179,9 +179,13 @@ export function AdminRealtimeProvider({ children }: { children: React.ReactNode 
         eventType === "NEW_SOS_ALERT" ||
         eventType === "EMERGENCY_SOS" ||
         eventType === "RADAR_INCIDENT_CREATED" ||
-        eventType === "HERO_PANIC"
+        eventType === "HERO_PANIC" ||
+        eventType.includes("HERO") ||
+        eventType.includes("DISPATCH") ||
+        eventType.includes("RESCUE")
       ) {
         void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+        void queryClient.invalidateQueries({ queryKey: ["hero-radar"] });
       }
       if (eventType === "DOCUMENT_SIGNED" || eventType === "toc:document_signed") {
         void queryClient.invalidateQueries({ queryKey: ["admin-official-documents"] });

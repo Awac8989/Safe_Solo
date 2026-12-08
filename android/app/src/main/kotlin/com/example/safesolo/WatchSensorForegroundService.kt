@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -26,6 +27,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.wear.tiles.TileService
 import org.json.JSONArray
@@ -46,6 +48,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         private const val TAG = "WatchSensorFGS"
         private const val CHANNEL_ID = "safesolo_watch_shield_channel"
         private const val NOTIF_ID = 5509
+        private const val IDLE_BATCH_LATENCY_US = 3_000_000
         const val ACTION_START = "com.example.safesolo.WATCH_SENSOR_START"
         const val ACTION_STOP = "com.example.safesolo.WATCH_SENSOR_STOP"
         @Volatile
@@ -73,6 +76,9 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
     @Volatile
     private var cprHighRateMode: Boolean = false
+    @Volatile
+    private var highRateMotionActive: Boolean = false
+    private var biometricSensorsRegistered: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastTwistSign: Int = 0
     private var lastTwistEdgeMs: Long = 0L
@@ -131,12 +137,49 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
     private var abnormalHrStartMs = 0L
     private var lastAbnormalHrAlertMs = 0L
 
+    private fun resolveForegroundServiceTypes(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        val hasFineLoc = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarseLoc = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasFineLoc || hasCoarseLoc) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val hasBodySensors = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.BODY_SENSORS
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasActivityRec = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.ACTIVITY_RECOGNITION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasBodySensors || hasActivityRec) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+            }
+        }
+        return types
+    }
+
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         activeInstance = this
         createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification("Bảo vệ Watch 5 · Cảm biến 4 pha hoạt động"))
+        val notif = buildNotification("Bảo vệ Watch 5 · Cảm biến 4 pha hoạt động")
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notif, resolveForegroundServiceTypes())
+        } catch (e: SecurityException) {
+            val fallbackType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                0
+            }
+            Log.w(TAG, "Falling back to DATA_SYNC FGS type due to permission state: ${e.message}")
+            ServiceCompat.startForeground(this, NOTIF_ID, notif, fallbackType)
+        }
         registerWatchSensors()
         startCloudMaintenanceLoop()
     }
@@ -168,24 +211,38 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         handler.postDelayed(r, 15_000L)
     }
 
-    fun setCprHighRateMode(enabled: Boolean) {
-        if (cprHighRateMode == enabled) return
-        cprHighRateMode = enabled
+    private fun applyAccelSamplingRate() {
         val sm = sensorManager ?: return
         val accel = accelSensor ?: return
+        val highRate = cprHighRateMode || highRateMotionActive
         handler.post {
             try {
                 sm.unregisterListener(this, accel)
-                val delay = if (enabled) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_UI
-                sm.registerListener(this, accel, delay)
-                if (enabled) {
-                    acquireShortWakeLock(180_000L)
+                if (highRate) {
+                    sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME, 0)
+                } else {
+                    sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US)
                 }
-                Log.i(TAG, "CPR 50Hz high-rate mode=${enabled} (delay=$delay)")
+                Log.i(TAG, "Watch accel sampling updated: highRate=$highRate (cpr=$cprHighRateMode, fusion=$highRateMotionActive)")
             } catch (e: Exception) {
-                Log.w(TAG, "setCprHighRateMode error: ${e.message}")
+                Log.w(TAG, "applyAccelSamplingRate error: ${e.message}")
             }
         }
+    }
+
+    private fun setHighRateMotionMode(enabled: Boolean) {
+        if (highRateMotionActive == enabled) return
+        highRateMotionActive = enabled
+        applyAccelSamplingRate()
+    }
+
+    fun setCprHighRateMode(enabled: Boolean) {
+        if (cprHighRateMode == enabled) return
+        cprHighRateMode = enabled
+        if (enabled) {
+            acquireShortWakeLock(180_000L)
+        }
+        applyAccelSamplingRate()
     }
 
     private fun readBestWatchLocation(): Pair<Double, Double>? {
@@ -244,24 +301,49 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             }
         }
 
-        accelSensor?.let { sm.registerListener(this, it, if (cprHighRateMode) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_UI) }
-        gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-        pressureSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        rotationSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-        hrSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        heartBeatSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        spo2Sensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        stepCounterSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-        stepDetectorSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        val highRate = cprHighRateMode || highRateMotionActive
+        accelSensor?.let {
+            if (highRate) {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, 0)
+            } else {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US)
+            }
+        }
+        gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        pressureSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        rotationSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        stepCounterSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        stepDetectorSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
         offbodySensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
-        skinTempSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        if (!isOffWrist) {
+            registerBiometricSensors(sm)
+        }
 
         Log.i(
             TAG,
-            "WatchSensorFGS registered: accel=${accelSensor != null}, gyro=${gyroSensor != null}, " +
+            "WatchSensorFGS registered (batched 3s idle): accel=${accelSensor != null}, gyro=${gyroSensor != null}, " +
                 "baro=${pressureSensor != null}, rot=${rotationSensor != null}, hr=${hrSensor != null}, " +
                 "hb=${heartBeatSensor != null}, spo2=${spo2Sensor != null}, offbody=${offbodySensor != null}, skinTemp=${skinTempSensor != null}"
         )
+    }
+
+    private fun registerBiometricSensors(sm: SensorManager) {
+        if (biometricSensorsRegistered) return
+        hrSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        heartBeatSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        spo2Sensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        skinTempSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        biometricSensorsRegistered = true
+    }
+
+    private fun unregisterBiometricSensors(sm: SensorManager) {
+        if (!biometricSensorsRegistered) return
+        hrSensor?.let { sm.unregisterListener(this, it) }
+        heartBeatSensor?.let { sm.unregisterListener(this, it) }
+        spo2Sensor?.let { sm.unregisterListener(this, it) }
+        skinTempSensor?.let { sm.unregisterListener(this, it) }
+        biometricSensorsRegistered = false
+        Log.i(TAG, "PPG/SpO2 biometric sensors paused while off-wrist for battery saving")
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -513,6 +595,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                         pendingFallConfirmRunnable?.let { handler.removeCallbacks(it) }
                         pendingFallConfirmRunnable = null
                         fusionPhase = "CANCELLED_RECOVERY_WALK"
+                        setHighRateMotionMode(false)
                         recoveryStepsInCountdown = 0
                         WatchNativeBridgeBus.saveVitalsSnapshot(
                             context = applicationContext,
@@ -531,7 +614,13 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             }
             else -> {
                 if (offbodySensor != null && event.sensor == offbodySensor) {
+                    val wasOffWrist = isOffWrist
                     isOffWrist = (event.values[0] == 0f)
+                    if (isOffWrist && !wasOffWrist) {
+                        sensorManager?.let { unregisterBiometricSensors(it) }
+                    } else if (!isOffWrist && wasOffWrist) {
+                        sensorManager?.let { registerBiometricSensors(it) }
+                    }
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, isOffWrist = isOffWrist)
                     WatchNativeBridgeBus.emitToFlutter(
                         mapOf(
@@ -544,6 +633,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                         pendingFallConfirmRunnable?.let { handler.removeCallbacks(it) }
                         pendingFallConfirmRunnable = null
                         fusionPhase = "REJECTED_OFF_WRIST"
+                        setHighRateMotionMode(false)
                         impactAtMs = 0L
                         Log.i(TAG, "4-Phase Fusion REJECTED: off-body == true (watch on table)")
                     }
@@ -637,6 +727,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             if (isHardFallCandidate || isSoftSlumpCandidate) {
                 pendingFallType = if (isHardFallCandidate) "HARD_FALL" else "SOFT_SLUMP_STROKE_SUSPECT"
                 fusionPhase = "STILLNESS_OFFBODY_CHECK"
+                setHighRateMotionMode(true)
                 impactAtMs = nowMs
                 peakSvmG = svm
                 peakGyroDeg = recentGyroPeak
@@ -680,6 +771,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             if (elapsed >= requiredWindow) {
                 if (isOffWrist) {
                     fusionPhase = "REJECTED_OFF_WRIST"
+                    setHighRateMotionMode(false)
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
                     return
                 }
@@ -687,6 +779,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 val stillRatio = if (total > 0) stillMotionSamples.toDouble() / total else 1.0
                 if (stillRatio < 0.65) {
                     fusionPhase = "REJECTED_POST_IMPACT_MOTION"
+                    setHighRateMotionMode(false)
                     WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
                     Log.i(TAG, "4-Phase Fusion REJECTED: post-impact motion (stillRatio=${"%.2f".format(stillRatio)})")
                     return
@@ -699,6 +792,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     val hrAbnormal = hasValidHr && (lastHr in 1..47 || lastHr > 130 || hrDelta >= 20)
                     if (!hrAbnormal && stillRatio < 0.85) {
                         fusionPhase = "REJECTED_POST_IMPACT_MOTION"
+                        setHighRateMotionMode(false)
                         WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
                         return
                     }
@@ -751,6 +845,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                     if (fusionPhase == "PPG_AND_COUNTDOWN" && !isOffWrist) {
                         dispatchBackgroundFallPacket(capturedSvm, capturedTilt, capturedFallType)
                         fusionPhase = "IDLE_MONITORING"
+                        setHighRateMotionMode(false)
                         WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, fusionPhase = fusionPhase)
                     }
                 }

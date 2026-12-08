@@ -519,5 +519,6 @@ const UserSchema = new mongoose.Schema(
 );
 
 UserSchema.index({ lastDutyLocation: '2dsphere' }, { sparse: true });
+UserSchema.index({ blockedHeroIds: 1 });
 
 module.exports = mongoose.models.User || mongoose.model('User', UserSchema);

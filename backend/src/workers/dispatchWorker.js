@@ -1,3 +1,4 @@
+const redis = require('../config/redis');
 const RescueIncident = require('../models/RescueIncident');
 const VolunteerResponse = require('../models/VolunteerResponse');
 const User = require('../models/User');
@@ -20,8 +21,30 @@ const P1_RING_1_TIMEOUT_MS = 15 * 1000; // 15 giây dãn vòng nếu ca khẩn c
 const P1_RING_2_TIMEOUT_MS = 35 * 1000; // 35 giây kết nối 115 nếu ca khẩn cấp không tìm thấy hiệp sĩ
 const P1_WATCHDOG_TIMEOUT_MS = 45 * 1000; // 45 giây phát hiện đứng im cho ca khẩn cấp
 
+async function acquireLock(lockKey, ttlMs = 12000, redisClient = redis) {
+  if (!redisClient) return true;
+  try {
+    const result = await redisClient.set(lockKey, 'locked', 'NX', 'PX', ttlMs);
+    return result === 'OK';
+  } catch (_err) {
+    return true;
+  }
+}
+
+async function releaseLock(lockKey, redisClient = redis) {
+  if (!redisClient) return;
+  try {
+    await redisClient.del(lockKey);
+  } catch (_err) {
+    // ignore release errors
+  }
+}
+
 async function processDispatchLifecycle() {
   if (isProcessing) return;
+  const lockKey = 'safesolo:lock:dispatch_lifecycle';
+  const locked = await acquireLock(lockKey, 12000);
+  if (!locked) return;
   isProcessing = true;
 
   try {
@@ -127,8 +150,8 @@ async function processDispatchLifecycle() {
               title: `Ca ${incident.incidentType || 'SOS'} chưa có Hiệp sĩ Vòng 1 — đã tự động mở rộng Vòng 2 (5km, ${newCandidates.length} ứng viên mới).`,
               elapsedLabel: `${Math.round((now.getTime() - incident.createdAt.getTime()) / 1000)}s`,
             })
-            .catch(() => {});
-        } catch (_) {}
+            .catch(() => { });
+        } catch (_) { }
 
         console.log(
           `[DispatchWorker] Incident ${incident._id} expanded to Ring 2 (5.0km), alerted ${newCandidates.length} new heroes`,
@@ -640,6 +663,7 @@ async function processDispatchLifecycle() {
     console.error('[DispatchWorker] Global loop error:', loopError.message);
   } finally {
     isProcessing = false;
+    await releaseLock(lockKey);
   }
 }
 
@@ -754,4 +778,6 @@ module.exports = {
   processDispatchLifecycle,
   processGuardianEscalations,
   escalateIncidentGuardianNow,
+  acquireLock,
+  releaseLock,
 };

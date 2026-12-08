@@ -70,13 +70,13 @@ export function IncidentMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<any>(null);
   const maplibreRef = useRef<any>(null);
-  const markersRef = useRef<any[]>([]);
+  const markersRef = useRef<Map<string, { marker: any; fingerprint: string }>>(new Map());
 
   // Fetch real-time heroes, safe havens, community hazards, and danger geofences
   const heroesQuery = useQuery({
     queryKey: ["hero-radar"],
     queryFn: fetchHeroRadar,
-    refetchInterval: 2000,
+    refetchInterval: 5000,
   });
 
   const safeHavensQuery = useQuery({
@@ -145,8 +145,8 @@ export function IncidentMap({
 
     return () => {
       cancelled = true;
-      markersRef.current.forEach((marker) => marker.remove());
-      markersRef.current = [];
+      markersRef.current.forEach(({ marker }) => marker.remove());
+      markersRef.current.clear();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -154,208 +154,244 @@ export function IncidentMap({
     };
   }, []);
 
-  // Update MapLibre markers
+  // Update MapLibre markers via keyed diffing (reuses DOM & calls setLngLat when unchanged)
   useEffect(() => {
     const map = mapRef.current;
     const maplibregl = maplibreRef.current;
     if (!map || !maplibregl) return;
 
-    markersRef.current.forEach((marker) => marker.remove());
-    markersRef.current = [];
+    const nextKeys = new Set<string>();
+    const upsertMarker = (
+      key: string,
+      fingerprint: string,
+      lngLat: [number, number],
+      buildEl: () => HTMLElement,
+    ) => {
+      nextKeys.add(key);
+      const existing = markersRef.current.get(key);
+      if (existing && existing.fingerprint === fingerprint) {
+        existing.marker.setLngLat(lngLat);
+        return;
+      }
+      if (existing) {
+        existing.marker.remove();
+      }
+      const el = buildEl();
+      const marker = new maplibregl.Marker({ element: el, anchor: "center" })
+        .setLngLat(lngLat)
+        .addTo(map);
+      markersRef.current.set(key, { marker, fingerprint });
+    };
 
-    // 1. Add Incident Markers (High-Visibility Pulsing Victim HUD)
+    // 1. Add / Diff Incident Markers (High-Visibility Pulsing Victim HUD)
     for (const incident of locatedIncidents) {
       const isSelected = selectedId === incident.id;
-      const el = document.createElement("div");
-      el.className = "relative flex flex-col items-center justify-center cursor-pointer select-none";
-      el.style.transform = "translate(-50%, -50%)";
+      const hasRecovered =
+        (incident.vitals?.spo2 && incident.vitals.spo2 >= 95) ||
+        (incident as any).clinicalActions?.length > 0;
+      const fp = `inc|${isSelected ? 1 : 0}|${hasRecovered ? 1 : 0}|${incident.name || ""}|${incident.type || ""}|${incident.vitals?.spo2 ?? ""}`;
 
-      // Floating Victim Banner
-      const hasRecovered = (incident.vitals?.spo2 && incident.vitals.spo2 >= 95) || (incident as any).clinicalActions?.length > 0;
-      const banner = document.createElement("div");
-      banner.className = `whitespace-nowrap rounded-md px-2 py-0.5 text-[10px] font-black shadow-xl flex items-center gap-1.5 backdrop-blur-md mb-1.5 transition-all ${
-        hasRecovered
-          ? "bg-emerald-950/95 text-emerald-300 border border-emerald-400 z-30 ring-2 ring-emerald-500/50"
-          : isSelected
-          ? "bg-rose-600 text-white border-2 border-white scale-110 z-30 ring-2 ring-sky-400"
-          : "bg-[#0f172a]/95 text-rose-300 border border-rose-500/80 z-20"
-      }`;
-      // Safe DOM API (createElement + textContent) to prevent DOM XSS from untrusted incident.name / vitals
-      const iconSpan = document.createElement("span");
-      if (hasRecovered) {
-        iconSpan.textContent = "🩺";
-        banner.appendChild(iconSpan);
-        banner.appendChild(
-          document.createTextNode(` [ĐÃ SƠ CỨU & 115] ${String(incident.name || "")} · `),
-        );
-        const spo2Span = document.createElement("span");
-        spo2Span.className = "text-emerald-300 font-black";
-        spo2Span.textContent = `SpO2 ${incident.vitals?.spo2 || 96}%`;
-        banner.appendChild(spo2Span);
-      } else {
-        iconSpan.className = "animate-pulse";
-        iconSpan.textContent = "🚨";
-        banner.appendChild(iconSpan);
-        const labelPrefix = incident.type === "MEDICAL" ? "Y TẾ KHẨN" : "SOS";
-        banner.appendChild(
-          document.createTextNode(` [${labelPrefix}] ${String(incident.name || "")}`),
-        );
-        if (incident.vitals?.spo2) {
-          const spo2Span = document.createElement("span");
-          spo2Span.className = "text-amber-300 font-bold";
-          spo2Span.textContent = ` · SpO2 ${incident.vitals.spo2}%`;
-          banner.appendChild(spo2Span);
-        }
-      }
-      el.appendChild(banner);
+      upsertMarker(
+        `inc:${incident.id}`,
+        fp,
+        [incident.location!.lng, incident.location!.lat],
+        () => {
+          const el = document.createElement("div");
+          el.className = "relative flex flex-col items-center justify-center cursor-pointer select-none";
+          el.style.transform = "translate(-50%, -50%)";
 
-      // Core Marker Icon Container
-      const core = document.createElement("div");
-      core.className = "relative flex items-center justify-center";
-
-      // Multiple Radar Ripple Rings
-      const ring1 = document.createElement("span");
-      ring1.className = "absolute h-12 w-12 rounded-full bg-rose-500/40 animate-ping";
-      core.appendChild(ring1);
-
-      const ring2 = document.createElement("span");
-      ring2.className = "absolute h-8 w-8 rounded-full border-2 border-rose-400/80 bg-rose-500/20";
-      core.appendChild(ring2);
-
-      // Main SOS Center Dot
-      const centerBtn = document.createElement("button");
-      centerBtn.type = "button";
-      centerBtn.className = `relative flex h-8 w-8 items-center justify-center rounded-full border-2 border-white shadow-[0_0_15px_rgba(244,63,94,0.8)] font-black text-[11px] text-white transition-transform ${
-        isSelected ? "ring-4 ring-sky-400 scale-125" : ""
-      }`;
-      centerBtn.style.backgroundColor = markerColor(incident.type);
-      centerBtn.innerText = "SOS";
-      core.appendChild(centerBtn);
-
-      el.appendChild(core);
-      el.addEventListener("click", () => onSelect(incident.id));
-
-      const marker = new maplibregl.Marker({ element: el, anchor: "center" })
-        .setLngLat([incident.location!.lng, incident.location!.lat])
-        .addTo(map);
-
-      markersRef.current.push(marker);
-    }
-
-    // 2. Add Hero Radar Markers
-    if (showHeroes) {
-      for (const hero of heroes) {
-        const isDispatched = Boolean(hero.isDispatched || (hero as any).status === "ON_SCENE" || (hero as any).status === "DISPATCHED");
-        const isArrived = Boolean(hero.isArrived || (hero as any).status === "ON_SCENE");
-
-        const el = document.createElement("div");
-        el.className = "relative flex flex-col items-center justify-center cursor-pointer select-none";
-        el.style.transform = "translate(-50%, -50%)";
-
-        // If dispatched or arrived, show prominent mission banner
-        if (isDispatched) {
           const banner = document.createElement("div");
-          banner.className = `whitespace-nowrap rounded-md px-2 py-0.5 text-[10px] font-black shadow-2xl flex items-center gap-1 backdrop-blur-md mb-1 animate-pulse border ${
-            isArrived
-              ? "bg-emerald-950/95 text-emerald-300 border-emerald-400"
-              : "bg-sky-950/95 text-sky-300 border-sky-400"
+          banner.className = `whitespace-nowrap rounded-md px-2 py-0.5 text-[10px] font-black shadow-xl flex items-center gap-1.5 backdrop-blur-md mb-1.5 transition-all ${
+            hasRecovered
+              ? "bg-emerald-950/95 text-emerald-300 border border-emerald-400 z-30 ring-2 ring-emerald-500/50"
+              : isSelected
+              ? "bg-rose-600 text-white border-2 border-white scale-110 z-30 ring-2 ring-sky-400"
+              : "bg-[#0f172a]/95 text-rose-300 border border-rose-500/80 z-20"
           }`;
-          const heroIcon = document.createElement("span");
-          if (isArrived) {
-            heroIcon.textContent = "🩺";
-            banner.appendChild(heroIcon);
+          // Safe DOM API (createElement + textContent) to prevent DOM XSS from untrusted incident.name / vitals
+          const iconSpan = document.createElement("span");
+          if (hasRecovered) {
+            iconSpan.textContent = "🩺";
+            banner.appendChild(iconSpan);
             banner.appendChild(
-              document.createTextNode(
-                ` [HIỆP SĨ ĐÃ ĐẾN] ${String(hero.name || "")} · Đang ép tim CPR & Garô`,
-              ),
+              document.createTextNode(` [ĐÃ SƠ CỨU & 115] ${String(incident.name || "")} · `),
             );
+            const spo2Span = document.createElement("span");
+            spo2Span.className = "text-emerald-300 font-black";
+            spo2Span.textContent = `SpO2 ${incident.vitals?.spo2 || 96}%`;
+            banner.appendChild(spo2Span);
           } else {
-            heroIcon.textContent = "🏃";
-            banner.appendChild(heroIcon);
-            const distLabel = (hero as any).distanceMeters ?? "gần";
+            iconSpan.className = "animate-pulse";
+            iconSpan.textContent = "🚨";
+            banner.appendChild(iconSpan);
+            const labelPrefix = incident.type === "MEDICAL" ? "Y TẾ KHẨN" : "SOS";
             banner.appendChild(
-              document.createTextNode(
-                ` [HIỆP SĨ CẤP CỨU] ${String(hero.name || "")} · Đang chạy tới (${distLabel}m)`,
-              ),
+              document.createTextNode(` [${labelPrefix}] ${String(incident.name || "")}`),
             );
+            if (incident.vitals?.spo2) {
+              const spo2Span = document.createElement("span");
+              spo2Span.className = "text-amber-300 font-bold";
+              spo2Span.textContent = ` · SpO2 ${incident.vitals.spo2}%`;
+              banner.appendChild(spo2Span);
+            }
           }
           el.appendChild(banner);
-        }
 
-        const core = document.createElement("div");
-        core.className = "relative flex items-center justify-center";
+          const core = document.createElement("div");
+          core.className = "relative flex items-center justify-center";
 
-        if (isDispatched) {
-          const pingRing = document.createElement("span");
-          pingRing.className = `absolute h-10 w-10 rounded-full animate-ping ${
-            isArrived ? "bg-emerald-400/50" : "bg-sky-400/50"
+          const ring1 = document.createElement("span");
+          ring1.className = "absolute h-12 w-12 rounded-full bg-rose-500/40 animate-ping";
+          core.appendChild(ring1);
+
+          const ring2 = document.createElement("span");
+          ring2.className = "absolute h-8 w-8 rounded-full border-2 border-rose-400/80 bg-rose-500/20";
+          core.appendChild(ring2);
+
+          const centerBtn = document.createElement("button");
+          centerBtn.type = "button";
+          centerBtn.className = `relative flex h-8 w-8 items-center justify-center rounded-full border-2 border-white shadow-[0_0_15px_rgba(244,63,94,0.8)] font-black text-[11px] text-white transition-transform ${
+            isSelected ? "ring-4 ring-sky-400 scale-125" : ""
           }`;
-          core.appendChild(pingRing);
+          centerBtn.style.backgroundColor = markerColor(incident.type);
+          centerBtn.textContent = "SOS";
+          core.appendChild(centerBtn);
+
+          el.appendChild(core);
+          el.addEventListener("click", () => onSelect(incident.id));
+          return el;
+        },
+      );
+    }
+
+    // 2. Add / Diff Hero Radar Markers
+    if (showHeroes) {
+      for (const hero of heroes) {
+        if (!hero.location || typeof hero.location.lng !== "number" || typeof hero.location.lat !== "number") {
+          continue;
         }
+        const isDispatched = Boolean(
+          hero.isDispatched || (hero as any).status === "ON_SCENE" || (hero as any).status === "DISPATCHED",
+        );
+        const isArrived = Boolean(hero.isArrived || (hero as any).status === "ON_SCENE");
+        const distLabel = (hero as any).distanceMeters ?? "gần";
+        const heroKey = `hero:${String((hero as any).id || (hero as any)._id || hero.name)}`;
+        const fp = `hero|${isDispatched ? 1 : 0}|${isArrived ? 1 : 0}|${hero.name || ""}|${distLabel}|${hero.trustScore ?? ""}|${hero.statusLabel || ""}`;
 
-        const dot = document.createElement("div");
-        dot.className = `flex items-center justify-center rounded-full border-2 border-white shadow-xl text-white font-bold transition-all ${
-          isDispatched
-            ? "h-7 w-7 text-xs bg-emerald-500 ring-4 ring-emerald-400/60 scale-110"
-            : "h-4 w-4 bg-emerald-600 border-emerald-200"
-        }`;
-        dot.title = `${hero.name} (Hiệp sĩ - ⭐${hero.trustScore}) - ${hero.statusLabel || "Sẵn sàng"}`;
-        dot.innerText = isDispatched ? (isArrived ? "🩺" : "🏃") : "";
-        core.appendChild(dot);
+        upsertMarker(heroKey, fp, [hero.location.lng, hero.location.lat], () => {
+          const el = document.createElement("div");
+          el.className = "relative flex flex-col items-center justify-center cursor-pointer select-none";
+          el.style.transform = "translate(-50%, -50%)";
 
-        el.appendChild(core);
+          if (isDispatched) {
+            const banner = document.createElement("div");
+            banner.className = `whitespace-nowrap rounded-md px-2 py-0.5 text-[10px] font-black shadow-2xl flex items-center gap-1 backdrop-blur-md mb-1 animate-pulse border ${
+              isArrived
+                ? "bg-emerald-950/95 text-emerald-300 border-emerald-400"
+                : "bg-sky-950/95 text-sky-300 border-sky-400"
+            }`;
+            const heroIcon = document.createElement("span");
+            if (isArrived) {
+              heroIcon.textContent = "🩺";
+              banner.appendChild(heroIcon);
+              banner.appendChild(
+                document.createTextNode(
+                  ` [HIỆP SĨ ĐÃ ĐẾN] ${String(hero.name || "")} · Đang ép tim CPR & Garô`,
+                ),
+              );
+            } else {
+              heroIcon.textContent = "🏃";
+              banner.appendChild(heroIcon);
+              banner.appendChild(
+                document.createTextNode(
+                  ` [HIỆP SĨ CẤP CỨU] ${String(hero.name || "")} · Đang chạy tới (${distLabel}m)`,
+                ),
+              );
+            }
+            el.appendChild(banner);
+          }
 
-        const marker = new maplibregl.Marker({ element: el, anchor: "center" })
-          .setLngLat([hero.location.lng, hero.location.lat])
-          .addTo(map);
+          const core = document.createElement("div");
+          core.className = "relative flex items-center justify-center";
 
-        markersRef.current.push(marker);
+          if (isDispatched) {
+            const pingRing = document.createElement("span");
+            pingRing.className = `absolute h-10 w-10 rounded-full animate-ping ${
+              isArrived ? "bg-emerald-400/50" : "bg-sky-400/50"
+            }`;
+            core.appendChild(pingRing);
+          }
+
+          const dot = document.createElement("div");
+          dot.className = `flex items-center justify-center rounded-full border-2 border-white shadow-xl text-white font-bold transition-all ${
+            isDispatched
+              ? "h-7 w-7 text-xs bg-emerald-500 ring-4 ring-emerald-400/60 scale-110"
+              : "h-4 w-4 bg-emerald-600 border-emerald-200"
+          }`;
+          dot.title = `${hero.name} (Hiệp sĩ - ⭐${hero.trustScore}) - ${hero.statusLabel || "Sẵn sàng"}`;
+          dot.textContent = isDispatched ? (isArrived ? "🩺" : "🏃") : "";
+          core.appendChild(dot);
+
+          el.appendChild(core);
+          return el;
+        });
       }
     }
 
-    // 3. Add Safe Haven Markers
+    // 3. Add / Diff Safe Haven Markers
     if (showSafeHavens) {
       for (const haven of safeHavens) {
-        const el = document.createElement("div");
-        el.className = `flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white text-[9px] font-bold text-white shadow ${
-          haven.type === "HOSPITAL" ? "bg-rose-600" : haven.type === "POLICE" ? "bg-blue-600" : "bg-amber-600"
-        }`;
-        el.innerText = haven.type === "HOSPITAL" ? "+" : haven.type === "POLICE" ? "P" : "K";
-        el.title = `${haven.name} (${haven.typeLabel})`;
+        if (!haven.location || typeof haven.location.lng !== "number" || typeof haven.location.lat !== "number") {
+          continue;
+        }
+        const havenKey = `haven:${String((haven as any).id || (haven as any)._id || haven.name)}`;
+        const fp = `haven|${haven.type}|${haven.name}|${haven.typeLabel || ""}`;
 
-        const marker = new maplibregl.Marker({ element: el, anchor: "center" })
-          .setLngLat([haven.location.lng, haven.location.lat])
-          .addTo(map);
-
-        markersRef.current.push(marker);
+        upsertMarker(havenKey, fp, [haven.location.lng, haven.location.lat], () => {
+          const el = document.createElement("div");
+          el.className = `flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white text-[9px] font-bold text-white shadow ${
+            haven.type === "HOSPITAL" ? "bg-rose-600" : haven.type === "POLICE" ? "bg-blue-600" : "bg-amber-600"
+          }`;
+          el.textContent = haven.type === "HOSPITAL" ? "+" : haven.type === "POLICE" ? "P" : "K";
+          el.title = `${haven.name} (${haven.typeLabel})`;
+          return el;
+        });
       }
     }
 
-    // 4. Add Community Hazard Markers
+    // 4. Add / Diff Community Hazard Markers
     if (showHazards) {
       for (const hazard of hazards) {
         if (!hazard.lat || !hazard.lng) continue;
-        const el = document.createElement("div");
-        el.className =
-          "relative flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-amber-300 bg-amber-600 text-white shadow-lg cursor-pointer";
-        el.title = `[HIỂM HỌA] ${hazard.title} (${hazard.address}) - ${hazard.confirmCount} xác nhận`;
+        const hazardKey = `hazard:${String((hazard as any).id || (hazard as any)._id || `${hazard.lat},${hazard.lng}`)}`;
+        const fp = `hazard|${hazard.status}|${hazard.title}|${hazard.confirmCount}`;
 
-        const iconSpan = document.createElement("span");
-        iconSpan.className = "text-[10px] font-bold";
-        iconSpan.innerText = "⚠";
-        el.appendChild(iconSpan);
+        upsertMarker(hazardKey, fp, [hazard.lng, hazard.lat], () => {
+          const el = document.createElement("div");
+          el.className =
+            "relative flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-amber-300 bg-amber-600 text-white shadow-lg cursor-pointer";
+          el.title = `[HIỂM HỌA] ${hazard.title} (${hazard.address}) - ${hazard.confirmCount} xác nhận`;
 
-        if (hazard.status === "ACTIVE") {
-          const pulse = document.createElement("span");
-          pulse.className = "absolute -inset-1 rounded-full border border-amber-400 opacity-60 animate-ping";
-          el.appendChild(pulse);
-        }
+          const iconSpan = document.createElement("span");
+          iconSpan.className = "text-[10px] font-bold";
+          iconSpan.textContent = "⚠";
+          el.appendChild(iconSpan);
 
-        const marker = new maplibregl.Marker({ element: el, anchor: "center" })
-          .setLngLat([hazard.lng, hazard.lat])
-          .addTo(map);
+          if (hazard.status === "ACTIVE") {
+            const pulse = document.createElement("span");
+            pulse.className = "absolute -inset-1 rounded-full border border-amber-400 opacity-60 animate-ping";
+            el.appendChild(pulse);
+          }
+          return el;
+        });
+      }
+    }
 
-        markersRef.current.push(marker);
+    // Remove markers that are no longer present in active layers
+    for (const [key, entry] of markersRef.current.entries()) {
+      if (!nextKeys.has(key)) {
+        entry.marker.remove();
+        markersRef.current.delete(key);
       }
     }
   }, [locatedIncidents, heroes, safeHavens, hazards, showHeroes, showSafeHavens, showHazards, selectedId, onSelect]);

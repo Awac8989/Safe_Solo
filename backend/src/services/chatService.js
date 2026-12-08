@@ -1,4 +1,5 @@
 const path = require('path');
+const mongoose = require('mongoose');
 
 const ChatRoom = require('../models/ChatRoom');
 const Message = require('../models/Message');
@@ -1541,9 +1542,60 @@ class ChatService {
     const peerMap = new Map(fetchedUsers.map((u) => [String(u._id), u]));
     const nowMs = Date.now();
 
+    // Nhóm 56: Batch-aggregate last message & unread count across all rooms (2 queries instead of 2*N)
+    const roomIds = allRooms.map((r) => r._id).filter(Boolean);
+    const canBatchAggregate =
+      roomIds.length > 0 &&
+      typeof Message.aggregate === 'function' &&
+      (mongoose.connection.readyState === 1 || Message.aggregate !== mongoose.Model.aggregate);
+
+    let lastMsgByRoomId = null;
+    let unreadByRoomId = null;
+
+    if (canBatchAggregate) {
+      try {
+        const unreadOr = allRooms.map((room) => {
+          const lr = getUserLastReadAt(room, cleanUserId);
+          return lr
+            ? { roomId: room._id, createdAt: { $gt: lr } }
+            : { roomId: room._id };
+        });
+
+        const [lastRows, unreadRows] = await Promise.all([
+          Message.aggregate([
+            { $match: { roomId: { $in: roomIds } } },
+            { $sort: { createdAt: -1 } },
+            { $group: { _id: '$roomId', lastMsg: { $first: '$$ROOT' } } },
+          ]),
+          Message.aggregate([
+            {
+              $match: {
+                senderId: { $ne: cleanUserId },
+                messageType: { $ne: 'SYSTEM' },
+                $or: unreadOr,
+              },
+            },
+            { $group: { _id: '$roomId', count: { $sum: 1 } } },
+          ]),
+        ]);
+
+        lastMsgByRoomId = new Map(
+          (Array.isArray(lastRows) ? lastRows : []).map((row) => [String(row._id), row.lastMsg || null]),
+        );
+        unreadByRoomId = new Map(
+          (Array.isArray(unreadRows) ? unreadRows : []).map((row) => [String(row._id), Number(row.count || 0)]),
+        );
+      } catch (_aggErr) {
+        lastMsgByRoomId = null;
+        unreadByRoomId = null;
+      }
+    }
+
     const enrichedRooms = await Promise.all(
       allRooms.map(async (room) => {
-        const lastRaw = await Message.findOne({ roomId: room._id }).sort({ createdAt: -1 }).lean();
+        const lastRaw = lastMsgByRoomId
+          ? (lastMsgByRoomId.get(String(room._id)) || null)
+          : await Message.findOne({ roomId: room._id }).sort({ createdAt: -1 }).lean();
         const lastDecoded = lastRaw
           ? { ...lastRaw, ...decryptMessagePayload(lastRaw) }
           : null;
@@ -1618,15 +1670,20 @@ class ChatService {
             : room.title || (isIncident ? 'Phòng Cứu Hộ SOS' : 'Gia đình SafeSolo');
 
         const lastReadAt = getUserLastReadAt(room, cleanUserId);
-        const unreadFilter = {
-          roomId: room._id,
-          senderId: { $ne: cleanUserId },
-          messageType: { $ne: 'SYSTEM' },
-        };
-        if (lastReadAt) {
-          unreadFilter.createdAt = { $gt: lastReadAt };
+        let unreadCount = 0;
+        if (unreadByRoomId) {
+          unreadCount = unreadByRoomId.get(String(room._id)) || 0;
+        } else {
+          const unreadFilter = {
+            roomId: room._id,
+            senderId: { $ne: cleanUserId },
+            messageType: { $ne: 'SYSTEM' },
+          };
+          if (lastReadAt) {
+            unreadFilter.createdAt = { $gt: lastReadAt };
+          }
+          unreadCount = await Message.countDocuments(unreadFilter);
         }
-        const unreadCount = await Message.countDocuments(unreadFilter);
 
         return {
           ...room,

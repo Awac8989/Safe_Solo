@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:tflite_flutter/tflite_flutter.dart';
 import 'api_service.dart';
 import 'watch_sync_manager.dart';
 
@@ -136,9 +135,6 @@ class EdgeMlSuiteService {
   static const String journeyMetaAsset =
       'assets/models/safesolo_journey_anomaly_metadata.json';
 
-  Interpreter? _fallInterpreter;
-  Interpreter? _journeyInterpreter;
-
   _MlpWeights? _fallWeights;
   _MlpWeights? _journeyWeights;
 
@@ -153,11 +149,10 @@ class EdgeMlSuiteService {
   String _journeyBackend = 'UNINITIALIZED';
   bool _initialized = false;
 
-  bool get isFallNativeLoaded => _fallInterpreter != null;
-  bool get isJourneyNativeLoaded => _journeyInterpreter != null;
-  bool get isFallModelReady => _fallInterpreter != null || _fallWeights != null;
-  bool get isJourneyModelReady =>
-      _journeyInterpreter != null || _journeyWeights != null;
+  bool get isFallNativeLoaded => false;
+  bool get isJourneyNativeLoaded => false;
+  bool get isFallModelReady => _fallWeights != null;
+  bool get isJourneyModelReady => _journeyWeights != null;
   String get fallBackend => _fallBackend;
   String get journeyBackend => _journeyBackend;
 
@@ -198,19 +193,11 @@ class EdgeMlSuiteService {
         _fallImputeMedians =
             medians.map((e) => (e as num).toDouble()).toList();
       }
-      if (_fallWeights != null && _fallBackend == 'UNINITIALIZED') {
+      if (_fallWeights != null) {
         _fallBackend = 'DART_MLP_WEIGHTS';
       }
     } catch (e) {
       debugPrint('[EdgeMlSuite] ML-1 metadata load failed: $e');
-    }
-
-    try {
-      _fallInterpreter = await Interpreter.fromAsset(fallModelAsset);
-      _fallBackend = 'TFLITE_C_NATIVE';
-      debugPrint('[EdgeMlSuite] Native TFLite ML-1 Fall 5-Class loaded (5308 bytes).');
-    } catch (e) {
-      debugPrint('[EdgeMlSuite] ML-1 Native TFLite unavailable ($e). Backend=$_fallBackend.');
     }
   }
 
@@ -233,19 +220,11 @@ class EdgeMlSuiteService {
             .map((e) => (e as num).toDouble())
             .toList();
       }
-      if (_journeyWeights != null && _journeyBackend == 'UNINITIALIZED') {
+      if (_journeyWeights != null) {
         _journeyBackend = 'DART_MLP_WEIGHTS';
       }
     } catch (e) {
       debugPrint('[EdgeMlSuite] ML-2 metadata load failed: $e');
-    }
-
-    try {
-      _journeyInterpreter = await Interpreter.fromAsset(journeyModelAsset);
-      _journeyBackend = 'TFLITE_C_NATIVE';
-      debugPrint('[EdgeMlSuite] Native TFLite ML-2 Journey Risk loaded (3492 bytes).');
-    } catch (e) {
-      debugPrint('[EdgeMlSuite] ML-2 Native TFLite unavailable ($e). Backend=$_journeyBackend.');
     }
   }
 
@@ -303,13 +282,7 @@ class EdgeMlSuiteService {
     List<double> probs;
     String usedBackend = _fallBackend;
 
-    if (_fallInterpreter != null) {
-      final input = [x];
-      final output = [List<double>.filled(5, 0.0)];
-      _fallInterpreter!.run(input, output);
-      probs = output[0];
-      usedBackend = 'TFLITE_C_NATIVE';
-    } else if (_fallWeights != null) {
+    if (_fallWeights != null) {
       probs = _runMlpSoftmax(x, _fallWeights!);
       usedBackend = 'DART_MLP_WEIGHTS';
     } else {
@@ -374,13 +347,7 @@ class EdgeMlSuiteService {
     double prob;
     String usedBackend = _journeyBackend;
 
-    if (_journeyInterpreter != null) {
-      final input = [x];
-      final output = [List<double>.filled(1, 0.0)];
-      _journeyInterpreter!.run(input, output);
-      prob = output[0][0].clamp(0.0, 1.0);
-      usedBackend = 'TFLITE_C_NATIVE';
-    } else if (_journeyWeights != null) {
+    if (_journeyWeights != null) {
       prob = _runMlpSigmoid(x, _journeyWeights!);
       usedBackend = 'DART_MLP_WEIGHTS';
     } else {

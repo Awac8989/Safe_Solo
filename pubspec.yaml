@@ -58,7 +58,6 @@ dependencies:
   flutter_blue_plus: ^2.3.12
   socket_io_client: ^3.1.6
   home_widget: ^0.10.0
-  tflite_flutter: ^0.12.1
   connectivity_plus: ^7.3.1
   video_player: ^2.9.2
   flutter_webrtc: ^0.14.2

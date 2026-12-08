@@ -633,6 +633,7 @@ class AuthService {
     try {
       const resp = await fetch(
         `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+        { signal: AbortSignal.timeout(8000) },
       );
       if (!resp.ok) {
         throw new AppError('Google ID Token không hợp lệ hoặc đã hết hạn.', 401);

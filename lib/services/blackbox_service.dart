@@ -11,6 +11,8 @@ import 'package:record/record.dart';
 import 'api_service.dart';
 import 'offline_sync_engine.dart';
 
+String _encodeBlackboxBase64Isolate(Uint8List bytes) => base64Encode(bytes);
+
 /// Dịch vụ Hộp đen Bằng chứng Thực địa (Real Emergency Blackbox Service)
 /// Thu âm thanh môi trường thật (AudioRecorder), chụp khung hình Camera2 im lặng (Native Android),
 /// kèm bộ đệm cảm biến 30 giây trước sự cố (Pre-Event Sensor Ring Buffer) và tự đẩy OfflineSyncEngine khi rớt mạng.
@@ -113,7 +115,9 @@ class BlackboxService {
       if (pathToRead != null && File(pathToRead).existsSync()) {
         final bytes = await File(pathToRead).readAsBytes();
         if (bytes.isNotEmpty && bytes.length < 2 * 1024 * 1024) {
-          return base64Encode(bytes);
+          return bytes.length > 32 * 1024
+              ? await compute(_encodeBlackboxBase64Isolate, bytes)
+              : base64Encode(bytes);
         }
       }
     } catch (e) {

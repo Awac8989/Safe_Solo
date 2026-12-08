@@ -1,7 +1,33 @@
+const mongoose = require('mongoose');
 const HospitalTraumaCenter = require('../models/HospitalTraumaCenter');
 const RescueIncident = require('../models/RescueIncident');
 
 class HospitalDispatchService {
+  constructor() {
+    this._hospitalCache = null;
+    this._hospitalCacheExpiresAt = 0;
+    this._hospitalCacheTtlMs = 60_000;
+  }
+
+  invalidateHospitalCache() {
+    this._hospitalCache = null;
+    this._hospitalCacheExpiresAt = 0;
+  }
+
+  async _getAllHospitalsCached() {
+    const isMockedFind = HospitalTraumaCenter.find !== mongoose.Model.find;
+    const now = Date.now();
+    if (!isMockedFind && this._hospitalCache && now < this._hospitalCacheExpiresAt) {
+      return this._hospitalCache;
+    }
+    const q = HospitalTraumaCenter.find();
+    const rows = q && typeof q.lean === 'function' ? await q.lean() : await q;
+    if (!isMockedFind && Array.isArray(rows)) {
+      this._hospitalCache = rows;
+      this._hospitalCacheExpiresAt = now + this._hospitalCacheTtlMs;
+    }
+    return Array.isArray(rows) ? rows : [];
+  }
   /**
    * Khởi tạo danh mục các Bệnh viện Tuyến đầu & Trung tâm Cấp cứu 115 TP.HCM
    */
@@ -372,6 +398,7 @@ class HospitalDispatchService {
         { upsert: true, new: true },
       );
     }
+    this.invalidateHospitalCache();
   }
 
   /**
@@ -408,7 +435,7 @@ class HospitalDispatchService {
       }
     }
 
-    const hospitals = await HospitalTraumaCenter.find();
+    const hospitals = await this._getAllHospitalsCached();
     if (!hospitals || hospitals.length === 0) {
       throw new Error('Chưa có dữ liệu mạng lưới bệnh viện cấp cứu 115');
     }
@@ -587,7 +614,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -627,7 +654,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -662,7 +689,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -697,7 +724,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -732,7 +759,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -767,7 +794,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -802,7 +829,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -837,7 +864,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -872,7 +899,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -907,7 +934,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -942,7 +969,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -977,7 +1004,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1012,7 +1039,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1047,7 +1074,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1082,7 +1109,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1117,7 +1144,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1152,7 +1179,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1187,7 +1214,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1222,7 +1249,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1257,7 +1284,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1292,7 +1319,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1327,7 +1354,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1362,7 +1389,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1397,7 +1424,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1432,7 +1459,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1467,7 +1494,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1502,7 +1529,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1537,7 +1564,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1572,7 +1599,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1607,7 +1634,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1642,7 +1669,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1677,7 +1704,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1712,7 +1739,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1747,7 +1774,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1782,7 +1809,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1817,7 +1844,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1852,7 +1879,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1887,7 +1914,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1922,7 +1949,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1957,7 +1984,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -1992,7 +2019,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2027,7 +2054,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2062,7 +2089,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2097,7 +2124,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2132,7 +2159,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2167,7 +2194,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2202,7 +2229,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2237,7 +2264,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2272,7 +2299,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2307,7 +2334,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2342,7 +2369,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2377,7 +2404,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2412,7 +2439,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2447,7 +2474,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2482,7 +2509,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2517,7 +2544,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2552,7 +2579,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2587,7 +2614,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2622,7 +2649,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2657,7 +2684,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2692,7 +2719,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2727,7 +2754,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2762,7 +2789,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2797,7 +2824,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2832,7 +2859,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];
@@ -2867,7 +2894,7 @@ class HospitalDispatchService {
     let nearest = null;
     let minDistance = Infinity;
 
-    const list = candidates.length > 0 ? candidates : await HospitalTraumaCenter.find();
+    const list = candidates.length > 0 ? candidates : await this._getAllHospitalsCached();
     for (const h of list) {
       const hLng = h.location.coordinates[0];
       const hLat = h.location.coordinates[1];

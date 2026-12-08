@@ -1745,13 +1745,13 @@ class MainActivity : FlutterActivity() {
             }
         }
         stepCounterSensor?.let {
-            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_UI)
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         stepDetectorSensor?.let {
-            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_UI)
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         spo2Sensor?.let {
-            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_FASTEST)
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         offbodySensor?.let {
             sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
@@ -1766,7 +1766,7 @@ class MainActivity : FlutterActivity() {
             sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         rotationVectorSensor?.let {
-            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_UI)
+            sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         heartBeatSensor?.let {
             sm.registerListener(sensorEventListener, it, SensorManager.SENSOR_DELAY_NORMAL)

@@ -12,6 +12,8 @@ import '../core/constants.dart';
 import 'cpr_metronome_service.dart';
 import 'watch_sync_manager.dart';
 
+String _encodeBase64Isolate(Uint8List bytes) => base64Encode(bytes);
+
 /// ============================================================================
 /// SAFESOLO - FIELD WEBRTC & AUDIO PTT SERVICE (HIỆP SĨ A71 <-> BÁC SĨ 115)
 /// Tận dụng Socket.IO trên Backend (:4000) làm signaling WebRTC & Audio PTT:
@@ -339,6 +341,9 @@ class FieldWebRtcService extends ChangeNotifier {
         final bytes = await File(pathToSend).readAsBytes();
         if (bytes.isNotEmpty && bytes.length < 2 * 1024 * 1024) {
           _pttChunksSent++;
+          final encodedChunk = bytes.length > 32 * 1024
+              ? await compute(_encodeBase64Isolate, bytes)
+              : base64Encode(bytes);
           _socket?.emit('ptt:audio_chunk', {
             'channelId': _roomId ?? 'channel_emergency_main',
             'roomId': _roomId,
@@ -347,7 +352,7 @@ class FieldWebRtcService extends ChangeNotifier {
             'role': 'hero',
             'chunkIndex': _pttChunksSent,
             'mimeType': 'audio/mp4',
-            'chunkBase64': base64Encode(bytes),
+            'chunkBase64': encodedChunk,
           });
         }
         unawaited(File(pathToSend).delete().catchError((_) => File(pathToSend)));
@@ -380,6 +385,9 @@ class FieldWebRtcService extends ChangeNotifier {
         final bytes = await File(pathToRead).readAsBytes();
         if (bytes.isNotEmpty && bytes.length < 2 * 1024 * 1024) {
           _pttChunksSent++;
+          final encodedChunk = bytes.length > 32 * 1024
+              ? await compute(_encodeBase64Isolate, bytes)
+              : base64Encode(bytes);
           _socket?.emit('ptt:audio_chunk', {
             'channelId': _roomId ?? 'channel_emergency_main',
             'roomId': _roomId,
@@ -388,7 +396,7 @@ class FieldWebRtcService extends ChangeNotifier {
             'role': 'hero',
             'chunkIndex': _pttChunksSent,
             'mimeType': 'audio/mp4',
-            'chunkBase64': base64Encode(bytes),
+            'chunkBase64': encodedChunk,
           });
         }
         unawaited(File(pathToRead).delete().catchError((_) => File(pathToRead)));

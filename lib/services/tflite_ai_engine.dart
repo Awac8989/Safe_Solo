@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:tflite_flutter/tflite_flutter.dart';
 
 /// ---------------------------------------------------------------------------
 /// CÁC TẦNG NGUY CƠ THÍCH ỨNG SINH HỌC & NGỮ CẢNH (ADAPTIVE RISK LEVELS)
@@ -61,7 +60,6 @@ class TfLiteAiEngine {
   TfLiteAiEngine._();
   static final TfLiteAiEngine instance = TfLiteAiEngine._();
 
-  Interpreter? _interpreter;
   bool _isInitialized = false;
   bool _weightsLoaded = false;
   String _executionBackend = 'HEURISTIC_STANDBY';
@@ -76,8 +74,8 @@ class TfLiteAiEngine {
   List<List<double>>? _w2;
   List<double>? _b2;
 
-  bool get isNativeTfliteLoaded => _isInitialized && _interpreter != null;
-  bool get isAnyNeuralModelLoaded => isNativeTfliteLoaded || _weightsLoaded;
+  bool get isNativeTfliteLoaded => false;
+  bool get isAnyNeuralModelLoaded => _weightsLoaded;
   String get executionBackend => _executionBackend;
   double get lastRiskProbability => _lastRiskProbability;
   int get lastInferenceLatencyUs => _lastInferenceLatencyUs;
@@ -86,18 +84,9 @@ class TfLiteAiEngine {
   Future<void> initialize() async {
     if (_isInitialized && _weightsLoaded) return;
     await _loadMetadataWeights();
-    try {
-      _interpreter = await Interpreter.fromAsset('assets/models/safesolo_ai.tflite');
-      _isInitialized = true;
-      _executionBackend = 'TFLITE_C_NATIVE';
-      debugPrint('[TfLiteAiEngine] Native TFLite model loaded (${_modelMetadata['tfliteBytes'] ?? 2176} bytes).');
-    } catch (e) {
-      _isInitialized = false;
-      if (_weightsLoaded) {
-        _executionBackend = 'DART_MLP_WEIGHTS';
-      }
-      debugPrint('[TfLiteAiEngine] Native TFLite unavailable ($e). Backend=$_executionBackend.');
-    }
+    _isInitialized = _weightsLoaded;
+    _executionBackend = _weightsLoaded ? 'DART_MLP_WEIGHTS' : 'HEURISTIC_STANDBY';
+    debugPrint('[TfLiteAiEngine] Pure-Dart Float32 MLP initialized. Backend=$_executionBackend.');
   }
 
   Future<void> _loadMetadataWeights() async {
@@ -293,20 +282,6 @@ class TfLiteAiEngine {
       stillnessRatio,
     ];
     final sw = Stopwatch()..start();
-
-    if (_isInitialized && _interpreter != null) {
-      try {
-        final input = [features];
-        final output = List.generate(1, (_) => List<double>.filled(1, 0.0));
-        _interpreter!.run(input, output);
-        sw.stop();
-        _lastInferenceLatencyUs = sw.elapsedMicroseconds;
-        _lastRiskProbability = output[0][0].clamp(0.0, 1.0);
-        return _lastRiskProbability;
-      } catch (e) {
-        debugPrint('[TfLiteAiEngine] Native TFLite run failed ($e).');
-      }
-    }
 
     if (_weightsLoaded) {
       final prob = _runDartMlpForward(features);

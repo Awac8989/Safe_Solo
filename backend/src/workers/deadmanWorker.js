@@ -1,3 +1,4 @@
+const redis = require('../config/redis');
 const User = require('../models/User');
 const SecuritySetting = require('../models/SecuritySetting');
 const { triggerSosForUser } = require('../services/sosService');
@@ -79,10 +80,33 @@ async function checkAndSendDailyMedicationReminders(now = new Date()) {
   return sentCount;
 }
 
+async function acquireLock(lockKey, ttlMs = 55000, redisClient = redis) {
+  if (!redisClient) return true;
+  try {
+    const result = await redisClient.set(lockKey, 'locked', 'NX', 'PX', ttlMs);
+    return result === 'OK';
+  } catch (_err) {
+    return true;
+  }
+}
+
+async function releaseLock(lockKey, redisClient = redis) {
+  if (!redisClient) return;
+  try {
+    await redisClient.del(lockKey);
+  } catch (_err) {
+    // ignore release errors
+  }
+}
+
 function startDeadManWorker(io) {
   const workerInterval = Number(process.env.WORKER_INTERVAL_MS || 60000);
 
   setInterval(async () => {
+    const lockKey = 'safesolo:lock:deadman_sweep';
+    const lockTtlMs = Math.max(workerInterval - 5000, 15000);
+    const locked = await acquireLock(lockKey, lockTtlMs);
+    if (!locked) return;
     try {
       // 1. Kiểm tra và xử lý khẩn cấp các hành trình lộ trình quá hạn & lệch tuyến >30s không phản hồi
       try {
@@ -109,6 +133,11 @@ function startDeadManWorker(io) {
         checkinEnabled: { $ne: false },
       }).sort({ updatedAt: -1 });
       const now = new Date();
+      const userIds = users.map((u) => u._id);
+      const securityDocs = userIds.length
+        ? await SecuritySetting.find({ userId: { $in: userIds } })
+        : [];
+      const securityByUserId = new Map(securityDocs.map((s) => [String(s.userId), s]));
 
       for (const userDoc of users) {
         const user = mapUserDoc(userDoc);
@@ -155,8 +184,8 @@ function startDeadManWorker(io) {
           continue;
         }
 
-        // Auto-wipe kiểm tra định kỳ theo SecuritySetting
-        const security = await SecuritySetting.findOne({ userId: user._id });
+        // Auto-wipe kiểm tra định kỳ theo SecuritySetting (batch-loaded)
+        const security = securityByUserId.get(String(user._id)) || null;
         if (
           security?.autoWipeDays > 0 &&
           user.lastCheckinTime &&
@@ -405,6 +434,8 @@ function startDeadManWorker(io) {
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('DeadMan worker failed:', error.message);
+    } finally {
+      await releaseLock(lockKey);
     }
   }, workerInterval);
 
@@ -412,4 +443,9 @@ function startDeadManWorker(io) {
   console.log(`DeadMan worker (Nhóm 27 Smart 4-Tier Policy) started, interval=${workerInterval}ms`);
 }
 
-module.exports = { startDeadManWorker, checkAndSendDailyMedicationReminders };
+module.exports = {
+  startDeadManWorker,
+  checkAndSendDailyMedicationReminders,
+  acquireLock,
+  releaseLock,
+};

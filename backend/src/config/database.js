@@ -10,6 +10,10 @@ async function $connect() {
   const mongoUri = process.env.MONGODB_URI || defaultUri;
   await mongoose.connect(mongoUri, {
     dbName: process.env.MONGODB_DB_NAME || 'Safesolo',
+    maxPoolSize: 20,
+    minPoolSize: 2,
+    serverSelectionTimeoutMS: 5000,
+    socketTimeoutMS: 45000,
   });
   return mongoose.connection;
 }
