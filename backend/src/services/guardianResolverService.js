@@ -31,36 +31,98 @@ function getPhoneLookupVariants(rawPhone) {
   return [...out];
 }
 
+function isPrivateOrLoopbackHost(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return true;
+  let host = raw;
+  try {
+    const parsed = new URL(raw.includes('://') ? raw : `https://${raw}`);
+    host = parsed.hostname || '';
+  } catch (_) {
+    host = raw
+      .replace(/^[a-z]+:\/\//i, '')
+      .split('/')[0]
+      .replace(/:\d+$/, '');
+  }
+  host = host.replace(/^\[|\]$/g, '').trim().toLowerCase();
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.')
+  ) {
+    return true;
+  }
+  const m172 = /^172\.(\d{1,3})\./.exec(host);
+  if (m172) {
+    const secondOctet = Number(m172[1]);
+    if (secondOctet >= 16 && secondOctet <= 31) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeSiteAddressToUrl(rawSite) {
+  const clean = String(rawSite || '').trim().replace(/\/+$/, '');
+  if (!clean || clean.startsWith(':')) return '';
+  if (isPrivateOrLoopbackHost(clean)) return '';
+  return /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
+}
+
+let _warnedMissingProdPublicUrl = false;
+
 function getPublicWebBaseUrl(overrideUrl = null) {
-  const envUrl = String(
-    overrideUrl || process.env.WEB_ADMIN_PUBLIC_URL || process.env.PUBLIC_WEB_URL || '',
-  )
-    .trim()
-    .replace(/\/+$/, '');
-  if (envUrl && !envUrl.includes('localhost') && !envUrl.includes('127.0.0.1')) {
-    return envUrl;
+  const isProd = String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+  const candidates = [
+    overrideUrl,
+    process.env.PUBLIC_WEB_URL,
+    process.env.WEB_ADMIN_PUBLIC_URL,
+    normalizeSiteAddressToUrl(process.env.SAFESOLO_SITE_ADDRESS),
+  ]
+    .map((v) => String(v || '').trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  if (isProd) {
+    const validProd = candidates.find((url) => !isPrivateOrLoopbackHost(url));
+    if (validProd) return validProd;
+    if (!_warnedMissingProdPublicUrl) {
+      _warnedMissingProdPublicUrl = true;
+      console.warn('[SafeSolo] PUBLIC_WEB_URL is not configured in production');
+    }
+    return '';
+  }
+
+  const nonLoopback = candidates.find(
+    (url) => !url.includes('localhost') && !url.includes('127.0.0.1'),
+  );
+  if (nonLoopback) {
+    return nonLoopback;
   }
 
   try {
     const nets = os.networkInterfaces();
-    const candidates = [];
+    const candidatesIp = [];
     for (const iface of Object.values(nets)) {
       for (const info of iface || []) {
         if (info.family === 'IPv4' && !info.internal && info.address) {
-          candidates.push(info.address);
+          candidatesIp.push(info.address);
         }
       }
     }
     const preferred =
-      candidates.find((ip) => ip.startsWith('192.168.')) ||
-      candidates.find((ip) => ip.startsWith('10.')) ||
-      candidates[0];
+      candidatesIp.find((ip) => ip.startsWith('192.168.')) ||
+      candidatesIp.find((ip) => ip.startsWith('10.')) ||
+      candidatesIp[0];
     if (preferred) {
       return `http://${preferred}:5173`;
     }
   } catch (_) {}
 
-  return envUrl || 'http://localhost:5173';
+  return candidates[0] || 'http://localhost:5173';
 }
 
 /**

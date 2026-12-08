@@ -3,6 +3,7 @@ const { assertProductionSecretsOrExit } = require('./src/config/securityEnv');
 assertProductionSecretsOrExit();
 const express = require('express');
 const os = require('os');
+const { execSync } = require('child_process');
 const { createServer } = require('http');
 const cors = require('cors');
 const path = require('path');
@@ -12,6 +13,7 @@ const helmet = require('helmet');
 const mongoose = require('mongoose');
 const { initializeSocket } = require('./src/sockets/socketServer');
 const { resolveCorsOrigin } = require('./src/lib/corsConfig');
+const { getPublicWebBaseUrl } = require('./src/services/guardianResolverService');
 const { errorHandler, notFoundHandler } = require('./src/middleware/errorHandler');
 const database = require('./src/config/database');
 const redisClient = require('./src/config/redis');
@@ -103,15 +105,35 @@ function getLanIpv4Addresses() {
   return [...new Set(ips)];
 }
 
+function resolveBuildSha() {
+  const envSha = String(process.env.BUILD_SHA || process.env.GIT_SHA || '').trim();
+  if (envSha) return envSha;
+  try {
+    const gitSha = execSync('git rev-parse --short HEAD', {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+    if (gitSha) return gitSha;
+  } catch (_) {}
+  return 'unknown';
+}
+
+const RESOLVED_BUILD_SHA = resolveBuildSha();
+
 function buildHealthPayload() {
   const dbReady = mongoose.connection.readyState === 1;
   const mem = process.memoryUsage();
-  const lanIps = getLanIpv4Addresses();
+  const isProd = String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+  const lanIps = isProd ? [] : getLanIpv4Addresses();
   return {
     success: true,
     status: dbReady ? 'ok' : 'degraded',
     message: 'SafeSolo Backend is running',
     environment: process.env.NODE_ENV || 'development',
+    buildSha: RESOLVED_BUILD_SHA,
+    securityHardeningLevel: 'nhom59-hardened',
+    publicWebUrl: getPublicWebBaseUrl() || null,
     uptimeSeconds: Math.round(process.uptime()),
     memoryRssMb: Math.round(mem.rss / 1024 / 1024),
     lanIps,
@@ -130,15 +152,19 @@ function buildHealthPayload() {
   };
 }
 
+function isStrictHealthQuery(query) {
+  return query?.strict === '1' || query?.strict === 'true';
+}
+
 app.get('/health', (req, res) => {
   const payload = buildHealthPayload();
-  const statusCode = req.query.strict === '1' && !payload.database.connected ? 503 : 200;
+  const statusCode = isStrictHealthQuery(req.query) && !payload.database.connected ? 503 : 200;
   res.status(statusCode).json(payload);
 });
 
 app.get('/api/health', (req, res) => {
   const payload = buildHealthPayload();
-  const statusCode = req.query.strict === '1' && !payload.database.connected ? 503 : 200;
+  const statusCode = isStrictHealthQuery(req.query) && !payload.database.connected ? 503 : 200;
   res.status(statusCode).json({
     ...payload,
     message: 'SafeSolo API is running',

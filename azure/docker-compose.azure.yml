@@ -101,6 +101,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=4000
+      - BUILD_SHA=${BUILD_SHA:-}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - CORS_ORIGINS=${CORS_ORIGINS:-}
       - TURN_URL=${TURN_URL:-}

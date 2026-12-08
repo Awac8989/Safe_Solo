@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   verify-backend:
-    name: Verify Backend Syntax & Dependencies
+    name: Verify Backend Syntax & Unit Tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -30,10 +30,30 @@ jobs:
           cache-dependency-path: "./backend/package-lock.json"
       - run: npm ci
       - run: node -c server.js && node -c src/services/storageService.js
+      - name: Run Backend Test Suite
+        env:
+          NODE_ENV: test
+        run: npm test
+
+  verify-web-admin:
+    name: Verify Web Admin Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./web-admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "./web-admin/package-lock.json"
+      - run: npm ci
+      - run: npm run build
 
   deploy-web-admin-static-web-apps:
     name: Deploy Web Admin to Azure Static Web Apps
-    needs: verify-backend
+    needs: [verify-backend, verify-web-admin]
     if: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN != '' }}
     runs-on: ubuntu-latest
     steps:
@@ -64,7 +84,7 @@ jobs:
 
   deploy-backend-container-apps:
     name: Build GHCR Image & Deploy Azure Container App
-    needs: verify-backend
+    needs: [verify-backend, verify-web-admin]
     if: ${{ vars.AZURE_CONTAINER_APP_NAME != '' && secrets.AZURE_CREDENTIALS != '' }}
     runs-on: ubuntu-latest
     steps:
@@ -97,7 +117,7 @@ jobs:
 
   deploy-azure-vm-ssh:
     name: Deploy 24/7 Docker Stack to Azure VM
-    needs: verify-backend
+    needs: [verify-backend, verify-web-admin]
     if: ${{ secrets.AZURE_VM_HOST != '' && secrets.AZURE_VM_SSH_KEY != '' }}
     runs-on: ubuntu-latest
     steps:
@@ -107,14 +127,21 @@ jobs:
           VM_USER: ${{ secrets.AZURE_VM_USER || 'azureuser' }}
           VM_SSH_KEY: ${{ secrets.AZURE_VM_SSH_KEY }}
           VM_APP_DIR: ${{ vars.AZURE_VM_APP_DIR || '/opt/safesolo' }}
+          SHORT_SHA: ${{ github.sha }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/azure_key.pem
           chmod 600 ~/.ssh/azure_key.pem
           ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
+          BUILD_TAG="${SHORT_SHA:0:7}"
           ssh -i ~/.ssh/azure_key.pem "${VM_USER}@${VM_HOST}" "
             set -e
             cd ${VM_APP_DIR}
             git pull --ff-only
-            bash azure/scripts/deploy-vm.sh
+            BUILD_SHA=${BUILD_TAG} bash azure/scripts/deploy-vm.sh
           "
+      - name: Verify Live HTTPS Health Endpoint
+        env:
+          VM_HOST: ${{ secrets.AZURE_VM_HOST }}
+        run: |
+          curl -fsS --retry 5 --retry-delay 5 "https://${VM_HOST}/api/health"
