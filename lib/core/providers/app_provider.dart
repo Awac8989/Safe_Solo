@@ -13,6 +13,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 
 import '../app_language.dart';
 import '../constants.dart';
+import 'step_persistence_helper.dart';
 import '../../models/alert_policy_model.dart';
 import '../../models/automation_settings_model.dart';
 import '../../models/interaction_event_model.dart';
@@ -43,6 +44,7 @@ import '../../services/native_auth_bridge.dart';
 import '../../services/stroke_defense_service.dart';
 import '../../services/offline_sos_service.dart';
 import '../../services/journey_anomaly_service.dart';
+import '../../services/secure_credential_store.dart';
 import '../../services/native_alarm_bridge.dart';
 import '../../services/phone_motion_guard.dart';
 import '../../services/survival_siren_service.dart';
@@ -2038,7 +2040,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   DateTime? _lastFallSignalAt;
   bool _wasOutsideHome = false;
-  static const String _stepsStorageKey = 'safesolo_steps_v1';
+  bool _disposed = false;
   int _stepsToday = 0;
   double _caloriesBurnedToday = 0;
   int? _stepBaseline;
@@ -2074,7 +2076,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     ChatService.instance.removeMessageListener(_onChatMessageReceived);
     ChatService.instance.removeInboxListener(_onInboxEventReceived);
@@ -2432,7 +2441,17 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         _automation = Automation.fromJson(
           Map<String, dynamic>.from(data['automation'] as Map? ?? const {}),
         );
-        _authToken = data['authToken'] as String?;
+        final secureToken = await SecureCredentialStore.instance.readAuthToken();
+        final legacyToken = data['authToken'] as String?;
+        if (secureToken != null && secureToken.isNotEmpty) {
+          _authToken = secureToken;
+        } else if (legacyToken != null && legacyToken.isNotEmpty) {
+          _authToken = legacyToken;
+          // Di trú JWT từ SharedPreferences cũ sang Android Keystore (Nhóm 59 P1-2)
+          unawaited(SecureCredentialStore.instance.writeAuthToken(legacyToken));
+        } else {
+          _authToken = null;
+        }
         ApiService.setAuthToken(_authToken);
         // Nếu kết nối máy chủ Cloud HTTPS (Azure production) mà phiên lưu cũ thiếu JWT
         // (từ bản dev trước Nhóm 20), tự đưa về cổng đăng nhập 1 chạm Gmail để nhận JWT thật cho SafeCall & SOS.
@@ -2488,30 +2507,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       }
     }
 
-    // Nhóm 56: Khôi phục bộ đếm bước chân nhẹ (tách khỏi JSON state lớn)
-    final stepsRaw = prefs.getString(_stepsStorageKey);
-    if (stepsRaw != null && stepsRaw.isNotEmpty) {
-      try {
-        final sData = jsonDecode(stepsRaw) as Map<String, dynamic>;
-        final savedDay = sData['stepBaselineDayKey'] as String?;
-        final todayKey = _todayKey(DateTime.now());
-        if (savedDay == todayKey) {
-          final savedSteps = sData['stepsToday'] as int? ?? 0;
-          if (savedSteps >= _stepsToday) {
-            _stepsToday = savedSteps;
-            _caloriesBurnedToday =
-                (sData['caloriesBurnedToday'] as num?)?.toDouble() ??
-                    _estimateCaloriesForSteps(savedSteps);
-            _stepBaseline = sData['stepBaseline'] as int? ?? _stepBaseline;
-            _stepBaselineDayKey = savedDay;
-            _lastRawStepCount = sData['lastRawStepCount'] as int? ?? _lastRawStepCount;
-            _lastNotifiedSteps = _stepsToday;
-            _lastPersistedSteps = _stepsToday;
-          }
-        }
-      } catch (e) {
-        debugPrint('Failed to restore lightweight steps state: $e');
-      }
+    // Nhóm 56 & 59: Khôi phục bộ đếm bước chân nhẹ qua StepPersistenceHelper
+    final restoredSteps = await StepPersistenceHelper.loadToday(prefs);
+    if (restoredSteps != null && restoredSteps.stepsToday >= _stepsToday) {
+      _stepsToday = restoredSteps.stepsToday;
+      _caloriesBurnedToday = restoredSteps.caloriesBurnedToday;
+      _stepBaseline = restoredSteps.stepBaseline ?? _stepBaseline;
+      _stepBaselineDayKey = restoredSteps.stepBaselineDayKey;
+      _lastRawStepCount = restoredSteps.lastRawStepCount ?? _lastRawStepCount;
+      _lastNotifiedSteps = _stepsToday;
+      _lastPersistedSteps = _stepsToday;
     }
 
     await _loadAuthPortalPrefs();
@@ -2601,9 +2606,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       'stepBaselineDayKey': _stepBaselineDayKey,
       'lastRawStepCount': _lastRawStepCount,
       'activeJourney': _activeJourney?.toJson(),
-      'authToken': _authToken,
     };
     await prefs.setString(_storageKey, jsonEncode(data));
+    // Nhóm 59 P1-2: Lưu JWT trong Android Keystore (không ghi plaintext vào SharedPreferences)
+    await SecureCredentialStore.instance.writeAuthToken(_authToken);
     await _persistBackgroundSafetyConfig();
 
     if (_user != null) {
@@ -7011,21 +7017,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> _saveStepsLite() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _stepsStorageKey,
-        jsonEncode({
-          'stepsToday': _stepsToday,
-          'caloriesBurnedToday': _caloriesBurnedToday,
-          'stepBaseline': _stepBaseline,
-          'stepBaselineDayKey': _stepBaselineDayKey ?? _todayKey(DateTime.now()),
-          'lastRawStepCount': _lastRawStepCount,
-        }),
-      );
-    } catch (e) {
-      debugPrint('Failed to persist lightweight steps state: $e');
-    }
+    await StepPersistenceHelper.save(
+      StepSnapshot(
+        stepsToday: _stepsToday,
+        caloriesBurnedToday: _caloriesBurnedToday,
+        stepBaseline: _stepBaseline,
+        stepBaselineDayKey: _stepBaselineDayKey ?? _todayKey(DateTime.now()),
+        lastRawStepCount: _lastRawStepCount,
+      ),
+    );
   }
 
   Future<void> _handleStepCountEvent(StepCount event) async {
@@ -7073,10 +7073,6 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       _stepsToday = 0;
       _caloriesBurnedToday = 0;
     }
-  }
-
-  double _estimateCaloriesForSteps(int steps) {
-    return steps * 0.04;
   }
 
   bool _sameMinute(DateTime? a, DateTime? b) {

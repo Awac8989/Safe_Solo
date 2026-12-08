@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as XLSX from "xlsx";
+import { exportWorkbook } from "@/lib/excel";
 import {
   Activity,
   AlertTriangle,
@@ -104,7 +104,6 @@ function ExecutiveCommandCenterPage() {
 
   const handleExportMultiSheetExcel = () => {
     if (!data) return;
-    const wb = XLSX.utils.book_new();
 
     const overviewRows = [
       { ChiSo: "Chỉ số Sẵn sàng Tác chiến TOC (Readiness)", GiaTri: `${data.readinessScore} / 100` },
@@ -121,7 +120,6 @@ function ExecutiveCommandCenterPage() {
       { ChiSo: "Trạng thái chuỗi SHA-256", GiaTri: data.documentVault.chainValid ? "TOÀN VẸN" : "CẦN KIỂM TRA" },
       { ChiSo: "Thời điểm xuất báo cáo", GiaTri: new Date().toLocaleString("vi-VN") },
     ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(overviewRows), "TongQuan_SLA");
 
     const breachRows =
       data.sla.breaches.length > 0
@@ -134,7 +132,6 @@ function ExecutiveCommandCenterPage() {
             PhanHe: b.targetRoute,
           }))
         : [{ ThongBao: "Không có vi phạm SLA nào tại thời điểm xuất báo cáo." }];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(breachRows), "ViPham_SLA");
 
     const liveOps = onlineOperators.length > 0 ? onlineOperators : data.shiftPresence.operators;
     const shiftRows =
@@ -147,10 +144,13 @@ function ExecutiveCommandCenterPage() {
             ThoiDiemOnline: op.connectedAt,
           }))
         : [{ ThongBao: "Chưa ghi nhận phiên Socket trực ca." }];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(shiftRows), "CaTruc_Online");
 
     const stamp = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(wb, `SafeSolo_Executive_SLA_Report_${stamp}.xlsx`);
+    void exportWorkbook(`SafeSolo_Executive_SLA_Report_${stamp}.xlsx`, [
+      { name: "TongQuan_SLA", rows: overviewRows },
+      { name: "ViPham_SLA", rows: breachRows },
+      { name: "CaTruc_Online", rows: shiftRows },
+    ]);
   };
 
   const readiness = data?.readinessScore ?? 0;

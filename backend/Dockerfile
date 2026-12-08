@@ -16,8 +16,8 @@ RUN npm ci --omit=dev
 # Copy application source code
 COPY . .
 
-# Ensure upload fallback directories exist
-RUN mkdir -p uploads/kyc uploads/voices uploads/accidents
+# Ensure upload fallback directories exist & grant non-root ownership
+RUN mkdir -p uploads/kyc uploads/voices uploads/accidents && chown -R node:node /app
 
 # Expose backend port
 EXPOSE 4000
@@ -29,6 +29,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 # Environment defaults
 ENV NODE_ENV=production
 ENV PORT=4000
+
+# Drop root privileges (Nhóm 59 P1-3)
+USER node
 
 # Start server
 CMD ["node", "server.js"]

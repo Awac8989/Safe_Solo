@@ -50,7 +50,9 @@
         android:label="safesolo"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true">
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config">
         <meta-data
             android:name="io.flutter.embedding.android.EnableImpeller"
             android:value="false" />
@@ -128,7 +130,7 @@
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:foregroundServiceType="location|dataSync"
-            android:exported="true"
+            android:exported="false"
             tools:replace="android:foregroundServiceType" />
 
         <!-- Wear OS Independent 24/7 Sensor & 4-Phase Fall Fusion Foreground Service -->

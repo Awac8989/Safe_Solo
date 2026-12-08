@@ -61,13 +61,20 @@ services:
     image: redis:7-alpine
     container_name: safesolo-redis
     restart: always
-    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command: >
+      sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then
+        exec redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD";
+      else
+        exec redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction;
+      fi'
     volumes:
       - redis_data:/data
     networks:
       - safesolo-net
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -95,6 +102,7 @@ services:
       - NODE_ENV=production
       - PORT=4000
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
       - TURN_URL=${TURN_URL:-}
       - TURN_SECRET=${TURN_SECRET:-}
       - TURN_USERNAME=${TURN_USERNAME:-}

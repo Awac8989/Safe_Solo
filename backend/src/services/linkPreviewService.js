@@ -42,6 +42,10 @@ function isPrivateIp(ip) {
   return true;
 }
 
+function normalizeHost(rawHost) {
+  return String(rawHost || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+}
+
 function validatePublicUrlSync(rawUrl) {
   let parsed;
   try {
@@ -52,7 +56,7 @@ function validatePublicUrlSync(rawUrl) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new AppError('Chỉ hỗ trợ đường dẫn http:// hoặc https://.', 400);
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = normalizeHost(parsed.hostname);
   if (
     !host ||
     BLOCKED_HOSTNAMES.has(host) ||
@@ -69,14 +73,15 @@ function validatePublicUrlSync(rawUrl) {
 }
 
 async function assertPublicDns(hostname) {
-  if (net.isIP(hostname)) {
-    if (isPrivateIp(hostname)) {
+  const cleanHost = normalizeHost(hostname);
+  if (net.isIP(cleanHost)) {
+    if (isPrivateIp(cleanHost)) {
       throw new AppError('Địa chỉ IP nội bộ bị chặn vì lý do bảo mật (SSRF Guard).', 400);
     }
     return;
   }
   try {
-    const records = await dns.lookup(hostname, { all: true });
+    const records = await dns.lookup(cleanHost, { all: true });
     if (!records || records.length === 0) {
       throw new AppError('Không phân giải được tên miền.', 400);
     }
@@ -87,7 +92,7 @@ async function assertPublicDns(hostname) {
     }
   } catch (err) {
     if (err instanceof AppError) throw err;
-    // Allow graceful fallback if offline/sandbox DNS unavailable
+    throw new AppError('Không thể xác minh DNS tên miền đích (SSRF Guard).', 400);
   }
 }
 
@@ -208,21 +213,37 @@ function resolveMaybeRelativeUrl(candidate, baseUrlObj) {
   }
 }
 
-async function fetchHtmlSnippet(urlStr, timeoutMs = 4500) {
+async function fetchHtmlSnippet(urlStr, timeoutMs = 4500, maxRedirects = 3) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(urlStr, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'SafeSoloLinkPreviewBot/1.0 (+https://safesolo.app)',
-        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.5',
-      },
-    });
-    if (!res.ok) return { ok: false, text: '', contentType: '' };
-    const contentType = String(res.headers.get('content-type') || '');
+    let currentUrl = urlStr;
+    let res = null;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      res = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'SafeSoloLinkPreviewBot/1.0 (+https://safesolo.app)',
+          Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.5',
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers?.get ? res.headers.get('location') : null;
+        if (!location || hop === maxRedirects) {
+          return { ok: false, text: '', contentType: '' };
+        }
+        const resolvedNext = new URL(location, currentUrl).toString();
+        const nextUrlObj = validatePublicUrlSync(resolvedNext);
+        await assertPublicDns(nextUrlObj.hostname);
+        currentUrl = nextUrlObj.toString();
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) return { ok: false, text: '', contentType: '' };
+    const contentType = String(res.headers?.get ? (res.headers.get('content-type') || '') : '');
     const reader = res.body?.getReader ? res.body.getReader() : null;
     if (!reader) {
       const full = await res.text();
@@ -358,6 +379,8 @@ async function fetchLinkPreview(rawUrl) {
 module.exports = {
   fetchLinkPreview,
   validatePublicUrlSync,
+  assertPublicDns,
+  fetchHtmlSnippet,
   isPrivateIp,
   extractYouTubeVideoId,
   detectMusicProvider,

@@ -1594,7 +1594,11 @@ class WatchSyncManager extends ChangeNotifier {
         final sPin = packet.payload['safePin'] as String?;
         final dPin = packet.payload['duressPin'] as String?;
         wearOs.setPins(safePin: sPin, duressPin: dPin);
-        debugPrint('[WatchSyncManager] Received PIN_CONFIG_SYNC: safePin=$sPin, duressPin=$dPin');
+        debugPrint(
+          '[WatchSyncManager] Received PIN_CONFIG_SYNC: '
+          'safePinConfigured=${sPin != null && sPin.isNotEmpty}, '
+          'duressPinConfigured=${dPin != null && dPin.isNotEmpty}',
+        );
         break;
 
       // Nhận đồng bộ hồ sơ y tế thực tế từ điện thoại sang đồng hồ

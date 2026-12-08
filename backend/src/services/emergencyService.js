@@ -15,30 +15,9 @@ const { AppError, ensure } = require('../lib/errors');
 const { fullName, sanitizeUser, haversineKm } = require('../lib/utils');
 const { sendEmergencySms } = require('./smsService');
 const { toIso } = require('../lib/mongoCore');
-const { decryptEmergencyMemoPayload, encryptEmergencyMemoPayload } = require('../lib/sensitivePayloadCodec');
+const { encryptEmergencyMemoPayload } = require('../lib/sensitivePayloadCodec');
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
-
-function mapMemo(doc) {
-  if (!doc) {
-    return null;
-  }
-  const row = doc.toObject ? doc.toObject() : doc;
-  const sensitive = decryptEmergencyMemoPayload(row);
-  return {
-    id: row._id,
-    incidentId: row.incidentId,
-    victimId: row.victimId,
-    createdAt: toIso(row.createdAt),
-    duration: row.duration,
-    victimName: sensitive.victimName,
-    lat: row.lat,
-    lng: row.lng,
-    approxAddress: sensitive.approxAddress,
-    contentUrl: sensitive.contentUrl,
-    transcript: sensitive.transcript,
-    isAnonymous: Boolean(row.isAnonymous),
-  };
-}
+const { mapMemo } = require('./emergency/memoHelpers');
 
 class EmergencyService {
   async createSilentSosIncident(userId, options = {}) {

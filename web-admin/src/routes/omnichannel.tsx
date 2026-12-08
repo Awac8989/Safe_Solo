@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as XLSX from "xlsx";
+import { exportWorkbook } from "@/lib/excel";
 import {
   Activity,
   Bot,
@@ -265,7 +265,6 @@ function OmnichannelEnterprisePage() {
   const logs = logsQuery.data?.data.logs ?? [];
 
   const handleExportLogsExcel = () => {
-    const wb = XLSX.utils.book_new();
     const rows = logs.map((l) => ({
       ThoiGian: new Date(l.createdAt).toLocaleString("vi-VN"),
       Kenh: l.channel,
@@ -280,8 +279,9 @@ function OmnichannelEnterprisePage() {
       XacNhanACK: l.ackAction || "",
       NoiDung: l.subjectOrPreview,
     }));
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "NhatKy_TruyenTin");
-    XLSX.writeFile(wb, `SafeSolo_CommunicationLog_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    void exportWorkbook(`SafeSolo_CommunicationLog_${new Date().toISOString().slice(0, 10)}.xlsx`, [
+      { name: "NhatKy_TruyenTin", rows },
+    ]);
   };
 
   return (

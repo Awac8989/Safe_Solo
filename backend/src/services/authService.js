@@ -1462,15 +1462,47 @@ class AuthService {
       throw new AppError('Tài khoản không tồn tại', 404);
     }
 
+    const lockKey = String(user._id);
+    if (!this._resetOtpFailures) {
+      this._resetOtpFailures = new Map();
+    }
+    const nowMs = Date.now();
+    const failRec = this._resetOtpFailures.get(lockKey);
+    if (failRec && failRec.lockedUntil && nowMs < failRec.lockedUntil) {
+      throw new AppError(
+        'Nhập sai mã khôi phục quá nhiều lần. Vui lòng yêu cầu mã mới sau 15 phút.',
+        429,
+      );
+    }
+
     ensure(user.resetPasswordToken, 'Không có yêu cầu khôi phục mật khẩu nào đang chờ xác nhận', 400);
     ensure(
-      user.resetPasswordExpires && new Date(user.resetPasswordExpires).getTime() >= Date.now(),
+      user.resetPasswordExpires && new Date(user.resetPasswordExpires).getTime() >= nowMs,
       'Mã khôi phục đã hết hạn (quá 15 phút). Vui lòng gửi lại yêu cầu.',
       400,
     );
     const cleanCode = String(resetCode).trim();
     const isCodeValid = this.verifyHashedSecret(`reset:${user._id}`, cleanCode, user.resetPasswordToken);
-    ensure(isCodeValid, 'Mã xác nhận khôi phục không chính xác', 400);
+    if (!isCodeValid) {
+      const count = (failRec && nowMs < (failRec.windowEnd || 0) ? failRec.count : 0) + 1;
+      const nextRec = {
+        count,
+        windowEnd: nowMs + 15 * 60 * 1000,
+        lockedUntil: count >= 5 ? nowMs + 15 * 60 * 1000 : 0,
+      };
+      this._resetOtpFailures.set(lockKey, nextRec);
+      if (count >= 5) {
+        user.resetPasswordToken = null;
+        user.resetPasswordExpires = null;
+        await user.save().catch(() => {});
+        throw new AppError(
+          'Nhập sai mã khôi phục quá nhiều lần. Mã đã bị hủy, vui lòng yêu cầu mã mới sau 15 phút.',
+          429,
+        );
+      }
+      throw new AppError('Mã xác nhận khôi phục không chính xác', 400);
+    }
+    this._resetOtpFailures.delete(lockKey);
 
     user.password = await bcrypt.hash(newPassword, 10);
     user.resetPasswordToken = null;

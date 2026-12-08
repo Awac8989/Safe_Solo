@@ -1,32 +1,34 @@
-const mongoose = require('mongoose');
 const HospitalTraumaCenter = require('../models/HospitalTraumaCenter');
 const RescueIncident = require('../models/RescueIncident');
+const { calcHaversineMeters, HospitalListCache } = require('./hospital/hospitalCacheHelper');
 
 class HospitalDispatchService {
   constructor() {
-    this._hospitalCache = null;
-    this._hospitalCacheExpiresAt = 0;
-    this._hospitalCacheTtlMs = 60_000;
+    this._cache = new HospitalListCache(60_000);
+  }
+
+  get _hospitalCache() {
+    return this._cache.rows;
+  }
+
+  set _hospitalCache(val) {
+    this._cache.rows = val;
+  }
+
+  get _hospitalCacheExpiresAt() {
+    return this._cache.expiresAt;
+  }
+
+  set _hospitalCacheExpiresAt(val) {
+    this._cache.expiresAt = val;
   }
 
   invalidateHospitalCache() {
-    this._hospitalCache = null;
-    this._hospitalCacheExpiresAt = 0;
+    this._cache.invalidate();
   }
 
   async _getAllHospitalsCached() {
-    const isMockedFind = HospitalTraumaCenter.find !== mongoose.Model.find;
-    const now = Date.now();
-    if (!isMockedFind && this._hospitalCache && now < this._hospitalCacheExpiresAt) {
-      return this._hospitalCache;
-    }
-    const q = HospitalTraumaCenter.find();
-    const rows = q && typeof q.lean === 'function' ? await q.lean() : await q;
-    if (!isMockedFind && Array.isArray(rows)) {
-      this._hospitalCache = rows;
-      this._hospitalCacheExpiresAt = now + this._hospitalCacheTtlMs;
-    }
-    return Array.isArray(rows) ? rows : [];
+    return this._cache.fetchAll(HospitalTraumaCenter);
   }
   /**
    * Khởi tạo danh mục các Bệnh viện Tuyến đầu & Trung tâm Cấp cứu 115 TP.HCM
@@ -405,17 +407,7 @@ class HospitalDispatchService {
    * Tính khoảng cách Haversine (mét)
    */
   _calcDistanceMeters(lat1, lon1, lat2, lon2) {
-    const R = 6371e3;
-    const dLat = ((lat2 - lat1) * Math.PI) / 180;
-    const dLon = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return R * c;
+    return calcHaversineMeters(lat1, lon1, lat2, lon2);
   }
 
   /**

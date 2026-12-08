@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as XLSX from "xlsx";
+import { exportWorkbook } from "@/lib/excel";
 import {
   CheckCircle2,
   FilePlus2,
@@ -320,9 +320,9 @@ function OfficialDocumentsCenterPage() {
                     MaBamSHA256: d.contentHash || "",
                     NgayTao: d.createdAt,
                   }));
-                  const wb = XLSX.utils.book_new();
-                  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "VanBan_DaChon");
-                  XLSX.writeFile(wb, `SafeSolo_Documents_Selected_${chosen.length}.xlsx`);
+                  void exportWorkbook(`SafeSolo_Documents_Selected_${chosen.length}.xlsx`, [
+                    { name: "VanBan_DaChon", rows },
+                  ]);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-500 hover:bg-sky-500/25 cursor-pointer"
               >

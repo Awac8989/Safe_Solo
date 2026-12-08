@@ -919,5 +919,5 @@ module.exports = {
   evaluateHeroDispatchEligibility,
   createExamSession,
   gradeExamSession,
-  _peekSessionAnswerKeyForTest,
+  ...(process.env.NODE_ENV !== 'production' ? { _peekSessionAnswerKeyForTest } : {}),
 };

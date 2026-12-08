@@ -62,6 +62,33 @@ async function persistCallLog(io, session, status, durationSeconds = 0) {
   }
 }
 
+function attachRedisAdapterIfAvailable(io) {
+  if (!io || process.env.NODE_ENV === 'test' || !process.env.REDIS_URL) {
+    return false;
+  }
+  if (process.env.SOCKET_REDIS_ADAPTER === 'false') {
+    return false;
+  }
+  try {
+    // eslint-disable-next-line global-require, import/no-unresolved
+    const { createAdapter } = require('@socket.io/redis-adapter');
+    const redisClient = require('../config/redis');
+    if (!redisClient || typeof redisClient.duplicate !== 'function') {
+      return false;
+    }
+    const pubClient = redisClient.duplicate();
+    const subClient = redisClient.duplicate();
+    pubClient.on('error', () => {});
+    subClient.on('error', () => {});
+    io.adapter(createAdapter(pubClient, subClient));
+    console.log('[SafeSolo] Socket.IO Redis adapter attached.');
+    return true;
+  } catch (_err) {
+    // Optional horizontal scale adapter; fall back cleanly to single-node memory adapter
+    return false;
+  }
+}
+
 function initializeSocket(server) {
   ioInstance = new Server(server, {
     cors: {
@@ -697,6 +724,8 @@ function initializeSocket(server) {
     });
   });
 
+  attachRedisAdapterIfAvailable(ioInstance);
+
   return ioInstance;
 }
 
@@ -707,4 +736,4 @@ function getIo() {
   return ioInstance;
 }
 
-module.exports = { initializeSocket, getIo };
+module.exports = { initializeSocket, getIo, attachRedisAdapterIfAvailable };

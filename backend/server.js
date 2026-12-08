@@ -60,8 +60,30 @@ app.use(cors({
   exposedHeaders: ['X-Request-Id', 'X-Security-Sanitized'],
 }));
 app.use(observabilityMiddleware);
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+// Nhóm 59 P2-2: Giới hạn JSON toàn cục 1MB; chỉ cấp 10MB cho route media/AI/hộp đen
+const largeJsonParser = express.json({ limit: '10mb' });
+const LARGE_BODY_PREFIXES = [
+  '/api/emergency',
+  '/api/emergencies',
+  '/api/solocare-ai',
+  '/api/moments',
+  '/api/kyc',
+  '/api/radar',
+  '/api/chat',
+  '/api/social',
+  '/api/watch',
+  '/api/v1/emergency',
+  '/api/v1/solocare-ai',
+  '/api/v1/moments',
+  '/api/v1/kyc',
+  '/api/v1/radar',
+  '/api/v1/chat',
+  '/api/v1/social',
+  '/api/v1/watch',
+];
+app.use(LARGE_BODY_PREFIXES, largeJsonParser);
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(sanitizeNoSqlInput);
 app.use(limiter);
 app.use('/uploads', createUploadAuthMiddleware());
