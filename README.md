@@ -6,8 +6,8 @@
 <p align="center">
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com"><img src="https://img.shields.io/badge/☁️_Azure_Web_Admin_TOC-LIVE_24%2F7-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white" alt="Azure Live 24/7" /></a>
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com/api/health"><img src="https://img.shields.io/badge/⚡_Backend_API_Health-HTTP_200_OK-10B981?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Azure API Health" /></a>
-  <a href="https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk"><img src="https://img.shields.io/badge/📱_Tải_APK_Android_(Azure)-48.56_MB-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
-  <img src="https://img.shields.io/badge/🧪_Automated_Tests-591%2F591_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="591/591 Tests Pass" />
+  <a href="https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk"><img src="https://img.shields.io/badge/📱_Tải_APK_Android_(Azure)-40.07_MB-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
+  <img src="https://img.shields.io/badge/🧪_Automated_Tests-500%2F500_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="500/500 Tests Pass" />
 </p>
 
 <p align="center">
@@ -28,8 +28,8 @@ Các gói cài đặt **Release APK** dưới đây đã được biên dịch t
 
 | Gói cài đặt (`releases/`) | Thiết bị tương thích | Dung lượng | Tải trực tiếp | Mã kiểm tra `SHA-256` (16 ký tự đầu) |
 | :--- | :--- | :---: | :---: | :--- |
-| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **48,56 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `A8842FC3AF2F3C49` |
-| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **40,30 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `B8370E27D7B41B58` |
+| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **40,07 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `1F86CA0671FDD071` |
+| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **33,80 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `0F1A0AE02DDE6741` |
 
 > [!TIP]
 > **Hướng dẫn cài đặt nhanh trên điện thoại Android (3 bước):**

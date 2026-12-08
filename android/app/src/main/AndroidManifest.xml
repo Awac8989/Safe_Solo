@@ -131,7 +131,7 @@
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:foregroundServiceType="location|dataSync"
             android:exported="false"
-            tools:replace="android:foregroundServiceType" />
+            tools:replace="android:foregroundServiceType,android:exported" />
 
         <!-- Wear OS Independent 24/7 Sensor & 4-Phase Fall Fusion Foreground Service -->
         <service
