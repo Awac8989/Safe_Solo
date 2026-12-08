@@ -80,35 +80,120 @@ export function resolvePublicApiUrl(lanIps?: string[] | null): string {
 
 export const ADMIN_SESSION_STORAGE_KEY = "safesolo_admin_session_v1";
 
-export function getStoredAdminToken(): string | null {
+const PUBLIC_API_KEY =
+  (import.meta.env.VITE_PUBLIC_API_KEY as string | undefined)?.trim() ||
+  "default-public-api-key-123";
+
+type StoredAdminSession = {
+  token?: string;
+  refreshToken?: string;
+  [key: string]: unknown;
+};
+
+function readStoredAdminSession(): StoredAdminSession | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { token?: string };
-    return typeof parsed?.token === "string" && parsed.token.trim().length > 0 ? parsed.token.trim() : null;
+    return JSON.parse(raw) as StoredAdminSession;
   } catch {
     return null;
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export function getStoredAdminToken(): string | null {
+  const parsed = readStoredAdminSession();
+  return typeof parsed?.token === "string" && parsed.token.trim().length > 0 ? parsed.token.trim() : null;
+}
+
+export function getStoredAdminRefreshToken(): string | null {
+  const parsed = readStoredAdminSession();
+  return typeof parsed?.refreshToken === "string" && parsed.refreshToken.trim().length > 0
+    ? parsed.refreshToken.trim()
+    : null;
+}
+
+function updateStoredAdminTokens(token: string, refreshToken?: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    const existing = readStoredAdminSession() || {};
+    const next: StoredAdminSession = {
+      ...existing,
+      token,
+      ...(refreshToken ? { refreshToken } : {}),
+    };
+    window.localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(next));
+  } catch { }
+}
+
+let inFlightAdminRefresh: Promise<string | null> | null = null;
+let lastUnauthorizedDispatchMs = 0;
+
+async function refreshAdminSessionSingleFlight(): Promise<string | null> {
+  if (inFlightAdminRefresh) return inFlightAdminRefresh;
+  const refreshToken = getStoredAdminRefreshToken();
+  if (!refreshToken) return null;
+
+  inFlightAdminRefresh = (async () => {
+    try {
+      const resp = await fetch(`${API_BASE_URL}/admin/auth/refresh`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": PUBLIC_API_KEY,
+        },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!resp.ok) return null;
+      const json = await resp.json().catch(() => null);
+      const nextToken = typeof json?.data?.token === "string" ? json.data.token.trim() : "";
+      const nextRefresh = typeof json?.data?.refreshToken === "string" ? json.data.refreshToken.trim() : "";
+      if (!nextToken) return null;
+      updateStoredAdminTokens(nextToken, nextRefresh || refreshToken);
+      return nextToken;
+    } catch {
+      return null;
+    } finally {
+      inFlightAdminRefresh = null;
+    }
+  })();
+
+  return inFlightAdminRefresh;
+}
+
+async function request<T>(path: string, init?: RequestInit, _isRetry = false): Promise<T> {
   const token = getStoredAdminToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
-      "x-api-key": "default-public-api-key-123",
+      "x-api-key": PUBLIC_API_KEY,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers || {}),
     },
   });
 
   const data = await response.json().catch(() => null);
-  if (response.status === 401 && !path.startsWith("/admin/auth/login") && typeof window !== "undefined") {
+  const isAuthEndpoint = path.startsWith("/admin/auth/login") || path.startsWith("/admin/auth/refresh");
+
+  if (response.status === 401 && !isAuthEndpoint && typeof window !== "undefined") {
+    if (!_isRetry && getStoredAdminRefreshToken()) {
+      const freshToken = await refreshAdminSessionSingleFlight();
+      if (freshToken) {
+        return request<T>(path, init, true);
+      }
+    }
     try {
-      window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
-      window.dispatchEvent(new CustomEvent("safesolo:admin-unauthorized", { detail: data }));
+      // Nhóm 62 (P0-A7): Race-safe logout — chỉ xóa phiên nếu token đang lưu vẫn đúng là token vừa bị 401
+      const currentStored = getStoredAdminToken();
+      if (!currentStored || currentStored === token) {
+        window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+        const now = Date.now();
+        if (now - lastUnauthorizedDispatchMs > 1500) {
+          lastUnauthorizedDispatchMs = now;
+          window.dispatchEvent(new CustomEvent("safesolo:admin-unauthorized", { detail: data }));
+        }
+      }
     } catch { }
   }
   if (!response.ok) {
@@ -127,6 +212,7 @@ export type AdminLoginUserPayload = {
   badgeNumber: string;
   shiftStartTime: string;
   token?: string;
+  refreshToken?: string;
 };
 
 export const loginAdminPortal = async (email: string, password: string) => {
@@ -134,6 +220,7 @@ export const loginAdminPortal = async (email: string, password: string) => {
     success: true;
     data: {
       token: string;
+      refreshToken?: string;
       expiresInSeconds: number;
       user: AdminLoginUserPayload;
     };

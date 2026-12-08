@@ -11,6 +11,7 @@ class SecureCredentialStore {
   static final SecureCredentialStore instance = SecureCredentialStore._();
 
   static const String keyAuthToken = 'safesolo_secure_auth_token_v1';
+  static const String keyRefreshToken = 'safesolo_secure_refresh_token_v1';
   static const String keySafePin = 'safesolo_secure_safe_pin_v1';
   static const String keyDuressPin = 'safesolo_secure_duress_pin_v1';
   static const String keyStealthPin = 'safesolo_secure_stealth_pin_v1';
@@ -62,6 +63,10 @@ class SecureCredentialStore {
 
   Future<String?> readAuthToken() => read(keyAuthToken);
   Future<void> writeAuthToken(String? token) => write(keyAuthToken, token);
+
+  Future<String?> readRefreshToken() => read(keyRefreshToken);
+  Future<void> writeRefreshToken(String? token) => write(keyRefreshToken, token);
+  Future<void> clearRefreshToken() => delete(keyRefreshToken);
 
   Future<String?> readPin(String key) => read(key);
   Future<void> writePin(String key, String? value) => write(key, value);

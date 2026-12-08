@@ -40,9 +40,21 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
         try {
           const res = await fetchAdminSession();
           if (active && res?.data?.user) {
+            // Giữ lại token/refreshToken mới nhất (có thể vừa được single-flight refresh cập nhật trong localStorage)
+            let latestToken = parsed.token;
+            let latestRefresh = parsed.refreshToken;
+            try {
+              const refreshedRaw = localStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+              if (refreshedRaw) {
+                const refreshedParsed = JSON.parse(refreshedRaw) as AdminUser;
+                if (refreshedParsed?.token) latestToken = refreshedParsed.token;
+                if (refreshedParsed?.refreshToken) latestRefresh = refreshedParsed.refreshToken;
+              }
+            } catch { }
             const verifiedUser: AdminUser = {
               ...res.data.user,
-              token: parsed.token,
+              token: latestToken,
+              refreshToken: latestRefresh,
             };
             setAdminUser(verifiedUser);
             localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(verifiedUser));

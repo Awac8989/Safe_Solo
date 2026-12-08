@@ -131,6 +131,7 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_BACKEND_URL: ${VITE_BACKEND_URL:-/api}
+        VITE_PUBLIC_API_KEY: ${VITE_PUBLIC_API_KEY:-default-public-api-key-123}
         VITE_MAPTILER_API_KEY: ${VITE_MAPTILER_API_KEY:-}
         VITE_MAPTILER_STYLE: ${VITE_MAPTILER_STYLE:-streets-v2}
         VITE_BUILD_TARGET: azure-spa

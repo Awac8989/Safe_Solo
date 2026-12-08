@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const AdminStaff = require('../models/AdminStaff');
 const SystemLog = require('../models/SystemLog');
-const { getJwtSecret, isProductionEnv } = require('../config/securityEnv');
+const { getJwtSecret, getRefreshTokenSecret, isProductionEnv } = require('../config/securityEnv');
 const {
   checkLoginBruteForce,
   recordLoginOutcome,
@@ -63,6 +63,60 @@ const TOC_STAFF_DEFINITIONS = [
 ];
 
 const scryptHashCache = new Map();
+const usedAdminRefreshJtis = new Map(); // jti -> expiresAtMs (Nhóm 62 P0-A7 single-use refresh rotation)
+
+function pruneUsedAdminRefreshJtis() {
+  const now = Date.now();
+  for (const [jti, expMs] of usedAdminRefreshJtis.entries()) {
+    if (expMs <= now) usedAdminRefreshJtis.delete(jti);
+  }
+  if (usedAdminRefreshJtis.size > 5000) {
+    const excess = usedAdminRefreshJtis.size - 4000;
+    let removed = 0;
+    for (const key of usedAdminRefreshJtis.keys()) {
+      usedAdminRefreshJtis.delete(key);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
+
+function signAdminTokenPair(adminPayload) {
+  const cleanUser = {
+    id: adminPayload.id,
+    name: adminPayload.name,
+    email: adminPayload.email,
+    role: adminPayload.role,
+    roleTitle: adminPayload.roleTitle,
+    badgeNumber: adminPayload.badgeNumber,
+    shiftStartTime: adminPayload.shiftStartTime,
+  };
+  const token = jwt.sign(
+    {
+      ...cleanUser,
+      tokenType: 'admin_toc',
+    },
+    getJwtSecret(),
+    { expiresIn: '12h' },
+  );
+  const jti = crypto.randomUUID();
+  const refreshToken = jwt.sign(
+    {
+      ...cleanUser,
+      tokenType: 'admin_toc_refresh',
+      jti,
+    },
+    getRefreshTokenSecret(),
+    { expiresIn: '7d' },
+  );
+  return {
+    token,
+    refreshToken,
+    expiresInSeconds: 12 * 3600,
+    refreshExpiresInSeconds: 7 * 24 * 3600,
+    user: cleanUser,
+  };
+}
 
 function verifyBuiltInStaffPassword(staff, rawPassword) {
   if (!staff) return false;
@@ -223,14 +277,7 @@ async function loginAdmin(req, res) {
   // Đăng nhập hợp lệ => xóa bộ đếm sai
   recordLoginOutcome(clientIp, cleanEmail, true);
 
-  const token = jwt.sign(
-    {
-      ...matchedUser,
-      tokenType: 'admin_toc',
-    },
-    getJwtSecret(),
-    { expiresIn: '12h' }
-  );
+  const pair = signAdminTokenPair(matchedUser);
 
   await recordAdminAuthAudit('ADMIN_TOC_LOGIN_SUCCESS', {
     actorId: matchedUser.id,
@@ -243,9 +290,96 @@ async function loginAdmin(req, res) {
   return res.json({
     success: true,
     data: {
-      token,
-      expiresInSeconds: 12 * 3600,
+      token: pair.token,
+      refreshToken: pair.refreshToken,
+      expiresInSeconds: pair.expiresInSeconds,
+      refreshExpiresInSeconds: pair.refreshExpiresInSeconds,
       user: matchedUser,
+    },
+  });
+}
+
+/**
+ * POST /api/admin/auth/refresh
+ * Nhóm 62 (P0-A7): Xoay vòng cặp access/refresh JWT cho ca trực TOC với JTI dùng 1 lần.
+ */
+async function refreshAdminToken(req, res) {
+  const rawRefresh = String(
+    req.body?.refreshToken || req.headers['x-refresh-token'] || '',
+  ).trim();
+  if (!rawRefresh) {
+    return res.status(401).json({
+      success: false,
+      code: 'ADMIN_REFRESH_REQUIRED',
+      error: 'Thiếu refresh token phiên trực TOC.',
+    });
+  }
+
+  let decoded;
+  try {
+    decoded = jwt.verify(rawRefresh, getRefreshTokenSecret());
+  } catch (_err) {
+    return res.status(401).json({
+      success: false,
+      code: 'ADMIN_REFRESH_INVALID',
+      error: 'Refresh token phiên trực đã hết hạn hoặc không hợp lệ.',
+    });
+  }
+
+  if (!decoded || decoded.tokenType !== 'admin_toc_refresh' || !decoded.jti || !decoded.id) {
+    return res.status(401).json({
+      success: false,
+      code: 'ADMIN_REFRESH_INVALID',
+      error: 'Refresh token sai phạm vi xác thực TOC.',
+    });
+  }
+
+  pruneUsedAdminRefreshJtis();
+  if (usedAdminRefreshJtis.has(decoded.jti)) {
+    await recordAdminAuthAudit('ADMIN_TOC_REFRESH_REUSED', {
+      actorId: decoded.id,
+      email: decoded.email,
+      jti: decoded.jti,
+      ip: req.ip,
+    });
+    return res.status(401).json({
+      success: false,
+      code: 'ADMIN_REFRESH_REUSED',
+      error: 'Refresh token đã được sử dụng. Vui lòng đăng nhập lại ca trực.',
+    });
+  }
+
+  // Nếu là tài khoản lưu trong MongoDB thì kiểm tra xem có bị vô hiệu hóa không
+  if (mongoose.connection.readyState === 1 && mongoose.Types.ObjectId.isValid(String(decoded.id))) {
+    const dbStaff = await AdminStaff.findById(decoded.id).select('isActive role roleTitle name email badgeNumber').lean().catch(() => null);
+    if (dbStaff && dbStaff.isActive === false) {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_DISABLED',
+        error: 'Tài khoản nhân sự TOC này đã bị tạm khóa.',
+      });
+    }
+  }
+
+  const expMs = decoded.exp ? decoded.exp * 1000 : Date.now() + 7 * 24 * 3600 * 1000;
+  usedAdminRefreshJtis.set(decoded.jti, expMs);
+
+  const pair = signAdminTokenPair(decoded);
+  await recordAdminAuthAudit('ADMIN_TOC_TOKEN_REFRESH', {
+    actorId: pair.user.id,
+    email: pair.user.email,
+    role: pair.user.role,
+    ip: req.ip,
+  });
+
+  return res.json({
+    success: true,
+    data: {
+      token: pair.token,
+      refreshToken: pair.refreshToken,
+      expiresInSeconds: pair.expiresInSeconds,
+      refreshExpiresInSeconds: pair.refreshExpiresInSeconds,
+      user: pair.user,
     },
   });
 }
@@ -335,6 +469,8 @@ async function verifyAdminUnlock(req, res) {
 
 module.exports = {
   loginAdmin,
+  refreshAdminToken,
+  signAdminTokenPair,
   getAdminMe,
   verifyAdminUnlock,
 };

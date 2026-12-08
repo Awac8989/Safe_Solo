@@ -7,14 +7,9 @@ const RescueIncident = require('../models/RescueIncident');
 const WatchDeviceBinding = require('../models/WatchDeviceBinding');
 const { resolveGuardiansForUser } = require('../services/guardianResolverService');
 const { getJwtSecret, isDevHeaderAuthEnabled, isProductionEnv } = require('../config/securityEnv');
+const { isValidApiKey } = require('../middleware/apiKeyAuth');
 
 const VALID_ADMIN_SOCKET_ROLES = new Set(['superadmin', 'dispatcher', 'moderator', 'admin']);
-
-const VALID_SOCKET_API_KEYS = new Set([
-  process.env.PUBLIC_API_KEY || 'default-public-api-key-123',
-  'android-app-key-abc',
-  'ios-app-key-xyz',
-]);
 
 function verifyWatchTokenHashSafe(rawToken, expectedHash) {
   if (!rawToken || !expectedHash) return false;
@@ -27,12 +22,22 @@ function verifyWatchTokenHashSafe(rawToken, expectedHash) {
 async function verifyUserTokenVersion(decoded) {
   if (!decoded?.id) return { ok: false };
   const dbReady = mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById;
-  if (!dbReady) return { ok: true };
+  if (!dbReady) {
+    // Nhóm 62 (P1-A9): Fail-closed khi DB ngắt kết nối trong production
+    return isProductionEnv() ? { ok: false, reason: 'DB_UNAVAILABLE' } : { ok: true };
+  }
   const userDoc = await Promise.resolve(User.findById(decoded.id)).catch(() => null);
   if (!userDoc || userDoc.isActive === false) return { ok: false };
   const currentTv = Number(userDoc.tokenVersion || 0);
   const tokenTv = decoded.tv !== undefined && decoded.tv !== null ? Number(decoded.tv) : 0;
   if (tokenTv !== currentTv) return { ok: false };
+  if (
+    decoded.sid &&
+    Array.isArray(userDoc.revokedSessionIds) &&
+    userDoc.revokedSessionIds.includes(decoded.sid)
+  ) {
+    return { ok: false, reason: 'SESSION_REVOKED' };
+  }
   return { ok: true, userDoc };
 }
 
@@ -122,7 +127,7 @@ function initializeChatSocket(io) {
           socket.isWebRtcPeer = true;
           return next();
         }
-        if (!isProductionEnv() && apiKey && VALID_SOCKET_API_KEYS.has(apiKey)) {
+        if (!isProductionEnv() && apiKey && isValidApiKey(apiKey)) {
           socket.isWebRtcPeer = true;
           return next();
         }
@@ -137,7 +142,7 @@ function initializeChatSocket(io) {
         if (
           fallbackUserId &&
           isDevHeaderAuthEnabled() &&
-          (!apiKey || VALID_SOCKET_API_KEYS.has(apiKey))
+          (!apiKey || isValidApiKey(apiKey))
         ) {
           const userDoc = await Promise.resolve(User.findById(fallbackUserId)).catch(() => null);
           if (userDoc && userDoc.isActive !== false) {
@@ -172,7 +177,7 @@ function initializeChatSocket(io) {
         if (
           fallbackUserId &&
           isDevHeaderAuthEnabled() &&
-          (!apiKey || VALID_SOCKET_API_KEYS.has(apiKey))
+          (!apiKey || isValidApiKey(apiKey))
         ) {
           const userDoc = await Promise.resolve(User.findById(fallbackUserId)).catch(() => null);
           if (userDoc && userDoc.isActive !== false) {

@@ -248,6 +248,20 @@ const UserSchema = new mongoose.Schema(
     resetPasswordToken: { type: String, default: null },
     resetPasswordExpires: { type: Date, default: null },
     tokenVersion: { type: Number, default: 0 },
+    revokedSessionIds: { type: [String], default: [] },
+    refreshTokens: {
+      type: [
+        {
+          tokenHash: { type: String, required: true },
+          sessionId: { type: String, required: true },
+          deviceName: { type: String, default: 'Thiết bị SafeSolo' },
+          createdAt: { type: Date, default: Date.now },
+          expiresAt: { type: Date, required: true },
+          revokedAt: { type: Date, default: null },
+        },
+      ],
+      default: [],
+    },
     trustedDevices: {
       type: [
         {

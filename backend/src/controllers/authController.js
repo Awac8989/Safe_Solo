@@ -536,6 +536,31 @@ class AuthController {
     }
   }
 
+  async refreshToken(req, res, next) {
+    try {
+      const raw = req.body?.refreshToken || req.headers?.['x-refresh-token'] || '';
+      const result = await authService.refreshAccessToken(raw, {
+        deviceName: req.body?.deviceName || req.headers?.['user-agent'] || '',
+      });
+      return res.status(200).json({
+        success: true,
+        token: result.token,
+        refreshToken: result.refreshToken,
+        sessionId: result.sessionId,
+        data: result,
+      });
+    } catch (error) {
+      if (error && error.statusCode) {
+        return res.status(error.statusCode).json({
+          success: false,
+          code: error.code || 'REFRESH_FAILED',
+          error: error.message,
+        });
+      }
+      return next(error);
+    }
+  }
+
   async logout(req, res, next) {
     try {
       const userId = req.user?.id;

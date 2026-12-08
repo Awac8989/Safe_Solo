@@ -51,6 +51,7 @@ function validateProductionSecrets(env = process.env) {
   const otpSecret = String(env.OTP_HMAC_SECRET || '').trim();
   const heroZeroTrustSecret = String(env.HERO_ZERO_TRUST_SECRET || '').trim();
   const commsHmacSecret = String(env.COMMS_HMAC_SECRET || '').trim();
+  const jwtRefreshSecret = String(env.JWT_REFRESH_SECRET || '').trim();
 
   if (!jwtSecret) {
     errors.push('JWT_SECRET is required in production.');
@@ -78,6 +79,10 @@ function validateProductionSecrets(env = process.env) {
 
   if (commsHmacSecret && isWeakSecret(commsHmacSecret)) {
     errors.push(`COMMS_HMAC_SECRET (when set) must be at least ${MIN_PROD_SECRET_LENGTH} chars and not a dev/default value.`);
+  }
+
+  if (jwtRefreshSecret && isWeakSecret(jwtRefreshSecret)) {
+    errors.push(`JWT_REFRESH_SECRET (when set) must be at least ${MIN_PROD_SECRET_LENGTH} chars and not a dev/default value.`);
   }
 
   return { ok: errors.length === 0, errors };
@@ -161,6 +166,15 @@ function getCommsHmacSecret(env = process.env) {
     .digest('hex');
 }
 
+function getRefreshTokenSecret(env = process.env) {
+  const configured = String(env.JWT_REFRESH_SECRET || '').trim();
+  if (configured) return configured;
+  return crypto
+    .createHmac('sha256', getJwtSecret(env))
+    .update('safesolo:refresh-token:v1')
+    .digest('hex');
+}
+
 function isDevHeaderAuthEnabled(env = process.env) {
   return !isProductionEnv(env) || String(env.ALLOW_DEV_USER_HEADER || '').trim() === 'true';
 }
@@ -177,5 +191,6 @@ module.exports = {
   getMediaSignSecret,
   getHeroZeroTrustSecret,
   getCommsHmacSecret,
+  getRefreshTokenSecret,
   isDevHeaderAuthEnabled,
 };

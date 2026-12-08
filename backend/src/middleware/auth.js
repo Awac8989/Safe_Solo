@@ -47,6 +47,19 @@ module.exports = async function auth(req, res, next) {
       });
     }
 
+    // Nhóm 62 (P0-A7): Thu hồi theo từng phiên (sid) để đăng xuất thiết bị này không đá văng thiết bị khác
+    if (
+      decoded.sid &&
+      Array.isArray(mongoUser.revokedSessionIds) &&
+      mongoUser.revokedSessionIds.includes(decoded.sid)
+    ) {
+      return res.status(401).json({
+        success: false,
+        code: 'SESSION_REVOKED',
+        error: 'Phiên đăng nhập này đã được đăng xuất. Vui lòng đăng nhập lại.',
+      });
+    }
+
     req.user = sanitizeUser(mongoUser);
     req.authSessionId = decoded.sid || null;
     next();

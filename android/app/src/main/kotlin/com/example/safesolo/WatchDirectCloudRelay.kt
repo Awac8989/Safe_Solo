@@ -21,8 +21,26 @@ object WatchDirectCloudRelay {
     private const val PREFS_NAME = "safesolo_watch_offline_queue"
     private const val KEY_QUEUE = "pending_packets_json"
     private const val MAX_QUEUE_SIZE = 20
+    private const val AUTH_REFRESH_THROTTLE_MS = 60_000L
 
     private val executor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var lastAuthRefreshNoticeMs: Long = 0L
+
+    private fun emitAuthRefreshRequired(statusCode: Int, source: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastAuthRefreshNoticeMs < AUTH_REFRESH_THROTTLE_MS) return
+        lastAuthRefreshNoticeMs = now
+        Log.w(TAG, "Watch cloud token rejected (HTTP $statusCode from $source) -> signaling WATCH_AUTH_REFRESH_REQUIRED")
+        WatchNativeBridgeBus.emitToFlutter(
+            mapOf(
+                "sensorType" to "WATCH_AUTH_REFRESH_REQUIRED",
+                "statusCode" to statusCode,
+                "source" to source,
+                "timestamp" to now
+            )
+        )
+    }
 
     fun enqueueAndFlush(context: Context, packetJson: String) {
         val appCtx = context.applicationContext
@@ -126,10 +144,20 @@ object WatchDirectCloudRelay {
                     writer.flush()
                 }
                 val code = conn.responseCode
-                if (code in 200..299 || code == 400 || code == 403 || code == 404) {
-                    // Remove delivered or permanently malformed/unauthorized packet so queue stays healthy
+                if (code in 200..299 || code == 400 || code == 404) {
+                    // Remove delivered or permanently malformed/not-found packet
                     iterator.remove()
                     Log.i(TAG, "Watch direct HTTP packet result HTTP $code ($endpoint)")
+                } else if (code == 401 || code == 403) {
+                    emitAuthRefreshRequired(code, "flush_packet")
+                    if (code == 403 && !isEmergencyPacket(pkt)) {
+                        // Drop non-emergency telemetry on 403, but NEVER drop SOS/FALL/CRITICAL packets!
+                        iterator.remove()
+                        Log.w(TAG, "Dropped non-emergency watch packet on HTTP 403")
+                    } else {
+                        Log.w(TAG, "Preserving watch packet in queue after HTTP $code (waiting for token refresh)")
+                        break
+                    }
                 } else {
                     Log.w(TAG, "Watch direct HTTP retry later: HTTP $code")
                     break
@@ -168,7 +196,12 @@ object WatchDirectCloudRelay {
                     setRequestProperty("X-Watch-Token", watchToken)
                 }
             }
-            if (conn.responseCode !in 200..299) return
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                emitAuthRefreshRequired(code, "poll_commands")
+                return
+            }
+            if (code !in 200..299) return
             val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             val json = JSONObject(body)
             val cmds = json.optJSONArray("commands") ?: return

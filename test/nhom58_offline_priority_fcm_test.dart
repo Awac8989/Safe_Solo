@@ -59,7 +59,8 @@ void main() {
       await OfflineSyncEngine.instance.flushQueue();
       expect(OfflineSyncEngine.instance.pendingCount.value, equals(1),
           reason: '401 Unauthorized must retain SOS payload in queue for post-refresh retry');
-      expect(OfflineSyncEngine.instance.isOfflineMode.value, isTrue);
+      expect(OfflineSyncEngine.instance.authExpired.value, isTrue);
+      expect(OfflineSyncEngine.instance.isOfflineMode.value, isFalse);
 
       await OfflineSyncEngine.instance.resetForTesting();
       OfflineSyncEngine.instance.requestSenderOverrideForTest = (req) async {

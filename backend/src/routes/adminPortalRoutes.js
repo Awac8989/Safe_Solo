@@ -6,8 +6,9 @@ const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth'
 
 const router = express.Router();
 
-// Công xác thực ca trực TOC (cấp JWT thật)
+// Công xác thực ca trực TOC (cấp JWT thật & xoay vòng refresh token)
 router.post('/auth/login', adminAuthController.loginAdmin);
+router.post('/auth/refresh', adminAuthController.refreshAdminToken);
 
 // Bắt buộc JWT Admin TOC hợp lệ cho toàn bộ API quản trị bên dưới
 router.use(requireAdminAuth);

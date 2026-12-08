@@ -48,10 +48,12 @@ class OfflineSyncEngine {
   static const String _queueKey = 'offline_sync_queue';
 
   final ValueNotifier<bool> isOfflineMode = ValueNotifier(false);
+  final ValueNotifier<bool> authExpired = ValueNotifier(false);
   final ValueNotifier<double> syncProgress = ValueNotifier(0.0);
   final ValueNotifier<int> pendingCount = ValueNotifier(0);
 
   List<QueuedRequest> _queue = [];
+  int _idSeq = 0;
   bool _isFlushing = false;
   bool _initialized = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
@@ -128,15 +130,17 @@ class OfflineSyncEngine {
   }) async {
     final normalized = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
     final resolvedPriority = priority ?? inferPriority(normalized, body);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _idSeq += 1;
     final req = QueuedRequest(
-      id: '${DateTime.now().millisecondsSinceEpoch}_${_queue.length}',
+      id: '${nowMs}_$_idSeq',
       endpoint: normalized,
       method: method.toUpperCase(),
       body: {
         ...body,
         '_clientTimestamp': DateTime.now().toIso8601String(),
       },
-      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      timestampMs: nowMs,
       priority: resolvedPriority,
     );
     _queue.add(req);
@@ -163,18 +167,38 @@ class OfflineSyncEngine {
 
     for (final req in currentQueue) {
       try {
+        final idempotencyHeaders = {'Idempotency-Key': req.id};
         if (requestSenderOverrideForTest != null) {
           await requestSenderOverrideForTest!(req);
         } else if (req.method == 'POST') {
-          await ApiService.instance.postRaw(req.endpoint, req.body);
+          await ApiService.instance.postRaw(
+            req.endpoint,
+            req.body,
+            extraHeaders: idempotencyHeaders,
+          );
         } else if (req.method == 'PUT') {
-          await ApiService.instance.putRaw(req.endpoint, req.body);
+          await ApiService.instance.putRaw(
+            req.endpoint,
+            req.body,
+            extraHeaders: idempotencyHeaders,
+          );
         } else if (req.method == 'PATCH') {
-          await ApiService.instance.patchRaw(req.endpoint, req.body);
+          await ApiService.instance.patchRaw(
+            req.endpoint,
+            req.body,
+            extraHeaders: idempotencyHeaders,
+          );
         } else if (req.method == 'DELETE') {
-          await ApiService.instance.deleteRaw(req.endpoint, body: req.body);
+          await ApiService.instance.deleteRaw(
+            req.endpoint,
+            body: req.body,
+            extraHeaders: idempotencyHeaders,
+          );
         }
 
+        if (authExpired.value) {
+          authExpired.value = false;
+        }
         _queue.removeWhere((e) => e.id == req.id);
         await _saveQueue();
 
@@ -182,9 +206,11 @@ class OfflineSyncEngine {
         syncProgress.value = processed / total;
       } catch (e) {
         bool isPermanentClientError = false;
+        bool isUnauthorized401 = false;
         if (e is ApiHttpException) {
-          // Nhóm 58 P1-4: 401 Unauthorized phải giữ lại trong hàng đợi (chờ refresh JWT), chỉ drop 400/403/404/422
+          // Nhóm 62 (P0-A7): 401 Unauthorized phải giữ lại trong hàng đợi & tách riêng banner hết phiên (không báo nhầm Ngoại tuyến)
           if (e.statusCode == 401) {
+            isUnauthorized401 = true;
             isPermanentClientError = false;
           } else {
             isPermanentClientError =
@@ -195,8 +221,8 @@ class OfflineSyncEngine {
           }
         } else {
           final msg = e.toString().toLowerCase();
-          final isAuthExpired = msg.contains('401') || msg.contains('unauthorized');
-          isPermanentClientError = !isAuthExpired &&
+          isUnauthorized401 = msg.contains('401') || msg.contains('unauthorized');
+          isPermanentClientError = !isUnauthorized401 &&
               (msg.contains('user not found') ||
                   msg.contains('not found') ||
                   msg.contains('400') ||
@@ -211,7 +237,12 @@ class OfflineSyncEngine {
           syncProgress.value = processed / total;
           continue;
         }
-        isOfflineMode.value = true;
+        if (isUnauthorized401) {
+          authExpired.value = true;
+          isOfflineMode.value = false;
+        } else {
+          isOfflineMode.value = true;
+        }
         break;
       }
     }
@@ -228,10 +259,12 @@ class OfflineSyncEngine {
     await _connectivitySub?.cancel();
     _connectivitySub = null;
     _queue.clear();
+    _idSeq = 0;
     _isFlushing = false;
     _initialized = false;
     requestSenderOverrideForTest = null;
     isOfflineMode.value = false;
+    authExpired.value = false;
     syncProgress.value = 0.0;
     pendingCount.value = 0;
     await _saveQueue();

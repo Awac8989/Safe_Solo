@@ -26,6 +26,7 @@ export interface AdminUser {
   avatar?: string;
   shiftStartTime: string;
   token?: string;
+  refreshToken?: string;
 }
 
 const DEMO_PRESETS_ENABLED =
@@ -128,6 +129,7 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
       onLoginSuccess({
         ...res.data.user,
         token: res.data.token,
+        refreshToken: res.data.refreshToken,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Đăng nhập ca trực thất bại. Vui lòng kiểm tra thông tin!";

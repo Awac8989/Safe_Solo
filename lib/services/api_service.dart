@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/alert_policy_model.dart';
@@ -27,11 +28,27 @@ class ApiHttpException implements Exception {
 }
 
 class _ApiKeyClient extends http.BaseClient {
-  final http.Client _inner;
+  http.Client _inner;
   _ApiKeyClient(this._inner);
 
+  void replaceInner(http.Client inner) {
+    _inner = inner;
+  }
+
+  static bool _isAuthBootstrapPath(Uri uri) {
+    final p = uri.path.toLowerCase();
+    return p.contains('/auth/refresh') ||
+        p.contains('/auth/login') ||
+        p.contains('/auth/register') ||
+        p.contains('/auth/verify-otp') ||
+        p.contains('/auth/google') ||
+        p.contains('/auth/telegram') ||
+        p.contains('/auth/magic') ||
+        p.contains('/auth/trusted-device');
+  }
+
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) {
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
     if (!request.headers.containsKey('x-api-key')) {
       request.headers['x-api-key'] = 'android-app-key-abc';
     }
@@ -39,19 +56,164 @@ class _ApiKeyClient extends http.BaseClient {
     if (tok != null && tok.isNotEmpty && !request.headers.containsKey('Authorization')) {
       request.headers['Authorization'] = 'Bearer $tok';
     }
-    return _inner.send(request);
+
+    final bool alreadyRetried = request.headers['x-safesolo-retried'] == '1';
+    final bool canReplay = request is http.Request && !alreadyRetried && !_isAuthBootstrapPath(request.url);
+    final List<int>? capturedBody = canReplay ? List<int>.from(request.bodyBytes) : null;
+    final Map<String, String>? capturedHeaders = canReplay ? Map<String, String>.from(request.headers) : null;
+
+    final response = await _inner.send(request);
+    if (response.statusCode == 401 && canReplay && ApiService.hasRefreshCapability) {
+      unawaited(response.stream.drain<void>().catchError((_) {}));
+      final freshToken = await ApiService.refreshTokenSingleFlight();
+      if (freshToken != null && freshToken.isNotEmpty) {
+        final retryReq = http.Request(request.method, request.url)
+          ..headers.addAll(capturedHeaders ?? const {})
+          ..headers['Authorization'] = 'Bearer $freshToken'
+          ..headers['x-safesolo-retried'] = '1'
+          ..bodyBytes = capturedBody ?? const <int>[];
+        return _inner.send(retryReq);
+      }
+      return http.StreamedResponse(
+        Stream<List<int>>.value(utf8.encode('{"error":"Phiên đăng nhập đã hết hạn"}')),
+        401,
+        request: request,
+        headers: response.headers,
+        reasonPhrase: response.reasonPhrase,
+      );
+    }
+
+    return response;
   }
 }
 
 class ApiService {
   static final ApiService instance = ApiService();
   static String? _sessionJwtToken;
+  static String? _sessionRefreshToken;
+  static Completer<String?>? _refreshCompleter;
+
+  static void Function(String newToken, String? newRefreshToken)? onTokensRefreshed;
+  static void Function()? onSessionExpired;
+
+  @visibleForTesting
+  static Future<String?> Function()? refreshHandlerOverrideForTest;
+
+  static String? get currentAuthToken => _sessionJwtToken;
+  static String? get currentRefreshToken => _sessionRefreshToken;
+  static bool get hasRefreshCapability =>
+      refreshHandlerOverrideForTest != null ||
+      (_sessionRefreshToken != null && _sessionRefreshToken!.trim().isNotEmpty);
+
   static void setAuthToken(String? token) {
     _sessionJwtToken = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
   }
 
+  static void setRefreshToken(String? token) {
+    _sessionRefreshToken = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
+  }
+
+  /// Nhóm 62 (P0-A7): Single-Flight JWT Refresh — gộp toàn bộ 401 đồng thời vào đúng 1 lời gọi /auth/refresh.
+  static Future<String?> refreshTokenSingleFlight() {
+    if (_refreshCompleter != null) {
+      return _refreshCompleter!.future;
+    }
+    final completer = Completer<String?>();
+    _refreshCompleter = completer;
+
+    () async {
+      try {
+        String? nextToken;
+        if (refreshHandlerOverrideForTest != null) {
+          nextToken = await refreshHandlerOverrideForTest!();
+          if (nextToken != null && nextToken.trim().isNotEmpty) {
+            _sessionJwtToken = nextToken.trim();
+            OfflineSyncEngine.instance.authExpired.value = false;
+            onTokensRefreshed?.call(_sessionJwtToken!, _sessionRefreshToken);
+          } else {
+            OfflineSyncEngine.instance.authExpired.value = true;
+            onSessionExpired?.call();
+          }
+        } else {
+          nextToken = await _performRefreshRequest();
+        }
+        completer.complete(nextToken);
+      } catch (_) {
+        OfflineSyncEngine.instance.authExpired.value = true;
+        onSessionExpired?.call();
+        completer.complete(null);
+      } finally {
+        _refreshCompleter = null;
+      }
+    }();
+
+    return completer.future;
+  }
+
+  static Future<String?> _performRefreshRequest() async {
+    final rt = _sessionRefreshToken?.trim();
+    if (rt == null || rt.isEmpty) {
+      OfflineSyncEngine.instance.authExpired.value = true;
+      onSessionExpired?.call();
+      return null;
+    }
+    final bareClient = http.Client();
+    try {
+      final uri = Uri.parse('${AppConstants.backendBaseUrl}/auth/refresh');
+      final response = await bareClient
+          .post(
+            uri,
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': 'android-app-key-abc',
+            },
+            body: jsonEncode({'refreshToken': rt}),
+          )
+          .timeout(_timeout);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final payload = decoded['data'] is Map<String, dynamic>
+            ? Map<String, dynamic>.from(decoded['data'] as Map)
+            : decoded;
+        final newTok = (payload['token'] as String?)?.trim();
+        final newRt = (payload['refreshToken'] as String?)?.trim();
+        if (newTok != null && newTok.isNotEmpty) {
+          _sessionJwtToken = newTok;
+          if (newRt != null && newRt.isNotEmpty) {
+            _sessionRefreshToken = newRt;
+          }
+          OfflineSyncEngine.instance.authExpired.value = false;
+          onTokensRefreshed?.call(_sessionJwtToken!, _sessionRefreshToken);
+          return _sessionJwtToken;
+        }
+      }
+      OfflineSyncEngine.instance.authExpired.value = true;
+      onSessionExpired?.call();
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      bareClient.close();
+    }
+  }
+
   final _client = _ApiKeyClient(http.Client());
   static const _timeout = Duration(seconds: 12);
+
+  @visibleForTesting
+  void setHttpClientForTesting(http.Client? client) {
+    _client.replaceInner(client ?? http.Client());
+  }
+
+  @visibleForTesting
+  static void resetAuthStateForTesting() {
+    _sessionJwtToken = null;
+    _sessionRefreshToken = null;
+    _refreshCompleter = null;
+    refreshHandlerOverrideForTest = null;
+    onTokensRefreshed = null;
+    onSessionExpired = null;
+  }
 
   Future<List<UserModel>> listUsers() async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/users');
@@ -1698,7 +1860,9 @@ class ApiService {
     String message = 'Request failed';
     try {
       final parsed = jsonDecode(response.body) as Map<String, dynamic>;
-      message = parsed['message'] as String? ?? message;
+      message = (parsed['error'] as String?) ??
+          (parsed['message'] as String?) ??
+          message;
     } catch (_) {
       message = response.body;
     }
@@ -1722,7 +1886,11 @@ class ApiService {
     }
   }
 
-  Future<void> postRaw(String endpoint, Map<String, dynamic> body) async {
+  Future<void> postRaw(
+    String endpoint,
+    Map<String, dynamic> body, {
+    Map<String, String>? extraHeaders,
+  }) async {
     final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
     final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
     final uid = body['userId']?.toString();
@@ -1733,6 +1901,7 @@ class ApiService {
           'Content-Type': 'application/json',
           'x-api-key': 'android-app-key-abc',
           if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+          if (extraHeaders != null) ...extraHeaders,
         },
         body: jsonEncode(body),
       ),
@@ -1771,7 +1940,11 @@ class ApiService {
     }
   }
 
-  Future<void> putRaw(String endpoint, Map<String, dynamic> body) async {
+  Future<void> putRaw(
+    String endpoint,
+    Map<String, dynamic> body, {
+    Map<String, String>? extraHeaders,
+  }) async {
     final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
     final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
     final uid = body['userId']?.toString();
@@ -1782,6 +1955,7 @@ class ApiService {
           'Content-Type': 'application/json',
           'x-api-key': 'android-app-key-abc',
           if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+          if (extraHeaders != null) ...extraHeaders,
         },
         body: jsonEncode(body),
       ),
@@ -1789,7 +1963,11 @@ class ApiService {
     _throwIfFailed(response);
   }
 
-  Future<void> patchRaw(String endpoint, Map<String, dynamic> body) async {
+  Future<void> patchRaw(
+    String endpoint,
+    Map<String, dynamic> body, {
+    Map<String, String>? extraHeaders,
+  }) async {
     final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
     final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
     final uid = body['userId']?.toString();
@@ -1800,6 +1978,7 @@ class ApiService {
           'Content-Type': 'application/json',
           'x-api-key': 'android-app-key-abc',
           if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+          if (extraHeaders != null) ...extraHeaders,
         },
         body: jsonEncode(body),
       ),
@@ -1807,7 +1986,11 @@ class ApiService {
     _throwIfFailed(response);
   }
 
-  Future<void> deleteRaw(String endpoint, {Map<String, dynamic>? body}) async {
+  Future<void> deleteRaw(
+    String endpoint, {
+    Map<String, dynamic>? body,
+    Map<String, String>? extraHeaders,
+  }) async {
     final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
     final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
     final uid = body?['userId']?.toString();
@@ -1818,6 +2001,7 @@ class ApiService {
           'Content-Type': 'application/json',
           'x-api-key': 'android-app-key-abc',
           if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+          if (extraHeaders != null) ...extraHeaders,
         },
         body: body != null && body.isNotEmpty ? jsonEncode(body) : null,
       ),

@@ -8,6 +8,7 @@ const router = express.Router();
 // Public routes
 router.post('/register', validate(userSchemas.register), authController.register);
 router.post('/login', validate(userSchemas.login), authController.login);
+router.post('/refresh', authController.refreshToken);
 router.post('/login-password', validate(userSchemas.loginPassword), authController.loginPassword);
 router.post('/forgot-password', validate(userSchemas.forgotPassword), authController.forgotPassword);
 router.post('/reset-password', validate(userSchemas.resetPassword), authController.resetPassword);

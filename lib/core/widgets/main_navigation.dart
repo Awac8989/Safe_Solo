@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../services/api_service.dart';
 import '../../services/native_share_receiver_service.dart';
 import '../../services/offline_sync_engine.dart';
 import '../../views/circle/circle_page.dart';
@@ -92,65 +93,124 @@ class _MainNavigationState extends State<MainNavigation> {
             left: 0,
             right: 0,
             child: ValueListenableBuilder<bool>(
-              valueListenable: OfflineSyncEngine.instance.isOfflineMode,
-              builder: (context, isOffline, _) {
-                return ValueListenableBuilder<int>(
-                  valueListenable: OfflineSyncEngine.instance.pendingCount,
-                  builder: (context, pending, _) {
-                    if (!isOffline && pending <= 0) {
-                      return const SizedBox.shrink();
-                    }
-                    return SafeArea(
-                      bottom: false,
-                      child: Semantics(
-                        liveRegion: true,
-                        label: isOffline
-                            ? 'Đang ngoại tuyến, $pending mục chờ đồng bộ'
-                            : 'Đang đồng bộ $pending mục ngoại tuyến',
-                        child: Material(
-                          key: const Key('global_offline_banner'),
-                          color: const Color(0xFF92400E),
-                          elevation: 2,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.wifi_off_rounded, color: Colors.white, size: 16),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    isOffline
-                                        ? (pending > 0
-                                            ? 'Ngoại tuyến · $pending thao tác chờ đồng bộ'
-                                            : 'Đang ngoại tuyến · Đang dùng dữ liệu lưu tạm')
-                                        : 'Đang đồng bộ $pending mục đã xếp hàng...',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
+              valueListenable: OfflineSyncEngine.instance.authExpired,
+              builder: (context, isAuthExpired, _) {
+                if (isAuthExpired) {
+                  return SafeArea(
+                    bottom: false,
+                    child: Semantics(
+                      liveRegion: true,
+                      label: 'Phiên đăng nhập đã hết hạn, cần gia hạn hoặc đăng nhập lại',
+                      child: Material(
+                        key: const Key('global_auth_expired_banner'),
+                        color: const Color(0xFF991B1B),
+                        elevation: 2,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.lock_clock_rounded, color: Colors.white, size: 16),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'Phiên đăng nhập hết hạn · Cần gia hạn để đồng bộ an toàn',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                TextButton(
-                                  onPressed: () => OfflineSyncEngine.instance.flushQueue(),
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                    minimumSize: const Size(48, 28),
-                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                  ),
-                                  child: const Text(
-                                    'Thử lại',
-                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-                                  ),
+                              ),
+                              TextButton(
+                                onPressed: () async {
+                                  final fresh = await ApiService.refreshTokenSingleFlight();
+                                  if (fresh != null && fresh.isNotEmpty) {
+                                    OfflineSyncEngine.instance.authExpired.value = false;
+                                    await OfflineSyncEngine.instance.flushQueue();
+                                  }
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  minimumSize: const Size(48, 28),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                 ),
-                              ],
-                            ),
+                                child: const Text(
+                                  'Gia hạn',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
+                    ),
+                  );
+                }
+                return ValueListenableBuilder<bool>(
+                  valueListenable: OfflineSyncEngine.instance.isOfflineMode,
+                  builder: (context, isOffline, _) {
+                    return ValueListenableBuilder<int>(
+                      valueListenable: OfflineSyncEngine.instance.pendingCount,
+                      builder: (context, pending, _) {
+                        if (!isOffline && pending <= 0) {
+                          return const SizedBox.shrink();
+                        }
+                        return SafeArea(
+                          bottom: false,
+                          child: Semantics(
+                            liveRegion: true,
+                            label: isOffline
+                                ? 'Đang ngoại tuyến, $pending mục chờ đồng bộ'
+                                : 'Đang đồng bộ $pending mục ngoại tuyến',
+                            child: Material(
+                              key: const Key('global_offline_banner'),
+                              color: const Color(0xFF92400E),
+                              elevation: 2,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.wifi_off_rounded, color: Colors.white, size: 16),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        isOffline
+                                            ? (pending > 0
+                                                ? 'Ngoại tuyến · $pending thao tác chờ đồng bộ'
+                                                : 'Đang ngoại tuyến · Đang dùng dữ liệu lưu tạm')
+                                            : 'Đang đồng bộ $pending mục đã xếp hàng...',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: () => OfflineSyncEngine.instance.flushQueue(),
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                        minimumSize: const Size(48, 28),
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      child: const Text(
+                                        'Thử lại',
+                                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     );
                   },
                 );

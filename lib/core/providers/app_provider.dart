@@ -1237,6 +1237,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   User? _user;
   String? _authToken;
   String? get authToken => _authToken;
+  String? _refreshToken;
+  String? get refreshToken => _refreshToken;
   String? _currentSessionId;
   String? get currentSessionId => _currentSessionId;
   List<String> _recentGmailAccounts = const [];
@@ -2452,7 +2454,19 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         } else {
           _authToken = null;
         }
+        _refreshToken = await SecureCredentialStore.instance.readRefreshToken();
         ApiService.setAuthToken(_authToken);
+        ApiService.setRefreshToken(_refreshToken);
+        ApiService.onTokensRefreshed = (newToken, newRefresh) {
+          _authToken = newToken;
+          if (newRefresh != null && newRefresh.isNotEmpty) {
+            _refreshToken = newRefresh;
+          }
+          unawaited(SecureCredentialStore.instance.writeAuthToken(_authToken));
+          unawaited(SecureCredentialStore.instance.writeRefreshToken(_refreshToken));
+          OfflineSyncEngine.instance.authExpired.value = false;
+          unawaited(OfflineSyncEngine.instance.flushQueue());
+        };
         // Nếu kết nối máy chủ Cloud HTTPS (Azure production) mà phiên lưu cũ thiếu JWT
         // (từ bản dev trước Nhóm 20), tự đưa về cổng đăng nhập 1 chạm Gmail để nhận JWT thật cho SafeCall & SOS.
         if (_user != null &&
@@ -2608,8 +2622,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       'activeJourney': _activeJourney?.toJson(),
     };
     await prefs.setString(_storageKey, jsonEncode(data));
-    // Nhóm 59 P1-2: Lưu JWT trong Android Keystore (không ghi plaintext vào SharedPreferences)
+    // Nhóm 59 P1-2 & Nhóm 62 P0-A7: Lưu JWT + Refresh Token trong Android Keystore
     await SecureCredentialStore.instance.writeAuthToken(_authToken);
+    await SecureCredentialStore.instance.writeRefreshToken(_refreshToken);
     await _persistBackgroundSafetyConfig();
 
     if (_user != null) {
@@ -2779,7 +2794,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: data?['token'] as String?,
+        refreshToken: data?['refreshToken'] as String?,
         fallbackEmail: email.trim().toLowerCase(),
+        sessionId: data?['sessionId'] as String?,
         deviceId: identity.deviceId,
         deviceName: identity.deviceName,
         needsProfileSetup: false,
@@ -3073,6 +3090,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   Future<void> _finalizeAuthenticatedSession({
     required Map<String, dynamic> userData,
     required String? token,
+    String? refreshToken,
     String? fallbackEmail,
     String? sessionId,
     String? trustedDeviceToken,
@@ -3095,8 +3113,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       isProfileSetup: resolvedProfileSetup,
     );
     _authToken = token;
+    if (refreshToken != null && refreshToken.trim().isNotEmpty) {
+      _refreshToken = refreshToken.trim();
+    }
     _currentSessionId = sessionId;
     ApiService.setAuthToken(_authToken);
+    ApiService.setRefreshToken(_refreshToken);
+    OfflineSyncEngine.instance.authExpired.value = false;
 
     if (resolvedEmail.contains('@')) {
       await _rememberGmailAndTrust(
@@ -3162,6 +3185,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: data?['token'] as String?,
+        refreshToken: data?['refreshToken'] as String?,
         sessionId: data?['sessionId'] as String?,
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
@@ -3194,6 +3218,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: data?['token'] as String?,
+        refreshToken: data?['refreshToken'] as String?,
         fallbackEmail: identifier.contains('@') ? identifier : '',
         sessionId: data?['sessionId'] as String?,
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
@@ -3290,6 +3315,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: data?['token'] as String?,
+        refreshToken: data?['refreshToken'] as String?,
         sessionId: data?['sessionId'] as String?,
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
@@ -3327,6 +3353,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: authPayload['token'] as String?,
+        refreshToken: authPayload['refreshToken'] as String?,
         sessionId: authPayload['sessionId'] as String?,
         trustedDeviceToken: authPayload['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
@@ -3352,6 +3379,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: Map<String, dynamic>.from(data['user'] as Map),
         token: data['token'] as String?,
+        refreshToken: data['refreshToken'] as String?,
         sessionId: data['sessionId'] as String?,
         trustedDeviceToken: data['trustedDeviceToken'] as String?,
         deviceId: identity.deviceId,
@@ -3434,6 +3462,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: data?['token'] as String?,
+        refreshToken: data?['refreshToken'] as String?,
         fallbackEmail: fallbackEmail.trim().toLowerCase(),
         sessionId: data?['sessionId'] as String?,
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
@@ -3466,6 +3495,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: data?['token'] as String?,
+        refreshToken: data?['refreshToken'] as String?,
         fallbackEmail: email.trim().toLowerCase(),
         sessionId: data?['sessionId'] as String?,
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
@@ -3498,6 +3528,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _finalizeAuthenticatedSession(
         userData: userData,
         token: data?['token'] as String?,
+        refreshToken: data?['refreshToken'] as String?,
         fallbackEmail: email.trim().toLowerCase(),
         sessionId: data?['sessionId'] as String?,
         trustedDeviceToken: data?['trustedDeviceToken'] as String?,
@@ -3546,6 +3577,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         await _finalizeAuthenticatedSession(
           userData: userData,
           token: data?['token'] as String?,
+          refreshToken: data?['refreshToken'] as String?,
           fallbackEmail: email,
           sessionId: data?['sessionId'] as String?,
           deviceId: deviceId,
@@ -3601,7 +3633,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _stopRuntimeAutomation();
     _user = null;
     _authToken = null;
+    _refreshToken = null;
+    _currentSessionId = null;
     ApiService.setAuthToken(null);
+    ApiService.setRefreshToken(null);
+    OfflineSyncEngine.instance.authExpired.value = false;
+    unawaited(SecureCredentialStore.instance.writeAuthToken(null));
+    unawaited(SecureCredentialStore.instance.clearRefreshToken());
     ChatService.instance.disconnect();
     ChatService.instance.removeMessageListener(_onChatMessageReceived);
     ChatService.instance.removeRadarListener(_onRadarEventReceived);

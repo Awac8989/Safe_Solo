@@ -13,7 +13,7 @@ const { normalizeEmail, sanitizeUser, fullName, splitFullName } = require('../li
 const { createAlertEvent } = require('./alertEventService');
 const { hashPin, isHashedPin } = require('../lib/securityCrypto');
 const { buildEncryptedUserSensitiveUpdate, decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
-const { getJwtSecret, getOtpHmacSecret } = require('../config/securityEnv');
+const { getJwtSecret, getOtpHmacSecret, getRefreshTokenSecret } = require('../config/securityEnv');
 const telegramBotService = require('./telegramBotService');
 const emailService = require('./emailService');
 
@@ -42,6 +42,67 @@ class AuthService {
         expiresIn: process.env.JWT_EXPIRES_IN || process.env.JWT_EXPIRE || '7d',
       },
     );
+  }
+
+  hashRefreshToken(rawToken) {
+    return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+  }
+
+  generateRefreshToken(user, sessionId = null) {
+    return jwt.sign(
+      {
+        id: user.id || user._id,
+        sid: sessionId || crypto.randomUUID(),
+        tv: Number(user.tokenVersion || 0),
+        jti: crypto.randomUUID(),
+        tokenType: 'user_refresh',
+      },
+      getRefreshTokenSecret(),
+      {
+        expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
+      },
+    );
+  }
+
+  issueRefreshTokenForUser(userDoc, sessionId, deviceName = 'Thiết bị SafeSolo') {
+    const sid = sessionId || crypto.randomUUID();
+    const rawRefresh = this.generateRefreshToken(userDoc, sid);
+    const tokenHash = this.hashRefreshToken(rawRefresh);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const existing = Array.isArray(userDoc.refreshTokens) ? userDoc.refreshTokens : [];
+    const pruned = existing.filter((entry) => {
+      const exp = entry?.expiresAt ? new Date(entry.expiresAt).getTime() : 0;
+      return exp > now.getTime();
+    });
+    pruned.push({
+      tokenHash,
+      sessionId: sid,
+      deviceName: String(deviceName || 'Thiết bị SafeSolo').slice(0, 80),
+      createdAt: now,
+      expiresAt,
+      revokedAt: null,
+    });
+    userDoc.refreshTokens = pruned.slice(-10);
+    return rawRefresh;
+  }
+
+  disconnectSessionSockets(userId, targetSessionId) {
+    if (!targetSessionId) return;
+    try {
+      const { getIo } = require('../sockets/socketServer');
+      const io = getIo();
+      if (!io) return;
+      const room = io.sockets?.adapter?.rooms?.get(`user:${userId}`);
+      if (!room) return;
+      for (const socketId of room) {
+        const s = io.sockets.sockets.get(socketId);
+        if (!s) continue;
+        if (s.authSessionId === targetSessionId) {
+          s.disconnect(true);
+        }
+      }
+    } catch (_) {}
   }
 
   disconnectUserSockets(userId, keepSessionId = null) {
@@ -171,6 +232,7 @@ class AuthService {
       ];
     }
 
+    const refreshToken = this.issueRefreshTokenForUser(user, currentSessionId, devName);
     await user.save();
 
     if (isNewDevice) {
@@ -195,7 +257,7 @@ class AuthService {
       }
     }
 
-    return { sessionId: currentSessionId, trustedDeviceToken, isNewDevice };
+    return { sessionId: currentSessionId, refreshToken, trustedDeviceToken, isNewDevice };
   }
 
   includeOtpPreview(otp) {
@@ -372,13 +434,22 @@ class AuthService {
       metadata: { timerIntervalMinutes: interval },
     });
 
-    const token = this.generateToken(user);
+    const registerSid = crypto.randomUUID();
+    const refreshToken = this.issueRefreshTokenForUser(
+      user,
+      registerSid,
+      payload.deviceName || 'SafeSolo Mobile',
+    );
+    await user.save();
+    const token = this.generateToken(user, registerSid);
     return {
       user: {
         ...sanitizeUser(user),
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token,
+      refreshToken,
+      sessionId: registerSid,
       needsProfileSetup: false,
       message: 'Đăng ký tài khoản thành công! Chào mừng bạn gia nhập mạng lưới SafeSolo.',
     };
@@ -503,7 +574,8 @@ class AuthService {
         ...sanitized,
         security,
       },
-      token: this.generateToken(user),
+      token: this.generateToken(user, sessionMeta.sessionId),
+      refreshToken: sessionMeta.refreshToken,
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       isNewDevice: sessionMeta.isNewDevice,
@@ -555,7 +627,8 @@ class AuthService {
         ...sanitizedTrusted,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
-      token: this.generateToken(user),
+      token: this.generateToken(user, sessionMeta.sessionId),
+      refreshToken: sessionMeta.refreshToken,
       sessionId: sessionMeta.sessionId,
       needsProfileSetup: false,
       message: 'Đăng nhập nhanh bằng thiết bị tin cậy thành công!',
@@ -706,7 +779,8 @@ class AuthService {
         ...sanitizedGoogle,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
-      token: this.generateToken(user),
+      token: this.generateToken(user, sessionMeta.sessionId),
+      refreshToken: sessionMeta.refreshToken,
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       needsProfileSetup: !sanitizedGoogle.isProfileSetup,
@@ -855,7 +929,8 @@ class AuthService {
         ...sanitizedTele,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
-      token: this.generateToken(user),
+      token: this.generateToken(user, sessionMeta.sessionId),
+      refreshToken: sessionMeta.refreshToken,
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       needsProfileSetup: !sanitizedTele.isProfileSetup,
@@ -1037,7 +1112,8 @@ class AuthService {
         ...sanitizedMagic,
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
-      token: this.generateToken(user),
+      token: this.generateToken(user, sessionMeta.sessionId),
+      refreshToken: sessionMeta.refreshToken,
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       isNewDevice: sessionMeta.isNewDevice,
@@ -1355,7 +1431,7 @@ class AuthService {
       trustDevice: Boolean(trustDevice),
     });
 
-    const token = this.generateToken(user);
+    const token = this.generateToken(user, sessionMeta.sessionId);
     const sanitizedPwd = sanitizeUser(user);
     return {
       user: {
@@ -1363,6 +1439,7 @@ class AuthService {
         security: this.mergeSecurity(user, await this.ensureSecurity(user._id)),
       },
       token,
+      refreshToken: sessionMeta.refreshToken,
       sessionId: sessionMeta.sessionId,
       trustedDeviceToken: sessionMeta.trustedDeviceToken,
       isNewDevice: sessionMeta.isNewDevice,
@@ -1581,6 +1658,14 @@ class AuthService {
       });
     }
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+    if (Array.isArray(user.refreshTokens)) {
+      const now = new Date();
+      user.refreshTokens = user.refreshTokens.map((entry) => {
+        const plain = typeof entry.toObject === 'function' ? entry.toObject() : entry;
+        return plain.sessionId === keptSessionId ? plain : { ...plain, revokedAt: plain.revokedAt || now };
+      });
+    }
+    const newRefreshToken = this.issueRefreshTokenForUser(user, keptSessionId, 'Thiết bị hiện tại');
     await user.save();
     this.disconnectUserSockets(String(user._id), keptSessionId);
     const newToken = this.generateToken(user, keptSessionId);
@@ -1588,8 +1673,104 @@ class AuthService {
       success: true,
       token: newToken,
       newToken,
+      refreshToken: newRefreshToken,
       tokenVersion: user.tokenVersion,
       message: 'Đã đăng xuất và thu hồi khóa thiết bị tin cậy trên tất cả các thiết bị khác thành công.',
+    };
+  }
+
+  async refreshAccessToken(rawRefreshToken, meta = {}) {
+    const clean = String(rawRefreshToken || '').trim();
+    if (!clean) {
+      const err = new AppError('Thiếu refreshToken.', 400);
+      err.code = 'REFRESH_TOKEN_MISSING';
+      throw err;
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(clean, getRefreshTokenSecret());
+    } catch (_err) {
+      const err = new AppError('Refresh token không hợp lệ hoặc đã hết hạn.', 401);
+      err.code = 'REFRESH_TOKEN_INVALID';
+      throw err;
+    }
+
+    if (!decoded || decoded.tokenType !== 'user_refresh' || !decoded.id || !decoded.sid) {
+      const err = new AppError('Refresh token sai phạm vi xác thực.', 401);
+      err.code = 'REFRESH_TOKEN_INVALID';
+      throw err;
+    }
+
+    const user = await User.findById(decoded.id);
+    if (!user || user.isActive === false) {
+      const err = new AppError('Tài khoản không tồn tại hoặc đã bị khóa.', 401);
+      err.code = 'USER_INACTIVE';
+      throw err;
+    }
+
+    const currentTv = Number(user.tokenVersion || 0);
+    if (Number(decoded.tv || 0) !== currentTv) {
+      const err = new AppError('Phiên đăng nhập đã bị thu hồi.', 401);
+      err.code = 'TOKEN_REVOKED';
+      throw err;
+    }
+
+    if (Array.isArray(user.revokedSessionIds) && user.revokedSessionIds.includes(decoded.sid)) {
+      const err = new AppError('Phiên đăng nhập này đã được đăng xuất.', 401);
+      err.code = 'SESSION_REVOKED';
+      throw err;
+    }
+
+    const now = new Date();
+    const tokenHash = this.hashRefreshToken(clean);
+    const tokens = Array.isArray(user.refreshTokens) ? user.refreshTokens : [];
+    const matched = tokens.find((t) => t.tokenHash === tokenHash);
+
+    if (!matched) {
+      const err = new AppError('Refresh token không khớp phiên hoạt động.', 401);
+      err.code = 'REFRESH_TOKEN_INVALID';
+      throw err;
+    }
+
+    if (matched.revokedAt) {
+      // Phát hiện tấn công tái sử dụng refresh token -> thu hồi ngay toàn bộ session này!
+      const revoked = new Set(Array.isArray(user.revokedSessionIds) ? user.revokedSessionIds : []);
+      revoked.add(decoded.sid);
+      user.revokedSessionIds = [...revoked].slice(-30);
+      user.refreshTokens = tokens.map((entry) => {
+        const plain = typeof entry.toObject === 'function' ? entry.toObject() : entry;
+        return plain.sessionId === decoded.sid ? { ...plain, revokedAt: plain.revokedAt || now } : plain;
+      });
+      await user.save();
+      this.disconnectSessionSockets(String(user._id), decoded.sid);
+      const err = new AppError('Refresh token đã được sử dụng — phiên đã bị thu hồi để bảo vệ tài khoản.', 401);
+      err.code = 'REFRESH_TOKEN_REUSED';
+      throw err;
+    }
+
+    if (matched.expiresAt && new Date(matched.expiresAt).getTime() <= now.getTime()) {
+      const err = new AppError('Refresh token đã hết hạn. Vui lòng đăng nhập lại.', 401);
+      err.code = 'REFRESH_TOKEN_EXPIRED';
+      throw err;
+    }
+
+    // Xoay vòng (Rotate): đánh dấu token cũ đã thu hồi và cấp cặp token mới
+    matched.revokedAt = now;
+    const nextRefreshToken = this.issueRefreshTokenForUser(
+      user,
+      decoded.sid,
+      meta.deviceName || matched.deviceName || 'Thiết bị SafeSolo',
+    );
+    await user.save();
+
+    const nextAccessToken = this.generateToken(user, decoded.sid);
+    return {
+      success: true,
+      token: nextAccessToken,
+      refreshToken: nextRefreshToken,
+      sessionId: decoded.sid,
+      tokenVersion: currentTv,
     };
   }
 
@@ -1598,16 +1779,49 @@ class AuthService {
     if (!user) {
       throw new AppError('User not found', 404);
     }
+
+    const now = new Date();
+    if (currentSessionId) {
+      // Nhóm 62 (P0-A7): Đăng xuất 1 thiết bị CHỈ thu hồi đúng sid — không tăng tokenVersion đá văng thiết bị khác!
+      if (Array.isArray(user.activeSessions)) {
+        user.activeSessions = user.activeSessions.filter((s) => s.sessionId !== currentSessionId);
+      }
+      const revoked = new Set(Array.isArray(user.revokedSessionIds) ? user.revokedSessionIds : []);
+      revoked.add(currentSessionId);
+      user.revokedSessionIds = [...revoked].slice(-30);
+      if (Array.isArray(user.refreshTokens)) {
+        user.refreshTokens = user.refreshTokens.map((entry) => {
+          const plain = typeof entry.toObject === 'function' ? entry.toObject() : entry;
+          return plain.sessionId === currentSessionId
+            ? { ...plain, revokedAt: plain.revokedAt || now }
+            : plain;
+        });
+      }
+      await user.save();
+      this.disconnectSessionSockets(String(user._id), currentSessionId);
+      return {
+        success: true,
+        revokedSessionId: currentSessionId,
+        tokenVersion: Number(user.tokenVersion || 0),
+        message: 'Đã đăng xuất an toàn và thu hồi riêng phiên hiện tại.',
+      };
+    }
+
+    // Fallback: đăng xuất toàn bộ phiên khi không có currentSessionId
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
-    if (Array.isArray(user.activeSessions) && currentSessionId) {
-      user.activeSessions = user.activeSessions.filter((s) => s.sessionId !== currentSessionId);
+    user.activeSessions = [];
+    if (Array.isArray(user.refreshTokens)) {
+      user.refreshTokens = user.refreshTokens.map((entry) => {
+        const plain = typeof entry.toObject === 'function' ? entry.toObject() : entry;
+        return { ...plain, revokedAt: plain.revokedAt || now };
+      });
     }
     await user.save();
     this.disconnectUserSockets(String(user._id));
     return {
       success: true,
       tokenVersion: user.tokenVersion,
-      message: 'Đã đăng xuất an toàn và thu hồi phiên hiện tại.',
+      message: 'Đã đăng xuất an toàn và thu hồi toàn bộ phiên đăng nhập.',
     };
   }
 }
