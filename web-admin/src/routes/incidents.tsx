@@ -243,7 +243,7 @@ function IncidentsArchivePage() {
                 Không có sự cố nào phù hợp bộ lọc hiện tại.
               </div>
             ) : (
-              <div className="max-h-[68vh] overflow-y-auto">
+              <div className="max-h-[68vh] overflow-x-auto overflow-y-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="sticky top-0 border-b border-border bg-card text-[11px] uppercase text-muted-foreground">
                     <tr>

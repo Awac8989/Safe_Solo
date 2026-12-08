@@ -751,19 +751,30 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                           ),
                         ),
                       Transform.scale(
-                        scale: 1 + (_pulseController.value * state.pulseStrength),
+                        scale: MediaQuery.of(context).disableAnimations
+                            ? 1.0
+                            : 1 + (_pulseController.value * state.pulseStrength),
                         child: child,
                       ),
                       SizedBox(
                         width: 292,
                         height: 292,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
+                        child: Semantics(
+                          button: true,
+                          label: _isHoldingSos
+                              ? 'Đang kích hoạt báo động SOS khẩn cấp'
+                              : 'Điểm danh an toàn hoặc nhấn giữ 3 giây để phát SOS khẩn cấp',
+                          hint: 'Chạm một lần để điểm danh bình an, nhấn giữ 3 giây để gửi SOS',
                           onTap: _handleCircleTap,
-                          onLongPressStart: (_) => _startHoldSos(),
-                          onLongPressEnd: (_) => _cancelHoldSos(),
-                          onLongPressCancel: _cancelHoldSos,
-                          child: const SizedBox.expand(),
+                          onLongPress: _startHoldSos,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _handleCircleTap,
+                            onLongPressStart: (_) => _startHoldSos(),
+                            onLongPressEnd: (_) => _cancelHoldSos(),
+                            onLongPressCancel: _cancelHoldSos,
+                            child: const SizedBox.expand(),
+                          ),
                         ),
                       ),
                     ],

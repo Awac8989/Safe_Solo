@@ -130,6 +130,7 @@ function DispatchCenter() {
   const [copiedTrackUrl, setCopiedTrackUrl] = useState(false);
   const [issuedDispatchDoc, setIssuedDispatchDoc] = useState<OfficialDocumentItem | null>(null);
   const [tocNotice, setTocNotice] = useState<{ type: "success" | "warning" | "error"; message: string } | null>(null);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const clearLastEvent = () => setTocNotice(null);
 
   const dispatchHeroMutation = useMutation({
@@ -347,6 +348,7 @@ function DispatchCenter() {
       } else if (e.code === "Escape") {
         e.preventDefault();
         setIsDrawerOpen(false);
+        setMobilePanelOpen(false);
       } else if (e.key === "1" && incidents[0]) {
         setSelectedId(incidents[0].id);
         setIsDrawerOpen(true);
@@ -456,74 +458,87 @@ function DispatchCenter() {
   const progressPercentage = Math.min(100, Math.max(0, (timeLeft / (selected?.hitl?.autoDispatchThreshold || 30)) * 100));
 
   return (
-    <div className="flex h-screen flex-col bg-slate-950 text-slate-100 antialiased overflow-hidden">
+    <div className="flex h-screen flex-col bg-background text-foreground antialiased overflow-hidden">
       {/* 1. TOPBAR CHUẨN */}
       <Topbar title="Trung tâm Điều phối Khẩn cấp (TOC)" subtitle="Phòng trực ban cứu nạn 24/7 · Mạng lưới SafeSolo" />
 
-      {/* 2. COMMAND STRIP GỌN GÀNG, TRỰC QUAN (THAY THẾ 4 METRIC CARDS LÒE LOẸT & COCKPIT CỒNG KỀNH) */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800/80 bg-slate-900/60 px-4 py-2 backdrop-blur-md">
+      {/* 2. COMMAND STRIP GỌN GÀNG, TRỰC QUAN (HỖ TRỢ LIGHT & DARK MODE) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-card/85 px-4 py-2 backdrop-blur-md">
         {/* Trái: Trạng thái kết nối tinh gọn */}
         <div className="flex items-center gap-2 text-xs">
-          <div className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-emerald-400 border border-emerald-500/20 font-medium">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+          <div className="flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-medium">
+            <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse" />
             <span>Trực ban TOC</span>
           </div>
-          <span className="text-slate-400 font-medium">Trưởng ca: {operatorName}</span>
-          <span className="text-slate-700">|</span>
-          <span className="font-mono text-slate-400 text-[11px]">Độ trễ: 12ms</span>
+          <span className="text-muted-foreground font-medium">Trưởng ca: {operatorName}</span>
+          <span className="text-border">|</span>
+          <span className="font-mono tabular-nums text-muted-foreground text-xs">Độ trễ: 12ms</span>
         </div>
 
         {/* Giữa: 4 Chỉ số KPI Tinh Giản (Micro Stat Pills) */}
-        <div className="hidden lg:flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 p-1 text-xs">
-          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-rose-300 font-semibold">
+        <div className="hidden lg:flex items-center gap-1.5 rounded-lg border border-border bg-muted/60 p-1 text-xs">
+          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-rose-600 dark:text-rose-300 font-semibold">
             <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
             <span>Sự cố mở:</span>
-            <strong className="font-mono font-bold text-white">{stats?.activeIncidents ?? incidents.length}</strong>
+            <strong className="font-mono tabular-nums font-bold text-foreground">{stats?.activeIncidents ?? incidents.length}</strong>
           </div>
-          <div className="h-3 w-px bg-slate-800" />
-          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-emerald-300 font-medium">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+          <div className="h-3 w-px bg-border" />
+          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-emerald-700 dark:text-emerald-300 font-medium">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>Hiệp sĩ:</span>
-            <strong className="font-mono font-bold text-white">{stats?.heroesVerified ?? 12}</strong>
+            <strong className="font-mono tabular-nums font-bold text-foreground">{stats?.heroesVerified ?? 12}</strong>
           </div>
-          <div className="h-3 w-px bg-slate-800" />
-          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-slate-300 font-medium">
-            <Users className="h-3.5 w-3.5 text-sky-400" />
+          <div className="h-3 w-px bg-border" />
+          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-foreground/80 font-medium">
+            <Users className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
             <span>Người dùng:</span>
-            <strong className="font-mono font-bold text-white">{stats?.totalUsers ?? 1420}</strong>
+            <strong className="font-mono tabular-nums font-bold text-foreground">{stats?.totalUsers ?? 1420}</strong>
           </div>
-          <div className="h-3 w-px bg-slate-800" />
-          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-amber-300 font-medium">
-            <BellRing className="h-3.5 w-3.5 text-amber-400" />
+          <div className="h-3 w-px bg-border" />
+          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-amber-700 dark:text-amber-300 font-medium">
+            <BellRing className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
             <span>Cảnh báo 24h:</span>
-            <strong className="font-mono font-bold text-white">{stats?.alertsToday ?? 8}</strong>
+            <strong className="font-mono tabular-nums font-bold text-foreground">{stats?.alertsToday ?? 8}</strong>
           </div>
         </div>
 
         {/* Phải: Quick Action Controls */}
         <div className="flex items-center gap-2">
+          {/* Mobile Incident Queue Toggle (< md) */}
+          <button
+            type="button"
+            onClick={() => setMobilePanelOpen((v) => !v)}
+            aria-expanded={mobilePanelOpen}
+            className="md:hidden inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-semibold text-foreground hover:bg-accent transition"
+          >
+            <BellRing className="h-3.5 w-3.5 text-rose-500" />
+            <span>Hàng đợi ({incidents.length})</span>
+          </button>
+
           {/* Toggle Auto-Pilot AI */}
           <button
+            type="button"
             onClick={() => setIsAutoPilot(!isAutoPilot)}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${isAutoPilot
-              ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-300 shadow-sm"
-              : "border-slate-800 bg-slate-900/60 hover:bg-slate-800 text-slate-300"
+              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shadow-sm"
+              : "border-border bg-card hover:bg-accent text-foreground"
               }`}
           >
-            <Sparkles className={`h-3.5 w-3.5 ${isAutoPilot ? "text-emerald-400" : "text-amber-400"}`} />
+            <Sparkles className={`h-3.5 w-3.5 ${isAutoPilot ? "text-emerald-600 dark:text-emerald-400" : "text-amber-500"}`} />
             <span>Auto-Pilot AI: {isAutoPilot ? "BẬT" : "TẮT"}</span>
           </button>
 
           {/* Toggle Còi báo */}
           <button
+            type="button"
             onClick={() => {
               const next = !muted;
               setMuted(next);
               audioAlarm.setMuted(next);
             }}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${muted
-              ? "border-slate-800 bg-slate-900/60 hover:bg-slate-800 text-slate-400"
-              : "border-rose-500/40 bg-rose-500/20 text-rose-300 animate-pulse"
+              ? "border-border bg-card hover:bg-accent text-muted-foreground"
+              : "border-rose-500/40 bg-rose-500/15 text-rose-600 dark:text-rose-300 animate-pulse"
               }`}
           >
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
@@ -532,8 +547,9 @@ function DispatchCenter() {
 
           {/* Xuất Excel */}
           <button
+            type="button"
             onClick={handleExport}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-xs font-semibold hover:bg-slate-800 text-slate-300 transition"
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-semibold hover:bg-accent text-foreground transition"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Xuất Excel</span>
@@ -541,8 +557,10 @@ function DispatchCenter() {
 
           {/* Toàn màn hình */}
           <button
+            type="button"
             onClick={toggleFullscreen}
-            className="inline-flex items-center justify-center rounded-lg border border-slate-800 bg-slate-900/60 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition"
+            aria-label="Toàn màn hình"
+            className="inline-flex items-center justify-center rounded-lg border border-border bg-card p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground transition"
             title="Toàn màn hình"
           >
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
@@ -601,43 +619,49 @@ function DispatchCenter() {
           />
 
           {/* Floating Minimalist Hotkey Legend (Không choáng chỗ đáy màn hình) */}
-          <div className="absolute bottom-3 left-3 z-20 hidden md:flex items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950/80 px-3 py-1.5 text-[11px] text-slate-400 backdrop-blur-md shadow-lg">
-            <Keyboard className="h-3.5 w-3.5 text-sky-400" />
+          <div className="absolute bottom-3 left-3 z-20 hidden md:flex items-center gap-2 rounded-lg border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-md shadow-lg">
+            <Keyboard className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400" />
             <span>
-              <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">SPACE</kbd> Duyệt ·{" "}
-              <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">P</kbd> Tạm dừng ·{" "}
-              <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">ESC</kbd> Đóng ·{" "}
-              <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-200">M</kbd> Còi
+              <kbd className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">SPACE</kbd> Duyệt ·{" "}
+              <kbd className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">P</kbd> Tạm dừng ·{" "}
+              <kbd className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">ESC</kbd> Đóng ·{" "}
+              <kbd className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">M</kbd> Còi
             </span>
           </div>
         </div>
 
-        {/* CỘT PHẢI: DRAWER TÁC CHIẾN / HÀNG ĐỢI SỰ CỐ */}
+        {/* CỘT PHẢI: DRAWER TÁC CHIẾN / HÀNG ĐỢI SỰ CỐ (RESPONSIVE MOBILE OVERLAY + DESKTOP SPLIT) */}
         <aside
-          className={`flex flex-col border-l border-slate-800 bg-slate-900/95 backdrop-blur-md transition-all duration-200 z-30 shadow-2xl ${isDrawerOpen && selected ? "w-[440px] xl:w-[480px]" : "w-[360px] xl:w-[390px]"
+          aria-label="Hàng đợi và điều phối sự cố"
+          className={`${mobilePanelOpen || (isDrawerOpen && selected) ? "fixed inset-x-0 bottom-0 top-14 flex" : "hidden"} md:static md:inset-auto md:flex flex-col border-l border-border bg-card/95 backdrop-blur-md transition-all duration-200 z-30 shadow-2xl ${isDrawerOpen && selected ? "w-full md:w-[440px] xl:w-[480px]" : "w-full md:w-[360px] xl:w-[390px]"
             }`}
         >
           {/* TRƯỜNG HỢP 1: KHI ĐANG MỞ CHI TIẾT CA SỰ CỐ (ACTIVE INCIDENT DRAWER) */}
           {isDrawerOpen && selected ? (
             <div className="flex flex-col h-full min-h-0">
               {/* Header Drawer */}
-              <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3 bg-slate-900">
+              <div className="flex items-center justify-between border-b border-border px-4 py-3 bg-card">
                 <div className="flex items-center gap-2.5">
                   <button
-                    onClick={() => setIsDrawerOpen(false)}
-                    className="rounded-md border border-slate-800 p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition"
+                    type="button"
+                    onClick={() => {
+                      setIsDrawerOpen(false);
+                      setMobilePanelOpen(false);
+                    }}
+                    aria-label="Quay lại danh sách"
+                    className="rounded-md border border-border p-1 text-muted-foreground hover:bg-accent hover:text-foreground transition"
                     title="Quay lại danh sách"
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </button>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-100 text-sm truncate max-w-[190px]">
+                      <span className="font-bold text-foreground text-sm truncate max-w-[190px]">
                         {selected.name}
                       </span>
                       <span
-                        className={`rounded px-1.5 py-0.2 text-[9px] font-black uppercase tracking-wider ${selected.hitl?.priority === "P1_CRITICAL"
-                          ? "bg-rose-500/20 text-rose-400 border border-rose-500/30"
+                        className={`rounded px-1.5 py-0.5 text-xs font-black uppercase tracking-wider ${selected.hitl?.priority === "P1_CRITICAL"
+                          ? "bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30"
                           : selected.type === "DURESS"
                             ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
                             : "bg-amber-500/20 text-amber-300 border border-amber-500/30"

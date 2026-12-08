@@ -13,7 +13,7 @@ class AppColors {
   static const Color input = Color(0xFFF8FAFC);
   static const Color ring = Color(0xFF37B874);
 
-  static const Color primary = Color(0xFF33B56F);
+  static const Color primary = Color(0xFF1E7E4C);
   static const Color primaryGlow = Color(0xFF6ED5A2);
   static const Color primarySoft = Color(0xFFDDF5E7);
   static const Color primaryForeground = Color(0xFFFFFFFF);
@@ -31,11 +31,11 @@ class AppColors {
   static const Color destructiveForeground = Color(0xFFFFFFFF);
 
   static const Color textPrimary = Color(0xFF1F332B);
-  static const Color textSecondary = Color(0xFF668073);
-  static const Color textMuted = Color(0xFF8AA094);
+  static const Color textSecondary = Color(0xFF486055);
+  static const Color textMuted = Color(0xFF5B7266);
   static const Color textOnDark = Color(0xFFFFFFFF);
 
-  static const Color success = Color(0xFF2FAA68);
+  static const Color success = Color(0xFF1E7E4C);
   static const Color shadowSafe = Color(0x1833B56F);
   static const Color shadowWarn = Color(0x18FFAF1E);
   static const Color shadowDanger = Color(0x18F05454);
@@ -233,6 +233,7 @@ class AppTextStyles {
     fontSize: 48,
     height: 1,
     fontWeight: FontWeight.w800,
+    fontFeatures: [FontFeature.tabularFigures()],
   );
 
   static Color textPrimary(BuildContext context) =>
@@ -818,5 +819,59 @@ class AppTheme {
     );
   }
 
-  static ThemeData get highContrast => dark;
+  static ThemeData get highContrast {
+    final base = dark;
+    const scheme = ColorScheme.highContrastDark(
+      primary: Color(0xFF00FF85),
+      onPrimary: Colors.black,
+      secondary: Color(0xFF38BDF8),
+      onSecondary: Colors.black,
+      surface: Color(0xFF0A0A0A),
+      onSurface: Colors.white,
+      error: Color(0xFFFF5A5F),
+      onError: Colors.black,
+      outline: Colors.white,
+    );
+    return base.copyWith(
+      scaffoldBackgroundColor: Colors.black,
+      canvasColor: Colors.black,
+      colorScheme: scheme,
+      cardTheme: CardThemeData(
+        color: const Color(0xFF0A0A0A),
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.xl),
+          side: const BorderSide(color: Colors.white, width: 2),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.white,
+          side: const BorderSide(color: Colors.white, width: 2),
+          minimumSize: const Size(64, 48),
+          textStyle: AppTextStyles.bodyStrong,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+          ),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF00FF85),
+          foregroundColor: Colors.black,
+          minimumSize: const Size(64, 48),
+          textStyle: AppTextStyles.button.copyWith(color: Colors.black),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+          ),
+        ),
+      ),
+      dividerTheme: const DividerThemeData(
+        color: Colors.white70,
+        thickness: 1.5,
+        space: 1,
+      ),
+    );
+  }
 }

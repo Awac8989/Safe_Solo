@@ -27,7 +27,7 @@ class _SoloCareFloatingOrbState extends State<SoloCareFloatingOrb>
   static const double _edgeMargin = 14;
 
   bool _dockRight = true;
-  double _verticalFraction = 0.78;
+  double _verticalFraction = 0.68;
   bool _isDragging = false;
   Offset? _dragOffset;
 
@@ -131,8 +131,9 @@ class _SoloCareFloatingOrbState extends State<SoloCareFloatingOrb>
           return const SizedBox.shrink();
         }
 
+        final reduceMotion = MediaQuery.of(context).disableAnimations;
         final minY = MediaQuery.of(context).padding.top + 68;
-        final maxY = (maxH - _orbSize - 18).clamp(minY, maxH - _orbSize);
+        final maxY = (maxH - _orbSize - 76).clamp(minY, maxH - _orbSize);
         final snappedLeft = _dockRight ? (maxW - _orbSize - _edgeMargin) : _edgeMargin;
         final snappedTop = (minY + (maxY - minY) * _verticalFraction).clamp(minY, maxY);
 
@@ -146,11 +147,17 @@ class _SoloCareFloatingOrbState extends State<SoloCareFloatingOrb>
         return Stack(
           children: [
             AnimatedPositioned(
-              duration: _isDragging ? Duration.zero : const Duration(milliseconds: 240),
+              duration: (_isDragging || reduceMotion)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 240),
               curve: Curves.easeOutCubic,
               left: currentLeft,
               top: currentTop,
-              child: GestureDetector(
+              child: Semantics(
+                button: true,
+                label: 'Mở Trợ lý SoloCare AI',
+                hint: 'Nhấn giữ để ẩn nút nổi',
+                child: GestureDetector(
                 onPanStart: (_) {
                   setState(() {
                     _isDragging = true;
@@ -186,7 +193,7 @@ class _SoloCareFloatingOrbState extends State<SoloCareFloatingOrb>
                       child: AnimatedBuilder(
                         animation: _haloController,
                         builder: (context, child) {
-                          final glow = 0.20 + (_haloController.value * 0.16);
+                          final glow = reduceMotion ? 0.24 : 0.20 + (_haloController.value * 0.16);
                           return Container(
                             width: _orbSize,
                             height: _orbSize,
@@ -244,6 +251,7 @@ class _SoloCareFloatingOrbState extends State<SoloCareFloatingOrb>
                     ),
                   ),
                 ),
+              ),
               ),
             ),
           ],

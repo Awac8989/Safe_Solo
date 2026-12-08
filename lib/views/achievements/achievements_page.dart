@@ -540,6 +540,7 @@ class _AchievementsPageState extends State<AchievementsPage> {
                 childAspectRatio: 0.86,
               ),
               itemBuilder: (context, index) {
+                final isDark = Theme.of(context).brightness == Brightness.dark;
                 final badge = badges[index];
                 final id = (badge['id'] ?? '').toString();
                 final title = (badge['title'] ?? '').toString();
@@ -552,11 +553,13 @@ class _AchievementsPageState extends State<AchievementsPage> {
                 return Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: AppColors.card,
+                    color: isDark ? AppDarkColors.card : AppColors.card,
                     borderRadius: BorderRadius.circular(AppRadius.xl),
                     boxShadow: unlocked ? AppShadows.safe : AppShadows.card,
                     border: Border.all(
-                      color: unlocked ? AppColors.primary.withValues(alpha: 0.45) : AppColors.border,
+                      color: unlocked
+                          ? AppColors.primary.withValues(alpha: 0.45)
+                          : (isDark ? AppDarkColors.border : AppColors.border),
                     ),
                   ),
                   child: Column(
@@ -569,12 +572,14 @@ class _AchievementsPageState extends State<AchievementsPage> {
                             width: 44,
                             height: 44,
                             decoration: BoxDecoration(
-                              gradient: unlocked ? AppColors.safeGradient : AppColors.backgroundGradient,
+                              gradient: unlocked
+                                  ? AppColors.safeGradient
+                                  : (isDark ? AppDarkColors.backgroundGradient : AppColors.backgroundGradient),
                               borderRadius: BorderRadius.circular(14),
                             ),
                             child: Icon(
                               _iconForBadge(id),
-                              color: unlocked ? Colors.white : AppColors.textMuted,
+                              color: unlocked ? Colors.white : AppTextStyles.textMuted(context),
                               size: 22,
                             ),
                           ),
@@ -587,7 +592,10 @@ class _AchievementsPageState extends State<AchievementsPage> {
                         title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.bodyStrong.copyWith(fontSize: 13.5),
+                        style: AppTextStyles.bodyStrong.copyWith(
+                          fontSize: 13.5,
+                          color: AppTextStyles.textPrimary(context),
+                        ),
                       ),
                       const SizedBox(height: 4),
                       Expanded(
@@ -595,14 +603,17 @@ class _AchievementsPageState extends State<AchievementsPage> {
                           desc,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: AppTextStyles.caption.copyWith(fontSize: 11, color: AppColors.textSecondary),
+                          style: AppTextStyles.caption.copyWith(
+                            fontSize: 12,
+                            color: AppTextStyles.textSecondary(context),
+                          ),
                         ),
                       ),
                       LinearProgressIndicator(
                         value: ratio,
                         minHeight: 5,
                         borderRadius: BorderRadius.circular(999),
-                        backgroundColor: AppColors.border,
+                        backgroundColor: isDark ? AppDarkColors.border : AppColors.border,
                         valueColor: AlwaysStoppedAnimation<Color>(
                           unlocked ? AppColors.success : AppColors.primary,
                         ),
@@ -611,9 +622,9 @@ class _AchievementsPageState extends State<AchievementsPage> {
                       Text(
                         unlocked ? 'Đã mở khóa ($progress/$target)' : 'Tiến độ: $progress/$target',
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: unlocked ? AppColors.success : AppColors.textMuted,
+                          color: unlocked ? AppColors.success : AppTextStyles.textMuted(context),
                         ),
                       ),
                     ],
@@ -654,7 +665,7 @@ class _DigestStatPill extends StatelessWidget {
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 10, color: AppColors.textSecondary),
+              style: TextStyle(fontSize: 12, color: AppTextStyles.textSecondary(context)),
             ),
           ],
         ),

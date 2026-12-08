@@ -500,7 +500,9 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
               key: Key('incoming_req_${req['connectionId']}'),
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? AppDarkColors.card
+                    : Colors.white,
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: AppColors.primary.withValues(alpha: 0.4)),
               ),
@@ -521,10 +523,17 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text((req['fullName'] ?? 'Người dùng').toString(), style: AppTextStyles.title),
+                            Text(
+                              (req['fullName'] ?? 'Người dùng').toString(),
+                              style: AppTextStyles.title.copyWith(
+                                color: AppTextStyles.textPrimary(context),
+                              ),
+                            ),
                             Text(
                               '${req['safeId'] ?? ''} · ${req['relationshipLabel'] ?? ''}',
-                              style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary),
+                              style: AppTextStyles.caption.copyWith(
+                                color: AppTextStyles.textSecondary(context),
+                              ),
                             ),
                           ],
                         ),
@@ -827,10 +836,11 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
     final safeId = (u['safeId'] ?? '').toString();
     final phone = (u['phoneNumber'] ?? '').toString();
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isDark ? AppDarkColors.card : Colors.white,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.primary.withValues(alpha: 0.4)),
       ),
@@ -848,8 +858,18 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(name, style: AppTextStyles.title),
-                    Text('$safeId · $phone', style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary)),
+                    Text(
+                      name,
+                      style: AppTextStyles.title.copyWith(
+                        color: AppTextStyles.textPrimary(context),
+                      ),
+                    ),
+                    Text(
+                      '$safeId · $phone',
+                      style: AppTextStyles.caption.copyWith(
+                        color: AppTextStyles.textSecondary(context),
+                      ),
+                    ),
                   ],
                 ),
               ),

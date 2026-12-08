@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Copy,
@@ -43,6 +43,14 @@ export function OfficialDocumentA4Modal({
   const [showRevokeBox, setShowRevokeBox] = useState(false);
   const [revokeReason, setRevokeReason] = useState("");
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const verifyUrl = doc.qrVerifyPath
     ? `${resolvePublicWebOrigin()}${doc.qrVerifyPath}`
     : `${resolvePublicWebOrigin()}/verify-doc/${encodeURIComponent(doc.docNumber)}`;
@@ -74,15 +82,20 @@ export function OfficialDocumentA4Modal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm overflow-y-auto">
-      <div className="relative w-full max-w-4xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden my-6">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="official-doc-modal-title"
+        className="relative w-full max-w-4xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden my-6"
+      >
         {/* Top Action Bar */}
         <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-5 py-3 backdrop-blur no-print">
           <div className="flex items-center gap-2 min-w-0">
             <FileSignature className="h-5 w-5 text-primary shrink-0" />
             <div className="min-w-0">
-              <p className="text-xs font-bold truncate">
+              <h2 id="official-doc-modal-title" className="text-xs font-bold truncate">
                 {DOC_TYPE_LABELS[doc.docType] || doc.docType}
-              </p>
+              </h2>
               <p className="text-[11px] font-mono text-primary font-semibold">{doc.docNumber}</p>
             </div>
           </div>

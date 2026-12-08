@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertOctagon,
@@ -38,6 +38,14 @@ export function DisasterBroadcastModal({ onClose, defaultCoordinates }: Disaster
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<"LIST" | "CREATE">("LIST");
   const [actionSuccessNotice, setActionSuccessNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   // Form states for new disaster broadcast
   const [title, setTitle] = useState("");
@@ -130,19 +138,24 @@ export function DisasterBroadcastModal({ onClose, defaultCoordinates }: Disaster
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in">
-      <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-rose-500/40 bg-zinc-950 text-foreground shadow-2xl overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="disaster-broadcast-modal-title"
+        className="relative flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-rose-500/40 bg-card text-foreground shadow-2xl overflow-hidden"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-border bg-gradient-to-r from-red-950/60 via-zinc-900 to-zinc-900 px-6 py-4">
+        <div className="flex items-center justify-between border-b border-border bg-gradient-to-r from-red-500/15 via-card to-card px-6 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-600/20 text-red-400 border border-red-500/40 shadow-inner">
-              <Megaphone className="h-5 w-5 animate-pulse text-red-400" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-600/20 text-red-500 dark:text-red-400 border border-red-500/40 shadow-inner">
+              <Megaphone className="h-5 w-5 animate-pulse text-red-500 dark:text-red-400" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-white tracking-wide">
+                <h2 id="disaster-broadcast-modal-title" className="text-base font-bold text-foreground tracking-wide">
                   Hệ Thống Báo Động Thiên Tai & Hiểm Họa Khẩn Cấp (Emergency Broadcast)
                 </h2>
-                <span className="rounded-full bg-red-500/20 border border-red-500/40 px-2 py-0.5 text-[10px] font-bold text-red-300">
+                <span className="rounded-full bg-red-500/20 border border-red-500/40 px-2 py-0.5 text-xs font-bold text-red-600 dark:text-red-300">
                   ADMIN DISPATCH
                 </span>
               </div>
@@ -152,22 +165,25 @@ export function DisasterBroadcastModal({ onClose, defaultCoordinates }: Disaster
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-muted-foreground hover:bg-zinc-800 hover:text-white transition"
+            aria-label="Đóng"
+            className="rounded-lg p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground transition"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Tab switcher */}
-        <div className="flex items-center justify-between border-b border-border bg-zinc-900/40 px-6 py-2">
+        <div className="flex items-center justify-between border-b border-border bg-muted/40 px-6 py-2">
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setActiveTab("LIST")}
               className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 activeTab === "LIST"
                   ? "bg-red-600 text-white shadow"
-                  : "text-muted-foreground hover:bg-zinc-800 hover:text-white"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
             >
               <Radio className="h-3.5 w-3.5" /> Các Cảnh Báo Đang Phát Động ({activeAlerts.length})

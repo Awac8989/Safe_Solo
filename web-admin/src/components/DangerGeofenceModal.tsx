@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertOctagon,
@@ -41,6 +41,14 @@ export function DangerGeofenceModal({ onClose, defaultCoordinates }: DangerGeofe
   const [broadcastTarget, setBroadcastTarget] = useState<DangerGeofenceItem | null>(null);
   const [customBroadcastMsg, setCustomBroadcastMsg] = useState("");
   const [actionSuccessNotice, setActionSuccessNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   // Form states for new geofence
   const [name, setName] = useState("");
@@ -136,18 +144,23 @@ export function DangerGeofenceModal({ onClose, defaultCoordinates }: DangerGeofe
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 md:p-6 backdrop-blur-md overflow-y-auto">
-      <div className="relative w-full max-w-4xl rounded-2xl border border-rose-500/30 bg-card shadow-2xl overflow-hidden my-4 flex flex-col max-h-[92vh]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="danger-geofence-modal-title"
+        className="relative w-full max-w-4xl rounded-2xl border border-rose-500/30 bg-card shadow-2xl overflow-hidden my-4 flex flex-col max-h-[92vh]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border bg-card/95 px-6 py-3.5 backdrop-blur shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/20 text-rose-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/20 text-rose-500 dark:text-rose-400">
               <Radio className="h-4 w-4 animate-pulse" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-sm font-black tracking-wide text-foreground">
+                <h2 id="danger-geofence-modal-title" className="text-sm font-black tracking-wide text-foreground">
                   QUẢN TRỊ VÙNG NGUY HIỂM ĐỘNG · DYNAMIC GEOFENCING
-                </span>
+                </h2>
                 <span className="rounded bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-400">
                   {stats?.active ?? 0} VÙNG HOẠT ĐỘNG
                 </span>

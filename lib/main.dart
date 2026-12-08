@@ -99,14 +99,36 @@ Future<void> main() async {
   };
   ErrorWidget.builder = (details) {
     debugPrint('FLUTTER BUILD ERROR: ${details.exceptionAsString()}');
-    return Material(
-      color: Colors.red.shade900,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: SingleChildScrollView(
-          child: Text(
-            'Lỗi giao diện:\n${details.exceptionAsString()}\n\n${details.stack}',
-            style: const TextStyle(color: Colors.white, fontSize: 13),
+    if (kDebugMode) {
+      return Material(
+        color: Colors.red.shade900,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: SingleChildScrollView(
+            child: Text(
+              'Lỗi giao diện:\n${details.exceptionAsString()}\n\n${details.stack}',
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ),
+        ),
+      );
+    }
+    return const Material(
+      color: Color(0xFF0F172A),
+      child: Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.shield_outlined, color: Color(0xFF34D399), size: 40),
+              SizedBox(height: 12),
+              Text(
+                'Đã xảy ra sự cố hiển thị tạm thời.\nVui lòng quay lại hoặc mở lại màn hình này.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white, fontSize: 14, height: 1.45),
+              ),
+            ],
           ),
         ),
       ),

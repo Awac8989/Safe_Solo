@@ -1476,9 +1476,11 @@ class _MessengerPageState extends State<MessengerPage> {
                       Text(
                         timeStr,
                         style: AppTextStyles.caption.copyWith(
-                          color: hasUnread ? AppColors.primary : AppColors.textSecondary,
+                          color: hasUnread
+                              ? AppColors.primary
+                              : AppTextStyles.textSecondary(context),
                           fontWeight: hasUnread ? FontWeight.w700 : FontWeight.w500,
-                          fontSize: 11,
+                          fontSize: 12,
                         ),
                       ),
                   ],
@@ -1492,7 +1494,9 @@ class _MessengerPageState extends State<MessengerPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppTextStyles.body.copyWith(
-                          color: hasUnread ? AppColors.textPrimary : AppColors.textSecondary,
+                          color: hasUnread
+                              ? AppTextStyles.textPrimary(context)
+                              : AppTextStyles.textSecondary(context),
                           fontWeight: hasUnread ? FontWeight.w700 : FontWeight.w400,
                           fontSize: 13,
                         ),
@@ -4015,6 +4019,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
   }
 
   Widget _buildCallLogBubble(String content, Map<String, dynamic> meta) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final isVideo = (meta['callType'] ?? '').toString().toUpperCase() == 'VIDEO';
     final status = (meta['status'] ?? 'COMPLETED').toString().toUpperCase();
     final missed = status == 'MISSED' || status == 'REJECTED';
@@ -4025,10 +4030,12 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
         margin: const EdgeInsets.symmetric(vertical: 6),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: isDark ? AppDarkColors.card : Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: missed ? AppColors.destructive.withValues(alpha: 0.4) : AppColors.border,
+            color: missed
+                ? AppColors.destructive.withValues(alpha: 0.4)
+                : (isDark ? AppDarkColors.border : AppColors.border),
           ),
         ),
         child: Row(
@@ -4048,7 +4055,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: missed ? AppColors.destructive : AppColors.textPrimary,
+                  color: missed ? AppColors.destructive : AppTextStyles.textPrimary(context),
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
                 ),
