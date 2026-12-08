@@ -799,11 +799,15 @@ async function askIncidentAiCopilot(incidentId, question = '', adminUser = {}, q
       const llmText = await circuitBreakerService.executeWithBreaker(
         'GEMINI_LLM',
         async () => {
+          const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
           const resp = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': process.env.GEMINI_API_KEY,
+              },
               body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
               signal: AbortSignal.timeout(8000),
             },
@@ -833,6 +837,199 @@ async function askIncidentAiCopilot(incidentId, question = '', adminUser = {}, q
   };
 }
 
+/**
+ * Nhóm 63 (P2-A4): Tổng hợp tự động 1-chạm Phiếu Bàn giao SBAR (Situation · Background · Assessment · Recommendation)
+ * hợp nhất Watch 5 vitals + MedicalProfile + GPS + timeline sự cố + EmergencyMemo transcript cho 115 / Gia đình / TOC.
+ */
+function synthesizeSbarHandoffBrief({
+  incident = {},
+  user = {},
+  medical = {},
+  vitals = {},
+  memos = [],
+  timeline = [],
+  audience = '115',
+}) {
+  const crypto = require('crypto');
+  const normAudience = ['115', 'FAMILY', 'TOC'].includes(String(audience || '').toUpperCase())
+    ? String(audience).toUpperCase()
+    : '115';
+  const covert = Boolean(
+    incident.covert ||
+      String(incident.severityLevel || '').toUpperCase() === 'P0_SILENT' ||
+      String(incident.incidentType || '').toUpperCase().includes('DURESS'),
+  );
+
+  const victimName = user.fullName || incident.victimName || 'Nạn nhân SafeSolo';
+  const incType = String(incident.incidentType || incident.type || 'SOS_EMERGENCY').toUpperCase();
+  const status = String(incident.status || 'OPEN_SOS');
+  const lat = Number(incident.location?.lat ?? user.lastKnownLocation?.lat);
+  const lng = Number(incident.location?.lng ?? user.lastKnownLocation?.lng);
+  const hasGps = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+  const addressStr =
+    incident.microAddress ||
+    incident.approxAddress ||
+    user.approxAddress ||
+    (hasGps ? `GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})` : 'Đang xác định tọa độ');
+
+  const hr = Number(vitals.heartRate || 0);
+  const spo2 = Number(vitals.spo2 ?? vitals.spO2 ?? 0);
+  const hrv = Number(vitals.hrvRmssd || 0);
+  const battery = vitals.battery != null ? Number(vitals.battery) : null;
+  const fallDetected = Boolean(vitals.fallDetected);
+  const isOffWrist = Boolean(vitals.isOffWrist);
+
+  const contraindications = detectClinicalContraindications(medical, incType);
+  const playbook = selectScenarioPlaybook({ incident, vitals });
+
+  const memoSnippets = (Array.isArray(memos) ? memos : [])
+    .slice(0, 3)
+    .map((m) => String(m?.transcript || m?.text || m?.note || '').trim())
+    .filter(Boolean);
+
+  const timelineSummary = (Array.isArray(timeline) ? timeline : [])
+    .slice(-5)
+    .map((t) => `${t.action || t.event || 'EVENT'}${t.at ? ` (${new Date(t.at).toISOString()})` : ''}`)
+    .join(' → ');
+
+  const vitalsText = [
+    hr > 0 ? `Nhịp tim ${hr} bpm` : null,
+    spo2 > 0 ? `SpO2 ${spo2}%` : null,
+    hrv > 0 ? `HRV ${hrv} ms` : null,
+    fallDetected ? 'Cảnh báo té ngã Watch 5' : null,
+    isOffWrist ? 'Đồng hồ đang tháo cổ tay' : null,
+    battery != null ? `Pin thiết bị ${battery}%` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ') || 'Chưa có chỉ số Watch 5 thời gian thực';
+
+  const situation = {
+    incidentId: String(incident._id || incident.id || ''),
+    incidentType: incType,
+    status,
+    covert,
+    victimName,
+    address: addressStr,
+    coordinates: hasGps ? { lat, lng } : null,
+    triggeredAt: incident.createdAt ? new Date(incident.createdAt).toISOString() : new Date().toISOString(),
+    summaryVi: covert
+      ? `[BÍ MẬT P0] ${victimName} kích hoạt tín hiệu cầu cứu khẩn cấp tại ${addressStr}. KHÔNG gọi điện trực tiếp vào máy nạn nhân.`
+      : `${victimName} phát tín hiệu ${incType} (trạng thái ${status}) tại ${addressStr}.`,
+  };
+
+  const background = {
+    bloodType: medical.bloodType || 'Chưa rõ',
+    allergies: medical.severeAllergies || medical.allergies || 'Chưa khai báo',
+    conditions: medical.conditions || medical.chronicConditions || 'Chưa khai báo',
+    medications: medical.medications || 'Chưa khai báo',
+    implantedDevices: medical.implantedDevices || 'Không',
+    hasEpiPen: Boolean(medical.hasEpiPen),
+    voiceMemoTranscripts: memoSnippets,
+    timelineSummary: timelineSummary || 'Vừa khởi tạo sự cố',
+  };
+
+  const assessment = {
+    playbookCode: playbook.code,
+    playbookLabelVi: playbook.labelVi,
+    severityTag: playbook.severityTag,
+    goldenMinutesTarget: playbook.goldenMinutesTarget,
+    vitalsSnapshot: {
+      heartRate: hr || null,
+      spo2: spo2 || null,
+      hrvRmssd: hrv || null,
+      fallDetected,
+      isOffWrist,
+      battery,
+    },
+    vitalsSummaryVi: vitalsText,
+    contraindications,
+  };
+
+  const recommendation = {
+    forbidRemoteSiren: playbook.forbidRemoteSiren,
+    forbidVictimContact: playbook.forbidVictimContact,
+    enforceBuddyPair: playbook.enforceBuddyPair,
+    priorityAdviceVi: playbook.priorityAdviceVi,
+    immediateStepsVi: [
+      playbook.priorityAdviceVi,
+      ...(contraindications.length > 0 ? [`LƯU Ý DỊ ỨNG / CHỐNG CHỈ ĐỊNH: ${contraindications[0]}`] : []),
+      ...(memoSnippets.length > 0 ? [`Lời nhắn ghi âm nạn nhân: "${memoSnippets[0].slice(0, 140)}"`] : []),
+    ],
+  };
+
+  const radioScript30s = [
+    `[SBAR 115] S: ${situation.summaryVi}`,
+    `B: Nhóm máu ${background.bloodType}; Dị ứng: ${background.allergies}; Bệnh nền: ${background.conditions}; Thuốc: ${background.medications}.`,
+    `A: ${playbook.labelVi} | Sinh hiệu: ${vitalsText}.${contraindications.length ? ` CẢNH BÁO: ${contraindications.join(' ')}` : ''}`,
+    `R: Mục tiêu giờ vàng ${playbook.goldenMinutesTarget} phút. ${playbook.priorityAdviceVi}`,
+  ].join(' ');
+
+  const familySummaryVi = covert
+    ? `🔇 CẢNH BÁO BÍ MẬT: ${victimName} đang cần hỗ trợ khẩn tại ${addressStr}. TUYỆT ĐỐI KHÔNG gọi hay nhắn tin cho nạn nhân; báo ngay 113/115 và theo dõi bản đồ TOC.`
+    : `🚨 ${victimName} đang gặp sự cố (${playbook.labelVi}) tại ${addressStr}. Sinh hiệu: ${vitalsText}. Nhóm máu: ${background.bloodType}. Dị ứng: ${background.allergies}.`;
+
+  const tocSummaryVi = `[${playbook.severityTag}] ${victimName} · ${incType} · ${vitalsText} · Chống chỉ định: ${contraindications.length} · Memo: ${memoSnippets.length}`;
+
+  const generatedAt = new Date().toISOString();
+  const payload = {
+    audience: normAudience,
+    situation,
+    background,
+    assessment,
+    recommendation,
+    contraindications,
+    radioScript30s,
+    familySummaryVi,
+    tocSummaryVi,
+    generatedAt,
+  };
+  const hashSha256 = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ situation, background, assessment, generatedAt }))
+    .digest('hex');
+
+  return { ...payload, hashSha256 };
+}
+
+async function generateLiveSbarBrief(incidentId, { audience = '115', userId = null } = {}) {
+  let incident = null;
+  let user = null;
+  let memos = [];
+
+  if (mongoose.connection.readyState === 1) {
+    if (incidentId) {
+      incident = await RescueIncident.findById(incidentId).lean().catch(() => null);
+    } else if (userId) {
+      incident = await RescueIncident.findOne({ victimId: userId }).sort({ createdAt: -1 }).lean().catch(() => null);
+    }
+    const targetUserId = incident?.victimId || userId;
+    if (targetUserId) {
+      user = await User.findById(targetUserId).lean().catch(() => null);
+      memos = await EmergencyMemo.find({ userId: targetUserId })
+        .sort({ createdAt: -1 })
+        .limit(3)
+        .lean()
+        .catch(() => []);
+    }
+  }
+
+  const medical = user
+    ? await resolveRealMedicalSnapshot(user._id).catch(() => ({}))
+    : {};
+  const vitals = incident?.vitalsSnapshot || user?.lastVitals || {};
+  const timeline = Array.isArray(incident?.auditTrail) ? incident.auditTrail : [];
+
+  return synthesizeSbarHandoffBrief({
+    incident: incident || { _id: incidentId || 'LIVE_USER_BRIEF', incidentType: 'SOS_STANDBY', status: 'SAFE' },
+    user: user || {},
+    medical: medical || {},
+    vitals,
+    memos,
+    timeline,
+    audience,
+  });
+}
+
 module.exports = {
   detectClinicalContraindications,
   selectScenarioPlaybook,
@@ -841,4 +1038,6 @@ module.exports = {
   executeRealSopAction,
   buildDeterministicCopilotAnswer,
   askIncidentAiCopilot,
+  synthesizeSbarHandoffBrief,
+  generateLiveSbarBrief,
 };

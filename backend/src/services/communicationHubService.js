@@ -5,11 +5,183 @@ const TocTelegramBinding = require('../models/TocTelegramBinding');
 const circuitBreakerService = require('./circuitBreakerService');
 const { getCommsHmacSecret } = require('../config/securityEnv');
 
-// In-memory fast structures for dedup, short-lived Telegram 1-tap bind tokens & offline unit tests
+// In-memory fast structures for dedup, short-lived Telegram 1-tap bind tokens, DLQ & offline unit tests
 const recentDedupMap = new Map();
 const pendingBindTokens = new Map();
 const inMemoryLogs = [];
 const inMemoryTocBindings = new Map();
+const deadLetterQueue = [];
+let commsBullQueue = null;
+
+function getOptionalRedisClient() {
+  try {
+    const { getRedisClient } = require('../config/redis');
+    const client = typeof getRedisClient === 'function' ? getRedisClient() : null;
+    if (client && client.status === 'ready') return client;
+  } catch (_) {}
+  return null;
+}
+
+function getCommsQueue() {
+  if (commsBullQueue) return commsBullQueue;
+  const redis = getOptionalRedisClient();
+  if (!redis) return null;
+  try {
+    const { Queue } = require('bullmq');
+    commsBullQueue = new Queue('safesolo-comms-dlq', { connection: redis });
+    return commsBullQueue;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Nhóm 63 (P1-A3): Che giấu OTP, Magic Link, PIN và nội dung y tế nhạy cảm trước khi lưu CommunicationLog.payloadSnapshot.
+ */
+function redactSensitivePayload(payloadSnapshot, templateType = '') {
+  if (!payloadSnapshot || typeof payloadSnapshot !== 'object') return payloadSnapshot || null;
+  const tpl = String(templateType || '').toUpperCase();
+  const isSensitiveTemplate =
+    /(OTP|MAGIC|PASSWORD|RESET|PIN|MEDICAL|SBAR|DURESS|VAULT|AUTH)/i.test(tpl);
+
+  const scrubText = (val) =>
+    String(val || '')
+      .replace(/\b\d{4,8}\b/g, '[REDACTED_CODE]')
+      .replace(/([?&](?:token|magicToken|code|pin)=)[^&\s"'<>]+/gi, '$1[REDACTED]')
+      .replace(/(Bearer\s+)[A-Za-z0-9\-_.]+/gi, '$1[REDACTED]');
+
+  if (isSensitiveTemplate) {
+    return {
+      redacted: true,
+      templateType: tpl || 'SENSITIVE',
+      toMasked: maskRecipient(
+        Array.isArray(payloadSnapshot.to)
+          ? payloadSnapshot.to.join(',')
+          : payloadSnapshot.to || payloadSnapshot.chatId || '',
+      ),
+      subject: payloadSnapshot.subject ? scrubText(payloadSnapshot.subject).slice(0, 140) : undefined,
+      htmlLength: typeof payloadSnapshot.html === 'string' ? payloadSnapshot.html.length : undefined,
+      textLength: typeof payloadSnapshot.text === 'string' ? payloadSnapshot.text.length : undefined,
+    };
+  }
+
+  const clone = { ...payloadSnapshot };
+  if (typeof clone.text === 'string') clone.text = scrubText(clone.text).slice(0, 800);
+  if (typeof clone.html === 'string' && clone.html.length > 1200) {
+    clone.html = `${scrubText(clone.html.slice(0, 600))}...[TRUNCATED:${clone.html.length}]`;
+  } else if (typeof clone.html === 'string') {
+    clone.html = scrubText(clone.html);
+  }
+  return clone;
+}
+
+async function shouldSkipDuplicateAsync(dedupKey, windowMs = 30000) {
+  if (!dedupKey) return false;
+  const redis = getOptionalRedisClient();
+  if (redis && typeof redis.set === 'function') {
+    try {
+      const ok = await redis.set(`comms:dedup:${dedupKey}`, '1', 'PX', Math.max(1000, Number(windowMs) || 30000), 'NX');
+      return ok !== 'OK';
+    } catch (_) {
+      // Fallback sang local Map nếu Redis tạm gián đoạn
+    }
+  }
+  return shouldSkipDuplicate(dedupKey, windowMs);
+}
+
+async function enqueueDeadLetter(entry) {
+  const dlqItem = {
+    id: crypto.randomUUID(),
+    enqueuedAt: new Date().toISOString(),
+    ...entry,
+  };
+  deadLetterQueue.unshift(dlqItem);
+  if (deadLetterQueue.length > 200) deadLetterQueue.pop();
+
+  const q = getCommsQueue();
+  if (q) {
+    try {
+      await q.add('comms-retry-dlq', dlqItem, {
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 5000 },
+        removeOnComplete: 100,
+        removeOnFail: 200,
+      });
+    } catch (_) {}
+  }
+  return dlqItem;
+}
+
+function getDeadLetterQueue(limit = 50) {
+  return deadLetterQueue.slice(0, Math.max(1, Number(limit) || 50));
+}
+
+/**
+ * Nhóm 63 (P1-A2): Cross-channel failover — khi kênh chính lỗi / bị chặn (403) / chưa cấu hình,
+ * tự động chuyển sang các kênh dự phòng (VD: Telegram -> Gmail -> FCM/SMS).
+ */
+async function dispatchWithFailover({ primary, fallbacks = [] }) {
+  const attempts = [];
+  const runCandidate = async (candidate) => {
+    const channelName = candidate?.channel || 'UNKNOWN';
+    try {
+      const result = await candidate.execute();
+      const succeeded = Boolean(
+        result &&
+          result.ok !== false &&
+          result.success !== false &&
+          result.blocked !== true &&
+          result.skipped !== true &&
+          !result.error,
+      );
+      attempts.push({
+        channel: channelName,
+        ok: succeeded,
+        blocked: Boolean(result?.blocked),
+        skipped: Boolean(result?.skipped),
+        error: result?.error || null,
+      });
+      return { succeeded, result, channelName };
+    } catch (err) {
+      attempts.push({ channel: channelName, ok: false, error: err?.message || String(err) });
+      return { succeeded: false, result: { ok: false, error: err?.message || String(err) }, channelName };
+    }
+  };
+
+  if (primary && typeof primary.execute === 'function') {
+    const first = await runCandidate(primary);
+    if (first.succeeded) {
+      return {
+        ok: true,
+        usedChannel: first.channelName,
+        failoverTriggered: false,
+        result: first.result,
+        attempts,
+      };
+    }
+  }
+
+  for (const fb of fallbacks) {
+    if (!fb || typeof fb.execute !== 'function') continue;
+    const res = await runCandidate(fb);
+    if (res.succeeded) {
+      return {
+        ok: true,
+        usedChannel: res.channelName,
+        failoverTriggered: true,
+        result: res.result,
+        attempts,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    usedChannel: null,
+    failoverTriggered: fallbacks.length > 0,
+    attempts,
+  };
+}
 
 function maskRecipient(raw) {
   const str = String(raw || '').trim();
@@ -98,7 +270,7 @@ async function recordCommunicationLog(entry) {
     acknowledgedBy: entry.acknowledgedBy || null,
     acknowledgedAt: entry.acknowledgedAt || null,
     errorMessage: entry.errorMessage ? String(entry.errorMessage).slice(0, 300) : null,
-    payloadSnapshot: entry.payloadSnapshot || null,
+    payloadSnapshot: redactSensitivePayload(entry.payloadSnapshot, entry.templateType),
     metadata: entry.metadata || {},
     createdAt: new Date(),
   };
@@ -135,7 +307,7 @@ async function dispatchWithReliability({
   metadata = {},
   executor,
 }) {
-  if (dedupKey && shouldSkipDuplicate(dedupKey, dedupWindowMs)) {
+  if (dedupKey && (await shouldSkipDuplicateAsync(dedupKey, dedupWindowMs))) {
     const skippedLog = await recordCommunicationLog({
       channel,
       direction: 'OUTBOUND',
@@ -166,6 +338,10 @@ async function dispatchWithReliability({
             breakerName,
             async () => {
               const r = await executor(attempt);
+              // Per-user 403 blocked must NOT trip global TELEGRAM_API circuit breaker or lose blocked flag
+              if (r && (r.blocked === true || Number(r.errorCode) === 403)) {
+                return r;
+              }
               if (r && (r.success === false || r.ok === false) && r.error) {
                 throw new Error(r.error);
               }
@@ -189,6 +365,11 @@ async function dispatchWithReliability({
       );
       if (lastResult?.shortCircuited) {
         lastError = lastResult.error;
+        break;
+      }
+      if (lastResult?.blocked === true || Number(lastResult?.errorCode) === 403) {
+        // Nhóm 63 (P1-A1/P1-A2): Bot bị chặn (403) -> ngừng retry ngay để kích hoạt failover sang kênh khác
+        lastError = lastResult.error || 'Recipient blocked bot (403)';
         break;
       }
       if (succeeded) {
@@ -233,6 +414,17 @@ async function dispatchWithReliability({
     }
   }
 
+  const dlqItem = await enqueueDeadLetter({
+    channel,
+    templateType,
+    recipientRole,
+    recipientTarget: maskRecipient(recipientTarget),
+    incidentId,
+    dedupKey,
+    error: lastError,
+    blocked: Boolean(lastResult?.blocked),
+  });
+
   const failLog = await recordCommunicationLog({
     channel,
     direction: 'OUTBOUND',
@@ -243,12 +435,17 @@ async function dispatchWithReliability({
     docNumber,
     subjectOrPreview,
     status: 'FAILED',
-    retryCount: maxRetries,
+    retryCount: attempt,
     latencyMs: Math.max(1, Date.now() - startedAt),
     dedupKey,
     errorMessage: lastError,
     payloadSnapshot,
-    metadata,
+    metadata: {
+      ...(metadata || {}),
+      dlqEnqueued: true,
+      dlqId: dlqItem.id,
+      blocked: Boolean(lastResult?.blocked),
+    },
   });
 
   try {
@@ -262,7 +459,15 @@ async function dispatchWithReliability({
     });
   } catch (_) {}
 
-  return { ok: false, success: false, error: lastError, logId: failLog._id };
+  return {
+    ok: false,
+    success: false,
+    blocked: Boolean(lastResult?.blocked),
+    errorCode: lastResult?.errorCode || null,
+    dlqId: dlqItem.id,
+    error: lastError,
+    logId: failLog._id,
+  };
 }
 
 /**
@@ -666,12 +871,18 @@ function resetCommunicationHubForTests() {
   pendingBindTokens.clear();
   inMemoryLogs.length = 0;
   inMemoryTocBindings.clear();
+  deadLetterQueue.length = 0;
 }
 
 module.exports = {
   maskRecipient,
   enforceDuressPolicy,
+  redactSensitivePayload,
   shouldSkipDuplicate,
+  shouldSkipDuplicateAsync,
+  enqueueDeadLetter,
+  getDeadLetterQueue,
+  dispatchWithFailover,
   recordCommunicationLog,
   dispatchWithReliability,
   createEmailAckToken,

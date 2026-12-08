@@ -52,6 +52,8 @@ const UserSchema = new mongoose.Schema(
     telegramChatId: { type: String, default: null, sparse: true, index: true },
     telegramUsername: { type: String, default: null },
     telegramLinkedAt: { type: Date, default: null },
+    telegramBlockedAt: { type: Date, default: null },
+    telegramBlockedReason: { type: String, default: null },
     telegramNotificationPrefs: {
       enabled: { type: Boolean, default: true },
       checkinReminders: { type: Boolean, default: true },

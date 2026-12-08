@@ -5,6 +5,76 @@ const communicationHubService = require('./communicationHubService');
 const circuitBreakerService = require('./circuitBreakerService');
 const telegramSuperBotHandlers = require('./telegramSuperBotHandlers');
 const { getPublicWebBaseUrl } = require('./guardianResolverService');
+const { getCommsHmacSecret } = require('../config/securityEnv');
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function signCallbackData(action, refId = '') {
+  const cleanAction = String(action || '').trim().slice(0, 24);
+  const cleanRef = String(refId || '').trim().slice(0, 26);
+  const body = cleanRef ? `${cleanAction}:${cleanRef}` : cleanAction;
+  const sig = crypto
+    .createHmac('sha256', getCommsHmacSecret())
+    .update(body)
+    .digest('base64url')
+    .slice(0, 8);
+  const signed = `s:${body}:${sig}`;
+  if (Buffer.byteLength(signed, 'utf8') <= 64) return signed;
+  // Bảo đảm luôn <= 64 bytes theo giới hạn cứng của Telegram Bot API
+  const maxRef = Math.max(4, 64 - Buffer.byteLength(`s:${cleanAction}::${sig}`, 'utf8'));
+  const compactBody = `${cleanAction}:${cleanRef.slice(0, maxRef)}`;
+  const compactSig = crypto
+    .createHmac('sha256', getCommsHmacSecret())
+    .update(compactBody)
+    .digest('base64url')
+    .slice(0, 8);
+  return `s:${compactBody}:${compactSig}`;
+}
+
+function verifyCallbackData(rawData) {
+  const raw = String(rawData || '').trim();
+  if (!raw.startsWith('s:')) {
+    const idx = raw.indexOf(':');
+    return {
+      valid: true,
+      signed: false,
+      payload: raw,
+      action: idx > 0 ? raw.slice(0, idx) : raw,
+      refId: idx > 0 ? raw.slice(idx + 1) : '',
+    };
+  }
+  const lastColon = raw.lastIndexOf(':');
+  if (lastColon <= 2) {
+    return { valid: false, signed: true, reason: 'MALFORMED_SIGNED_CALLBACK' };
+  }
+  const body = raw.slice(2, lastColon);
+  const sig = raw.slice(lastColon + 1);
+  const expectedSig = crypto
+    .createHmac('sha256', getCommsHmacSecret())
+    .update(body)
+    .digest('base64url')
+    .slice(0, 8);
+  const actualBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+    return { valid: false, signed: true, reason: 'INVALID_CALLBACK_SIGNATURE' };
+  }
+  const firstColon = body.indexOf(':');
+  return {
+    valid: true,
+    signed: true,
+    payload: body,
+    action: firstColon > 0 ? body.slice(0, firstColon) : body,
+    refId: firstColon > 0 ? body.slice(firstColon + 1) : '',
+  };
+}
 
 function formatVnTime(date) {
   if (!date) return 'N/A';
@@ -51,6 +121,9 @@ class TelegramBotService {
     this.deletedMessageIds = [];
     this.recentCallbacks = new Map();
     this.pollingActive = false;
+    this.escapeHtml = escapeHtml;
+    this.signCallbackData = signCallbackData;
+    this.verifyCallbackData = verifyCallbackData;
   }
 
   reloadConfig() {
@@ -410,12 +483,46 @@ class TelegramBotService {
 
     const rawSend = async () => {
       if (this.isConfigured && /^-?\d+$/.test(resolvedChatId)) {
-        return await this._callTelegramApi('sendMessage', {
+        const callPayload = {
           chat_id: resolvedChatId,
           text,
           parse_mode,
           ...(reply_markup ? { reply_markup } : {}),
-        });
+        };
+        let res = await this._callTelegramApi('sendMessage', callPayload);
+
+        // Nhóm 63 (P1-A1): Xử lý 429 retry_after đúng chuẩn Telegram Bot API (chặn tối đa 5s)
+        if (res && res.ok === false && Number(res.error_code) === 429) {
+          const retryAfterSec = Math.max(1, Number(res.parameters?.retry_after || 1));
+          res.retryAfterSeconds = retryAfterSec;
+          if (retryAfterSec <= 5) {
+            await new Promise((r) => setTimeout(r, retryAfterSec * 1000));
+            res = await this._callTelegramApi('sendMessage', callPayload);
+          }
+        }
+
+        // Nhóm 63 (P1-A1): Xử lý 403 (người dùng chặn bot / chưa nhấn /start) -> gắn cờ telegramBlockedAt & ngừng retry
+        if (res && res.ok === false && Number(res.error_code) === 403) {
+          const desc = String(res.description || 'Forbidden: bot was blocked by the user');
+          if (mongoose.connection.readyState === 1) {
+            try {
+              const User = require('../models/User');
+              await User.updateOne(
+                { telegramChatId: String(resolvedChatId) },
+                { $set: { telegramBlockedAt: new Date(), telegramBlockedReason: desc.slice(0, 180) } },
+              ).catch(() => {});
+            } catch (_) {}
+          }
+          return {
+            ok: false,
+            blocked: true,
+            errorCode: 403,
+            error: desc,
+            chatId: resolvedChatId,
+          };
+        }
+
+        return res;
       }
       return { ok: true, channel: 'telegram-mock', chatId: resolvedChatId, text };
     };
@@ -489,31 +596,36 @@ class TelegramBotService {
       await this.sendLocation({ chatId, lat, lng }).catch(() => {});
     }
 
+    const safeVictimName = escapeHtml(victimName || 'Người dùng SafeSolo');
+    const safePhone = escapeHtml(phone || '');
+    const safeMedical = escapeHtml(medicalNotes || 'Xem chi tiết bằng nút ICE bên dưới');
+    const safeRefId = escapeHtml(refId);
+
     const text = covert
       ? [
           `🔇🚨 <b>[CẢNH BÁO BÍ MẬT] NẠN NHÂN ĐANG BỊ KHỐNG CHẾ!</b>`,
           ``,
           `⛔ <b>TUYỆT ĐỐI KHÔNG GỌI ĐIỆN HOẶC NHẮN TIN CHO NẠN NHÂN!</b>`,
-          `👤 <b>Người thân:</b> ${victimName || 'Người dùng SafeSolo'}`,
+          `👤 <b>Người thân:</b> ${safeVictimName}`,
           hasRealGps
             ? `📍 <b>Vị trí trực tiếp:</b> <a href="${mapUrl}">${lat.toFixed(5)}, ${lng.toFixed(5)}</a>`
             : `📍 <b>Vị trí:</b> Đang cập nhật GPS`,
           `⏱️ <b>Thời điểm:</b> ${formatVnTime(new Date())}`,
-          `🆔 <b>Mã sự cố:</b> <code>${refId}</code>`,
+          `🆔 <b>Mã sự cố:</b> <code>${safeRefId}</code>`,
           ``,
           `<i>Hãy báo ngay Công an 113 và bấm nút bên dưới để xác nhận với Trung tâm TOC!</i>`,
         ].join('\n')
       : [
           `🚨 <b>[SAFESOLO] CẢNH BÁO KHẨN CẤP TỪ NGƯỜI THÂN!</b>`,
           ``,
-          `👤 <b>Nạn nhân:</b> ${victimName || 'Người dùng SafeSolo'}`,
-          phone ? `📞 <b>SĐT:</b> <code>${phone}</code>` : '',
-          `🏥 <b>Y tế khẩn:</b> ${medicalNotes || 'Xem chi tiết bằng nút ICE bên dưới'}`,
+          `👤 <b>Nạn nhân:</b> ${safeVictimName}`,
+          safePhone ? `📞 <b>SĐT:</b> <code>${safePhone}</code>` : '',
+          `🏥 <b>Y tế khẩn:</b> ${safeMedical}`,
           hasRealGps
             ? `📍 <b>Hiện trường:</b> <a href="${mapUrl}">GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})</a>`
             : `📍 <b>Hiện trường:</b> Chưa định vị được GPS`,
           `⏱️ <b>Thời điểm:</b> ${formatVnTime(new Date())}`,
-          `🆔 <b>Mã ca:</b> <code>${refId}</code>`,
+          `🆔 <b>Mã ca:</b> <code>${safeRefId}</code>`,
           ``,
           `<i>👇 Vui lòng bấm xác nhận ngay để Trung tâm 115 TOC nắm tình hình:</i>`,
         ]
@@ -533,11 +645,20 @@ class TelegramBotService {
       reply_markup: {
         inline_keyboard: [
           [
-            { text: '✅ Tôi Đã Nắm Thông Tin (Đang Tới)', callback_data: `guardian_ack:${refId}:ACK_EN_ROUTE` },
+            {
+              text: '✅ Tôi Đã Nắm Thông Tin (Đang Tới)',
+              callback_data: signCallbackData('guardian_ack', `${refId}:ACK_EN_ROUTE`),
+            },
           ],
           [
-            { text: '🚑 Nhờ 115 Hỗ Trợ Gấp', callback_data: `guardian_ack:${refId}:ACK_NEED_115` },
-            { text: '📋 Hồ Sơ Y Tế ICE', callback_data: `guardian_ice:${refId}` },
+            {
+              text: '🚑 Nhờ 115 Hỗ Trợ Gấp',
+              callback_data: signCallbackData('guardian_ack', `${refId}:ACK_NEED_115`),
+            },
+            {
+              text: '📋 Hồ Sơ Y Tế ICE',
+              callback_data: signCallbackData('guardian_ice', refId),
+            },
           ],
           ...(linkRow.length ? [linkRow] : []),
         ],
@@ -991,7 +1112,17 @@ class TelegramBotService {
    */
   async handleCallbackQuery(cbQuery) {
     const id = cbQuery.id;
-    const data = String(cbQuery.data || '').trim();
+    const rawData = String(cbQuery.data || '').trim();
+    const verifiedCb = verifyCallbackData(rawData);
+    if (!verifiedCb.valid) {
+      await this._callTelegramApi('answerCallbackQuery', {
+        callback_query_id: id,
+        text: '⛔ Chữ ký nút tương tác không hợp lệ hoặc đã bị sửa đổi.',
+        show_alert: true,
+      });
+      return { ok: false, invalidSignature: true, reason: verifiedCb.reason };
+    }
+    const data = verifiedCb.payload;
     const chatId = cbQuery.message?.chat?.id ? String(cbQuery.message.chat.id) : String(cbQuery.from?.id || '');
     const messageId = cbQuery.message?.message_id;
     const fromId = String(cbQuery.from?.id || chatId);

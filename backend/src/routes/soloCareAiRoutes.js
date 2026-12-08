@@ -78,6 +78,59 @@ router.post('/chat', aiChatRateLimiter, validateChatBody, async (req, res, next)
   }
 });
 
+// Nhóm 63 (P1-A7): SSE Streaming endpoint cho SoloCare AI 4.0 (meta -> chunk -> done)
+router.post('/chat/stream', aiChatRateLimiter, validateChatBody, async (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  let closed = false;
+  req.on('close', () => {
+    closed = true;
+  });
+
+  const emitSse = (eventName, payload) => {
+    if (closed || res.writableEnded) return;
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    emitSse('meta', { status: 'streaming', mode: req.body?.mode || 'COMPANION', startedAt: new Date().toISOString() });
+    const data = await soloCareAiService.chat(req.user.id, req.body || {});
+    const fullText = String(data?.reply || '');
+    const tokens = fullText.match(/\S+\s*/g) || (fullText ? [fullText] : []);
+    const chunkSize = 6;
+    for (let i = 0; i < tokens.length; i += chunkSize) {
+      if (closed) break;
+      emitSse('chunk', { delta: tokens.slice(i, i + chunkSize).join('') });
+    }
+    emitSse('done', { success: true, data });
+  } catch (err) {
+    emitSse('error', { success: false, error: err?.message || 'Lỗi streaming SoloCare AI' });
+  } finally {
+    if (!res.writableEnded) res.end();
+  }
+});
+
+// Nhóm 63 (P2-A4): Tổng hợp 1-chạm Phiếu Bàn giao SBAR cho Nạn nhân / Gia đình / 115
+router.get('/sbar-brief', async (req, res, next) => {
+  try {
+    const aiIncidentCommanderService = require('../services/aiIncidentCommanderService');
+    const data = await aiIncidentCommanderService.generateLiveSbarBrief(
+      req.query?.incidentId || null,
+      {
+        audience: req.query?.audience || '115',
+        userId: req.user.id,
+      },
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/history', async (req, res, next) => {
   try {
     const data = await soloCareAiService.getHistory(req.user.id, req.query?.limit);

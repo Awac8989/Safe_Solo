@@ -301,6 +301,18 @@ async function getAiIncidentBriefing(req, res, next) {
   }
 }
 
+async function getIncidentSbarBrief(req, res, next) {
+  try {
+    const aiIncidentCommanderService = require('../services/aiIncidentCommanderService');
+    const data = await aiIncidentCommanderService.generateLiveSbarBrief(req.params.id, {
+      audience: req.query?.audience || '115',
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function executeSopAction(req, res, next) {
   try {
     const data = await adminPortalService.executeSopAction(
@@ -815,6 +827,7 @@ module.exports = {
   deleteGeofence,
   broadcastGeofenceAlert,
   getAiIncidentBriefing,
+  getIncidentSbarBrief,
   executeSopAction,
   askAiIncidentCopilot,
   listDisasterAlerts,

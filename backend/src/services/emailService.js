@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const communicationHubService = require('./communicationHubService');
 const { getPublicWebBaseUrl } = require('./guardianResolverService');
@@ -12,6 +13,8 @@ function resolvePublicApiBaseUrl() {
 
 class EmailService {
   constructor() {
+    this._configSignature = '';
+    this.transporter = null;
     this.reloadConfig();
     this.outbox = []; // Lưu trữ email đã gửi phục vụ debug/kiểm thử
   }
@@ -22,17 +25,43 @@ class EmailService {
     this.from = process.env.EMAIL_FROM || (this.user ? `"SafeSolo Security" <${this.user}>` : '"SafeSolo Security" <no-reply@safesolo.vn>');
     this.isConfigured = Boolean(this.user && this.pass && this.user.includes('@'));
 
-    if (this.isConfigured) {
-      this.transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-          user: this.user,
-          pass: this.pass.replace(/\s+/g, ''), // Xóa khoảng trắng nếu người dùng copy từ Google App Password
-        },
-      });
-    } else {
+    const nextSig = this.isConfigured ? `${this.user}:${this.pass}:${this.from}` : '';
+    if (!this.isConfigured) {
+      if (this.transporter && typeof this.transporter.close === 'function') {
+        try {
+          this.transporter.close();
+        } catch (_) {}
+      }
       this.transporter = null;
+      this._configSignature = '';
+      return;
     }
+
+    // Nhóm 63 (P1-A3): Tái sử dụng pooled transporter khi cấu hình SMTP không đổi
+    if (this.transporter && this._configSignature === nextSig) {
+      return;
+    }
+
+    if (this.transporter && typeof this.transporter.close === 'function') {
+      try {
+        this.transporter.close();
+      } catch (_) {}
+    }
+
+    this._configSignature = nextSig;
+    this.transporter = nodemailer.createTransport({
+      service: 'gmail',
+      pool: true,
+      maxConnections: 3,
+      maxMessages: 100,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+      auth: {
+        user: this.user,
+        pass: this.pass.replace(/\s+/g, ''), // Xóa khoảng trắng nếu người dùng copy từ Google App Password
+      },
+    });
   }
 
   /**
@@ -91,21 +120,39 @@ class EmailService {
     const effectiveTo = Array.isArray(to) ? recipientList : recipientList.join(',');
     const recipientStr = recipientList.join(',');
 
+    const replyTo = process.env.EMAIL_REPLY_TO || this.user || 'support@safesolo.vn';
+    const messageId = `<${crypto.randomUUID()}@safesolo.vn>`;
+    const isEmergencyOrAuth = /(SOS|DURESS|OTP|MAGIC|PASSWORD|RESET|SBAR|EMERGENCY)/i.test(
+      String(meta.templateType || ''),
+    );
+    const unsubUrl = !isEmergencyOrAuth ? `${getPublicWebBaseUrl()}/settings/notifications` : '';
+
     const mailOptions = {
       from: this.from,
       to: effectiveTo,
+      replyTo,
+      messageId,
       subject,
       text: text || String(html || '').replace(/<[^>]+>/g, ''),
       html,
+      headers: {
+        'X-Entity-Ref-ID': String(meta.incidentId || crypto.randomUUID()),
+        'X-Auto-Response-Suppress': 'OOF, AutoReply',
+        ...(unsubUrl ? { 'List-Unsubscribe': `<${unsubUrl}>` } : {}),
+      },
     };
 
-    // Ghi nhận vào outbox nội bộ (tương thích ngược)
+    const isSecretOutbox = /(OTP|MAGIC|PASSWORD|RESET)/i.test(String(meta.templateType || ''));
+    // Ghi nhận vào outbox nội bộ (che mã bí mật OTP/Magic Link, giữ nguyên HTML cho SOS/test tương thích ngược)
     const outboxItem = {
       to: effectiveTo,
       subject,
+      replyTo,
+      messageId,
+      headers: mailOptions.headers,
       timestamp: new Date().toISOString(),
-      preview: text || subject,
-      html,
+      preview: isSecretOutbox ? '[REDACTED_AUTH_EMAIL]' : text || subject,
+      html: isSecretOutbox ? '[REDACTED_AUTH_HTML]' : html,
     };
     this.outbox.unshift(outboxItem);
     if (this.outbox.length > 50) this.outbox.pop();
@@ -169,7 +216,10 @@ class EmailService {
       dedupKey: meta.dedupKey || null,
       dedupWindowMs: meta.dedupWindowMs || 30000,
       maxRetries: meta.maxRetries ?? 2,
-      payloadSnapshot: { to: effectiveTo, subject, html, text, meta: { ...meta, skipHubLogging: true } },
+      payloadSnapshot: communicationHubService.redactSensitivePayload(
+        { to: effectiveTo, subject, html, text, meta: { ...meta, skipHubLogging: true } },
+        meta.templateType || 'SECURITY_ALERT',
+      ),
       metadata: {
         covert: Boolean(meta.covert),
         hasAckButtons: Boolean(meta.hasAckButtons),

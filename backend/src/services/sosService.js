@@ -483,7 +483,7 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
     teleSettled.status === 'fulfilled'
       ? teleSettled.value
       : { success: false, status: 'FAILED', error: teleSettled.reason?.message, channel: 'Telegram Bot' };
-  const emailResult =
+  let emailResult =
     emailSettled.status === 'fulfilled'
       ? emailSettled.value
       : { success: false, status: 'FAILED', error: emailSettled.reason?.message, channel: 'Gmail SafeTag' };
@@ -495,6 +495,36 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
     voiceSettled.status === 'fulfilled'
       ? voiceSettled.value
       : { success: false, status: 'UNCONFIGURED', channel: 'Voice Auto-Call (Level 4)' };
+
+  // Nhóm 63 (P1-A2): Cross-channel failover — nếu Telegram thất bại/bị chặn 403/chưa cấu hình
+  // mà Email ban đầu chưa gửi được, tự động kích hoạt Gmail dự phòng có dedup + giữ nguyên Duress Firewall!
+  let failoverTriggered = false;
+  if (!telegramResult.success && !emailResult.success && Array.isArray(guardians) && guardians.length > 0) {
+    try {
+      const retryEmail = await sendEmailEmergencyAlert({
+        user,
+        location: resolvedLocation,
+        guardians,
+        medicalSnapshot,
+        trackingUrl,
+        incidentId: activeIncidentId,
+        shareToken: activeShareToken,
+        triggerSource: `${incidentType}_TG_FAILOVER`,
+        covert,
+        heartRate: options.heartRate || null,
+        spo2: options.spo2 ?? options.spO2 ?? null,
+        battery: options.battery ?? null,
+      });
+      if (retryEmail?.success) {
+        emailResult = { ...retryEmail, failoverFrom: 'TELEGRAM' };
+        failoverTriggered = true;
+      }
+    } catch (_) {}
+  }
+  if (!telegramResult.success && emailResult.success) {
+    failoverTriggered = true;
+  }
+  telegramResult.failoverToEmail = failoverTriggered;
 
   emergencyLog.smsSentStatus = realSmsDeliveredCount > 0;
   await emergencyLog.save();

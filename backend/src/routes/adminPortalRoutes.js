@@ -68,8 +68,9 @@ router.patch('/geofences/:id/toggle', allowDispatchRoles, controller.toggleGeofe
 router.delete('/geofences/:id', allowDispatchRoles, controller.deleteGeofence);
 router.post('/geofences/:id/broadcast', allowDispatchRoles, controller.broadcastGeofenceAlert);
 
-// P3: AI SOP, Incident Briefing & Interactive AI Incident Commander (Nhóm 40)
+// P3: AI SOP, Incident Briefing, 1-Tap SBAR Brief & Interactive AI Incident Commander (Nhóm 40 & Nhóm 63)
 router.get('/incidents/:id/ai-briefing', allowAllTocRoles, controller.getAiIncidentBriefing);
+router.get('/incidents/:id/sbar-brief', allowAllTocRoles, controller.getIncidentSbarBrief);
 router.post('/incidents/:id/sop-action', allowDispatchRoles, controller.executeSopAction);
 router.post('/incidents/:id/ai-copilot/ask', allowDispatchRoles, controller.askAiIncidentCopilot);
 
