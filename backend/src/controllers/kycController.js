@@ -16,21 +16,28 @@ if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
 
+const crypto = require('crypto');
+const { validateUploadedFileMagic, removeFileQuietly } = require('../lib/fileMagicValidator');
+
+const ALLOWED_KYC_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, uploadDir);
   },
   filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_KYC_EXTS.has(ext) ? ext : '.jpg';
+    cb(null, `${file.fieldname}-${crypto.randomUUID()}${safeExt}`);
   }
 });
 
 const fileFilter = (req, file, cb) => {
-  const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
-  const ext = path.extname(file.originalname).toLowerCase();
-
-  if (allowedExtensions.includes(ext)) {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const mime = String(file.mimetype || '').toLowerCase();
+  if (ext === '.svg' || ext === '.html' || mime.includes('svg') || mime.includes('html')) {
+    return cb(new Error('Invalid file type. SVG/HTML files are forbidden.'), false);
+  }
+  if (ALLOWED_KYC_EXTS.has(ext) && (!mime || mime.startsWith('image/') || mime === 'application/octet-stream')) {
     cb(null, true);
   } else {
     cb(new Error('Invalid file type. Only JPG, JPEG, PNG, and WEBP are allowed.'), false);
@@ -85,6 +92,20 @@ class KYCController {
             success: false,
             error: 'User ID is required for KYC document upload.',
           });
+        }
+
+        // Nhóm 54 (P0-8): Xác thực magic bytes cho toàn bộ ảnh KYC trước khi tính hash & lưu trữ
+        const uploadedKycFiles = [frontFile, backFile, selfieFile, certFile].filter(Boolean);
+        for (const f of uploadedKycFiles) {
+          const magic = await validateUploadedFileMagic(f.path, ['image']);
+          if (!magic.ok) {
+            for (const tmp of uploadedKycFiles) removeFileQuietly(tmp.path);
+            return res.status(400).json({
+              success: false,
+              code: 'INVALID_KYC_IMAGE_FILE',
+              error: 'Ảnh hồ sơ KYC không đúng định dạng hình ảnh hợp lệ (JPG/PNG/WEBP).',
+            });
+          }
         }
 
         // Nhóm 35: Tính SHA-256 TRƯỚC khi upload/dọn file cục bộ để phát hiện ảnh giả mạo/dùng lại

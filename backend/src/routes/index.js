@@ -89,6 +89,21 @@ const callRoutes = require('./callRoutes');
 const publicCommsRoutes = require('./publicCommsRoutes');
 const officialDocumentService = require('../services/officialDocumentService');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
+const authOrAdmin = require('../middleware/authOrAdmin');
+
+const requireSelfOrAdmin = [
+  authOrAdmin,
+  (req, res, next) => {
+    if (req.adminUser || String(req.user?.id || '') === String(req.params.id || '')) {
+      return next();
+    }
+    return res.status(403).json({
+      success: false,
+      code: 'FORBIDDEN_USER_SCOPE',
+      error: 'Không có quyền truy cập tài nguyên của người dùng khác',
+    });
+  },
+];
 
 const apiRouter = express.Router();
 
@@ -141,54 +156,54 @@ apiRouter.get('/public/documents/verify/:docNumber', async (req, res, next) => {
 // Nhóm 40: Cổng xác nhận 1-chạm ký HMAC từ Email SOS (không yêu cầu đăng nhập)
 apiRouter.use('/public/comms', publicCommsRoutes);
 
-// Legacy/Admin Routes (SQLite)
+// Legacy/Admin Routes (Protected with JWT + Self/Admin Ownership)
 apiRouter.post('/users/register', registerUser);
-apiRouter.get('/users', listUsers);
-apiRouter.get('/users/:id', getUserById);
-apiRouter.post('/users/:id/checkin', checkin);
-apiRouter.patch('/users/:id/timer', updateTimer);
-apiRouter.patch('/users/:id/location', updateLocation);
-apiRouter.patch('/users/:id/preferences', updatePreferences);
-apiRouter.patch('/users/:id/sleep-mode', setSleepMode);
-apiRouter.get('/users/:id/alert-policy', getAlertPolicy);
-apiRouter.patch('/users/:id/alert-policy', updateAlertPolicyByUser);
-apiRouter.get('/users/:id/interactions', listUserInteractions);
-apiRouter.post('/users/:id/interactions', createUserInteraction);
-apiRouter.get('/users/:id/health-report', getHealthReport);
-apiRouter.get('/users/:id/guardians', listGuardians);
-apiRouter.post('/users/:id/guardians', createGuardian);
-apiRouter.delete('/users/:id/guardians/:phone', deleteGuardian);
-apiRouter.get('/users/:id/medical-profile', getMedicalProfile);
-apiRouter.put('/users/:id/medical-profile', updateMedicalProfile);
-apiRouter.get('/users/:id/automation-settings', getAutomationSettings);
-apiRouter.patch('/users/:id/automation-settings', updateAutomationSettings);
-apiRouter.get('/users/:id/security-settings', getSecuritySettings);
-apiRouter.patch('/users/:id/security-settings', updateSecuritySettings);
-apiRouter.post('/users/:id/security-settings/verify-pin', verifySecurityPin);
-apiRouter.post('/users/:id/security-settings/send-recovery-otp', sendPinRecoveryOtp);
-apiRouter.post('/users/:id/security-settings/recover-pin', recoverSecurityPin);
-apiRouter.get('/users/:id/device-signals', listDeviceSignals);
-apiRouter.post('/users/:id/device-signals', createDeviceSignal);
-apiRouter.post('/users/:id/push-tokens', registerPushToken);
-apiRouter.delete('/users/:id/push-tokens/:token', deletePushToken);
-apiRouter.post('/users/:id/family-ping', sendFamilyPing);
-apiRouter.post('/users/:id/family-ping/respond', respondFamilyPing);
-apiRouter.get('/users/:id/checkin/moments', listCheckInMoments);
-apiRouter.get('/users/:id/notifications', listUserNotifications);
-apiRouter.get('/users/:id/safety-readiness', getSafetyReadiness);
-apiRouter.post('/users/:id/apply-persona', applyPersonaPreset);
-apiRouter.post('/users/:id/complete-drill', completeSosDrill);
-apiRouter.get('/users/:id/favorite-routes', getFavoriteRoutes);
-apiRouter.put('/users/:id/favorite-routes', saveFavoriteRoutes);
-apiRouter.get('/users/:id/weekly-digest', getWeeklyDigest);
-apiRouter.post('/users/:id/weekly-digest/send-telegram', sendWeeklyDigestTelegram);
-apiRouter.get('/users/:id/medications', getUserMedications);
-apiRouter.put('/users/:id/medications', saveUserMedications);
-apiRouter.post('/users/:id/medications/:medId/take', markUserMedicationTaken);
-apiRouter.get('/users/:id/daily-steps', getDailySteps);
-apiRouter.put('/users/:id/daily-steps', upsertDailySteps);
+apiRouter.get('/users', requireAdminAuth, listUsers);
+apiRouter.get('/users/:id', ...requireSelfOrAdmin, getUserById);
+apiRouter.post('/users/:id/checkin', ...requireSelfOrAdmin, checkin);
+apiRouter.patch('/users/:id/timer', ...requireSelfOrAdmin, updateTimer);
+apiRouter.patch('/users/:id/location', ...requireSelfOrAdmin, updateLocation);
+apiRouter.patch('/users/:id/preferences', ...requireSelfOrAdmin, updatePreferences);
+apiRouter.patch('/users/:id/sleep-mode', ...requireSelfOrAdmin, setSleepMode);
+apiRouter.get('/users/:id/alert-policy', ...requireSelfOrAdmin, getAlertPolicy);
+apiRouter.patch('/users/:id/alert-policy', ...requireSelfOrAdmin, updateAlertPolicyByUser);
+apiRouter.get('/users/:id/interactions', ...requireSelfOrAdmin, listUserInteractions);
+apiRouter.post('/users/:id/interactions', ...requireSelfOrAdmin, createUserInteraction);
+apiRouter.get('/users/:id/health-report', ...requireSelfOrAdmin, getHealthReport);
+apiRouter.get('/users/:id/guardians', ...requireSelfOrAdmin, listGuardians);
+apiRouter.post('/users/:id/guardians', ...requireSelfOrAdmin, createGuardian);
+apiRouter.delete('/users/:id/guardians/:phone', ...requireSelfOrAdmin, deleteGuardian);
+apiRouter.get('/users/:id/medical-profile', ...requireSelfOrAdmin, getMedicalProfile);
+apiRouter.put('/users/:id/medical-profile', ...requireSelfOrAdmin, updateMedicalProfile);
+apiRouter.get('/users/:id/automation-settings', ...requireSelfOrAdmin, getAutomationSettings);
+apiRouter.patch('/users/:id/automation-settings', ...requireSelfOrAdmin, updateAutomationSettings);
+apiRouter.get('/users/:id/security-settings', ...requireSelfOrAdmin, getSecuritySettings);
+apiRouter.patch('/users/:id/security-settings', ...requireSelfOrAdmin, updateSecuritySettings);
+apiRouter.post('/users/:id/security-settings/verify-pin', ...requireSelfOrAdmin, verifySecurityPin);
+apiRouter.post('/users/:id/security-settings/send-recovery-otp', ...requireSelfOrAdmin, sendPinRecoveryOtp);
+apiRouter.post('/users/:id/security-settings/recover-pin', ...requireSelfOrAdmin, recoverSecurityPin);
+apiRouter.get('/users/:id/device-signals', ...requireSelfOrAdmin, listDeviceSignals);
+apiRouter.post('/users/:id/device-signals', ...requireSelfOrAdmin, createDeviceSignal);
+apiRouter.post('/users/:id/push-tokens', ...requireSelfOrAdmin, registerPushToken);
+apiRouter.delete('/users/:id/push-tokens/:token', ...requireSelfOrAdmin, deletePushToken);
+apiRouter.post('/users/:id/family-ping', authOrAdmin, sendFamilyPing);
+apiRouter.post('/users/:id/family-ping/respond', authOrAdmin, respondFamilyPing);
+apiRouter.get('/users/:id/checkin/moments', ...requireSelfOrAdmin, listCheckInMoments);
+apiRouter.get('/users/:id/notifications', ...requireSelfOrAdmin, listUserNotifications);
+apiRouter.get('/users/:id/safety-readiness', ...requireSelfOrAdmin, getSafetyReadiness);
+apiRouter.post('/users/:id/apply-persona', ...requireSelfOrAdmin, applyPersonaPreset);
+apiRouter.post('/users/:id/complete-drill', ...requireSelfOrAdmin, completeSosDrill);
+apiRouter.get('/users/:id/favorite-routes', ...requireSelfOrAdmin, getFavoriteRoutes);
+apiRouter.put('/users/:id/favorite-routes', ...requireSelfOrAdmin, saveFavoriteRoutes);
+apiRouter.get('/users/:id/weekly-digest', ...requireSelfOrAdmin, getWeeklyDigest);
+apiRouter.post('/users/:id/weekly-digest/send-telegram', ...requireSelfOrAdmin, sendWeeklyDigestTelegram);
+apiRouter.get('/users/:id/medications', ...requireSelfOrAdmin, getUserMedications);
+apiRouter.put('/users/:id/medications', ...requireSelfOrAdmin, saveUserMedications);
+apiRouter.post('/users/:id/medications/:medId/take', ...requireSelfOrAdmin, markUserMedicationTaken);
+apiRouter.get('/users/:id/daily-steps', ...requireSelfOrAdmin, getDailySteps);
+apiRouter.put('/users/:id/daily-steps', ...requireSelfOrAdmin, upsertDailySteps);
 apiRouter.get('/checkin/presets', getCheckinPresets);
-apiRouter.put('/users/:id/checkin-schedule', updateCheckinSchedule);
+apiRouter.put('/users/:id/checkin-schedule', ...requireSelfOrAdmin, updateCheckinSchedule);
 
 const requireLegacyAdmin = [requireAdminAuth, requireAdminRole('superadmin', 'dispatcher')];
 apiRouter.get('/admin/emergencies', ...requireLegacyAdmin, listEmergencies);

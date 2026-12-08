@@ -32,6 +32,10 @@ const watchDeviceBindingSchema = new mongoose.Schema(
     watchAuthToken: {
       type: String,
       default: null,
+    },
+    watchAuthTokenHash: {
+      type: String,
+      default: null,
       index: true,
     },
     latestVitals: {

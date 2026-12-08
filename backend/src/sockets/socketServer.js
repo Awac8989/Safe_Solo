@@ -78,11 +78,11 @@ function initializeSocket(server) {
   ioInstance.on('connection', (socket) => {
     console.log('Socket connected:', socket.id);
 
-    // 1. Walkie-Talkie Push-To-Talk (PTT) & WebRTC Room Audio
+    // 1. Walkie-Talkie Push-To-Talk (PTT) & WebRTC Room Audio (Server-side namespace prefix `ptt:`)
     socket.on('ptt:join_channel', async ({ channelId, roomId, userId, userName, role } = {}) => {
-      const target = roomId || channelId;
+      const target = String(roomId || channelId || '').trim();
       if (!target) return;
-      if (!socket.userId && !socket.isAdmin && !socket.isWebRtcPeer) {
+      if (socket.isWatchSync || (!socket.userId && !socket.isAdminToc && !socket.isWebRtcPeer)) {
         socket.emit('ptt:error', { code: 'UNAUTHORIZED', message: 'Vui lòng đăng nhập để sử dụng Bộ đàm PTT.' });
         return;
       }
@@ -97,8 +97,9 @@ function initializeSocket(server) {
           return;
         }
       }
-      socket.join(target);
-      socket.to(target).emit('ptt:member_joined', {
+      const pttRoom = `ptt:${target}`;
+      socket.join(pttRoom);
+      socket.to(pttRoom).emit('ptt:member_joined', {
         userId: socket.userId || userId,
         userName,
         role: role || 'member',
@@ -107,9 +108,10 @@ function initializeSocket(server) {
     });
 
     socket.on('ptt:talk_start', ({ channelId, roomId, userId, userName, role } = {}) => {
-      const target = roomId || channelId;
-      if (!target || !socket.rooms.has(target)) return;
-      socket.to(target).emit('ptt:talk_start', {
+      const target = String(roomId || channelId || '').trim();
+      const pttRoom = target ? `ptt:${target}` : '';
+      if (!pttRoom || !socket.rooms.has(pttRoom)) return;
+      socket.to(pttRoom).emit('ptt:talk_start', {
         userId: socket.userId || userId,
         userName,
         role: role || 'member',
@@ -118,9 +120,10 @@ function initializeSocket(server) {
     });
 
     socket.on('ptt:audio_chunk', ({ channelId, roomId, userId, userName, role, chunkBase64, mimeType } = {}) => {
-      const target = roomId || channelId;
-      if (!target || !chunkBase64 || !socket.rooms.has(target)) return;
-      socket.to(target).emit('ptt:audio_chunk', {
+      const target = String(roomId || channelId || '').trim();
+      const pttRoom = target ? `ptt:${target}` : '';
+      if (!pttRoom || !chunkBase64 || !socket.rooms.has(pttRoom)) return;
+      socket.to(pttRoom).emit('ptt:audio_chunk', {
         userId: socket.userId || userId,
         userName,
         role: role || 'member',
@@ -131,9 +134,10 @@ function initializeSocket(server) {
     });
 
     socket.on('ptt:talk_end', ({ channelId, roomId, userId, userName, role, durationSeconds } = {}) => {
-      const target = roomId || channelId;
-      if (!target || !socket.rooms.has(target)) return;
-      socket.to(target).emit('ptt:talk_end', {
+      const target = String(roomId || channelId || '').trim();
+      const pttRoom = target ? `ptt:${target}` : '';
+      if (!pttRoom || !socket.rooms.has(pttRoom)) return;
+      socket.to(pttRoom).emit('ptt:talk_end', {
         userId: socket.userId || userId,
         userName,
         role: role || 'member',
@@ -142,14 +146,20 @@ function initializeSocket(server) {
       });
     });
 
-    // 2. WebRTC Signaling (Doctor 115 / Web Admin <-> Field Hero Camera & Audio)
-    socket.on('webrtc:join_room', ({ roomId, peerId, role, name }) => {
-      if (!roomId) return;
-      socket.join(roomId);
-      if (!activeWebRtcRooms.has(roomId)) {
-        activeWebRtcRooms.set(roomId, new Map());
+    // 2. WebRTC Signaling (Doctor 115 / Web Admin <-> Field Hero Camera & Audio; isolated under `webrtc:` prefix)
+    socket.on('webrtc:join_room', ({ roomId, peerId, role, name } = {}) => {
+      const cleanRoomId = String(roomId || '').trim();
+      if (!cleanRoomId) return;
+      if (socket.isWatchSync || (!socket.userId && !socket.isAdminToc && !socket.isWebRtcPeer)) {
+        socket.emit('webrtc:error', { code: 'UNAUTHORIZED', message: 'Phiên chưa xác thực để tham gia phòng WebRTC.' });
+        return;
       }
-      const peersMap = activeWebRtcRooms.get(roomId);
+      const scopedRoom = `webrtc:${cleanRoomId}`;
+      socket.join(scopedRoom);
+      if (!activeWebRtcRooms.has(cleanRoomId)) {
+        activeWebRtcRooms.set(cleanRoomId, new Map());
+      }
+      const peersMap = activeWebRtcRooms.get(cleanRoomId);
       const peerInfo = {
         socketId: socket.id,
         peerId: peerId || socket.id,
@@ -160,34 +170,37 @@ function initializeSocket(server) {
       peersMap.set(socket.id, peerInfo);
 
       socket.emit('webrtc:room_peers', {
-        roomId,
+        roomId: cleanRoomId,
         peers: [...peersMap.values()].filter((p) => p.socketId !== socket.id),
       });
-      socket.to(roomId).emit('webrtc:peer_joined', {
-        roomId,
+      socket.to(scopedRoom).emit('webrtc:peer_joined', {
+        roomId: cleanRoomId,
         ...peerInfo,
       });
     });
 
-    socket.on('webrtc:leave_room', ({ roomId, peerId }) => {
-      if (!roomId) return;
-      socket.leave(roomId);
-      const peersMap = activeWebRtcRooms.get(roomId);
+    socket.on('webrtc:leave_room', ({ roomId, peerId } = {}) => {
+      const cleanRoomId = String(roomId || '').trim();
+      if (!cleanRoomId) return;
+      const scopedRoom = `webrtc:${cleanRoomId}`;
+      socket.leave(scopedRoom);
+      const peersMap = activeWebRtcRooms.get(cleanRoomId);
       if (peersMap) {
         peersMap.delete(socket.id);
-        if (peersMap.size === 0) activeWebRtcRooms.delete(roomId);
+        if (peersMap.size === 0) activeWebRtcRooms.delete(cleanRoomId);
       }
-      socket.to(roomId).emit('webrtc:peer_left', {
-        roomId,
+      socket.to(scopedRoom).emit('webrtc:peer_left', {
+        roomId: cleanRoomId,
         socketId: socket.id,
         peerId: peerId || socket.id,
       });
     });
 
     socket.on('webrtc:offer', (payload = {}) => {
-      const { roomId } = payload;
-      if (!roomId) return;
-      socket.to(roomId).emit('webrtc:offer', {
+      const cleanRoomId = String(payload.roomId || '').trim();
+      const scopedRoom = cleanRoomId ? `webrtc:${cleanRoomId}` : '';
+      if (!scopedRoom || !socket.rooms.has(scopedRoom)) return;
+      socket.to(scopedRoom).emit('webrtc:offer', {
         ...payload,
         fromSocketId: socket.id,
         ts: Date.now(),
@@ -195,9 +208,10 @@ function initializeSocket(server) {
     });
 
     socket.on('webrtc:answer', (payload = {}) => {
-      const { roomId } = payload;
-      if (!roomId) return;
-      socket.to(roomId).emit('webrtc:answer', {
+      const cleanRoomId = String(payload.roomId || '').trim();
+      const scopedRoom = cleanRoomId ? `webrtc:${cleanRoomId}` : '';
+      if (!scopedRoom || !socket.rooms.has(scopedRoom)) return;
+      socket.to(scopedRoom).emit('webrtc:answer', {
         ...payload,
         fromSocketId: socket.id,
         ts: Date.now(),
@@ -205,9 +219,10 @@ function initializeSocket(server) {
     });
 
     socket.on('webrtc:ice-candidate', (payload = {}) => {
-      const { roomId } = payload;
-      if (!roomId) return;
-      socket.to(roomId).emit('webrtc:ice-candidate', {
+      const cleanRoomId = String(payload.roomId || '').trim();
+      const scopedRoom = cleanRoomId ? `webrtc:${cleanRoomId}` : '';
+      if (!scopedRoom || !socket.rooms.has(scopedRoom)) return;
+      socket.to(scopedRoom).emit('webrtc:ice-candidate', {
         ...payload,
         fromSocketId: socket.id,
       });
@@ -215,20 +230,47 @@ function initializeSocket(server) {
 
     // Live 1-way field video frame relay (Android Hero Camera2 -> Web Admin Doctor 115)
     socket.on('webrtc:video_frame', (payload = {}) => {
-      const { roomId } = payload;
-      if (!roomId || !payload.frameBase64) return;
-      socket.to(roomId).emit('webrtc:video_frame', {
+      const cleanRoomId = String(payload.roomId || '').trim();
+      const scopedRoom = cleanRoomId ? `webrtc:${cleanRoomId}` : '';
+      if (!scopedRoom || !payload.frameBase64 || !socket.rooms.has(scopedRoom)) return;
+      socket.to(scopedRoom).emit('webrtc:video_frame', {
         ...payload,
         fromSocketId: socket.id,
         relayedAt: Date.now(),
       });
     });
 
-    // Doctor 115 / TOC real-time CPR & Tourniquet directive -> Hero A71
-    socket.on('webrtc:doctor_instruction', (payload = {}) => {
-      const { roomId } = payload;
-      if (!roomId) return;
-      ioInstance.to(roomId).emit('webrtc:doctor_instruction', {
+    // Doctor 115 / TOC real-time CPR & Tourniquet directive -> Hero (BẮT BUỘC Admin TOC hoặc Bác sĩ/Y tá KYC)
+    socket.on('webrtc:doctor_instruction', async (payload = {}) => {
+      const cleanRoomId = String(payload.roomId || '').trim();
+      if (!cleanRoomId) return;
+
+      let allowed = Boolean(socket.isAdminToc);
+      if (!allowed && socket.userId) {
+        try {
+          const User = require('../models/User');
+          const actor = await Promise.resolve(User.findById(socket.userId)).catch(() => null);
+          allowed = Boolean(
+            actor &&
+              (actor.role === 'admin' ||
+                actor.role === 'doctor' ||
+                (actor.isKycVerified &&
+                  ['TIER_3_MEDIC', 'TIER_PARAMEDIC_MEDIC', 'TIER_2_PHTLS'].includes(actor.heroTier))),
+          );
+        } catch (_) {
+          allowed = false;
+        }
+      }
+      if (!allowed) {
+        socket.emit('webrtc:error', {
+          code: 'FORBIDDEN_DOCTOR_DIRECTIVE',
+          message: 'Chỉ Bác sĩ 115, Điều phối viên TOC hoặc Hiệp sĩ y tế đã xác thực mới được phát chỉ đạo lâm sàng.',
+        });
+        return;
+      }
+
+      const scopedRoom = `webrtc:${cleanRoomId}`;
+      ioInstance.to(scopedRoom).emit('webrtc:doctor_instruction', {
         ...payload,
         fromSocketId: socket.id,
         ts: Date.now(),
@@ -241,7 +283,7 @@ function initializeSocket(server) {
             String(payload.heroUserId || payload.targetUserId),
             'CPR_COACH_DIRECTIVE',
             {
-              incidentId: payload.incidentId || roomId,
+              incidentId: payload.incidentId || cleanRoomId,
               directive: payload.instruction || payload.message || 'Giữ nhịp ép tim 110 BPM, ấn sâu 5–6 cm!',
               targetBpm: Number(payload.targetBpm || 110),
             },

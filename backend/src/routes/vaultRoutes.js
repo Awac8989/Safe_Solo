@@ -1,7 +1,7 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const auth = require('../middleware/auth');
-const { JWT_SECRET } = require('../middleware/adminAuth');
+const { getJwtSecret } = require('../config/securityEnv');
 const vaultService = require('../services/vaultService');
 
 const router = express.Router();
@@ -19,7 +19,7 @@ async function authenticateBreakGlassActor(req, res, next) {
 
   if (bearerToken) {
     try {
-      const decoded = jwt.verify(bearerToken, JWT_SECRET);
+      const decoded = jwt.verify(bearerToken, getJwtSecret());
       if (decoded && decoded.tokenType === 'admin_toc') {
         if (!ALLOWED_TOC_BREAK_GLASS_ROLES.has(decoded.role)) {
           return res.status(403).json({
@@ -68,7 +68,7 @@ router.post('/break-glass/:incidentId', authenticateBreakGlassActor, async (req,
 
 router.get('/break-glass/:incidentId/logs', authenticateBreakGlassActor, async (req, res, next) => {
   try {
-    const data = await vaultService.getBreakGlassLogsForIncident(req.params.incidentId);
+    const data = await vaultService.getBreakGlassLogsForIncident(req.params.incidentId, req.breakGlassActor);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

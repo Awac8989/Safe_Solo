@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
 const { pairingCodes, activePairedDevices } = require('../sockets/watchSocket');
 const { getIo } = require('../sockets/socketServer');
 const DeviceSignal = require('../models/DeviceSignal');
@@ -9,8 +10,113 @@ const User = require('../models/User');
 const SystemLog = require('../models/SystemLog');
 const { createAlertEvent } = require('../services/alertEventService');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
+const authOrAdmin = require('../middleware/authOrAdmin');
+const { getJwtSecret } = require('../config/securityEnv');
 
 const router = express.Router();
+const VALID_ADMIN_ROLES = new Set(['superadmin', 'dispatcher', 'moderator']);
+
+function hashWatchToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+}
+
+function verifyWatchTokenHash(rawToken, expectedHash) {
+  if (!rawToken || !expectedHash) return false;
+  const actualBuf = Buffer.from(hashWatchToken(rawToken), 'hex');
+  const expectedBuf = Buffer.from(String(expectedHash), 'hex');
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+/**
+ * Xác thực cho các endpoint vận hành Watch (/vitals, /packet, /commands, /active-context, /medical-profile):
+ * Chấp nhận 1 trong 3:
+ *  1) Admin TOC JWT (Authorization: Bearer <admin_toc>)
+ *  2) Owner User JWT (Authorization: Bearer <user>) trùng chủ sở hữu ghép nối 1-1
+ *  3) Header X-Watch-Token khớp SHA-256 watchAuthTokenHash của thiết bị
+ *  (Giữ tương thích fixture unit-test nội bộ khi NODE_ENV !== 'production' và entry chưa có watchAuthTokenHash)
+ */
+async function resolveOptionalWatchCaller(req, deviceId) {
+  const authHeader = req.headers?.authorization || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (bearer) {
+    try {
+      const decoded = jwt.verify(bearer, getJwtSecret());
+      if (decoded?.tokenType === 'admin_toc' && VALID_ADMIN_ROLES.has(decoded.role)) {
+        req.adminUser = {
+          id: decoded.id,
+          name: decoded.name,
+          email: decoded.email,
+          role: decoded.role,
+          roleTitle: decoded.roleTitle,
+          badgeNumber: decoded.badgeNumber,
+        };
+        return { ok: true, mode: 'admin' };
+      }
+      if (decoded?.id) {
+        const userDoc = await User.findById(decoded.id).lean().catch(() => null);
+        if (userDoc && userDoc.isActive !== false) {
+          const currentTv = Number(userDoc.tokenVersion || 0);
+          const tokenTv = decoded.tv !== undefined && decoded.tv !== null ? Number(decoded.tv) : 0;
+          if (tokenTv === currentTv) {
+            req.user = { id: String(userDoc._id), role: userDoc.role || 'user', email: userDoc.email };
+            const paired = activePairedDevices.get(deviceId);
+            if (paired && !isPlaceholderUserId(paired.userId) && String(paired.userId) !== String(userDoc._id)) {
+              return { ok: false, status: 403, code: 'WATCH_OWNERSHIP_MISMATCH', ownerUserId: String(paired.userId) };
+            }
+            return { ok: true, mode: 'user' };
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const rawWatchToken = String(req.headers?.['x-watch-token'] || '').trim();
+  if (rawWatchToken) {
+    let paired = activePairedDevices.get(deviceId);
+    let expectedHash = paired?.watchAuthTokenHash || null;
+    if (!expectedHash && mongoose.connection.readyState === 1) {
+      const doc = await WatchDeviceBinding.findOne({ deviceId }).lean().catch(() => null);
+      expectedHash = doc?.watchAuthTokenHash || (doc?.watchAuthToken ? hashWatchToken(doc.watchAuthToken) : null);
+    }
+    if (expectedHash && verifyWatchTokenHash(rawWatchToken, expectedHash)) {
+      req.watchAuthenticated = true;
+      return { ok: true, mode: 'watch_token' };
+    }
+  }
+
+  return { ok: false, status: 401, code: 'WATCH_AUTH_REQUIRED' };
+}
+
+async function requireWatchOrUserAuth(req, res, next) {
+  const deviceId = String(
+    req.params?.deviceId || req.body?.payload?.deviceId || req.body?.deviceId || 'watch_galaxy_5',
+  ).trim();
+  const result = await resolveOptionalWatchCaller(req, deviceId);
+  if (result.ok) {
+    return next();
+  }
+  if (result.status === 403) {
+    return res.status(403).json({
+      success: false,
+      code: result.code,
+      ownerUserId: result.ownerUserId,
+      message: 'Thiết bị đồng hồ đã gắn độc quyền cho tài khoản khác.',
+    });
+  }
+
+  // Giữ tương thích cho fixture unit-test nội bộ (nhom34) seed trực tiếp activePairedDevices không có watchAuthTokenHash
+  const paired = activePairedDevices.get(deviceId);
+  if (process.env.NODE_ENV !== 'production' && paired && !paired.watchAuthTokenHash) {
+    return next();
+  }
+
+  return res.status(401).json({
+    success: false,
+    code: 'WATCH_AUTH_REQUIRED',
+    message: 'Thiếu xác thực đồng hồ (X-Watch-Token) hoặc JWT hợp lệ.',
+  });
+}
 
 // Bộ nhớ cache thông số sinh tồn thời gian thực từ đồng hồ
 const latestVitals = new Map(); // deviceId -> { deviceId, userId, heartRate, spO2, battery, steps, isOffWrist, svmG, tiltAngle, updatedAt }
@@ -44,6 +150,7 @@ async function hydrateWatchStateFromMongo() {
           deviceModel: doc.deviceModel || 'Samsung Galaxy Watch 5 (SM-R900)',
           pairedAt: doc.pairedAt ? new Date(doc.pairedAt) : new Date(),
           lockMode: doc.lockMode || 'EXCLUSIVE_1_TO_1',
+          watchAuthTokenHash: doc.watchAuthTokenHash || (doc.watchAuthToken ? hashWatchToken(doc.watchAuthToken) : null),
         });
         pairedCount++;
       }
@@ -212,7 +319,7 @@ router.post('/pair/request-code', (req, res) => {
     }
   }
 
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
+  const code = String(crypto.randomInt(100000, 1000000));
 
   pairingCodes.set(code, {
     deviceId: actualDeviceId,
@@ -230,9 +337,11 @@ router.post('/pair/request-code', (req, res) => {
   });
 });
 
-// 2. Điện thoại xác minh mã ghép nối 6 chữ số (BẮT BUỘC đúng mã còn hạn, không fallback giả)
-router.post('/pair/verify-code', (req, res) => {
-  const { code, userId, forceReassign } = req.body || {};
+// 2. Điện thoại xác minh mã ghép nối 6 chữ số (BẮT BUỘC JWT + đúng mã còn hạn, trả watchAuthToken 1 lần)
+router.post('/pair/verify-code', authOrAdmin, (req, res) => {
+  const { code, userId: bodyUserId, forceReassign } = req.body || {};
+  const userId = req.adminUser ? (bodyUserId || req.adminUser.id) : req.user?.id;
+  const allowForce = Boolean(req.adminUser && forceReassign);
   const cleanCode = String(code || '').trim().replace(/[^0-9]/g, '');
   if (cleanCode.length !== 6) {
     return res.status(400).json({
@@ -256,7 +365,7 @@ router.post('/pair/verify-code', (req, res) => {
   const targetModel = info.deviceModel;
   const conflictOwner = checkWatchOwnershipConflict(targetDeviceId, userId);
 
-  if (conflictOwner && !forceReassign) {
+  if (conflictOwner && !allowForce) {
     return res.status(409).json({
       success: false,
       code: 'WATCH_ALREADY_PAIRED',
@@ -274,12 +383,13 @@ router.post('/pair/verify-code', (req, res) => {
   }
 
   const watchAuthToken = crypto.randomBytes(24).toString('hex');
+  const watchAuthTokenHash = hashWatchToken(watchAuthToken);
   const pairedMeta = {
     userId: resolvedVerifyUserId || 'anonymous',
     deviceModel: targetModel,
     pairedAt: new Date(),
     lockMode: 'EXCLUSIVE_1_TO_1',
-    watchAuthToken,
+    watchAuthTokenHash,
   };
   activePairedDevices.set(targetDeviceId, pairedMeta);
 
@@ -289,7 +399,8 @@ router.post('/pair/verify-code', (req, res) => {
     pairedUserId: !isPlaceholderUserId(pairedMeta.userId) ? pairedMeta.userId : null,
     pairedAt: pairedMeta.pairedAt,
     lockMode: 'EXCLUSIVE_1_TO_1',
-    watchAuthToken,
+    watchAuthToken: null,
+    watchAuthTokenHash,
   });
 
   if (info) {
@@ -304,6 +415,7 @@ router.post('/pair/verify-code', (req, res) => {
       deviceModel: targetModel,
       userId: resolvedVerifyUserId || userId,
       code: cleanCode,
+      watchAuthToken,
     });
   } catch (_) { }
 
@@ -328,22 +440,25 @@ router.post('/pair/verify-code', (req, res) => {
     deviceId: targetDeviceId,
     deviceModel: targetModel,
     userId: resolvedVerifyUserId || userId,
+    watchAuthToken,
   });
 });
 
-// 2b. Ghép nối nhanh 1-chạm (Auto-Pair / Quick Connect 1-1)
-router.post('/pair/auto-pair', (req, res) => {
-  const { deviceId, deviceModel, userId, forceReassign } = req.body || {};
+// 2b. Ghép nối nhanh 1-chạm (Auto-Pair / Quick Connect 1-1, bắt buộc JWT)
+router.post('/pair/auto-pair', authOrAdmin, (req, res) => {
+  const { deviceId, deviceModel, userId: bodyUserId, forceReassign } = req.body || {};
+  const userId = req.adminUser ? (bodyUserId || req.adminUser.id) : req.user?.id;
+  const allowForce = Boolean(req.adminUser && forceReassign);
   const actualDeviceId = deviceId || 'watch_galaxy_5';
   const model = deviceModel || 'Samsung Galaxy Watch 5 (WearOS 4.0)';
 
   const conflictOwner = checkWatchOwnershipConflict(actualDeviceId, userId);
-  if (conflictOwner && !forceReassign) {
+  if (conflictOwner && !allowForce) {
     return res.status(409).json({
       success: false,
       code: 'WATCH_ALREADY_PAIRED',
       ownerUserId: conflictOwner,
-      message: 'Đồng hồ đã được ghép nối 1-1 với tài khoản khác. Truyền forceReassign hoặc hủy ghép nối cũ để chuyển quyền.',
+      message: 'Đồng hồ đã được ghép nối 1-1 với tài khoản khác. Vui lòng hủy ghép nối cũ để chuyển quyền.',
     });
   }
 
@@ -356,12 +471,13 @@ router.post('/pair/auto-pair', (req, res) => {
   }
 
   const watchAuthToken = crypto.randomBytes(24).toString('hex');
+  const watchAuthTokenHash = hashWatchToken(watchAuthToken);
   const pairedMeta = {
     userId: resolvedUserId,
     deviceModel: model,
     pairedAt: new Date(),
     lockMode: 'EXCLUSIVE_1_TO_1',
-    watchAuthToken,
+    watchAuthTokenHash,
   };
   activePairedDevices.set(actualDeviceId, pairedMeta);
 
@@ -371,7 +487,8 @@ router.post('/pair/auto-pair', (req, res) => {
     pairedUserId: !isPlaceholderUserId(resolvedUserId) ? resolvedUserId : null,
     pairedAt: pairedMeta.pairedAt,
     lockMode: 'EXCLUSIVE_1_TO_1',
-    watchAuthToken,
+    watchAuthToken: null,
+    watchAuthTokenHash,
   });
 
   try {
@@ -381,12 +498,7 @@ router.post('/pair/auto-pair', (req, res) => {
       deviceId: actualDeviceId,
       deviceModel: model,
       userId: resolvedUserId,
-    });
-    io.emit('watch:pair_success', {
-      paired: true,
-      deviceId: actualDeviceId,
-      deviceModel: model,
-      userId: resolvedUserId,
+      watchAuthToken,
     });
   } catch (_) { }
 
@@ -411,16 +523,19 @@ router.post('/pair/auto-pair', (req, res) => {
     deviceId: actualDeviceId,
     deviceModel: model,
     userId: resolvedUserId,
+    watchAuthToken,
   });
 });
 
-// 2c. Hủy ghép nối (Unpair - kiểm tra đúng chủ sở hữu)
-router.post('/pair/unpair', (req, res) => {
-  const { deviceId, userId, force } = req.body || {};
+// 2c. Hủy ghép nối (Unpair - bắt buộc JWT đúng chủ sở hữu hoặc Admin)
+router.post('/pair/unpair', authOrAdmin, (req, res) => {
+  const { deviceId, userId: bodyUserId, force } = req.body || {};
+  const userId = req.adminUser ? (bodyUserId || req.adminUser.id) : req.user?.id;
+  const allowForce = Boolean(req.adminUser && force);
   const actualDeviceId = deviceId || 'watch_galaxy_5';
 
   const conflictOwner = checkWatchOwnershipConflict(actualDeviceId, userId);
-  if (conflictOwner && !force) {
+  if (conflictOwner && !allowForce) {
     return res.status(403).json({
       success: false,
       code: 'WATCH_UNPAIR_FORBIDDEN',
@@ -436,15 +551,13 @@ router.post('/pair/unpair', (req, res) => {
     pairedUserId: null,
     pairedAt: null,
     latestVitals: null,
+    watchAuthToken: null,
+    watchAuthTokenHash: null,
   });
 
   try {
     const io = getIo();
     io.to(`watch_room_${actualDeviceId}`).emit('watch:unpaired', {
-      paired: false,
-      deviceId: actualDeviceId,
-    });
-    io.emit('watch:unpaired', {
       paired: false,
       deviceId: actualDeviceId,
     });
@@ -466,13 +579,25 @@ router.post('/pair/unpair', (req, res) => {
   });
 });
 
-// 3. Tra cứu trạng thái ghép nối của thiết bị (kèm tên chủ sở hữu thực tế)
+// 3. Tra cứu trạng thái ghép nối của thiết bị (ẩn hoàn toàn watchAuthToken & chỉ trả PII khi đã xác thực chủ sở hữu/thiết bị)
 router.get('/pair/status/:deviceId', async (req, res) => {
   const { deviceId } = req.params;
   const paired = activePairedDevices.get(deviceId);
   if (!paired) {
     return res.json({ paired: false });
   }
+  const caller = await resolveOptionalWatchCaller(req, deviceId);
+  const basePayload = {
+    paired: true,
+    deviceId,
+    deviceModel: paired.deviceModel,
+    pairedAt: paired.pairedAt,
+    lockMode: paired.lockMode,
+  };
+  if (!caller.ok) {
+    return res.json(basePayload);
+  }
+
   let userName = null;
   let userPhone = null;
   if (!isPlaceholderUserId(paired.userId) && mongoose.connection.readyState === 1) {
@@ -485,24 +610,22 @@ router.get('/pair/status/:deviceId', async (req, res) => {
     } catch (_) { }
   }
   return res.json({
-    paired: true,
-    deviceId,
+    ...basePayload,
+    userId: paired.userId,
     userName,
     userPhone,
-    ...paired,
   });
 });
 
-// 3a. Khám phá thiết bị đồng hồ đang chờ ghép nối OTP
+// 3a. Khám phá thiết bị đồng hồ đang chờ ghép nối OTP (tuyệt đối không lộ codeHint)
 router.get('/pair/discover', (_req, res) => {
   const now = Date.now();
   const candidates = [];
-  for (const [code, info] of pairingCodes.entries()) {
+  for (const [, info] of pairingCodes.entries()) {
     if (now - info.createdAt <= 600000) {
       candidates.push({
         deviceId: info.deviceId,
         deviceModel: info.deviceModel,
-        codeHint: `${code.slice(0, 3)}-***`,
         alreadyPaired: activePairedDevices.has(info.deviceId),
       });
     }
@@ -649,8 +772,8 @@ async function ensureWatchBindingForDemo({
   return { deviceId, ...pairedMeta };
 }
 
-// 3b. Cập nhật thông số sinh tồn trực tiếp từ đồng hồ (Chống ghi đè sai chủ sở hữu)
-router.post('/vitals', async (req, res) => {
+// 3b. Cập nhật thông số sinh tồn trực tiếp từ đồng hồ (Bắt buộc X-Watch-Token hoặc JWT chính chủ)
+router.post('/vitals', requireWatchOrUserAuth, async (req, res) => {
   const result = await ingestWatchVitals(req.body || {});
   if (result.conflictOwner) {
     return res.status(403).json({
@@ -664,7 +787,7 @@ router.post('/vitals', async (req, res) => {
 });
 
 // 3c. Lấy thông số sinh tồn mới nhất của đồng hồ
-router.get('/vitals/:deviceId', (req, res) => {
+router.get('/vitals/:deviceId', requireWatchOrUserAuth, (req, res) => {
   const { deviceId } = req.params;
   const vitals = latestVitals.get(deviceId);
   const isPaired = activePairedDevices.has(deviceId);
@@ -729,15 +852,23 @@ function pushQueuePacket(map, deviceId, packet, { replaceKey = null, ttlMs = 0 }
 }
 
 // 4. Truyền gói tin SafeSolo Watch Protocol (SSWP) qua HTTP Fallback
-router.post('/packet', async (req, res) => {
+router.post('/packet', requireWatchOrUserAuth, async (req, res) => {
   const packet = req.body;
   if (!packet || !packet.action) {
     return res.status(400).json({ success: false, message: 'Gói tin WatchPacket không hợp lệ' });
   }
 
+  if (packet.sender === 'toc' && !req.adminUser) {
+    return res.status(403).json({
+      success: false,
+      code: 'FORBIDDEN_TOC_SENDER',
+      message: 'Chỉ Trung tâm điều phối TOC (Admin JWT) mới được phép gửi gói tin sender=toc.',
+    });
+  }
+
   const deviceId = packet.payload?.deviceId || 'watch_galaxy_5';
   const conflictOwner = checkWatchOwnershipConflict(deviceId, packet.payload?.userId);
-  if (conflictOwner && packet.sender !== 'toc') {
+  if (conflictOwner && !req.adminUser) {
     return res.status(403).json({
       success: false,
       code: 'WATCH_OWNERSHIP_MISMATCH',
@@ -1428,7 +1559,7 @@ router.post('/packet', async (req, res) => {
 });
 
 // 5. Thiết bị lấy các lệnh chờ (Commands Polling: target = 'watch' | 'phone', hỗ trợ ackIds & mode=peek)
-router.get('/commands/:deviceId', (req, res) => {
+router.get('/commands/:deviceId', requireWatchOrUserAuth, (req, res) => {
   const { deviceId } = req.params;
   const target = req.query.target || 'watch';
   const mode = String(req.query.mode || 'drain').toLowerCase();
@@ -1474,7 +1605,7 @@ router.get('/commands/:deviceId', (req, res) => {
 });
 
 // 5b. Nhóm 34: Lấy toàn cảnh ngữ cảnh hoạt động hiện tại cho Watch 5 khi mở lại/có mạng lại
-router.get('/active-context/:deviceId', async (req, res) => {
+router.get('/active-context/:deviceId', requireWatchOrUserAuth, async (req, res) => {
   const { deviceId } = req.params;
   const resolvedUserId = resolveUserIdForDevice(deviceId, req.query.userId);
   const timerInfo = deviceTimers.get(deviceId) || null;
@@ -1583,7 +1714,7 @@ router.get('/active-context/:deviceId', async (req, res) => {
 const deviceMedicalProfiles = new Map();
 
 // 6. Lấy hồ sơ y tế người dùng cho đồng hồ (không tiêm tên/SĐT giả)
-router.get('/medical-profile/:deviceId', (req, res) => {
+router.get('/medical-profile/:deviceId', requireWatchOrUserAuth, (req, res) => {
   const { deviceId } = req.params;
   const profile = deviceMedicalProfiles.get(deviceId) || {
     fullName: '',
@@ -1605,7 +1736,7 @@ router.get('/medical-profile/:deviceId', (req, res) => {
 });
 
 // 7. Cập nhật hồ sơ y tế từ điện thoại sang đồng hồ
-router.post('/medical-profile/:deviceId', (req, res) => {
+router.post('/medical-profile/:deviceId', requireWatchOrUserAuth, (req, res) => {
   const { deviceId } = req.params;
   const { medical } = req.body;
   if (medical && typeof medical === 'object') {

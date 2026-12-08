@@ -26,11 +26,12 @@ router.post('/telegram/webhook', authController.telegramWebhook);
 router.post('/telegram/qr-session', authController.createTelegramQrSession);
 router.get('/telegram/qr-session/:sessionId', authController.pollTelegramQrSession);
 router.post('/telegram/qr-scan-claim', authController.claimTelegramBotQr);
-router.get('/sessions', authController.getSessions);
-router.post('/sessions/revoke-others', authController.revokeOtherSessions);
 
 // Protected routes
 router.use(auth); // All routes below require authentication
+router.get('/sessions', authController.getSessions);
+router.post('/sessions/revoke-others', authController.revokeOtherSessions);
+router.post('/logout', authController.logout);
 router.get('/profile', authController.getProfile);
 router.put('/profile', validate(userSchemas.updateProfile), authController.updateProfile);
 router.patch('/settings', validate(userSchemas.settings), authController.updateSettings);

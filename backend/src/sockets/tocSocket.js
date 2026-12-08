@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
+const { getJwtSecret } = require('../config/securityEnv');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'safesolo-dev-secret';
 const VALID_ROLES = new Set(['superadmin', 'dispatcher', 'moderator']);
 const CLAIM_TTL_MS = 15 * 60 * 1000;
 
@@ -117,7 +117,7 @@ function initializeTocSocket(io) {
 
     let decoded = null;
     try {
-      decoded = jwt.verify(String(rawToken), JWT_SECRET);
+      decoded = jwt.verify(String(rawToken), getJwtSecret());
     } catch (_err) {
       return;
     }

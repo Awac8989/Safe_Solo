@@ -1,8 +1,12 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const chatService = require('../services/chatService');
 const User = require('../models/User');
 const RescueIncident = require('../models/RescueIncident');
+const WatchDeviceBinding = require('../models/WatchDeviceBinding');
 const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+const { getJwtSecret, isDevHeaderAuthEnabled, isProductionEnv } = require('../config/securityEnv');
 
 const VALID_ADMIN_SOCKET_ROLES = new Set(['superadmin', 'dispatcher', 'moderator', 'admin']);
 
@@ -11,40 +15,114 @@ const VALID_SOCKET_API_KEYS = new Set([
   'android-app-key-abc',
   'ios-app-key-xyz',
 ]);
-const SOCKET_JWT_SECRET = process.env.JWT_SECRET || 'safesolo-dev-secret';
 
-function isDevSocketUserAuthEnabled() {
-  return process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_USER_HEADER === 'true';
+function verifyWatchTokenHashSafe(rawToken, expectedHash) {
+  if (!rawToken || !expectedHash) return false;
+  const actualBuf = Buffer.from(crypto.createHash('sha256').update(String(rawToken)).digest('hex'), 'hex');
+  const expectedBuf = Buffer.from(String(expectedHash), 'hex');
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+async function verifyUserTokenVersion(decoded) {
+  if (!decoded?.id) return { ok: false };
+  const dbReady = mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById;
+  if (!dbReady) return { ok: true };
+  const userDoc = await Promise.resolve(User.findById(decoded.id)).catch(() => null);
+  if (!userDoc || userDoc.isActive === false) return { ok: false };
+  const currentTv = Number(userDoc.tokenVersion || 0);
+  const tokenTv = decoded.tv !== undefined && decoded.tv !== null ? Number(decoded.tv) : 0;
+  if (tokenTv !== currentTv) return { ok: false };
+  return { ok: true, userDoc };
 }
 
 function initializeChatSocket(io) {
   // JWT / App-Key authentication middleware for sockets
   io.use(async (socket, next) => {
     try {
-      // Cho phép kết nối chuyên biệt cho smartwatch đồng bộ qua SafeSolo Watch Protocol
-      const authType = socket.handshake.auth?.type || socket.handshake.query?.type;
-      if (authType === 'watch_sync') {
-        socket.isWatchSync = true;
-        return next();
-      }
-
       const token =
         socket.handshake.auth?.token ||
         socket.handshake.auth?.adminToken ||
         socket.handshake.query?.token ||
         socket.handshake.query?.adminToken;
       const apiKey = socket.handshake.auth?.apiKey || socket.handshake.query?.apiKey;
+      const authType = socket.handshake.auth?.type || socket.handshake.query?.type;
 
-      // Cho phép kênh WebRTC / Audio PTT hiện trường & Bác sĩ 115 TOC qua JWT hoặc API Key hợp lệ
+      // Kết nối chuyên biệt cho smartwatch đồng bộ qua SafeSolo Watch Protocol:
+      // Nếu không có watchAuthToken hoặc User JWT hợp lệ -> chỉ cấp chế độ pairing-only (chỉ được gọi watch:request_code).
+      if (authType === 'watch_sync') {
+        socket.isWatchSync = true;
+        socket.isWatchPairingOnly = true;
+
+        const watchToken = String(
+          socket.handshake.auth?.watchAuthToken ||
+          socket.handshake.query?.watchAuthToken ||
+          socket.handshake.headers?.['x-watch-token'] ||
+          '',
+        ).trim();
+        const deviceId = String(
+          socket.handshake.auth?.deviceId || socket.handshake.query?.deviceId || '',
+        ).trim();
+
+        if (token) {
+          try {
+            const decoded = jwt.verify(token, getJwtSecret());
+            const tvCheck = await verifyUserTokenVersion(decoded);
+            if (tvCheck.ok) {
+              socket.userId = String(decoded.id);
+              socket.userEmail = decoded.email || '';
+              socket.authSessionId = decoded.sid || null;
+              socket.isWatchPairingOnly = false;
+              return next();
+            }
+          } catch (_) {}
+        }
+
+        if (watchToken && deviceId) {
+          const { activePairedDevices } = require('./watchSocket');
+          let paired = activePairedDevices.get(deviceId);
+          let expectedHash = paired?.watchAuthTokenHash || null;
+          if (!expectedHash && mongoose.connection.readyState === 1) {
+            const doc = await WatchDeviceBinding.findOne({ deviceId }).lean().catch(() => null);
+            expectedHash = doc?.watchAuthTokenHash || null;
+            if (doc?.pairedUserId && !paired) {
+              paired = { userId: String(doc.pairedUserId), watchAuthTokenHash: expectedHash };
+            }
+          }
+          if (expectedHash && verifyWatchTokenHashSafe(watchToken, expectedHash)) {
+            socket.deviceId = deviceId;
+            socket.userId = paired?.userId ? String(paired.userId) : undefined;
+            socket.isWatchPairingOnly = false;
+          }
+        }
+
+        return next();
+      }
+
+      // Kênh WebRTC / Audio PTT hiện trường & Bác sĩ 115 TOC: bắt buộc JWT hợp lệ (production cấm apiKey trần)
       if (authType === 'webrtc_dispatch' || authType === 'webrtc_field') {
         if (token) {
-          const decoded = jwt.verify(token, SOCKET_JWT_SECRET);
-          socket.userId = decoded.id;
-          socket.userEmail = decoded.email;
+          const decoded = jwt.verify(token, getJwtSecret());
+          if (decoded.tokenType === 'admin_toc' && VALID_ADMIN_SOCKET_ROLES.has(decoded.role)) {
+            socket.userId = String(decoded.id);
+            socket.userEmail = decoded.email || '';
+            socket.isAdminToc = true;
+            socket.adminRole = decoded.role;
+            socket.adminName = decoded.name || 'Điều phối viên TOC';
+            socket.isWebRtcPeer = true;
+            return next();
+          }
+          const tvCheck = await verifyUserTokenVersion(decoded);
+          if (!tvCheck.ok) {
+            return next(new Error('Invalid or revoked WebRTC token'));
+          }
+          socket.userId = String(decoded.id);
+          socket.userEmail = decoded.email || '';
+          socket.authSessionId = decoded.sid || null;
           socket.isWebRtcPeer = true;
           return next();
         }
-        if (apiKey && VALID_SOCKET_API_KEYS.has(apiKey)) {
+        if (!isProductionEnv() && apiKey && VALID_SOCKET_API_KEYS.has(apiKey)) {
           socket.isWebRtcPeer = true;
           return next();
         }
@@ -58,10 +136,10 @@ function initializeChatSocket(io) {
       if (!token) {
         if (
           fallbackUserId &&
-          isDevSocketUserAuthEnabled() &&
+          isDevHeaderAuthEnabled() &&
           (!apiKey || VALID_SOCKET_API_KEYS.has(apiKey))
         ) {
-          const userDoc = await User.findById(fallbackUserId).lean().catch(() => null);
+          const userDoc = await Promise.resolve(User.findById(fallbackUserId)).catch(() => null);
           if (userDoc && userDoc.isActive !== false) {
             socket.userId = String(userDoc._id);
             socket.userEmail = userDoc.email || '';
@@ -73,22 +151,30 @@ function initializeChatSocket(io) {
 
       // Verify JWT token (supports both User JWT and Admin TOC JWT)
       try {
-        const decoded = jwt.verify(token, SOCKET_JWT_SECRET);
-        socket.userId = decoded.id;
-        socket.userEmail = decoded.email;
+        const decoded = jwt.verify(token, getJwtSecret());
         if (decoded.tokenType === 'admin_toc' && VALID_ADMIN_SOCKET_ROLES.has(decoded.role)) {
+          socket.userId = String(decoded.id);
+          socket.userEmail = decoded.email || '';
           socket.isAdminToc = true;
           socket.adminRole = decoded.role;
           socket.adminName = decoded.name || 'Điều phối viên TOC';
+          return next();
         }
+        const tvCheck = await verifyUserTokenVersion(decoded);
+        if (!tvCheck.ok) {
+          return next(new Error('Token revoked or inactive user'));
+        }
+        socket.userId = String(decoded.id);
+        socket.userEmail = decoded.email || '';
+        socket.authSessionId = decoded.sid || null;
         return next();
       } catch (jwtErr) {
         if (
           fallbackUserId &&
-          isDevSocketUserAuthEnabled() &&
+          isDevHeaderAuthEnabled() &&
           (!apiKey || VALID_SOCKET_API_KEYS.has(apiKey))
         ) {
-          const userDoc = await User.findById(fallbackUserId).lean().catch(() => null);
+          const userDoc = await Promise.resolve(User.findById(fallbackUserId)).catch(() => null);
           if (userDoc && userDoc.isActive !== false) {
             socket.userId = String(userDoc._id);
             socket.userEmail = userDoc.email || '';

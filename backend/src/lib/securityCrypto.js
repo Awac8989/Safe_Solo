@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const { getDataEncryptionKey } = require('../config/securityEnv');
 
 const ENCRYPTION_VERSION = 1;
 const BCRYPT_PREFIX = /^\$2[aby]\$/;
@@ -34,11 +35,7 @@ function getSecretEntries() {
   return [
     {
       kid: String(process.env.DATA_ENCRYPTION_KEY_ID || DEFAULT_KEY_ID).trim() || DEFAULT_KEY_ID,
-      secret:
-        process.env.DATA_ENCRYPTION_KEY ||
-        process.env.APP_ENCRYPTION_KEY ||
-        process.env.JWT_SECRET ||
-        'safesolo-dev-encryption-key',
+      secret: getDataEncryptionKey(),
     },
   ];
 }

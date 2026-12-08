@@ -1,6 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const dataIntegrityController = require('../controllers/dataIntegrityController');
+const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
+
+// Toàn bộ API chẩn đoán & sửa chữa CSDL bắt buộc Super Admin TOC
+router.use(requireAdminAuth, requireAdminRole('superadmin'));
 
 // GET /api/system/integrity/diagnostics - Quét và phát hiện các bất thường CSDL
 router.get('/diagnostics', (req, res, next) => dataIntegrityController.getDiagnosticReport(req, res, next));

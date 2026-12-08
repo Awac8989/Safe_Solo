@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const AdminStaff = require('../models/AdminStaff');
 const SystemLog = require('../models/SystemLog');
-const { JWT_SECRET } = require('../middleware/adminAuth');
+const { getJwtSecret, isProductionEnv } = require('../config/securityEnv');
 const {
   checkLoginBruteForce,
   recordLoginOutcome,
@@ -22,8 +22,8 @@ function verifyScrypt(password, salt, expectedHex) {
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
-// Danh sách nhân sự ca trực TOC (Mật khẩu lưu dạng scrypt salt+hash trong bộ nhớ / biến môi trường)
-const TOC_STAFF_REGISTRY = [
+// Danh sách nhân sự ca trực TOC (Mật khẩu lưu dạng scrypt salt+hash; trong production BẮT BUỘC cấu hình qua ENV, không dùng mật khẩu mặc định)
+const TOC_STAFF_DEFINITIONS = [
   {
     id: 'admin_01',
     name: 'Đoàn Minh Quân (Chỉ Huy Trưởng)',
@@ -33,7 +33,8 @@ const TOC_STAFF_REGISTRY = [
     roleTitle: 'Tổng Chỉ Huy Hệ Thống (Super Admin)',
     badgeNumber: 'TOC-ADMIN-01',
     salt: crypto.randomBytes(16).toString('hex'),
-    passPlainInit: process.env.TOC_SUPERADMIN_PASSWORD || '123456',
+    envKey: 'TOC_SUPERADMIN_PASSWORD',
+    devFallback: '123456',
   },
   {
     id: 'dispatch_02',
@@ -44,7 +45,8 @@ const TOC_STAFF_REGISTRY = [
     roleTitle: 'Trưởng Ca Điều Phối 115 / SOS',
     badgeNumber: 'DISPATCH-115-09',
     salt: crypto.randomBytes(16).toString('hex'),
-    passPlainInit: process.env.TOC_DISPATCHER_PASSWORD || 'dispatch123',
+    envKey: 'TOC_DISPATCHER_PASSWORD',
+    devFallback: 'dispatch123',
   },
   {
     id: 'mod_03',
@@ -55,22 +57,28 @@ const TOC_STAFF_REGISTRY = [
     roleTitle: 'Kiểm Duyệt Viên KYC & Pháp Lý',
     badgeNumber: 'MOD-KYC-22',
     salt: crypto.randomBytes(16).toString('hex'),
-    passPlainInit: process.env.TOC_MODERATOR_PASSWORD || 'mod123',
+    envKey: 'TOC_MODERATOR_PASSWORD',
+    devFallback: 'mod123',
   },
-].map((staff) => {
-  const passwordHash = hashScrypt(staff.passPlainInit, staff.salt);
-  return {
-    id: staff.id,
-    name: staff.name,
-    email: staff.email,
-    aliases: staff.aliases || [staff.email],
-    role: staff.role,
-    roleTitle: staff.roleTitle,
-    badgeNumber: staff.badgeNumber,
-    salt: staff.salt,
-    passwordHash,
-  };
-});
+];
+
+const scryptHashCache = new Map();
+
+function verifyBuiltInStaffPassword(staff, rawPassword) {
+  if (!staff) return false;
+  const envPass = String(process.env[staff.envKey] || '').trim();
+  const effectivePass = envPass || (isProductionEnv() ? '' : staff.devFallback);
+  if (!effectivePass) {
+    return false;
+  }
+  const cacheKey = `${staff.id}:${effectivePass}`;
+  let expectedHex = scryptHashCache.get(cacheKey);
+  if (!expectedHex) {
+    expectedHex = hashScrypt(effectivePass, staff.salt);
+    scryptHashCache.set(cacheKey, expectedHex);
+  }
+  return verifyScrypt(rawPassword, staff.salt, expectedHex);
+}
 
 function buildAdminPayload(staff, shiftStartTime) {
   return {
@@ -129,12 +137,12 @@ async function loginAdmin(req, res) {
   }
 
   let matchedUser = null;
-  const registryStaff = TOC_STAFF_REGISTRY.find(
+  const registryStaff = TOC_STAFF_DEFINITIONS.find(
     (s) => s.email === cleanEmail || (Array.isArray(s.aliases) && s.aliases.includes(cleanEmail)),
   );
-  if (registryStaff && verifyScrypt(rawPassword, registryStaff.salt, registryStaff.passwordHash)) {
+  if (registryStaff && verifyBuiltInStaffPassword(registryStaff, rawPassword)) {
     matchedUser = buildAdminPayload(registryStaff);
-  } else if (!registryStaff && mongoose.connection.readyState === 1) {
+  } else if (mongoose.connection.readyState === 1) {
     // 1. Kiểm tra nhân sự TOC được tạo từ Web Admin (/system) lưu trong AdminStaff (MongoDB)
     const dbStaff = await AdminStaff.findOne({ email: cleanEmail });
     if (dbStaff) {
@@ -166,7 +174,8 @@ async function loginAdmin(req, res) {
     // 2. Fallback: tài khoản User có role === 'admin' trong MongoDB
     if (!matchedUser) {
       const dbAdmin = await User.findOne({ email: cleanEmail, role: 'admin', isActive: { $ne: false } }).lean();
-      if (dbAdmin && dbAdmin.passwordHash && bcrypt.compareSync(rawPassword, dbAdmin.passwordHash)) {
+      const adminPassHash = dbAdmin?.passwordHash || dbAdmin?.password;
+      if (dbAdmin && adminPassHash && bcrypt.compareSync(rawPassword, adminPassHash)) {
         matchedUser = buildAdminPayload({
           id: String(dbAdmin._id),
           name: dbAdmin.fullName || dbAdmin.email,
@@ -219,7 +228,7 @@ async function loginAdmin(req, res) {
       ...matchedUser,
       tokenType: 'admin_toc',
     },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: '12h' }
   );
 
@@ -259,15 +268,28 @@ function getAdminMe(req, res) {
  * Nhóm 39 (ISO 27001 Workstation Lock): Xác thực lại mật khẩu thật của cán bộ đang giữ phiên JWT để mở khóa màn hình.
  */
 async function verifyAdminUnlock(req, res) {
-  const password = String(req.body?.password || '');
+  const password = String(req.body?.password || req.body?.pin || '');
   const cleanEmail = String(req.adminUser?.email || '').trim().toLowerCase();
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
   if (!password || !cleanEmail) {
     return res.status(400).json({ success: false, error: 'Vui lòng nhập mật khẩu ca trực để mở khóa.' });
   }
 
+  const lockKey = `unlock:${cleanEmail}`;
+  const bfCheck = checkLoginBruteForce(clientIp, lockKey);
+  if (!bfCheck.allowed) {
+    res.setHeader('Retry-After', String(bfCheck.retryAfterSeconds));
+    return res.status(429).json({
+      success: false,
+      code: 'UNLOCK_TEMPORARILY_LOCKED',
+      error: `Quá nhiều lần nhập sai mã mở khóa. Vui lòng thử lại sau ${Math.ceil(bfCheck.retryAfterSeconds / 60)} phút.`,
+      retryAfterSeconds: bfCheck.retryAfterSeconds,
+    });
+  }
+
   let verified = false;
-  const builtin = TOC_STAFF_REGISTRY.find((s) => s.email.toLowerCase() === cleanEmail);
-  if (builtin && verifyScrypt(password, builtin.salt, builtin.passwordHash)) {
+  const builtin = TOC_STAFF_DEFINITIONS.find((s) => s.email.toLowerCase() === cleanEmail);
+  if (builtin && verifyBuiltInStaffPassword(builtin, password)) {
     verified = true;
   }
 
@@ -280,15 +302,31 @@ async function verifyAdminUnlock(req, res) {
 
   if (!verified && mongoose.connection.readyState === 1) {
     const dbUser = await User.findOne({ email: cleanEmail, role: 'admin' }).lean().catch(() => null);
-    if (dbUser?.password && (await bcrypt.compare(password, dbUser.password))) {
+    const dbHash = dbUser?.passwordHash || dbUser?.password;
+    if (dbHash && (await bcrypt.compare(password, dbHash))) {
       verified = true;
     }
   }
 
   if (!verified) {
-    return res.status(401).json({ success: false, error: 'Mật khẩu mở khóa ca trực không chính xác!' });
+    const outcome = recordLoginOutcome(clientIp, lockKey, false);
+    if (outcome.locked) {
+      res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
+      return res.status(429).json({
+        success: false,
+        code: 'UNLOCK_TEMPORARILY_LOCKED',
+        error: 'Nhập sai quá 5 lần. Tạm khóa mở khóa ca trực trong 15 phút.',
+        retryAfterSeconds: outcome.retryAfterSeconds,
+      });
+    }
+    return res.status(401).json({
+      success: false,
+      error: 'Mật khẩu mở khóa ca trực không chính xác!',
+      attemptsRemaining: outcome.attemptsRemaining,
+    });
   }
 
+  recordLoginOutcome(clientIp, lockKey, true);
   return res.json({
     success: true,
     data: { unlockedAt: new Date().toISOString(), user: req.adminUser },

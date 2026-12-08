@@ -2,18 +2,15 @@ const jwt = require('jsonwebtoken');
 
 const { sanitizeUser } = require('../lib/utils');
 const User = require('../models/User');
-
-function isDevHeaderAuthEnabled() {
-  return process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_USER_HEADER === 'true';
-}
+const { getJwtSecret, isDevHeaderAuthEnabled } = require('../config/securityEnv');
 
 module.exports = async function auth(req, res, next) {
   try {
-    const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    const header = req.headers?.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
 
     if (!token) {
-      const fallbackUserId = req.headers['x-user-id'];
+      const fallbackUserId = req.headers?.['x-user-id'];
       if (fallbackUserId && isDevHeaderAuthEnabled()) {
         const mongoUser = await User.findById(fallbackUserId);
         if (mongoUser && mongoUser.isActive !== false) {
@@ -29,7 +26,7 @@ module.exports = async function auth(req, res, next) {
       });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'safesolo-dev-secret');
+    const decoded = jwt.verify(token, getJwtSecret());
     const mongoUser = await User.findById(decoded.id);
 
     if (!mongoUser || mongoUser.isActive === false) {
@@ -39,10 +36,22 @@ module.exports = async function auth(req, res, next) {
       });
     }
 
+    // Backwards-compatible tokenVersion revocation: legacy tokens without `tv` default to 0.
+    const currentTv = Number(mongoUser.tokenVersion || 0);
+    const tokenTv = decoded.tv !== undefined && decoded.tv !== null ? Number(decoded.tv) : 0;
+    if (tokenTv !== currentTv) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_REVOKED',
+        error: 'Phiên đăng nhập đã bị thu hồi. Vui lòng đăng nhập lại.',
+      });
+    }
+
     req.user = sanitizeUser(mongoUser);
+    req.authSessionId = decoded.sid || null;
     next();
   } catch (_error) {
-    const fallbackUserId = req.headers['x-user-id'];
+    const fallbackUserId = req.headers?.['x-user-id'];
     if (fallbackUserId && isDevHeaderAuthEnabled()) {
       try {
         const mongoUser = await User.findById(fallbackUserId);

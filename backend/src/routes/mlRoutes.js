@@ -1,5 +1,6 @@
 const express = require('express');
 const { requireAdminAuth } = require('../middleware/adminAuth');
+const authOrAdmin = require('../middleware/authOrAdmin');
 const mlIntelligenceService = require('../services/mlIntelligenceService');
 const mlDataOpsService = require('../services/mlDataOpsService');
 
@@ -10,7 +11,7 @@ const router = express.Router();
  * Nhóm 38: Nhận bản ghi suy luận Edge TinyML (ML-0, ML-1, ML-2) từ ứng dụng Mobile
  * để làm sạch, theo dõi độ trễ/thiếu cảm biến và phục vụ gán nhãn HITL tại Web Admin TOC.
  */
-router.post('/telemetry', async (req, res, next) => {
+router.post('/telemetry', authOrAdmin, async (req, res, next) => {
   try {
     const result = await mlDataOpsService.ingestMlTelemetry(req.body || {});
     return res.status(201).json({
@@ -58,9 +59,23 @@ router.get('/early-warning', requireAdminAuth, async (req, res, next) => {
  * Mobile Home (Zero-Jargon UX): Gợi ý nhịp sinh hoạt & chăm sóc sức khỏe 7 ngày (ML-3)
  * bằng ngôn ngữ tiếng Việt thân thiện, không chứa thuật ngữ kỹ thuật.
  */
-router.get('/users/:id/wellness-insight', async (req, res, next) => {
+router.get('/users/:id/wellness-insight', authOrAdmin, async (req, res, next) => {
   try {
-    const insight = await mlIntelligenceService.predictSoloWellnessDriftForUser(req.params.id);
+    const targetUserId = String(req.params.id || '').trim();
+    const requesterId = String(req.user?.id || '').trim();
+    if (!req.adminUser && requesterId !== targetUserId) {
+      const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+      const guardians = await resolveGuardiansForUser(targetUserId).catch(() => []);
+      const isGuardian = (guardians || []).some((g) => String(g.userId || '') === requesterId);
+      if (!isGuardian) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_WELLNESS_SCOPE',
+          error: 'Không có quyền xem dữ liệu sức khỏe của người dùng khác.',
+        });
+      }
+    }
+    const insight = await mlIntelligenceService.predictSoloWellnessDriftForUser(targetUserId);
     return res.json({
       success: true,
       insight,

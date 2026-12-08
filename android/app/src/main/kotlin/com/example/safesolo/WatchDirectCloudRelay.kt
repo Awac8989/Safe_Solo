@@ -90,6 +90,7 @@ object WatchDirectCloudRelay {
         if (items.isEmpty()) return
 
         val (baseUrl, apiKey) = WatchNativeBridgeBus.getServerConfig(context)
+        val watchToken = WatchNativeBridgeBus.getWatchAuthToken(context)
         val endpoint = "$baseUrl/watch/packet"
 
         val iterator = items.iterator()
@@ -104,6 +105,9 @@ object WatchDirectCloudRelay {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("x-api-key", apiKey)
+                    if (watchToken.isNotEmpty()) {
+                        setRequestProperty("X-Watch-Token", watchToken)
+                    }
                 }
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                     writer.write(pkt)
@@ -138,6 +142,7 @@ object WatchDirectCloudRelay {
         if (deviceId.isBlank()) return
 
         val (baseUrl, apiKey) = WatchNativeBridgeBus.getServerConfig(context)
+        val watchToken = WatchNativeBridgeBus.getWatchAuthToken(context)
         val endpoint = "$baseUrl/watch/commands/$deviceId?target=watch"
         var conn: HttpURLConnection? = null
         try {
@@ -146,6 +151,9 @@ object WatchDirectCloudRelay {
                 connectTimeout = 3500
                 readTimeout = 4500
                 setRequestProperty("x-api-key", apiKey)
+                if (watchToken.isNotEmpty()) {
+                    setRequestProperty("X-Watch-Token", watchToken)
+                }
             }
             if (conn.responseCode !in 200..299) return
             val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }

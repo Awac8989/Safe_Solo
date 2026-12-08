@@ -582,9 +582,16 @@ class HeroShieldService {
   /**
    * Đánh dấu Hiệp sĩ đã nhận vật tư tại Nhà thuốc (Redeem Voucher)
    */
-  async redeemRestockVoucher(voucherCode) {
+  async redeemRestockVoucher(voucherCode, actor = null) {
     try {
       const policy = await HeroInsurancePolicy.findOne({ 'restockVoucher.voucherCode': voucherCode });
+      if (actor && !actor.isAdmin) {
+        if (!policy || String(policy.volunteerId || '') !== String(actor.actorId || '')) {
+          const err = new Error('Chỉ Hiệp sĩ sở hữu voucher này mới có quyền quy đổi.');
+          err.statusCode = 403;
+          throw err;
+        }
+      }
       if (policy) {
         policy.restockVoucher.status = 'REDEEMED';
         await policy.save();
@@ -606,6 +613,7 @@ class HeroShieldService {
         status: 'REDEEMED',
       };
     } catch (err) {
+      if (err?.statusCode) throw err;
       throw new Error(`Không thể quy đổi voucher: ${err.message}`);
     }
   }
@@ -613,17 +621,28 @@ class HeroShieldService {
   /**
    * Tạo hồ sơ yêu cầu bồi thường (File Insurance Claim)
    */
-  async fileInsuranceClaim(policyId, claimData = {}) {
+  async fileInsuranceClaim(policyId, claimData = {}, actor = null) {
     let policy = await HeroInsurancePolicy.findOne({
       $or: [{ _id: policyId }, { policyNumber: policyId }]
     });
 
+    if (policy && actor && !actor.isAdmin) {
+      if (String(policy.volunteerId || '') !== String(actor.actorId || '')) {
+        const err = new Error('Chỉ Hiệp sĩ sở hữu hợp đồng bảo hiểm này mới được nộp yêu cầu bồi thường.');
+        err.statusCode = 403;
+        throw err;
+      }
+    }
+
     if (!policy) {
-      // Nếu chưa có, tạo mới policy để phục vụ test và thực tế
+      const resolvedVolunteerId = actor && !actor.isAdmin
+        ? String(actor.actorId)
+        : (claimData.volunteerId || 'HERO_RESCUER_001');
+      // Nếu chưa có, tạo mới policy gắn chặt với chính chủ đang đăng nhập
       policy = await HeroInsurancePolicy.create({
         _id: String(policyId).includes('-') ? policyId : crypto.randomUUID(),
         incidentId: claimData.incidentId || 'INC_EMERGENCY_RESCUE',
-        volunteerId: claimData.volunteerId || 'HERO_RESCUER_001',
+        volunteerId: resolvedVolunteerId,
         policyNumber: `POL-CLAIM-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
         effectiveFrom: new Date(),
         effectiveTo: new Date(Date.now() + 86400000 * 30),

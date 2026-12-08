@@ -8,7 +8,7 @@ const VALID_API_KEYS = new Set([
 ]);
 
 const PUBLIC_QR_NFC_PATHS = [
-  '/webhook',
+  '/auth/telegram/webhook',
   '/safetags/public',
   '/emergencies/track/',
   '/emergency/track/',
@@ -19,12 +19,12 @@ const PUBLIC_QR_NFC_PATHS = [
 ];
 
 const requireApiKey = (req, res, next) => {
-  // Cho phép Webhook, nút bấm 1 chạm từ Email Gmail (GET /auth/gmail-magic) và các đường dẫn quét mã QR/NFC công khai
+  // Cho phép Webhook Telegram chính xác, nút bấm 1 chạm từ Email Gmail (GET /auth/gmail-magic) và các đường dẫn quét mã QR/NFC công khai
   const reqPath = String(req.path || '');
-  if (req.method === 'GET' && reqPath.endsWith('/auth/gmail-magic')) {
+  if (req.method === 'GET' && reqPath === '/auth/gmail-magic') {
     return next();
   }
-  if (PUBLIC_QR_NFC_PATHS.some((prefix) => reqPath.includes(prefix))) {
+  if (PUBLIC_QR_NFC_PATHS.some((prefix) => reqPath === prefix || reqPath.startsWith(prefix))) {
     return next();
   }
 

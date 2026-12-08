@@ -279,9 +279,19 @@ class VaultService {
     };
   }
 
-  async getBreakGlassLogsForIncident(incidentId) {
+  async getBreakGlassLogsForIncident(incidentId, actor = null) {
     const incident = await RescueIncident.findById(incidentId).lean();
     ensure(incident, 'Không tìm thấy sự cố cứu hộ.', 404);
+    if (actor) {
+      const isTocAdmin = actor.type === 'TOC_ADMIN';
+      const isVictim = String(incident.victimId || '') === String(actor.id || '');
+      const isAssignedHero =
+        Boolean(incident.assignedVolunteerId) &&
+        String(incident.assignedVolunteerId) === String(actor.id || '');
+      if (!isTocAdmin && !isVictim && !isAssignedHero) {
+        throw new AppError('Không có quyền xem nhật ký truy cập Break-Glass của sự cố này.', 403);
+      }
+    }
     const vault = await Vault.findOne({ userId: String(incident.victimId) }).lean();
     if (!vault || !Array.isArray(vault.breakGlassAccessLogs)) {
       return [];

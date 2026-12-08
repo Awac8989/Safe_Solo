@@ -1,4 +1,6 @@
 require('dotenv').config();
+const { assertProductionSecretsOrExit } = require('./src/config/securityEnv');
+assertProductionSecretsOrExit();
 const express = require('express');
 const os = require('os');
 const { createServer } = require('http');
@@ -14,6 +16,7 @@ const { errorHandler, notFoundHandler } = require('./src/middleware/errorHandler
 const database = require('./src/config/database');
 const redisClient = require('./src/config/redis');
 const storageService = require('./src/services/storageService');
+const { createUploadAuthMiddleware } = require('./src/lib/mediaUrlSigner');
 const { startDuressWorkers } = require('./src/workers/duressWorker');
 const { startDeadManWorker } = require('./src/workers/deadmanWorker');
 const { startDispatchWorker } = require('./src/workers/dispatchWorker');
@@ -61,6 +64,7 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use(sanitizeNoSqlInput);
 app.use(limiter);
+app.use('/uploads', createUploadAuthMiddleware());
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use('/uploads', storageService.createUploadProxyMiddleware());
 

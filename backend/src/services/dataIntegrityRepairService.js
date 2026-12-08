@@ -167,10 +167,14 @@ class DataIntegrityRepairService {
     collection = 'RescueIncident',
     filter = {},
     anomalyType = null,
-    limit = 50,
+    limit = 20,
     page = 1,
   }) {
-    const skip = (Math.max(1, page) - 1) * Math.max(1, limit);
+    const EXCLUDED_SENSITIVE_FIELDS =
+      '-password -otpCodeHash -magicLoginTokenHash -resetPasswordToken -trustedDevices -realPin -duressPin -encryptedSensitive -activeSessions -tokenVersion';
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 20));
+    const skip = (safePage - 1) * safeLimit;
     let Model;
 
     switch (collection) {
@@ -196,7 +200,15 @@ class DataIntegrityRepairService {
         throw new Error(`Collection '${collection}' không được hỗ trợ chẩn đoán`);
     }
 
-    const query = { ...filter };
+    const query = {};
+    if (filter && typeof filter === 'object' && !Array.isArray(filter)) {
+      for (const [k, v] of Object.entries(filter)) {
+        if (typeof k !== 'string' || !k || k.startsWith('$') || k.includes('.')) continue;
+        if (v === null || ['string', 'number', 'boolean'].includes(typeof v)) {
+          query[k] = v;
+        }
+      }
+    }
     if (anomalyType === 'STALE_ACTIVE') {
       const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000);
       query.status = {
@@ -221,17 +233,22 @@ class DataIntegrityRepairService {
     }
 
     const total = await Model.countDocuments(query);
-    const records = await Model.find(query).sort({ updatedAt: -1, createdAt: -1 }).skip(skip).limit(limit).lean();
+    const records = await Model.find(query)
+      .select(EXCLUDED_SENSITIVE_FIELDS)
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .skip(skip)
+      .limit(safeLimit)
+      .lean();
 
     return {
       success: true,
       collection,
       queryApplied: query,
       pagination: {
-        page: Math.max(1, page),
-        limit: Math.max(1, limit),
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit) || 1,
+        totalPages: Math.ceil(total / safeLimit) || 1,
       },
       records,
     };

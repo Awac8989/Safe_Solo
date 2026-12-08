@@ -180,11 +180,33 @@ export function IncidentMap({
           ? "bg-rose-600 text-white border-2 border-white scale-110 z-30 ring-2 ring-sky-400"
           : "bg-[#0f172a]/95 text-rose-300 border border-rose-500/80 z-20"
       }`;
-      banner.innerHTML = hasRecovered
-        ? `<span>🩺</span> [ĐÃ SƠ CỨU & 115] ${incident.name} · <span class="text-emerald-300 font-black">SpO2 ${incident.vitals?.spo2 || 96}%</span>`
-        : `<span class="animate-pulse">🚨</span> [${incident.type === "MEDICAL" ? "Y TẾ KHẨN" : "SOS"}] ${incident.name} ${
-            incident.vitals?.spo2 ? `<span class="text-amber-300 font-bold">· SpO2 ${incident.vitals.spo2}%</span>` : ""
-          }`;
+      // Safe DOM API (createElement + textContent) to prevent DOM XSS from untrusted incident.name / vitals
+      const iconSpan = document.createElement("span");
+      if (hasRecovered) {
+        iconSpan.textContent = "🩺";
+        banner.appendChild(iconSpan);
+        banner.appendChild(
+          document.createTextNode(` [ĐÃ SƠ CỨU & 115] ${String(incident.name || "")} · `),
+        );
+        const spo2Span = document.createElement("span");
+        spo2Span.className = "text-emerald-300 font-black";
+        spo2Span.textContent = `SpO2 ${incident.vitals?.spo2 || 96}%`;
+        banner.appendChild(spo2Span);
+      } else {
+        iconSpan.className = "animate-pulse";
+        iconSpan.textContent = "🚨";
+        banner.appendChild(iconSpan);
+        const labelPrefix = incident.type === "MEDICAL" ? "Y TẾ KHẨN" : "SOS";
+        banner.appendChild(
+          document.createTextNode(` [${labelPrefix}] ${String(incident.name || "")}`),
+        );
+        if (incident.vitals?.spo2) {
+          const spo2Span = document.createElement("span");
+          spo2Span.className = "text-amber-300 font-bold";
+          spo2Span.textContent = ` · SpO2 ${incident.vitals.spo2}%`;
+          banner.appendChild(spo2Span);
+        }
+      }
       el.appendChild(banner);
 
       // Core Marker Icon Container
@@ -238,9 +260,25 @@ export function IncidentMap({
               ? "bg-emerald-950/95 text-emerald-300 border-emerald-400"
               : "bg-sky-950/95 text-sky-300 border-sky-400"
           }`;
-          banner.innerHTML = isArrived
-            ? `<span>🩺</span> [HIỆP SĨ ĐÃ ĐẾN] ${hero.name} · Đang ép tim CPR & Garô`
-            : `<span>🏃</span> [HIỆP SĨ CẤP CỨU] ${hero.name} · Đang chạy tới (${(hero as any).distanceMeters ?? "gần"}m)`;
+          const heroIcon = document.createElement("span");
+          if (isArrived) {
+            heroIcon.textContent = "🩺";
+            banner.appendChild(heroIcon);
+            banner.appendChild(
+              document.createTextNode(
+                ` [HIỆP SĨ ĐÃ ĐẾN] ${String(hero.name || "")} · Đang ép tim CPR & Garô`,
+              ),
+            );
+          } else {
+            heroIcon.textContent = "🏃";
+            banner.appendChild(heroIcon);
+            const distLabel = (hero as any).distanceMeters ?? "gần";
+            banner.appendChild(
+              document.createTextNode(
+                ` [HIỆP SĨ CẤP CỨU] ${String(hero.name || "")} · Đang chạy tới (${distLabel}m)`,
+              ),
+            );
+          }
           el.appendChild(banner);
         }
 

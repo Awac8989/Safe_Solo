@@ -13,6 +13,7 @@ const { normalizeEmail, sanitizeUser, fullName, splitFullName } = require('../li
 const { createAlertEvent } = require('./alertEventService');
 const { hashPin, isHashedPin } = require('../lib/securityCrypto');
 const { buildEncryptedUserSensitiveUpdate, decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
+const { getJwtSecret, getOtpHmacSecret } = require('../config/securityEnv');
 const telegramBotService = require('./telegramBotService');
 const emailService = require('./emailService');
 
@@ -24,15 +25,17 @@ const SAFE_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 class AuthService {
   getSecret() {
-    return process.env.JWT_SECRET || 'safesolo-dev-secret';
+    return getJwtSecret();
   }
 
-  generateToken(user) {
+  generateToken(user, sessionId = null) {
     return jwt.sign(
       {
         id: user.id || user._id,
         email: user.email,
         role: user.role || 'USER',
+        tv: Number(user.tokenVersion || 0),
+        sid: sessionId || crypto.randomUUID(),
       },
       this.getSecret(),
       {
@@ -41,13 +44,29 @@ class AuthService {
     );
   }
 
+  disconnectUserSockets(userId, keepSessionId = null) {
+    try {
+      const { getIo } = require('../sockets/socketServer');
+      const io = getIo();
+      if (!io) return;
+      const room = io.sockets?.adapter?.rooms?.get(`user:${userId}`);
+      if (!room) return;
+      for (const socketId of room) {
+        const s = io.sockets.sockets.get(socketId);
+        if (!s) continue;
+        if (keepSessionId && s.authSessionId === keepSessionId) continue;
+        s.disconnect(true);
+      }
+    } catch (_) {}
+  }
+
   generateOTP() {
     return crypto.randomInt(100000, 1000000).toString();
   }
 
   hashSecret(scope, value) {
     return crypto
-      .createHmac('sha256', this.getSecret())
+      .createHmac('sha256', getOtpHmacSecret())
       .update(`${scope}:${String(value || '')}`)
       .digest('hex');
   }
@@ -1449,9 +1468,7 @@ class AuthService {
       400,
     );
     const cleanCode = String(resetCode).trim();
-    const isCodeValid =
-      this.verifyHashedSecret(`reset:${user._id}`, cleanCode, user.resetPasswordToken) ||
-      String(user.resetPasswordToken).trim() === cleanCode;
+    const isCodeValid = this.verifyHashedSecret(`reset:${user._id}`, cleanCode, user.resetPasswordToken);
     ensure(isCodeValid, 'Mã xác nhận khôi phục không chính xác', 400);
 
     user.password = await bcrypt.hash(newPassword, 10);
@@ -1459,6 +1476,7 @@ class AuthService {
     user.resetPasswordExpires = null;
     user.failedLoginAttempts = 0;
     user.lockUntil = null;
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     // Thu hồi thiết bị tin cậy cũ khi đổi mật khẩu để bảo vệ tuyệt đối
     if (Array.isArray(user.trustedDevices)) {
       user.trustedDevices = user.trustedDevices.map((d) => ({
@@ -1467,6 +1485,7 @@ class AuthService {
       }));
     }
     await user.save();
+    this.disconnectUserSockets(String(user._id));
 
     await createAlertEvent({
       userId: user._id,
@@ -1515,9 +1534,10 @@ class AuthService {
     if (!user) {
       throw new AppError('User not found', 404);
     }
+    const keptSessionId = currentSessionId || crypto.randomUUID();
     if (Array.isArray(user.activeSessions)) {
       user.activeSessions = user.activeSessions.filter(
-        (s) => s.sessionId === currentSessionId || s.isCurrent === true,
+        (s) => s.sessionId === keptSessionId || s.isCurrent === true,
       );
     }
     if (Array.isArray(user.trustedDevices)) {
@@ -1527,10 +1547,34 @@ class AuthService {
         return { ...plain, revoked: !keep };
       });
     }
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
+    this.disconnectUserSockets(String(user._id), keptSessionId);
+    const newToken = this.generateToken(user, keptSessionId);
     return {
       success: true,
+      token: newToken,
+      newToken,
+      tokenVersion: user.tokenVersion,
       message: 'Đã đăng xuất và thu hồi khóa thiết bị tin cậy trên tất cả các thiết bị khác thành công.',
+    };
+  }
+
+  async logout(userId, currentSessionId = null) {
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+    if (Array.isArray(user.activeSessions) && currentSessionId) {
+      user.activeSessions = user.activeSessions.filter((s) => s.sessionId !== currentSessionId);
+    }
+    await user.save();
+    this.disconnectUserSockets(String(user._id));
+    return {
+      success: true,
+      tokenVersion: user.tokenVersion,
+      message: 'Đã đăng xuất an toàn và thu hồi phiên hiện tại.',
     };
   }
 }

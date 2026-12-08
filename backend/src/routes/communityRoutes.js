@@ -7,12 +7,13 @@ const hazardService = require('../services/hazardService');
 
 const router = express.Router();
 router.use((req, res, next) => {
-  // Allow public emergency, hazard, community impact & hero directory read endpoints without mandatory auth
+  // Allow ONLY public read-only (GET) emergency, hazard, community impact & hero directory endpoints without mandatory auth
   if (
-    req.path.startsWith('/disaster-alerts') ||
-    req.path.startsWith('/hazards') ||
-    req.path === '/impact-summary' ||
-    (req.method === 'GET' && req.path.startsWith('/heroes'))
+    req.method === 'GET' &&
+    (req.path.startsWith('/disaster-alerts') ||
+      req.path.startsWith('/hazards') ||
+      req.path === '/impact-summary' ||
+      req.path.startsWith('/heroes'))
   ) {
     const header = req.headers.authorization || '';
     if (header.startsWith('Bearer ')) {
@@ -22,7 +23,7 @@ router.use((req, res, next) => {
     return next();
   }
 
-  // All other community endpoints require valid JWT authentication
+  // All mutations and protected community endpoints require valid JWT authentication
   return auth(req, res, next);
 });
 
@@ -58,7 +59,10 @@ router.get('/hazards', async (req, res, next) => {
 
 router.post('/hazards', async (req, res, next) => {
   try {
-    const userId = req.user?.id || req.body.userId || null;
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để báo cáo điểm nguy hiểm.' });
+    }
     const report = await hazardService.createHazard(userId, req.body);
     res.status(201).json({ success: true, data: report });
   } catch (err) {
@@ -66,26 +70,41 @@ router.post('/hazards', async (req, res, next) => {
   }
 });
 
+const crypto = require('crypto');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const storageService = require('../services/storageService');
+const { validateUploadedFileMagic, removeFileQuietly } = require('../lib/fileMagicValidator');
 
 const accidentUploadDir = path.join(__dirname, '../../uploads/accidents');
 if (!fs.existsSync(accidentUploadDir)) {
   fs.mkdirSync(accidentUploadDir, { recursive: true });
 }
 
+const ALLOWED_ACCIDENT_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic']);
 const accidentStorage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, accidentUploadDir),
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.jpg';
-    cb(null, 'accident-timemark-' + Date.now() + '-' + Math.round(Math.random() * 1e6) + ext);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_ACCIDENT_EXTS.has(ext) ? ext : '.jpg';
+    cb(null, `accident-timemark-${crypto.randomUUID()}${safeExt}`);
   },
 });
 const accidentUpload = multer({
   storage: accidentStorage,
   limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = String(file.mimetype || '').toLowerCase();
+    if (ext === '.svg' || ext === '.html' || mime.includes('svg') || mime.includes('html')) {
+      return cb(new Error('Định dạng ảnh hiện trường không được phép.'), false);
+    }
+    if (ALLOWED_ACCIDENT_EXTS.has(ext) && (!mime || mime.startsWith('image/') || mime === 'application/octet-stream')) {
+      return cb(null, true);
+    }
+    return cb(new Error('Chỉ hỗ trợ ảnh hiện trường JPG, PNG, WEBP, HEIC.'), false);
+  },
 });
 
 router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'), async (req, res, next) => {
@@ -101,6 +120,18 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
 
     const latVal = body.lat !== undefined && body.lat !== '' && !isNaN(Number(body.lat)) ? Number(body.lat) : 0;
     const lngVal = body.lng !== undefined && body.lng !== '' && !isNaN(Number(body.lng)) ? Number(body.lng) : 0;
+
+    if (file) {
+      const magic = await validateUploadedFileMagic(file.path, ['image']);
+      if (!magic.ok) {
+        removeFileQuietly(file.path);
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_IMAGE_FILE',
+          error: 'Ảnh hiện trường không đúng định dạng hình ảnh hợp lệ.',
+        });
+      }
+    }
 
     const timemarkPhotoUrl = file
       ? await storageService.persistUploadedFile(file, 'accidents')
@@ -127,7 +158,7 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
       },
     };
 
-    const report = await hazardService.createHazard(req.user?.id || 'anonymous-reporter', payload);
+    const report = await hazardService.createHazard(req.user.id, payload);
 
     // Bắn socket realtime đến WebAdmin
     const { getIo } = require('../sockets/socketServer');
@@ -149,7 +180,10 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
 
 router.post('/hazards/:id/verify', async (req, res, next) => {
   try {
-    const userId = req.user?.id || req.body.userId || 'ANONYMOUS_VERIFIER';
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để xác nhận báo cáo.' });
+    }
     const report = await hazardService.verifyHazard(req.params.id, userId, req.body.action);
     res.json({ success: true, data: report });
   } catch (err) {

@@ -1,6 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const bloodRelayController = require('../controllers/bloodRelayController');
+const authOrAdmin = require('../middleware/authOrAdmin');
+
+router.use(authOrAdmin);
 
 router.get('/active', (req, res, next) => bloodRelayController.getActiveRequests(req, res, next));
 router.get('/:id/donors', (req, res, next) => bloodRelayController.getMatchingDonors(req, res, next));

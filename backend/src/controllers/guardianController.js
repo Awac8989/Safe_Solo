@@ -168,12 +168,31 @@ class GuardianController {
     }
   }
 
+  async _isAuthorizedForSeniorTarget(req, targetUserId) {
+    if (req.adminUser) return true;
+    const callerId = String(req.user?.id || '').trim();
+    const targetId = String(targetUserId || '').trim();
+    if (!callerId || !targetId) return false;
+    if (callerId === targetId) return true;
+    const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+    const guardians = await resolveGuardiansForUser(targetId).catch(() => []);
+    return (guardians || []).some((g) => String(g.userId || '') === callerId);
+  }
+
   // @desc    Check Dementia Wandering Safe Zone Geofence
   // @route   POST /api/guardians/senior/dementia-check
   // @access  Private
   async checkDementiaGeofence(req, res, next) {
     try {
-      const userId = req.body.userId || req.user.id;
+      const userId = String(req.body?.userId || req.user.id).trim();
+      const allowed = await this._isAuthorizedForSeniorTarget(req, userId);
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_GUARDIAN_SCOPE',
+          error: 'Bạn chưa phải Người bảo hộ được xác thực của người dùng này.',
+        });
+      }
       const { lat, lng } = req.body;
       const result = await guardianService.checkDementiaGeofence(userId, lat, lng);
       res.status(200).json({ success: true, data: result });
@@ -187,7 +206,15 @@ class GuardianController {
   // @access  Private
   async recordCriticalMedication(req, res, next) {
     try {
-      const userId = req.body.userId || req.user.id;
+      const userId = String(req.body?.userId || req.user.id).trim();
+      const allowed = await this._isAuthorizedForSeniorTarget(req, userId);
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_GUARDIAN_SCOPE',
+          error: 'Bạn chưa phải Người bảo hộ được xác thực của người dùng này.',
+        });
+      }
       const { medicationName } = req.body;
       const result = await guardianService.recordCriticalMedicationIntake(userId, medicationName);
       res.status(200).json({ success: true, data: result });
@@ -201,7 +228,15 @@ class GuardianController {
   // @access  Private
   async getPeaceOfMindIndex(req, res, next) {
     try {
-      const userId = req.params.userId || req.user.id;
+      const userId = String(req.params?.userId || req.user.id).trim();
+      const allowed = await this._isAuthorizedForSeniorTarget(req, userId);
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_GUARDIAN_SCOPE',
+          error: 'Bạn chưa phải Người bảo hộ được xác thực của người dùng này.',
+        });
+      }
       const result = await guardianService.calculateGuardianPeaceOfMindIndex(userId);
       res.status(200).json({ success: true, data: result });
     } catch (error) {

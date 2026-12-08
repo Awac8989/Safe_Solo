@@ -30,12 +30,23 @@ class EmergencyController {
 
   async smsInboundRelay(req, res, next) {
     try {
-      // Nhóm 31 P0: Xác thực webhook secret chống giả mạo SMS tạo SOS bẫy Hiệp sĩ
+      const crypto = require('crypto');
+      const { isProductionEnv } = require('../config/securityEnv');
+      // Nhóm 54 (P0-9): Fail-closed trên production khi chưa cấu hình SMS_RELAY_WEBHOOK_SECRET và dùng timingSafeEqual
       const configuredSecret = String(process.env.SMS_RELAY_WEBHOOK_SECRET || '').trim();
+      if (!configuredSecret && isProductionEnv()) {
+        return res.status(403).json({
+          success: false,
+          code: 'SMS_WEBHOOK_SECRET_NOT_CONFIGURED',
+          message: 'SMS relay webhook secret is not configured in production.',
+        });
+      }
       if (configuredSecret) {
         const providedSecret = String(req.headers['x-sms-webhook-secret'] || req.headers['x-webhook-secret'] || '').trim();
-        if (providedSecret !== configuredSecret) {
-          return res.status(401).json({ success: false, message: 'Invalid SMS webhook signature' });
+        const a = Buffer.from(providedSecret, 'utf8');
+        const b = Buffer.from(configuredSecret, 'utf8');
+        if (!providedSecret || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          return res.status(403).json({ success: false, code: 'INVALID_SMS_WEBHOOK_SECRET', message: 'Invalid SMS webhook signature' });
         }
       }
       const { senderPhone, smsBody } = req.body;

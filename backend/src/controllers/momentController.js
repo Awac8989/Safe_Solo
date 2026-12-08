@@ -61,10 +61,23 @@ exports.createMoment = async (req, res) => {
 
     let photoUrl = null;
     if (req.file) {
+      const { validateUploadedFileMagic, removeFileQuietly } = require('../lib/fileMagicValidator');
+      const magic = await validateUploadedFileMagic(req.file.path, ['image']);
+      if (!magic.ok) {
+        removeFileQuietly(req.file.path);
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_IMAGE_FILE',
+          error: 'Tệp tải lên không phải là ảnh hợp lệ.',
+        });
+      }
       photoUrl = await storageService.persistUploadedFile(req.file);
     }
 
-    const cleanUserId = String(userId || req.headers['x-user-id'] || '').trim();
+    const cleanUserId = String(req.user?.id || '').trim();
+    if (!cleanUserId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để đăng khoảnh khắc.' });
+    }
     const rawType = String(momentType || 'NORMAL_SAFE').trim().toUpperCase();
     const safeMomentType = ALLOWED_MOMENT_TYPES.has(rawType) ? rawType : 'NORMAL_SAFE';
 
@@ -165,16 +178,33 @@ exports.createMoment = async (req, res) => {
 
     const io = getIoFromReq(req);
     if (io) {
-      io.emit('new_moment', payload);
-      if (safeMomentType === 'NEED_CHECK_IN') {
-        io.emit('moment:need_checkin_alert', {
-          momentId: String(moment._id),
-          userId: moment.userId,
-          authorName,
-          caption: moment.caption,
-          safetySnapshot: moment.safetySnapshot,
-          createdAt: moment.createdAt,
-        });
+      const targetRoomUserIds = new Set([String(cleanUserId)]);
+      try {
+        if (moment.visibility === 'FAMILY_ONLY') {
+          const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+          const guardians = await resolveGuardiansForUser(cleanUserId).catch(() => []);
+          for (const g of guardians || []) {
+            if (g?.userId) targetRoomUserIds.add(String(g.userId));
+          }
+        } else {
+          const friendService = require('../services/friendService');
+          const friendIds = await friendService.getAcceptedFriendIds(cleanUserId).catch(() => []);
+          for (const fid of friendIds || []) targetRoomUserIds.add(String(fid));
+        }
+      } catch (_) {}
+
+      for (const uid of targetRoomUserIds) {
+        io.to(`user:${uid}`).emit('new_moment', payload);
+        if (safeMomentType === 'NEED_CHECK_IN') {
+          io.to(`user:${uid}`).emit('moment:need_checkin_alert', {
+            momentId: String(moment._id),
+            userId: moment.userId,
+            authorName,
+            caption: moment.caption,
+            safetySnapshot: moment.safetySnapshot,
+            createdAt: moment.createdAt,
+          });
+        }
       }
     }
 
@@ -215,21 +245,45 @@ exports.createMoment = async (req, res) => {
 exports.getMoments = async (req, res) => {
   try {
     const authorId = String(req.query.authorId || '').trim();
-    const scope = String(req.query.scope || '').trim().toLowerCase();
-    const viewerId = String(req.query.viewerId || req.headers['x-user-id'] || '').trim();
+    const viewerId = String(req.user?.id || '').trim();
+    if (!viewerId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để xem khoảnh khắc.' });
+    }
     const limit = Math.max(1, Math.min(60, Number(req.query.limit || 30)));
-    let filter = authorId ? { userId: authorId } : {};
+    const friendService = require('../services/friendService');
+    const friendIds = await friendService.getAcceptedFriendIds(viewerId).catch(() => []);
+    const allowedAuthors = new Set([viewerId, ...(friendIds || []).map(String)]);
 
-    if (!authorId && scope === 'friends' && viewerId) {
-      const friendService = require('../services/friendService');
-      const friendIds = await friendService.getAcceptedFriendIds(viewerId).catch(() => []);
-      filter = { userId: { $in: [viewerId, ...friendIds] } };
+    let filter;
+    if (authorId) {
+      if (!allowedAuthors.has(authorId)) {
+        return res.json([]);
+      }
+      filter = { userId: authorId };
+    } else {
+      filter = { userId: { $in: Array.from(allowedAuthors) } };
     }
 
-    const moments = await SafeMoment.find(filter)
+    const rawMoments = await SafeMoment.find(filter)
       .sort({ createdAt: -1 })
       .limit(limit)
       .lean();
+
+    // Respect FAMILY_ONLY visibility: viewer must be author or verified guardian of author
+    const moments = [];
+    const guardianCache = new Map();
+    for (const m of rawMoments) {
+      if (m.visibility === 'FAMILY_ONLY' && String(m.userId) !== viewerId) {
+        const aId = String(m.userId);
+        if (!guardianCache.has(aId)) {
+          const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+          const gs = await resolveGuardiansForUser(aId).catch(() => []);
+          guardianCache.set(aId, (gs || []).some((g) => String(g.userId || '') === viewerId));
+        }
+        if (!guardianCache.get(aId)) continue;
+      }
+      moments.push(m);
+    }
 
     const streak = computeStreakDays(moments);
     res.setHeader('X-Locket-Streak-Days', String(streak));
@@ -244,7 +298,10 @@ exports.reactMoment = async (req, res) => {
   try {
     const { id } = req.params;
     const emoji = String(req.body?.emoji || '❤️').trim();
-    const userId = String(req.body?.userId || req.headers['x-user-id'] || 'anonymous').trim();
+    const userId = String(req.user?.id || '').trim();
+    if (!userId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để thả cảm xúc.' });
+    }
     const safeEmoji = ALLOWED_EMOJIS.has(emoji) ? emoji : '❤️';
 
     const moment = await SafeMoment.findById(id);
@@ -292,7 +349,12 @@ exports.replyMoment = async (req, res) => {
   try {
     const { id } = req.params;
     const message = String(req.body?.message || '').trim();
-    const userId = String(req.body?.userId || req.headers['x-user-id'] || 'anonymous').trim();
+    const devFallbackUserId =
+      process.env.NODE_ENV !== 'production' ? (req.body?.userId || req.headers?.['x-user-id']) : '';
+    const userId = String(req.user?.id || devFallbackUserId || '').trim();
+    if (!userId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để trả lời khoảnh khắc.' });
+    }
 
     if (!message) {
       return res.status(400).json({ success: false, error: 'Nội dung trả lời không được để trống' });
@@ -400,12 +462,15 @@ exports.replyMoment = async (req, res) => {
 exports.deleteMoment = async (req, res) => {
   try {
     const { id } = req.params;
-    const requesterId = String(req.body?.userId || req.query?.userId || req.headers['x-user-id'] || '').trim();
+    const requesterId = String(req.user?.id || '').trim();
+    if (!requesterId && !req.adminUser) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để xóa khoảnh khắc.' });
+    }
     const moment = await SafeMoment.findById(id);
     if (!moment) {
       return res.status(404).json({ success: false, error: 'Không tìm thấy khoảnh khắc Locket' });
     }
-    if (requesterId && moment.userId !== 'anonymous' && moment.userId !== requesterId) {
+    if (!req.adminUser && String(moment.userId || '') !== requesterId) {
       return res.status(403).json({ success: false, error: 'Chỉ chủ khoảnh khắc mới có quyền xóa' });
     }
     await SafeMoment.deleteOne({ _id: id });

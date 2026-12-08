@@ -1,5 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const authOrAdmin = require('../middleware/authOrAdmin');
+
+router.use(authOrAdmin);
 
 /**
  * ============================================================================
@@ -50,6 +53,9 @@ router.post('/dispatch', (req, res) => {
   };
 
   activePreAlerts.unshift(newAlert);
+  if (activePreAlerts.length > 200) {
+    activePreAlerts.length = 200;
+  }
   return res.status(201).json({
     success: true,
     message: 'Pre-alert HL7 FHIR payload delivered to hospital trauma center successfully.',

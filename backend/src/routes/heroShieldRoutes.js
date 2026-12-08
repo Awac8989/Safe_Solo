@@ -1,16 +1,16 @@
 const express = require('express');
 const router = express.Router();
 const heroShieldController = require('../controllers/heroShieldController');
-const { requireAdminAuth } = require('../middleware/adminAuth');
+const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 const authOrAdmin = require('../middleware/authOrAdmin');
 
-// Admin TOC governance & financial settlement (BẮT BUỘC Admin JWT)
+// Admin TOC governance & financial settlement (BẮT BUỘC Admin JWT + RBAC chặt chẽ)
 router.get('/heroes-list', requireAdminAuth, (req, res, next) => heroShieldController.getHeroesList(req, res, next));
 router.get('/claims', requireAdminAuth, (req, res, next) => heroShieldController.getClaims(req, res, next));
-router.post('/restock-voucher', requireAdminAuth, (req, res, next) => heroShieldController.issueRestockVoucher(req, res, next));
-router.post('/policies', requireAdminAuth, (req, res, next) => heroShieldController.issuePolicy(req, res, next));
-router.post('/policies/:id/settle', requireAdminAuth, (req, res, next) => heroShieldController.settleClaim(req, res, next));
-router.post('/claims/:id/settle', requireAdminAuth, (req, res, next) => heroShieldController.settleClaim(req, res, next));
+router.post('/restock-voucher', requireAdminAuth, requireAdminRole('superadmin', 'dispatcher'), (req, res, next) => heroShieldController.issueRestockVoucher(req, res, next));
+router.post('/policies', requireAdminAuth, requireAdminRole('superadmin', 'dispatcher'), (req, res, next) => heroShieldController.issuePolicy(req, res, next));
+router.post('/policies/:id/settle', requireAdminAuth, requireAdminRole('superadmin'), (req, res, next) => heroShieldController.settleClaim(req, res, next));
+router.post('/claims/:id/settle', requireAdminAuth, requireAdminRole('superadmin'), (req, res, next) => heroShieldController.settleClaim(req, res, next));
 
 // Hero self-service & Web Admin inspection (BẮT BUỘC User JWT hoặc Admin JWT)
 router.get('/policies/:heroId', authOrAdmin, (req, res, next) => heroShieldController.getPolicies(req, res, next));

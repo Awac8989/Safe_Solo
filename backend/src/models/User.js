@@ -247,6 +247,7 @@ const UserSchema = new mongoose.Schema(
     twoFactorSecret: { type: String, default: null },
     resetPasswordToken: { type: String, default: null },
     resetPasswordExpires: { type: Date, default: null },
+    tokenVersion: { type: Number, default: 0 },
     trustedDevices: {
       type: [
         {

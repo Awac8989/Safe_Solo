@@ -28,59 +28,64 @@ export interface AdminUser {
   token?: string;
 }
 
+const DEMO_PRESETS_ENABLED =
+  Boolean(import.meta.env.DEV) && import.meta.env.VITE_ENABLE_DEMO_ACCOUNTS === "true";
+
 const DEMO_PRESETS: {
   user: AdminUser;
   pass: string;
   description: string;
   icon: React.ComponentType<{ className?: string }>;
   color: string;
-}[] = [
-  {
-    user: {
-      id: "admin_01",
-      name: "Đoàn Minh Quân (Chỉ Huy Trưởng)",
-      email: "admin@safesolo.vn",
-      role: "superadmin",
-      roleTitle: "Tổng Chỉ Huy Hệ Thống (Super Admin)",
-      badgeNumber: "TOC-ADMIN-01",
-      shiftStartTime: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
-    },
-    pass: "123456",
-    description: "Toàn quyền quản trị hạ tầng, doanh thu B2B, hệ thống & bản đồ",
-    icon: ShieldAlert,
-    color: "from-red-500/20 to-orange-500/10 border-red-500/30 text-red-400",
-  },
-  {
-    user: {
-      id: "dispatch_02",
-      name: "Nguyễn Văn Hùng (Trưởng Ca 115)",
-      email: "dispatch@safesolo.vn",
-      role: "dispatcher",
-      roleTitle: "Trưởng Ca Điều Phối 115 / SOS",
-      badgeNumber: "DISPATCH-115-09",
-      shiftStartTime: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
-    },
-    pass: "dispatch123",
-    description: "Tiếp nhận ca SOS, điều phối Hiệp Sĩ, radar sinh tồn đa nạn nhân",
-    icon: Radio,
-    color: "from-emerald-500/20 to-teal-500/10 border-emerald-500/30 text-emerald-400",
-  },
-  {
-    user: {
-      id: "mod_03",
-      name: "Lê Thị Mai (Chuyên Viên Pháp Lý & KYC)",
-      email: "moderator@safesolo.vn",
-      role: "moderator",
-      roleTitle: "Kiểm Duyệt Viên KYC & Pháp Lý",
-      badgeNumber: "MOD-KYC-22",
-      shiftStartTime: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
-    },
-    pass: "mod123",
-    description: "Thẩm định hồ sơ CCCD Hiệp Sĩ tình nguyện & Thẻ y tế khẩn cấp",
-    icon: ShieldCheck,
-    color: "from-blue-500/20 to-indigo-500/10 border-blue-500/30 text-blue-400",
-  },
-];
+}[] = DEMO_PRESETS_ENABLED
+  ? [
+      {
+        user: {
+          id: "admin_01",
+          name: "Đoàn Minh Quân (Chỉ Huy Trưởng)",
+          email: "admin@safesolo.vn",
+          role: "superadmin",
+          roleTitle: "Tổng Chỉ Huy Hệ Thống (Super Admin)",
+          badgeNumber: "TOC-ADMIN-01",
+          shiftStartTime: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
+        },
+        pass: String(import.meta.env.VITE_DEMO_SUPERADMIN_PASS ?? ""),
+        description: "Toàn quyền quản trị hạ tầng, doanh thu B2B, hệ thống & bản đồ",
+        icon: ShieldAlert,
+        color: "from-red-500/20 to-orange-500/10 border-red-500/30 text-red-400",
+      },
+      {
+        user: {
+          id: "dispatch_02",
+          name: "Nguyễn Văn Hùng (Trưởng Ca 115)",
+          email: "dispatch@safesolo.vn",
+          role: "dispatcher",
+          roleTitle: "Trưởng Ca Điều Phối 115 / SOS",
+          badgeNumber: "DISPATCH-115-09",
+          shiftStartTime: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
+        },
+        pass: String(import.meta.env.VITE_DEMO_DISPATCHER_PASS ?? ""),
+        description: "Tiếp nhận ca SOS, điều phối Hiệp Sĩ, radar sinh tồn đa nạn nhân",
+        icon: Radio,
+        color: "from-emerald-500/20 to-teal-500/10 border-emerald-500/30 text-emerald-400",
+      },
+      {
+        user: {
+          id: "mod_03",
+          name: "Lê Thị Mai (Chuyên Viên Pháp Lý & KYC)",
+          email: "moderator@safesolo.vn",
+          role: "moderator",
+          roleTitle: "Kiểm Duyệt Viên KYC & Pháp Lý",
+          badgeNumber: "MOD-KYC-22",
+          shiftStartTime: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
+        },
+        pass: String(import.meta.env.VITE_DEMO_MODERATOR_PASS ?? ""),
+        description: "Thẩm định hồ sơ CCCD Hiệp Sĩ tình nguyện & Thẻ y tế khẩn cấp",
+        icon: ShieldCheck,
+        color: "from-blue-500/20 to-indigo-500/10 border-blue-500/30 text-blue-400",
+      },
+    ]
+  : [];
 
 interface AdminLoginProps {
   onLoginSuccess: (user: AdminUser) => void;
@@ -97,6 +102,7 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
   const tapHistoryRef = useRef<number[]>([]);
 
   const handleSecretShieldTap = () => {
+    if (!DEMO_PRESETS_ENABLED) return;
     const now = Date.now();
     tapHistoryRef.current = [...tapHistoryRef.current.filter((t) => now - t < 2500), now];
     if (tapHistoryRef.current.length >= 5) {
@@ -171,8 +177,8 @@ export function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
               Hệ thống giám sát sinh tồn, bản đồ hiểm họa thời gian thực và điều phối lực lượng cứu hộ khẩn cấp.
             </p>
 
-            {/* Production Security & Capabilities Summary (Default) OR Quick RBAC Presets (Hidden demoMode) */}
-            {!demoMode ? (
+            {/* Production Security & Capabilities Summary (Default) OR Quick RBAC Presets (Dev-only opt-in) */}
+            {!(DEMO_PRESETS_ENABLED && demoMode) ? (
               <div className="space-y-2.5">
                 <div className="p-3 rounded-xl border border-slate-800/80 bg-slate-950/60 flex items-start gap-3">
                   <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 shrink-0">

@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 const auth = require('./auth');
+const { getJwtSecret } = require('../config/securityEnv');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'safesolo-dev-secret';
 const VALID_ADMIN_ROLES = new Set(['superadmin', 'dispatcher', 'moderator']);
 
 /**
@@ -14,7 +14,7 @@ module.exports = async function authOrAdmin(req, res, next) {
 
   if (token) {
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, getJwtSecret());
       if (decoded && decoded.tokenType === 'admin_toc' && VALID_ADMIN_ROLES.has(decoded.role)) {
         req.adminUser = {
           id: decoded.id,

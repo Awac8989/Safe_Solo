@@ -34,11 +34,32 @@ class WatchSyncManager extends ChangeNotifier {
   static const String _storageDeviceIdKey = 'safesolo_watch_device_id';
   static const String _storagePairingCodeKey = 'safesolo_watch_pairing_code';
   static const String _storageUserIdKey = 'safesolo_watch_user_id';
+  static const String _storageWatchAuthTokenKey = 'safesolo_watch_auth_token';
 
   final _client = http.Client();
-  static const Map<String, String> _watchApiHeaders = {
+  String? _watchAuthToken;
+  String? _authBearerToken;
+
+  String? get watchAuthToken => _watchAuthToken;
+
+  void setAuthBearerToken(String? token) {
+    final clean = token?.trim();
+    _authBearerToken = (clean != null && clean.isNotEmpty) ? clean : null;
+  }
+
+  void setWatchAuthToken(String? token) {
+    final clean = token?.trim();
+    _watchAuthToken = (clean != null && clean.isNotEmpty) ? clean : null;
+    _savePersistedState();
+  }
+
+  Map<String, String> get _watchApiHeaders => {
     'Content-Type': 'application/json',
     'x-api-key': 'android-app-key-abc',
+    if (_watchAuthToken != null && _watchAuthToken!.isNotEmpty)
+      'X-Watch-Token': _watchAuthToken!,
+    if (_authBearerToken != null && _authBearerToken!.isNotEmpty)
+      'Authorization': 'Bearer $_authBearerToken!',
   };
   final StreamController<WatchPacket> _packetController =
       StreamController<WatchPacket>.broadcast();
@@ -507,10 +528,14 @@ class WatchSyncManager extends ChangeNotifier {
       final devId = prefs.getString(_storageDeviceIdKey);
       final pCode = prefs.getString(_storagePairingCodeKey);
       final uId = prefs.getString(_storageUserIdKey);
+      final wToken = prefs.getString(_storageWatchAuthTokenKey);
+      final jwt = prefs.getString('safesolo_jwt_token') ?? prefs.getString('auth_token');
 
       if (devId != null && devId.isNotEmpty) _deviceId = devId;
       if (pCode != null && pCode.isNotEmpty) _pairingCode = pCode;
       if (uId != null && uId.isNotEmpty) _pairedUserId = uId;
+      if (wToken != null && wToken.isNotEmpty) _watchAuthToken = wToken;
+      if (jwt != null && jwt.isNotEmpty) _authBearerToken = jwt;
 
       if (paired) {
         _isPaired = true;
@@ -536,6 +561,11 @@ class WatchSyncManager extends ChangeNotifier {
         await prefs.setString(_storageUserIdKey, _pairedUserId!);
       } else {
         await prefs.remove(_storageUserIdKey);
+      }
+      if (_watchAuthToken != null && _watchAuthToken!.isNotEmpty) {
+        await prefs.setString(_storageWatchAuthTokenKey, _watchAuthToken!);
+      } else {
+        await prefs.remove(_storageWatchAuthTokenKey);
       }
     } catch (e) {
       debugPrint('[WatchSyncManager] Error saving persisted state: $e');
@@ -903,6 +933,10 @@ class WatchSyncManager extends ChangeNotifier {
         _connectionType = WatchConnectionType.cloudRelay;
         _lastHeartbeatAt = DateTime.now();
         _deviceId = data['deviceId'] as String? ?? _deviceId;
+        final issuedWatchToken = data['watchAuthToken'] as String?;
+        if (issuedWatchToken != null && issuedWatchToken.isNotEmpty) {
+          _watchAuthToken = issuedWatchToken;
+        }
         _latencyMs = 32;
 
         WearOsService.instance.setPaired(true);
@@ -1023,6 +1057,13 @@ class WatchSyncManager extends ChangeNotifier {
       ).timeout(const Duration(seconds: 5));
 
       if (res.statusCode == 200) {
+        try {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final issuedWatchToken = data['watchAuthToken'] as String?;
+          if (issuedWatchToken != null && issuedWatchToken.isNotEmpty) {
+            _watchAuthToken = issuedWatchToken;
+          }
+        } catch (_) {}
         _isPaired = true;
         _lastHeartbeatAt = DateTime.now();
         _connectionType = _isWearDataLayerConnected
@@ -1076,19 +1117,23 @@ class WatchSyncManager extends ChangeNotifier {
   /// 2c. HỦY GHÉP NỐI THIẾT BỊ (CHÍNH CHỦ)
   Future<void> unpairDevice() async {
     final prevOwnerId = _pairedUserId;
+    final prevWatchToken = _watchAuthToken;
     _isPaired = false;
     _connectionType = WatchConnectionType.disconnected;
     stopPeriodicChecks();
     WearOsService.instance.setPaired(false);
     PedometerService.instance.setPaired(false);
-    _savePersistedState();
 
     if (!kIsTesting) {
       try {
         final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/unpair');
         await _client.post(
           uri,
-          headers: _watchApiHeaders,
+          headers: {
+            ..._watchApiHeaders,
+            if (prevWatchToken != null && prevWatchToken.isNotEmpty)
+              'X-Watch-Token': prevWatchToken,
+          },
           body: jsonEncode({
             'deviceId': _deviceId,
             if (!isPlaceholderUserId(prevOwnerId)) 'userId': prevOwnerId,
@@ -1096,6 +1141,9 @@ class WatchSyncManager extends ChangeNotifier {
         ).timeout(const Duration(seconds: 2));
       } catch (_) {}
     }
+
+    _watchAuthToken = null;
+    _savePersistedState();
 
     _broadcastInternal(WatchPacket.create(
       sender: WatchSender.phone,

@@ -253,7 +253,7 @@ class SafeTagService {
   /**
    * Bác sĩ Cấp cứu 115 giải tỏa khẩn cấp tức thì (Emergency Bypass) với mã chứng chỉ hành nghề y tế
    */
-  async emergencyBypassTier2(tagCode, { paramedicId, paramedicLicense, emergencyIncidentId = null, clinicalJustification, clientMetadata = {} }) {
+  async emergencyBypassTier2(tagCode, { paramedicId, isAdminToc = false, paramedicLicense, emergencyIncidentId = null, clinicalJustification, clientMetadata = {} }) {
     if (!paramedicLicense || !paramedicLicense.trim()) {
       throw new Error('Bắt buộc phải có Số chứng chỉ hành nghề Bác sĩ / Cứu thương viên để giải tỏa khẩn cấp');
     }
@@ -264,9 +264,15 @@ class SafeTagService {
     const safeTag = await SafeTag.findOne({ tagCode, status: 'ACTIVE' });
     if (!safeTag) throw new Error('Thẻ SafeTag không tồn tại hoặc đã bị khóa');
 
-    // Nhóm 31 P0: Chỉ nhân viên y tế / Hiệp sĩ đã xác thực KYC / Admin mới được gọi Emergency Bypass (cấm user thường nhập chuỗi giả!)
-    if (paramedicId) {
-      const caller = await User.findById(paramedicId).lean();
+    // Nhóm 54 (P0-9) Fail-closed: Bắt buộc phiên Admin TOC hoặc danh tính paramedicId hợp lệ thuộc Bác sĩ / Admin / Hiệp sĩ y tế KYC Tier-2/3
+    if (!isAdminToc) {
+      const cleanParamedicId = String(paramedicId || '').trim();
+      if (!cleanParamedicId) {
+        const err = new Error('Thiếu danh tính Bác sĩ 115 / Hiệp sĩ y tế đã xác thực để giải tỏa khẩn cấp SafeTag.');
+        err.statusCode = 403;
+        throw err;
+      }
+      const caller = await Promise.resolve(User.findById(cleanParamedicId)).catch(() => null);
       const allowed =
         caller &&
         (caller.role === 'admin' ||

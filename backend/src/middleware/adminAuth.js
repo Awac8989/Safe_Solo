@@ -1,7 +1,8 @@
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const SystemLog = require('../models/SystemLog');
+const { getJwtSecret } = require('../config/securityEnv');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'safesolo-dev-secret';
 const VALID_ROLES = new Set(['superadmin', 'dispatcher', 'moderator']);
 
 /**
@@ -23,7 +24,7 @@ function requireAdminAuth(req, res, next) {
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
     if (!decoded || decoded.tokenType !== 'admin_toc' || !VALID_ROLES.has(decoded.role)) {
       return res.status(401).json({
         success: false,
@@ -65,20 +66,22 @@ function requireAdminRole(...allowedRoles) {
     }
 
     if (!allowedRoles.includes(req.adminUser.role)) {
-      try {
-        await SystemLog.create({
-          actionType: 'ADMIN_RBAC_DENIED',
-          metadata: {
-            actorId: req.adminUser.id,
-            actorEmail: req.adminUser.email,
-            actorRole: req.adminUser.role,
-            requiredRoles: allowedRoles,
-            method: req.method,
-            path: req.originalUrl,
-            ip: req.ip,
-          },
-        });
-      } catch (_) {}
+      if (mongoose.connection.readyState === 1) {
+        try {
+          await SystemLog.create({
+            actionType: 'ADMIN_RBAC_DENIED',
+            metadata: {
+              actorId: req.adminUser.id,
+              actorEmail: req.adminUser.email,
+              actorRole: req.adminUser.role,
+              requiredRoles: allowedRoles,
+              method: req.method,
+              path: req.originalUrl,
+              ip: req.ip,
+            },
+          });
+        } catch (_) {}
+      }
 
       return res.status(403).json({
         success: false,
@@ -96,5 +99,7 @@ function requireAdminRole(...allowedRoles) {
 module.exports = {
   requireAdminAuth,
   requireAdminRole,
-  JWT_SECRET,
+  get JWT_SECRET() {
+    return getJwtSecret();
+  },
 };

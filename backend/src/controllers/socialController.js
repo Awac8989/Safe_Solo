@@ -18,6 +18,15 @@ function getIoFromReq(req) {
   }
 }
 
+const crypto = require('crypto');
+const { validateUploadedFileMagic, removeFileQuietly } = require('../lib/fileMagicValidator');
+
+const ALLOWED_MEDIA_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic',
+  '.mp4', '.mov', '.webm', '.mkv',
+  '.mp3', '.m4a', '.wav', '.aac', '.ogg',
+]);
+
 const mediaStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     if (!fs.existsSync(socialMediaDir)) {
@@ -26,17 +35,11 @@ const mediaStorage = multer.diskStorage({
     cb(null, socialMediaDir);
   },
   filename: (req, file, cb) => {
-    const suffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    const ext = path.extname(file.originalname || '').toLowerCase() || '.bin';
-    cb(null, `social-${suffix}${ext}`);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_MEDIA_EXTS.has(ext) ? ext : '.jpg';
+    cb(null, `social-${crypto.randomUUID()}${safeExt}`);
   },
 });
-
-const ALLOWED_MEDIA_EXTS = new Set([
-  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic',
-  '.mp4', '.mov', '.webm', '.mkv',
-  '.mp3', '.m4a', '.wav', '.aac', '.ogg',
-]);
 
 function inferMediaKind(file) {
   const mime = String(file.mimetype || '').toLowerCase();
@@ -55,12 +58,16 @@ const uploadSocialMediaMulter = multer({
   fileFilter: (req, file, cb) => {
     const mime = String(file.mimetype || '').toLowerCase();
     const ext = path.extname(file.originalname || '').toLowerCase();
+    if (ext === '.svg' || ext === '.html' || mime.includes('svg') || mime.includes('html')) {
+      return cb(new Error('Định dạng tệp bị cấm vì lý do bảo mật.'), false);
+    }
     if (
-      mime.startsWith('image/') ||
-      mime.startsWith('video/') ||
-      mime.startsWith('audio/') ||
-      mime === 'application/octet-stream' ||
-      ALLOWED_MEDIA_EXTS.has(ext)
+      ALLOWED_MEDIA_EXTS.has(ext) &&
+      (!mime ||
+        mime.startsWith('image/') ||
+        mime.startsWith('video/') ||
+        mime.startsWith('audio/') ||
+        mime === 'application/octet-stream')
     ) {
       return cb(null, true);
     }
@@ -126,6 +133,17 @@ class SocialController {
       }
 
       try {
+        for (const file of files) {
+          const magic = await validateUploadedFileMagic(file.path, ['image', 'video', 'audio']);
+          if (!magic.ok) {
+            for (const f of files) removeFileQuietly(f.path);
+            return res.status(400).json({
+              success: false,
+              code: 'INVALID_MEDIA_FILE',
+              error: 'Tệp đa phương tiện không đúng định dạng hợp lệ.',
+            });
+          }
+        }
         const uploaded = [];
         for (const file of files) {
           const url = await storageService.persistUploadedFile(file, 'social-media');

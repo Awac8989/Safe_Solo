@@ -1492,15 +1492,10 @@ class TelegramBotService {
     const username = msg.from?.username || '';
     const lower = text.toLowerCase();
 
+    // Không tự động ghi đè telegramChatId theo username (chống chiếm đoạt tài khoản qua đổi @username).
+    // Chỉ lưu map cache tạm thời và liên kết chính thức qua /start bind_<signedToken> hoặc QR claim.
     if (username && chatId) {
       this.userChatMap.set(username.toLowerCase(), chatId);
-      if (mongoose.connection.readyState === 1) {
-        const User = require('../models/User');
-        await User.updateMany(
-          { $or: [{ telegramUsername: username }, { telegramUsername: `@${username}` }] },
-          { $set: { telegramChatId: chatId } },
-        ).catch(() => {});
-      }
     }
 
     // 1. DEEP-LINK 1-CHẠM (/start bind_<nonce>_<sig>)
@@ -1582,12 +1577,7 @@ class TelegramBotService {
     let user = null;
     if (mongoose.connection.readyState === 1) {
       const User = require('../models/User');
-      user = await User.findOne({
-        $or: [
-          { telegramChatId: chatId },
-          ...(username ? [{ telegramUsername: username }, { telegramUsername: `@${username}` }] : []),
-        ],
-      });
+      user = await User.findOne({ telegramChatId: chatId });
     }
     const isVerifiedHero = Boolean(user && user.isKycVerified);
     const activePersona = tocBinding ? 'TOC_ADMIN' : isVerifiedHero ? 'HERO' : user ? 'USER' : 'GUEST';

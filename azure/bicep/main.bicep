@@ -28,8 +28,8 @@ param sshPublicKey string = ''
 @description('Nhan DNS mien phi *.cloudapp.azure.com cho Public IP (de trong se tu tao theo uniqueString)')
 param dnsLabelPrefix string = '${projectName}-${uniqueString(resourceGroup().id)}'
 
-@description('Cho phep truy cap doc blob cong khai cho anh/voice (neu Azure Policy chan, backend tu proxy qua /uploads)')
-param allowBlobPublicAccess bool = true
+@description('Mac dinh tat public blob access (chi cho phep truy cap qua backend proxy /uploads kem HMAC signed URL)')
+param allowBlobPublicAccess bool = false
 
 @description('Image Docker cua Backend khi dung che do container-apps (co the dung ghcr.io mien phi)')
 param backendContainerImage string = 'ghcr.io/awac8989/safesolo-backend:latest'

@@ -2,6 +2,9 @@ const express = require('express');
 const emergencyController = require('../controllers/emergencyController');
 const radarController = require('../controllers/radarController');
 const authOrAdmin = require('../middleware/authOrAdmin');
+const RescueIncident = require('../models/RescueIncident');
+const User = require('../models/User');
+const { resolveGuardiansForUser } = require('../services/guardianResolverService');
 
 const router = express.Router();
 
@@ -12,6 +15,49 @@ router.post('/track/:shareToken/ack', emergencyController.submitGuardianAck);
 
 // Tất cả các tuyến lâm sàng & SOS phía dưới bắt buộc xác thực JWT (User / Hero / Admin TOC)
 router.use(authOrAdmin);
+
+// Nhóm 54 (P0-9): Bảo vệ toàn bộ các tuyến lâm sàng /:id/* chống IDOR — chỉ Nạn nhân, Hiệp sĩ phân công/KYC, Người bảo hộ hoặc Admin TOC
+router.param('id', async (req, res, next, id) => {
+  try {
+    if (req.adminUser) return next();
+    const uid = String(req.user?.id || '').trim();
+    if (!uid) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Chưa xác thực.' });
+    }
+    const incident = await Promise.resolve(
+      RescueIncident.findById(id).select('victimId assignedVolunteerId backupVolunteerIds status').lean(),
+    ).catch(() => null);
+    if (!incident) {
+      return next();
+    }
+
+    const isVictim = String(incident.victimId || '') === uid;
+    const isAssignedHero =
+      String(incident.assignedVolunteerId || '') === uid ||
+      (Array.isArray(incident.backupVolunteerIds) && incident.backupVolunteerIds.map(String).includes(uid));
+    if (isVictim || isAssignedHero) {
+      return next();
+    }
+
+    const callerDoc = await Promise.resolve(User.findById(uid).select('role isKycVerified').lean()).catch(() => null);
+    if (callerDoc && (callerDoc.role === 'admin' || callerDoc.role === 'doctor' || callerDoc.isKycVerified === true)) {
+      return next();
+    }
+
+    const guardians = await resolveGuardiansForUser(String(incident.victimId)).catch(() => []);
+    if ((guardians || []).some((g) => String(g.userId || '') === uid)) {
+      return next();
+    }
+
+    return res.status(403).json({
+      success: false,
+      code: 'FORBIDDEN_INCIDENT_SCOPE',
+      error: 'Bạn không có thẩm quyền can thiệp vào sự cố cấp cứu của người khác.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 router.post('/:id/news2-triage', emergencyController.applyNews2Triage);
 router.post('/:id/mci-declare', emergencyController.declareMci);

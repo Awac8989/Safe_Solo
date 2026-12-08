@@ -4,6 +4,7 @@ const {
   BlobServiceClient,
   StorageSharedKeyCredential,
 } = require('@azure/storage-blob');
+const { isPrivateUploadPath, signMediaPath } = require('../lib/mediaUrlSigner');
 
 const MIME_BY_EXT = {
   '.jpg': 'image/jpeg',
@@ -12,7 +13,6 @@ const MIME_BY_EXT = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
   '.heic': 'image/heic',
-  '.svg': 'image/svg+xml',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
@@ -75,22 +75,28 @@ async function getContainerClient(config) {
   const ensureKey = `${cachedKey}|${config.containerName}`;
 
   if (ensuredContainerKey !== ensureKey) {
-    try {
-      await containerClient.createIfNotExists({ access: 'blob' });
-      containerIsPrivate = false;
-    } catch (err) {
-      const code = String(err?.code || err?.details?.errorCode || err?.message || '');
-      if (
-        code.includes('PublicAccessNotPermitted') ||
-        code.includes('ContainerDisabled') ||
-        err?.statusCode === 409 ||
-        err?.statusCode === 403
-      ) {
-        await containerClient.createIfNotExists();
-        containerIsPrivate = true;
-      } else {
-        throw err;
+    const allowPublic = String(process.env.AZURE_STORAGE_ALLOW_PUBLIC_BLOB || '').trim().toLowerCase() === 'true';
+    if (allowPublic) {
+      try {
+        await containerClient.createIfNotExists({ access: 'blob' });
+        containerIsPrivate = false;
+      } catch (err) {
+        const code = String(err?.code || err?.details?.errorCode || err?.message || '');
+        if (
+          code.includes('PublicAccessNotPermitted') ||
+          code.includes('ContainerDisabled') ||
+          err?.statusCode === 409 ||
+          err?.statusCode === 403
+        ) {
+          await containerClient.createIfNotExists();
+          containerIsPrivate = true;
+        } else {
+          throw err;
+        }
       }
+    } else {
+      await containerClient.createIfNotExists();
+      containerIsPrivate = true;
     }
     ensuredContainerKey = ensureKey;
   }
@@ -103,11 +109,21 @@ function isAzureBlobEnabled() {
 }
 
 function inferContentType(filePathOrName, fallbackMime) {
-  if (fallbackMime && typeof fallbackMime === 'string') {
-    return fallbackMime;
-  }
   const ext = path.extname(String(filePathOrName || '')).toLowerCase();
-  return MIME_BY_EXT[ext] || 'application/octet-stream';
+  if (MIME_BY_EXT[ext]) {
+    return MIME_BY_EXT[ext];
+  }
+  const safeFallback = String(fallbackMime || '').trim().toLowerCase();
+  if (
+    safeFallback &&
+    !safeFallback.includes('svg') &&
+    !safeFallback.includes('html') &&
+    !safeFallback.includes('javascript') &&
+    !safeFallback.includes('xml')
+  ) {
+    return safeFallback;
+  }
+  return 'application/octet-stream';
 }
 
 function buildBlobName(subdir, filename) {
@@ -144,7 +160,7 @@ async function persistUploadedFile(file, subdir = '') {
 
   const config = getAzureConfig();
   if (!config.enabled) {
-    return localUrl;
+    return isPrivateUploadPath(localUrl) ? signMediaPath(localUrl) : localUrl;
   }
 
   const blobName = buildBlobName(cleanSubdir, cleanFilename);
@@ -167,7 +183,10 @@ async function persistUploadedFile(file, subdir = '') {
     fs.promises.unlink(file.path).catch(() => { });
   }
 
-  return resolveReturnedUrl(config, blockBlobClient, blobName);
+  const returnedUrl = resolveReturnedUrl(config, blockBlobClient, blobName);
+  return returnedUrl.startsWith('/uploads/') && isPrivateUploadPath(returnedUrl)
+    ? signMediaPath(returnedUrl)
+    : returnedUrl;
 }
 
 /**
@@ -312,6 +331,7 @@ function getStorageSummary() {
 }
 
 module.exports = {
+  MIME_BY_EXT,
   isAzureBlobEnabled,
   getAzureConfig,
   getStorageSummary,

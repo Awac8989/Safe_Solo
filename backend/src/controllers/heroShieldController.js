@@ -71,7 +71,10 @@ class HeroShieldController {
   async redeemVoucher(req, res, next) {
     try {
       const { code } = req.params;
-      const result = await heroShieldService.redeemRestockVoucher(code);
+      const result = await heroShieldService.redeemRestockVoucher(code, {
+        actorId: req.user?.id ? String(req.user.id) : null,
+        isAdmin: Boolean(req.adminUser),
+      });
       res.json(result);
     } catch (err) {
       next(err);
@@ -124,7 +127,10 @@ class HeroShieldController {
   async fileClaim(req, res, next) {
     try {
       const { id } = req.params;
-      const policy = await heroShieldService.fileInsuranceClaim(id, req.body);
+      const policy = await heroShieldService.fileInsuranceClaim(id, req.body, {
+        actorId: req.user?.id ? String(req.user.id) : null,
+        isAdmin: Boolean(req.adminUser),
+      });
       res.json({ success: true, message: 'Đã nộp hồ sơ yêu cầu bồi thường bảo hiểm thành công!', data: policy });
     } catch (err) {
       next(err);

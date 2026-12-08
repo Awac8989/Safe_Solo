@@ -414,4 +414,22 @@ object WatchNativeBridgeBus {
         val key = prefs.getString(KEY_API_KEY, "android-app-key-abc") ?: "android-app-key-abc"
         return Pair(url.trimEnd('/'), key)
     }
+
+    fun saveWatchAuthToken(context: Context, token: String?) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val clean = token?.trim() ?: ""
+        if (clean.isEmpty()) {
+            prefs.edit().remove("watch_auth_token").apply()
+        } else {
+            prefs.edit().putString("watch_auth_token", clean).apply()
+        }
+    }
+
+    fun getWatchAuthToken(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val nativeToken = prefs.getString("watch_auth_token", "")?.trim() ?: ""
+        if (nativeToken.isNotEmpty()) return nativeToken
+        val flutterPrefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        return flutterPrefs.getString("flutter.safesolo_watch_auth_token", "")?.trim() ?: ""
+    }
 }

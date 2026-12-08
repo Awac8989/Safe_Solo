@@ -381,7 +381,7 @@ async function registerUser(req, res) {
     phoneNumber: phoneNumber.trim(),
     email: email ? String(email).trim().toLowerCase() : `${phoneNumber.trim()}@safesolo.vn`,
     password: hashedPassword,
-    role: role === 'admin' ? 'admin' : 'user',
+    role: 'user',
     isProfileSetup: true,
     profileCompletedAt: now,
     timerIntervalMinutes: interval,
@@ -1707,18 +1707,48 @@ async function verifySecurityPin(req, res) {
     return res.status(400).json({ matched: 'NONE', message: 'Vui lòng nhập mã PIN.' });
   }
 
+  const {
+    checkLoginBruteForce,
+    recordLoginOutcome,
+  } = require('../middleware/securityHardeningMiddleware');
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+  const lockKey = `pin:${String(id)}`;
+  const bfCheck = checkLoginBruteForce(clientIp, lockKey);
+  if (!bfCheck.allowed) {
+    res.setHeader('Retry-After', String(bfCheck.retryAfterSeconds));
+    return res.status(429).json({
+      matched: 'LOCKED',
+      code: 'PIN_TEMPORARILY_LOCKED',
+      retryAfterSeconds: bfCheck.retryAfterSeconds,
+      message: `Nhập sai mã PIN quá nhiều lần. Vui lòng thử lại sau ${Math.ceil(bfCheck.retryAfterSeconds / 60)} phút.`,
+    });
+  }
+
   const { verifyPin } = require('../lib/securityCrypto');
   const hasDuress = Boolean(String(userDoc.duressPin || '').trim());
   if (hasDuress && (await verifyPin(enteredPin, userDoc.duressPin))) {
+    recordLoginOutcome(clientIp, lockKey, true);
     return res.json({ matched: 'DURESS' });
   }
 
   const hasReal = Boolean(String(userDoc.realPin || '').trim());
   if (hasReal && (await verifyPin(enteredPin, userDoc.realPin))) {
+    recordLoginOutcome(clientIp, lockKey, true);
     return res.json({ matched: 'REAL' });
   }
 
-  return res.json({ matched: 'NONE' });
+  const outcome = recordLoginOutcome(clientIp, lockKey, false);
+  if (outcome.locked) {
+    res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
+    return res.status(429).json({
+      matched: 'LOCKED',
+      code: 'PIN_TEMPORARILY_LOCKED',
+      retryAfterSeconds: outcome.retryAfterSeconds,
+      message: 'Nhập sai mã PIN quá 5 lần. Tạm khóa kiểm tra PIN trong 15 phút.',
+    });
+  }
+
+  return res.json({ matched: 'NONE', attemptsRemaining: outcome.attemptsRemaining });
 }
 
 async function sendPinRecoveryOtp(req, res) {
@@ -2118,7 +2148,12 @@ async function sendFamilyPing(req, res) {
     return res.status(404).json({ message: 'User not found' });
   }
 
-  const resolvedFromUserId = String(fromUserId || req.headers['x-user-id'] || '').trim();
+  const { isDevHeaderAuthEnabled } = require('../config/securityEnv');
+  const resolvedFromUserId = req.user?.id
+    ? String(req.user.id).trim()
+    : isDevHeaderAuthEnabled()
+      ? String(fromUserId || req.headers['x-user-id'] || '').trim()
+      : '';
 
   // Bắt buộc đã kết bạn 2 chiều (hoặc người bảo hộ đã xác thực) mới được gửi hỏi thăm / tạo hộp thoại
   if (resolvedFromUserId && resolvedFromUserId !== String(id)) {

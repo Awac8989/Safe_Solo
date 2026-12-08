@@ -1,8 +1,25 @@
 const express = require('express');
 const auth = require('../middleware/auth');
+const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 const safetyTimerService = require('../services/safetyTimerService');
 
 const router = express.Router();
+
+// Admin TOC batch processor (MUST be mounted above User `auth` middleware so normal users receive 401/403)
+router.post(
+  '/process-overdue',
+  requireAdminAuth,
+  requireAdminRole('superadmin', 'dispatcher'),
+  async (_req, res, next) => {
+    try {
+      const data = await safetyTimerService.processOverdueSafetyTimers();
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 router.use(auth);
 
 router.get('/active', async (req, res, next) => {
@@ -44,15 +61,6 @@ router.post('/:id/checkin-safe', async (req, res, next) => {
 router.post('/:id/escalate-now', async (req, res, next) => {
   try {
     const data = await safetyTimerService.escalateNow(req.params.id, req.user.id, req.body?.reason);
-    res.json({ success: true, data });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.post('/process-overdue', async (_req, res, next) => {
-  try {
-    const data = await safetyTimerService.processOverdueSafetyTimers();
     res.json({ success: true, data });
   } catch (err) {
     next(err);

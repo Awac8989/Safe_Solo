@@ -23,7 +23,11 @@ function getIoFromReq(req) {
   }
 }
 
+const crypto = require('crypto');
+const { validateUploadedFileMagic, removeFileQuietly } = require('../lib/fileMagicValidator');
+
 // Configure multer for voice uploads
+const ALLOWED_VOICE_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webm']);
 const voiceStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     if (!fs.existsSync(voiceUploadDir)) {
@@ -32,9 +36,9 @@ const voiceStorage = multer.diskStorage({
     cb(null, voiceUploadDir);
   },
   filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    const ext = path.extname(file.originalname || '').toLowerCase() || '.m4a';
-    cb(null, `voice-${uniqueSuffix}${ext}`);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_VOICE_EXTS.has(ext) ? ext : '.m4a';
+    cb(null, `voice-${crypto.randomUUID()}${safeExt}`);
   },
 });
 
@@ -52,13 +56,13 @@ const voiceFileFilter = (req, file, cb) => {
     'audio/webm',
     'application/octet-stream',
   ]);
-  const allowedExtensions = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webm']);
   const ext = path.extname(file.originalname || '').toLowerCase();
+  const mime = String(file.mimetype || '').toLowerCase();
 
-  if (allowedTypes.has(file.mimetype) || allowedExtensions.has(ext)) {
+  if (ALLOWED_VOICE_EXTS.has(ext) && (!mime || allowedTypes.has(mime))) {
     cb(null, true);
   } else {
-    cb(new Error('Invalid file type. Only MP3, WAV, M4A, AAC, OGG files are allowed.'), false);
+    cb(new Error('Invalid file type. Only MP3, WAV, M4A, AAC, OGG, WEBM audio files are allowed.'), false);
   }
 };
 
@@ -71,6 +75,7 @@ const uploadVoiceMulter = multer({
 });
 
 // Configure multer for chat image uploads
+const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic']);
 const imageStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     if (!fs.existsSync(imageUploadDir)) {
@@ -79,16 +84,19 @@ const imageStorage = multer.diskStorage({
     cb(null, imageUploadDir);
   },
   filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
-    cb(null, `img-${uniqueSuffix}${ext}`);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_IMAGE_EXTS.has(ext) ? ext : '.jpg';
+    cb(null, `img-${crypto.randomUUID()}${safeExt}`);
   },
 });
 
 const imageFileFilter = (req, file, cb) => {
-  const allowedExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic']);
   const ext = path.extname(file.originalname || '').toLowerCase();
-  if ((file.mimetype && file.mimetype.startsWith('image/')) || allowedExtensions.has(ext) || file.mimetype === 'application/octet-stream') {
+  const mime = String(file.mimetype || '').toLowerCase();
+  if (ext === '.svg' || ext === '.html' || mime.includes('svg') || mime.includes('html')) {
+    return cb(new Error('Invalid file type. SVG/HTML files are forbidden.'), false);
+  }
+  if (ALLOWED_IMAGE_EXTS.has(ext) && (!mime || mime.startsWith('image/') || mime === 'application/octet-stream')) {
     cb(null, true);
   } else {
     cb(new Error('Invalid file type. Only image files are allowed.'), false);
@@ -103,6 +111,7 @@ const uploadImageMulter = multer({
   },
 });
 
+const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.3gp']);
 const videoStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     if (!fs.existsSync(videoUploadDir)) {
@@ -111,19 +120,18 @@ const videoStorage = multer.diskStorage({
     cb(null, videoUploadDir);
   },
   filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    const ext = path.extname(file.originalname || '').toLowerCase() || '.mp4';
-    cb(null, `vid-${uniqueSuffix}${ext}`);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_VIDEO_EXTS.has(ext) ? ext : '.mp4';
+    cb(null, `vid-${crypto.randomUUID()}${safeExt}`);
   },
 });
 
 const videoFileFilter = (req, file, cb) => {
-  const allowedExtensions = new Set(['.mp4', '.mov', '.m4v', '.webm', '.3gp']);
   const ext = path.extname(file.originalname || '').toLowerCase();
+  const mime = String(file.mimetype || '').toLowerCase();
   if (
-    (file.mimetype && file.mimetype.startsWith('video/')) ||
-    allowedExtensions.has(ext) ||
-    file.mimetype === 'application/octet-stream'
+    ALLOWED_VIDEO_EXTS.has(ext) &&
+    (!mime || mime.startsWith('video/') || mime === 'application/octet-stream')
   ) {
     cb(null, true);
   } else {
@@ -212,6 +220,11 @@ class ChatController {
         }
 
         try {
+          const magic = await validateUploadedFileMagic(req.file.path, ['image']);
+          if (!magic.ok) {
+            removeFileQuietly(req.file.path);
+            return res.status(400).json({ success: false, code: 'INVALID_IMAGE_FILE', error: 'Tệp ảnh không hợp lệ.' });
+          }
           const fileUrl = await storageService.persistUploadedFile(req.file, 'chat-images');
           const caption = String(req.body?.caption || '').trim().slice(0, 300);
           const metadata = caption ? { caption } : null;
@@ -275,6 +288,11 @@ class ChatController {
         }
 
         try {
+          const magic = await validateUploadedFileMagic(req.file.path, ['audio']);
+          if (!magic.ok) {
+            removeFileQuietly(req.file.path);
+            return res.status(400).json({ success: false, code: 'INVALID_AUDIO_FILE', error: 'Tệp âm thanh không hợp lệ.' });
+          }
           const fileUrl = await storageService.persistUploadedFile(req.file, 'voices');
           const durationSeconds = Number(req.body?.durationSeconds || 0) || null;
           const message = await chatService.createMessage(
@@ -522,6 +540,11 @@ class ChatController {
         }
 
         try {
+          const magic = await validateUploadedFileMagic(req.file.path, ['video']);
+          if (!magic.ok) {
+            removeFileQuietly(req.file.path);
+            return res.status(400).json({ success: false, code: 'INVALID_VIDEO_FILE', error: 'Tệp video không hợp lệ.' });
+          }
           const fileUrl = await storageService.persistUploadedFile(req.file, 'chat-videos');
           const caption = String(req.body?.caption || '').trim().slice(0, 300);
           const durationSeconds = Number(req.body?.durationSeconds || 0) || null;

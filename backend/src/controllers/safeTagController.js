@@ -89,10 +89,12 @@ class SafeTagController {
   async emergencyBypass(req, res, next) {
     try {
       const { code } = req.params;
-      const { paramedicId, paramedicLicense, emergencyIncidentId, clinicalJustification } = req.body;
+      const { paramedicLicense, emergencyIncidentId, clinicalJustification } = req.body || {};
+      const resolvedParamedicId = req.adminUser ? String(req.adminUser.id) : (req.user?.id ? String(req.user.id) : '');
       const metadata = { ip: req.ip, userAgent: req.get('user-agent') };
       const result = await safeTagService.emergencyBypassTier2(code, {
-        paramedicId,
+        paramedicId: resolvedParamedicId,
+        isAdminToc: Boolean(req.adminUser),
         paramedicLicense,
         emergencyIncidentId,
         clinicalJustification,

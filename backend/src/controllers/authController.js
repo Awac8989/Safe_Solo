@@ -122,6 +122,26 @@ class AuthController {
 
   async telegramWebhook(req, res, next) {
     try {
+      const crypto = require('crypto');
+      const configuredSecret = String(process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+      const providedSecret = String(req.headers?.['x-telegram-bot-api-secret-token'] || '').trim();
+      if (!configuredSecret || !providedSecret) {
+        return res.status(403).json({
+          success: false,
+          code: 'TELEGRAM_WEBHOOK_FORBIDDEN',
+          error: 'Telegram webhook secret missing or not configured.',
+        });
+      }
+      const a = Buffer.from(providedSecret, 'utf8');
+      const b = Buffer.from(configuredSecret, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return res.status(403).json({
+          success: false,
+          code: 'TELEGRAM_WEBHOOK_FORBIDDEN',
+          error: 'Invalid Telegram webhook secret token.',
+        });
+      }
+
       const telegramBotService = require('../services/telegramBotService');
       const result = await telegramBotService.handleWebhook(req.body);
       res.status(200).json(result);
@@ -480,22 +500,12 @@ class AuthController {
 
   async getSessions(req, res, next) {
     try {
-      const userId = req.user?.id || req.query.userId || req.body.userId;
+      const userId = req.user?.id;
       if (!userId) {
-        return res.status(200).json({
-          success: true,
-          data: {
-            sessions: [
-              {
-                sessionId: 'current_device_session',
-                deviceName: 'Thiết bị di động hiện tại',
-                ipAddress: '127.0.0.1',
-                userAgent: 'SafeSolo Client',
-                lastActiveAt: new Date(),
-                isCurrent: true,
-              },
-            ],
-          },
+        return res.status(401).json({
+          success: false,
+          code: 'USER_JWT_REQUIRED',
+          error: 'Vui lòng đăng nhập để xem danh sách phiên thiết bị.',
         });
       }
       const result = await authService.getActiveSessions(userId);
@@ -507,21 +517,36 @@ class AuthController {
 
   async revokeOtherSessions(req, res, next) {
     try {
-      const userId = req.user?.id || req.body.userId;
+      const userId = req.user?.id;
       if (!userId) {
-        return res.status(200).json({
-          success: true,
-          data: {
-            success: true,
-            message: 'Đã đăng xuất khỏi tất cả các thiết bị khác thành công.',
-          },
+        return res.status(401).json({
+          success: false,
+          code: 'USER_JWT_REQUIRED',
+          error: 'Vui lòng đăng nhập để thu hồi phiên thiết bị khác.',
         });
       }
       const result = await authService.revokeOtherSessions(
         userId,
-        req.body.currentSessionId,
+        req.body.currentSessionId || req.authSessionId || null,
         req.body.currentDeviceId || null,
       );
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async logout(req, res, next) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.status(401).json({
+          success: false,
+          code: 'USER_JWT_REQUIRED',
+          error: 'Vui lòng đăng nhập trước khi đăng xuất.',
+        });
+      }
+      const result = await authService.logout(userId, req.authSessionId || null);
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
