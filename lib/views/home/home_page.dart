@@ -512,13 +512,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                       color: Color(0xFFEF4444),
                                       shape: BoxShape.circle,
                                     ),
-                                    constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                                    constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
                                     child: Center(
                                       child: Text(
                                         unread > 99 ? '99+' : '$unread',
                                         style: const TextStyle(
                                           color: Colors.white,
-                                          fontSize: 9,
+                                          fontSize: 11,
                                           fontWeight: FontWeight.bold,
                                           height: 1,
                                         ),
@@ -1850,7 +1850,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               sub,
               style: TextStyle(
                 color: isDark ? Colors.white60 : Colors.black54,
-                fontSize: 10,
+                fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
               maxLines: 1,
@@ -2354,7 +2354,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                 child: Text(
                                   badge,
                                   style: TextStyle(
-                                    fontSize: 10.5,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: badgeColor,
                                   ),
@@ -3112,7 +3112,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                 'SoloCare AI',
                                 style: TextStyle(
                                   color: Color(0xFF8B5CF6),
-                                  fontSize: 9.5,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w800,
                                 ),
                               ),

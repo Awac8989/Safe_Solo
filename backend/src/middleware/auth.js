@@ -3,8 +3,77 @@ const jwt = require('jsonwebtoken');
 const { sanitizeUser } = require('../lib/utils');
 const User = require('../models/User');
 const { getJwtSecret, isDevHeaderAuthEnabled } = require('../config/securityEnv');
+const { DOMAIN_EVENTS, onDomainEvent } = require('../lib/domainEventBus');
 
-module.exports = async function auth(req, res, next) {
+const AUTH_USER_PROJECTION =
+  '_id fullName firstName lastName email phoneNumber role isActive isHero isKycVerified tokenVersion revokedSessionIds safeId currentStatus timerIntervalMinutes avatar telegramChatId';
+const AUTH_CACHE_TTL_SEC = 30;
+
+function getOptionalReadyRedis() {
+  try {
+    const { getRedisClient } = require('../config/redis');
+    const client = typeof getRedisClient === 'function' ? getRedisClient() : null;
+    if (client && client.status === 'ready') return client;
+  } catch (_) {}
+  return null;
+}
+
+async function invalidateAuthUserCache(userId) {
+  const id = String(userId || '').trim();
+  if (!id) return;
+  const redis = getOptionalReadyRedis();
+  if (!redis || typeof redis.del !== 'function') return;
+  try {
+    await redis.del(`auth:user:${id}`);
+  } catch (_) {}
+}
+
+onDomainEvent(DOMAIN_EVENTS.AUTH_SESSION_REVOKED, (payload) => {
+  if (payload?.userId) {
+    return invalidateAuthUserCache(payload.userId);
+  }
+  return null;
+});
+
+/**
+ * Nhóm 64 (P1-A10): Tải user gọn với .select().lean() + optional Redis cache 30s,
+ * vẫn tương thích 100% khi User.findById bị mock trả về object thuần trong unit test.
+ */
+async function loadAuthUser(userId) {
+  const cleanId = String(userId || '').trim();
+  if (!cleanId) return null;
+
+  const redis = getOptionalReadyRedis();
+  const cacheKey = `auth:user:${cleanId}`;
+  if (redis && typeof redis.get === 'function') {
+    try {
+      const cached = await redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch (_) {}
+  }
+
+  const query = User.findById(cleanId);
+  let mongoUser;
+  if (query && typeof query.select === 'function') {
+    const projected = query.select(AUTH_USER_PROJECTION);
+    mongoUser = typeof projected.lean === 'function' ? await projected.lean() : await projected;
+  } else {
+    mongoUser = await query;
+  }
+
+  if (mongoUser && redis && typeof redis.set === 'function') {
+    try {
+      const plain = typeof mongoUser.toObject === 'function' ? mongoUser.toObject() : mongoUser;
+      await redis.set(cacheKey, JSON.stringify(plain), 'EX', AUTH_CACHE_TTL_SEC);
+    } catch (_) {}
+  }
+
+  return mongoUser;
+}
+
+async function auth(req, res, next) {
   try {
     const header = req.headers?.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
@@ -12,7 +81,7 @@ module.exports = async function auth(req, res, next) {
     if (!token) {
       const fallbackUserId = req.headers?.['x-user-id'];
       if (fallbackUserId && isDevHeaderAuthEnabled()) {
-        const mongoUser = await User.findById(fallbackUserId);
+        const mongoUser = await loadAuthUser(fallbackUserId);
         if (mongoUser && mongoUser.isActive !== false) {
           req.user = sanitizeUser(mongoUser);
           return next();
@@ -27,7 +96,7 @@ module.exports = async function auth(req, res, next) {
     }
 
     const decoded = jwt.verify(token, getJwtSecret());
-    const mongoUser = await User.findById(decoded.id);
+    const mongoUser = await loadAuthUser(decoded.id);
 
     if (!mongoUser || mongoUser.isActive === false) {
       return res.status(401).json({
@@ -67,7 +136,7 @@ module.exports = async function auth(req, res, next) {
     const fallbackUserId = req.headers?.['x-user-id'];
     if (fallbackUserId && isDevHeaderAuthEnabled()) {
       try {
-        const mongoUser = await User.findById(fallbackUserId);
+        const mongoUser = await loadAuthUser(fallbackUserId);
         if (mongoUser && mongoUser.isActive !== false) {
           req.user = sanitizeUser(mongoUser);
           return next();
@@ -81,4 +150,9 @@ module.exports = async function auth(req, res, next) {
       error: 'Not authorized to access this resource',
     });
   }
-};
+}
+
+auth.loadAuthUser = loadAuthUser;
+auth.invalidateAuthUserCache = invalidateAuthUserCache;
+
+module.exports = auth;

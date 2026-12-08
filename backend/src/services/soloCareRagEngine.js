@@ -37,14 +37,86 @@ function buildBigrams(tokens) {
   return out;
 }
 
-// Pre-index all knowledge docs once at startup (< 1ms)
-const INDEXED_DOCS = APP_KNOWLEDGE_DOCS.map((doc) => {
+function buildCharTrigrams(normStr) {
+  const compact = normStr.replace(/\s+/g, ' ').trim();
+  const out = [];
+  for (let i = 0; i + 3 <= compact.length; i += 1) {
+    out.push(compact.slice(i, i + 3));
+  }
+  return out;
+}
+
+function buildFeatureCounts(normStr) {
+  const counts = new Map();
+  for (const tok of tokenize(normStr)) {
+    counts.set(`w:${tok}`, (counts.get(`w:${tok}`) || 0) + 1);
+  }
+  for (const tri of buildCharTrigrams(normStr)) {
+    counts.set(`c:${tri}`, (counts.get(`c:${tri}`) || 0) + 0.35);
+  }
+  return counts;
+}
+
+// Pre-index all knowledge docs once at startup (< 2ms) with TF-IDF cosine vectors (Nhóm 64 P2-A5)
+const RAW_INDEXED_DOCS = APP_KNOWLEDGE_DOCS.map((doc) => {
   const normKeywords = (doc.keywords || []).map(normalizeVi).filter(Boolean);
   const normBody = normalizeVi(`${doc.title} ${doc.facts} ${normKeywords.join(' ')}`);
   const tokens = new Set(tokenize(normBody));
   const bigrams = new Set(buildBigrams(tokenize(normBody)));
-  return { doc, normKeywords, normBody, tokens, bigrams };
+  const featureCounts = buildFeatureCounts(normBody);
+  return { doc, normKeywords, normBody, tokens, bigrams, featureCounts };
 });
+
+const DOC_FREQ = new Map();
+for (const entry of RAW_INDEXED_DOCS) {
+  for (const term of entry.featureCounts.keys()) {
+    DOC_FREQ.set(term, (DOC_FREQ.get(term) || 0) + 1);
+  }
+}
+const TOTAL_DOCS = Math.max(1, RAW_INDEXED_DOCS.length);
+
+function getIdf(term) {
+  const df = DOC_FREQ.get(term) || 0;
+  return Math.log((TOTAL_DOCS + 1) / (df + 1)) + 1;
+}
+
+const INDEXED_DOCS = RAW_INDEXED_DOCS.map((entry) => {
+  const tfidf = new Map();
+  let normSq = 0;
+  for (const [term, tf] of entry.featureCounts.entries()) {
+    const w = (1 + Math.log(tf)) * getIdf(term);
+    tfidf.set(term, w);
+    normSq += w * w;
+  }
+  return {
+    doc: entry.doc,
+    normKeywords: entry.normKeywords,
+    normBody: entry.normBody,
+    tokens: entry.tokens,
+    bigrams: entry.bigrams,
+    tfidf,
+    tfidfNorm: Math.sqrt(normSq) || 1,
+  };
+});
+
+/**
+ * Nhóm 64 (P2-A5): Tính độ tương đồng Cosine TF-IDF (unigram + char 3-gram chịu lỗi chính tả tiếng Việt).
+ */
+function computeTfIdfCosine(normQuery, docEntry) {
+  const qCounts = buildFeatureCounts(normQuery);
+  if (qCounts.size === 0 || !docEntry?.tfidf) return 0;
+  let dot = 0;
+  let qNormSq = 0;
+  for (const [term, tf] of qCounts.entries()) {
+    const qw = (1 + Math.log(tf)) * getIdf(term);
+    qNormSq += qw * qw;
+    const dw = docEntry.tfidf.get(term);
+    if (dw) dot += qw * dw;
+  }
+  const qNorm = Math.sqrt(qNormSq);
+  if (!qNorm || !docEntry.tfidfNorm) return 0;
+  return dot / (qNorm * docEntry.tfidfNorm);
+}
 
 function expandQuery(normQuery) {
   const expanded = [normQuery];
@@ -94,6 +166,12 @@ function retrieveKnowledge(query, { mode = 'COMPANION', topK = 4 } = {}) {
       score += Math.min(8, tokenHits * 0.9);
     }
 
+    // 3.5 Nhóm 64 (P2-A5): Semantic TF-IDF cosine rerank boost (chịu lỗi chính tả & diễn đạt đồng nghĩa)
+    const semanticScore = computeTfIdfCosine(expandedStr, entry);
+    if (semanticScore > 0.04) {
+      score += semanticScore * 6.0;
+    }
+
     // 4. Mode affinity light boost
     if ((mode === 'WOUND' || mode === 'MEDICATION') && entry.doc.isSeriousClinical) {
       score += 1.5;
@@ -103,8 +181,12 @@ function retrieveKnowledge(query, { mode = 'COMPANION', topK = 4 } = {}) {
       score += 0.8;
     }
 
-    if (score >= 3.5) {
-      scored.push({ doc: entry.doc, score: Number(score.toFixed(2)) });
+    if (score >= 3.0) {
+      scored.push({
+        doc: entry.doc,
+        score: Number(score.toFixed(2)),
+        semanticScore: Number(semanticScore.toFixed(3)),
+      });
     }
   }
 
@@ -185,6 +267,7 @@ function pickRotatingVariant(doc, userName = 'bạn', seedText = '') {
 
 module.exports = {
   normalizeVi,
+  computeTfIdfCosine,
   retrieveKnowledge,
   selectFewShotExamples,
   extractConversationalMemory,

@@ -267,7 +267,7 @@ function IncidentsArchivePage() {
                         >
                           <td className="px-3.5 py-2.5">
                             <div className="font-semibold text-foreground">{item.victimName}</div>
-                            <div className="text-[10px] font-mono text-muted-foreground">
+                            <div className="text-xs font-mono text-muted-foreground">
                               {item.victimPhone || "--"} · #{item.id.slice(-8)}
                             </div>
                           </td>
@@ -409,7 +409,7 @@ function IncidentsArchivePage() {
                       <FileCheck2 className="h-3.5 w-3.5 text-sky-400" />
                       Bằng chứng Hộp đen (SHA-256)
                     </span>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground">
                       {caseDetailQuery.data?.data.evidences.length ?? 0} gói
                     </span>
                   </div>
@@ -428,12 +428,12 @@ function IncidentsArchivePage() {
                             <span className="font-semibold text-foreground">
                               #{ev.sequenceNumber} · {ev.triggerSource}
                             </span>
-                            <span className="text-[10px] text-muted-foreground">
+                            <span className="text-xs text-muted-foreground">
                               {formatDateTime(ev.createdAt)}
                             </span>
                           </div>
                           {ev.evidenceHash && (
-                            <div className="font-mono text-[10px] text-emerald-400 truncate">
+                            <div className="font-mono text-xs text-emerald-400 truncate">
                               SHA-256: {ev.evidenceHash}
                             </div>
                           )}
@@ -502,7 +502,7 @@ function IncidentsArchivePage() {
                       <ClipboardList className="h-3.5 w-3.5 text-amber-400" />
                       Sổ Ghi Chú Trực Ca (Lưu MongoDB)
                     </span>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground">
                       {caseDetailQuery.data?.data.notes.length ?? 0} ghi chú
                     </span>
                   </div>
@@ -548,14 +548,14 @@ function IncidentsArchivePage() {
                             key={n.id}
                             className="rounded-lg border border-border/70 bg-background/60 p-2.5 text-xs space-y-1"
                           >
-                            <div className="flex items-center justify-between gap-2 text-[10px]">
+                            <div className="flex items-center justify-between gap-2 text-xs">
                               <span className="font-bold text-sky-400">
                                 {n.actorName} {n.badgeNumber ? `(${n.badgeNumber})` : ""}
                               </span>
                               <span className="text-muted-foreground">{formatDateTime(n.createdAt)}</span>
                             </div>
                             <p className="text-foreground leading-relaxed">{n.note}</p>
-                            <div className="text-[10px] font-mono text-muted-foreground">
+                            <div className="text-xs font-mono text-muted-foreground">
                               Phân loại: {NOTE_CATEGORIES.find((c) => c.value === n.category)?.label || n.category}
                             </div>
                           </div>

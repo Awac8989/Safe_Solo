@@ -14,6 +14,7 @@ const { createAlertEvent } = require('./alertEventService');
 const { hashPin, isHashedPin } = require('../lib/securityCrypto');
 const { buildEncryptedUserSensitiveUpdate, decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
 const { getJwtSecret, getOtpHmacSecret, getRefreshTokenSecret } = require('../config/securityEnv');
+const { DOMAIN_EVENTS, emitDomainEvent } = require('../lib/domainEventBus');
 const telegramBotService = require('./telegramBotService');
 const emailService = require('./emailService');
 
@@ -1595,6 +1596,7 @@ class AuthService {
       }));
     }
     await user.save();
+    emitDomainEvent(DOMAIN_EVENTS.AUTH_SESSION_REVOKED, { userId: String(user._id), reason: 'LOGOUT_ALL' });
     this.disconnectUserSockets(String(user._id));
 
     await createAlertEvent({
@@ -1743,6 +1745,7 @@ class AuthService {
         return plain.sessionId === decoded.sid ? { ...plain, revokedAt: plain.revokedAt || now } : plain;
       });
       await user.save();
+      emitDomainEvent(DOMAIN_EVENTS.AUTH_SESSION_REVOKED, { userId: String(user._id), sessionId: decoded.sid, reason: 'REFRESH_REUSE' });
       this.disconnectSessionSockets(String(user._id), decoded.sid);
       const err = new AppError('Refresh token đã được sử dụng — phiên đã bị thu hồi để bảo vệ tài khoản.', 401);
       err.code = 'REFRESH_TOKEN_REUSED';
@@ -1798,6 +1801,7 @@ class AuthService {
         });
       }
       await user.save();
+      emitDomainEvent(DOMAIN_EVENTS.AUTH_SESSION_REVOKED, { userId: String(user._id), sessionId: currentSessionId, reason: 'LOGOUT_SINGLE' });
       this.disconnectSessionSockets(String(user._id), currentSessionId);
       return {
         success: true,
@@ -1817,6 +1821,7 @@ class AuthService {
       });
     }
     await user.save();
+    emitDomainEvent(DOMAIN_EVENTS.AUTH_SESSION_REVOKED, { userId: String(user._id), reason: 'LOGOUT_ALL' });
     this.disconnectUserSockets(String(user._id));
     return {
       success: true,

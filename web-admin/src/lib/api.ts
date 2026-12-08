@@ -78,53 +78,18 @@ export function resolvePublicApiUrl(lanIps?: string[] | null): string {
   return "http://localhost:4000/api";
 }
 
-export const ADMIN_SESSION_STORAGE_KEY = "safesolo_admin_session_v1";
+import {
+  ADMIN_SESSION_STORAGE_KEY,
+  getStoredAdminRefreshToken,
+  getStoredAdminToken,
+  updateStoredAdminTokens,
+} from "./authStorage";
+
+export { ADMIN_SESSION_STORAGE_KEY, getStoredAdminRefreshToken, getStoredAdminToken };
 
 const PUBLIC_API_KEY =
   (import.meta.env.VITE_PUBLIC_API_KEY as string | undefined)?.trim() ||
   "default-public-api-key-123";
-
-type StoredAdminSession = {
-  token?: string;
-  refreshToken?: string;
-  [key: string]: unknown;
-};
-
-function readStoredAdminSession(): StoredAdminSession | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as StoredAdminSession;
-  } catch {
-    return null;
-  }
-}
-
-export function getStoredAdminToken(): string | null {
-  const parsed = readStoredAdminSession();
-  return typeof parsed?.token === "string" && parsed.token.trim().length > 0 ? parsed.token.trim() : null;
-}
-
-export function getStoredAdminRefreshToken(): string | null {
-  const parsed = readStoredAdminSession();
-  return typeof parsed?.refreshToken === "string" && parsed.refreshToken.trim().length > 0
-    ? parsed.refreshToken.trim()
-    : null;
-}
-
-function updateStoredAdminTokens(token: string, refreshToken?: string | null) {
-  if (typeof window === "undefined") return;
-  try {
-    const existing = readStoredAdminSession() || {};
-    const next: StoredAdminSession = {
-      ...existing,
-      token,
-      ...(refreshToken ? { refreshToken } : {}),
-    };
-    window.localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(next));
-  } catch { }
-}
 
 let inFlightAdminRefresh: Promise<string | null> | null = null;
 let lastUnauthorizedDispatchMs = 0;

@@ -10,6 +10,7 @@ const fcmService = require('./fcmService');
 const { createAlertEvent } = require('./alertEventService');
 const systemLogService = require('./systemLogService');
 const { getIo } = require('../sockets/socketServer');
+const { buildGeoRadiusFilter } = require('./emergencyGuardHelpers');
 const { AppError, ensure } = require('../lib/errors');
 const {
   fuzzCoordinates,
@@ -826,6 +827,10 @@ class RadarService {
     };
   }
 
+  buildGeoRadiusFilter(lat, lng, radiusKm = 3) {
+    return buildGeoRadiusFilter(lat, lng, radiusKm);
+  }
+
   async findNearbyVolunteers(lat, lng, excludeUserId, radiusKm = 3, options = {}) {
     // Lọc ra các Hiệp sĩ đang có ca cứu hộ dở dang (ACCEPTED / EN_ROUTE / ARRIVED / ON_SCENE)
     const busyResponses = await VolunteerResponse.find({
@@ -913,8 +918,13 @@ class RadarService {
       lastKnownLocation: { $ne: null },
       'lastKnownLocation.lat': { $gte: lat - latDelta, $lte: lat + latDelta },
       'lastKnownLocation.lng': { $gte: lng - lngDelta, $lte: lng + lngDelta },
+      ...(!options.ignoreLocationFreshness && !options.allowLegacyUndatedLocation
+        ? { 'lastKnownLocation.updatedAt': { $gte: freshnessCutoff } }
+        : {}),
+      ...(options.useGeoSphere ? buildGeoRadiusFilter(lat, lng, radiusKm) : {}),
     };
 
+    const maxAccuracyMeters = Number(options.maxAccuracyMeters ?? 350);
     const users = await User.find(query).lean();
 
     const tierHierarchy = {
@@ -931,12 +941,22 @@ class RadarService {
 
     return users
       .map((item) => {
-        // Kiểm tra độ tươi GPS (<= 15 phút) trừ khi caller cho phép bỏ qua
-        if (!options.ignoreLocationFreshness && item.lastKnownLocation?.updatedAt) {
-          const updatedAt = new Date(item.lastKnownLocation.updatedAt);
-          if (updatedAt < freshnessCutoff) {
-            return null;
+        // Nhóm 64 (P1-A10): Bắt buộc độ tươi GPS (<= 15 phút) & lọc tín hiệu GPS nhiễu (> 350m)
+        if (!options.ignoreLocationFreshness) {
+          if (!item.lastKnownLocation?.updatedAt) {
+            if (!options.allowLegacyUndatedLocation) return null;
+          } else {
+            const updatedAt = new Date(item.lastKnownLocation.updatedAt);
+            if (Number.isNaN(updatedAt.getTime()) || updatedAt < freshnessCutoff) {
+              return null;
+            }
           }
+        }
+        const accMeters = Number(
+          item.lastKnownLocation?.accuracyMeters ?? item.lastKnownLocation?.accuracy,
+        );
+        if (Number.isFinite(accMeters) && accMeters > maxAccuracyMeters) {
+          return null;
         }
 
         const distanceKm = Number(
