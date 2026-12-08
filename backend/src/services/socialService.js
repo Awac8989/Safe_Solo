@@ -3,7 +3,17 @@ const FriendConnection = require('../models/FriendConnection');
 const User = require('../models/User');
 const { AppError } = require('../lib/errors');
 
-const VALID_CATEGORIES = new Set(['STATUS', 'PHOTO', 'VIDEO', 'MUSIC', 'RECIPE', 'NEWS']);
+const VALID_CATEGORIES = new Set([
+  'STATUS',
+  'PHOTO',
+  'VIDEO',
+  'MUSIC',
+  'RECIPE',
+  'NEWS',
+  'ACTIVITY',
+  'CHECKIN_STORY',
+  'SAFETY_TIP',
+]);
 const VALID_VISIBILITIES = new Set(['FRIENDS', 'FAMILY', 'COMMUNITY']);
 const VALID_REACTIONS = new Set(['HEART', 'HUG', 'YUMMY', 'MUSIC', 'USEFUL', 'CLAP']);
 const AUTO_HIDE_REPORT_THRESHOLD = 3;
@@ -100,6 +110,52 @@ class SocialService {
       }
     }
 
+    // Nhóm 51: Format poll & domainEvent RSVP metadata cleanly for viewer
+    let formattedPoll = post.poll;
+    if (post.poll && post.poll.question && Array.isArray(post.poll.options) && post.poll.options.length > 0) {
+      let totalVotes = 0;
+      let myOptionId = null;
+      const options = post.poll.options.map((opt) => {
+        const voters = (Array.isArray(opt.voterIds) ? opt.voterIds : []).filter(
+          (uid) => !blockedIds.has(String(uid)),
+        );
+        totalVotes += voters.length;
+        if (cleanViewer && voters.map(String).includes(cleanViewer)) {
+          myOptionId = String(opt.id);
+        }
+        return {
+          id: String(opt.id),
+          label: opt.label,
+          votes: voters.length,
+        };
+      });
+      formattedPoll = {
+        question: post.poll.question,
+        expiresAt: post.poll.expiresAt || null,
+        totalVotes,
+        myOptionId,
+        options: options.map((o) => ({
+          ...o,
+          percent: totalVotes > 0 ? Math.round((o.votes / totalVotes) * 100) : 0,
+        })),
+      };
+    }
+
+    let formattedDomainEvent = post.domainEvent;
+    if (post.domainEvent && (post.domainEvent.eventType || post.domainEvent.locationLabel)) {
+      const rsvps = (Array.isArray(post.domainEvent.rsvps) ? post.domainEvent.rsvps : []).filter(
+        (r) => !blockedIds.has(String(r.userId)),
+      );
+      const myRsvp = rsvps.find((r) => String(r.userId) === cleanViewer);
+      formattedDomainEvent = {
+        ...post.domainEvent,
+        goingCount: rsvps.filter((r) => r.status === 'GOING').length,
+        interestedCount: rsvps.filter((r) => r.status === 'INTERESTED').length,
+        myRsvpStatus: myRsvp ? myRsvp.status : null,
+        rsvps: rsvps.slice(-20),
+      };
+    }
+
     return {
       ...post,
       id: String(post._id),
@@ -112,6 +168,9 @@ class SocialService {
         ...c,
         id: String(c._id || ''),
       })),
+      poll: formattedPoll,
+      domainEvent: formattedDomainEvent,
+      repostCount: Number(post.repostCount || 0),
       isBookmarked: cleanViewer ? bookmarkedBy.includes(cleanViewer) : false,
       bookmarksCount: bookmarkedBy.length,
       reports: undefined,
@@ -236,6 +295,9 @@ class SocialService {
             { 'music.title': regex },
             { 'music.artist': regex },
             { 'news.headline': regex },
+            { 'activityCard.areaLabel': regex },
+            { 'domainEvent.locationLabel': regex },
+            { 'poll.question': regex },
           ],
         },
       ];
@@ -320,6 +382,26 @@ class SocialService {
     const recipeInput = body.recipe && typeof body.recipe === 'object' ? body.recipe : null;
     const newsInput = body.news && typeof body.news === 'object' ? body.news : null;
     const badgeInput = body.safetyBadge && typeof body.safetyBadge === 'object' ? body.safetyBadge : null;
+    const activityInput = body.activityCard && typeof body.activityCard === 'object' ? body.activityCard : null;
+    const checkinInput = body.checkinStory && typeof body.checkinStory === 'object' ? body.checkinStory : null;
+    const eventInput = body.domainEvent && typeof body.domainEvent === 'object' ? body.domainEvent : null;
+    const pollInput = body.poll && typeof body.poll === 'object' ? body.poll : null;
+    const repostInput = body.repostOf && typeof body.repostOf === 'object' ? body.repostOf : null;
+
+    const cleanPollOptions = pollInput && Array.isArray(pollInput.options)
+      ? pollInput.options
+          .map((o, idx) => {
+            const label = typeof o === 'string' ? o.trim() : String(o?.label || '').trim();
+            if (!label) return null;
+            return {
+              id: typeof o === 'object' && o?.id ? String(o.id) : `opt_${idx + 1}`,
+              label: label.slice(0, 100),
+              voterIds: [],
+            };
+          })
+          .filter(Boolean)
+          .slice(0, 4)
+      : [];
 
     const hasMeaningfulBody =
       Boolean(title) ||
@@ -327,7 +409,12 @@ class SocialService {
       media.length > 0 ||
       Boolean(musicInput?.title || musicInput?.sourceUrl || musicInput?.audioUrl) ||
       Boolean(recipeInput?.dishName) ||
-      Boolean(newsInput?.url || newsInput?.headline);
+      Boolean(newsInput?.url || newsInput?.headline) ||
+      Boolean(activityInput?.activityType || Number(activityInput?.distanceKm || 0) > 0 || Number(activityInput?.steps || 0) > 0) ||
+      Boolean(checkinInput?.streakDays || checkinInput?.vitalityScore) ||
+      Boolean(eventInput?.locationLabel || eventInput?.eventType) ||
+      Boolean(pollInput?.question && cleanPollOptions.length >= 2) ||
+      Boolean(repostInput?.postId);
 
     if (!hasMeaningfulBody) {
       throw new AppError('Vui lòng nhập nội dung hoặc đính kèm ảnh/video/nhạc/công thức/tin tức.', 400);
@@ -385,6 +472,61 @@ class SocialService {
         ? {
             type: String(badgeInput.type || '').trim().slice(0, 40),
             label: String(badgeInput.label || '').trim().slice(0, 80),
+          }
+        : undefined,
+      activityCard: activityInput
+        ? {
+            activityType: ['RUN', 'WALK', 'CYCLE'].includes(String(activityInput.activityType || '').toUpperCase())
+              ? String(activityInput.activityType).toUpperCase()
+              : 'RUN',
+            distanceKm: Math.max(0, Number(activityInput.distanceKm || 0)),
+            steps: Math.max(0, Math.round(Number(activityInput.steps || 0))),
+            durationSec: Math.max(0, Math.round(Number(activityInput.durationSec || 0))),
+            avgPaceMinPerKm: Math.max(0, Number(activityInput.avgPaceMinPerKm || 0)),
+            calories: Math.max(0, Math.round(Number(activityInput.calories || 0))),
+            avgHeartRate: Math.max(0, Math.round(Number(activityInput.avgHeartRate || 0))),
+            areaLabel: String(activityInput.areaLabel || '').trim().slice(0, 120),
+            safetyShieldUsed: activityInput.safetyShieldUsed !== false,
+            workoutSessionId: String(activityInput.workoutSessionId || '').trim(),
+          }
+        : undefined,
+      checkinStory: checkinInput
+        ? {
+            streakDays: Math.max(0, Math.round(Number(checkinInput.streakDays || 0))),
+            vitalityScore: Math.max(0, Math.min(100, Math.round(Number(checkinInput.vitalityScore || 0)))),
+            stepsToday: Math.max(0, Math.round(Number(checkinInput.stepsToday || 0))),
+            stepGoal: Math.max(1000, Math.round(Number(checkinInput.stepGoal || 6000))),
+            waterMl: Math.max(0, Math.round(Number(checkinInput.waterMl || 0))),
+            waterGoalMl: Math.max(500, Math.round(Number(checkinInput.waterGoalMl || 2000))),
+            moodLabel: String(checkinInput.moodLabel || '').trim().slice(0, 80),
+            energyLevel: Math.max(1, Math.min(5, Math.round(Number(checkinInput.energyLevel || 4)))),
+          }
+        : undefined,
+      domainEvent: eventInput
+        ? {
+            eventType: String(eventInput.eventType || 'COMMUNITY_EVENT').trim().toUpperCase().slice(0, 40),
+            locationLabel: String(eventInput.locationLabel || '').trim().slice(0, 160),
+            scheduledAt: String(eventInput.scheduledAt || '').trim().slice(0, 80),
+            priority: ['INFO', 'ADVISORY', 'URGENT'].includes(String(eventInput.priority || '').toUpperCase())
+              ? String(eventInput.priority).toUpperCase()
+              : 'INFO',
+            linkedHazardId: String(eventInput.linkedHazardId || '').trim(),
+            rsvps: [],
+          }
+        : undefined,
+      poll: pollInput && pollInput.question && cleanPollOptions.length >= 2
+        ? {
+            question: String(pollInput.question).trim().slice(0, 200),
+            options: cleanPollOptions,
+            expiresAt: pollInput.expiresAt ? new Date(pollInput.expiresAt) : null,
+          }
+        : undefined,
+      repostOf: repostInput && repostInput.postId
+        ? {
+            postId: String(repostInput.postId),
+            authorName: String(repostInput.authorName || '').trim().slice(0, 100),
+            category: String(repostInput.category || '').trim().slice(0, 32),
+            snippet: String(repostInput.snippet || '').trim().slice(0, 240),
           }
         : undefined,
     });
@@ -534,6 +676,119 @@ class SocialService {
       reportCount: post.reports.length,
       isHidden: Boolean(post.isHidden),
     };
+  }
+
+  async votePoll(userId, postId, optionId, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const cleanOptId = String(optionId || '').trim();
+    if (!cleanOptId) {
+      throw new AppError('Vui lòng chọn phương án bình chọn.', 400);
+    }
+
+    const post = await SocialPost.findById(postId);
+    const { blockedIds } = await this.assertCanViewPost(cleanUserId, post);
+    if (!post.poll || !Array.isArray(post.poll.options) || post.poll.options.length === 0) {
+      throw new AppError('Bài viết này không có bình chọn.', 400);
+    }
+
+    const targetOpt = post.poll.options.find((o) => String(o.id) === cleanOptId);
+    if (!targetOpt) {
+      throw new AppError('Phương án bình chọn không hợp lệ.', 400);
+    }
+
+    for (const opt of post.poll.options) {
+      opt.voterIds = (Array.isArray(opt.voterIds) ? opt.voterIds : []).filter(
+        (uid) => String(uid) !== cleanUserId,
+      );
+    }
+    targetOpt.voterIds.push(cleanUserId);
+    await post.save();
+
+    const formatted = this.formatPostForViewer(post, cleanUserId, blockedIds);
+    await this.emitScopedSocialEvent(io, post, 'social:post_poll_voted', {
+      postId: String(post._id),
+      poll: formatted.poll,
+      actorId: cleanUserId,
+    });
+    return formatted;
+  }
+
+  async toggleEventRsvp(userId, postId, status = 'GOING', io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const cleanStatus = String(status || 'GOING').trim().toUpperCase();
+    if (!['GOING', 'INTERESTED', 'NONE'].includes(cleanStatus)) {
+      throw new AppError('Trạng thái tham gia không hợp lệ.', 400);
+    }
+
+    const post = await SocialPost.findById(postId);
+    const { blockedIds } = await this.assertCanViewPost(cleanUserId, post);
+    const user = await User.findById(cleanUserId).select('fullName').lean();
+
+    if (!post.domainEvent) {
+      post.domainEvent = { eventType: 'COMMUNITY_EVENT', rsvps: [] };
+    }
+    if (!Array.isArray(post.domainEvent.rsvps)) {
+      post.domainEvent.rsvps = [];
+    }
+
+    const existingIdx = post.domainEvent.rsvps.findIndex(
+      (r) => String(r.userId) === cleanUserId,
+    );
+    if (cleanStatus === 'NONE') {
+      if (existingIdx !== -1) post.domainEvent.rsvps.splice(existingIdx, 1);
+    } else if (existingIdx !== -1) {
+      if (post.domainEvent.rsvps[existingIdx].status === cleanStatus) {
+        post.domainEvent.rsvps.splice(existingIdx, 1);
+      } else {
+        post.domainEvent.rsvps[existingIdx].status = cleanStatus;
+        post.domainEvent.rsvps[existingIdx].updatedAt = new Date();
+      }
+    } else {
+      post.domainEvent.rsvps.push({
+        userId: cleanUserId,
+        userName: user?.fullName || 'Thành viên SafeSolo',
+        status: cleanStatus,
+        updatedAt: new Date(),
+      });
+    }
+
+    await post.save();
+    const formatted = this.formatPostForViewer(post, cleanUserId, blockedIds);
+    await this.emitScopedSocialEvent(io, post, 'social:post_rsvp_updated', {
+      postId: String(post._id),
+      domainEvent: formatted.domainEvent,
+      actorId: cleanUserId,
+    });
+    return formatted;
+  }
+
+  async repostPost(userId, sourcePostId, { comment = '', visibility = 'FRIENDS' } = {}, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const source = await SocialPost.findById(sourcePostId);
+    await this.assertCanViewPost(cleanUserId, source);
+
+    source.repostCount = (Number(source.repostCount) || 0) + 1;
+    await source.save();
+
+    const snippet = String(
+      source.title || source.content || source.news?.headline || source.recipe?.dishName || 'Bài viết từ SafeSolo',
+    ).slice(0, 240);
+
+    return this.createPost(
+      cleanUserId,
+      {
+        category: source.category === 'NEWS' ? 'NEWS' : 'STATUS',
+        visibility,
+        content: String(comment || '').trim() || `Chia sẻ lại từ ${source.authorName}`,
+        repostOf: {
+          postId: String(source._id),
+          authorName: source.authorName,
+          category: source.category,
+          snippet,
+        },
+      },
+      io,
+    );
   }
 }
 

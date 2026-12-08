@@ -7,6 +7,7 @@ import '../../../core/app_strings.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/providers/app_provider.dart';
 import '../../../models/circle_orbit_member.dart';
+import '../../../services/pedometer_service.dart';
 import 'biometric_resonance_sheet.dart';
 
 class CircleOrbitVisualizer extends StatefulWidget {
@@ -287,7 +288,9 @@ class _CircleOrbitVisualizerState extends State<CircleOrbitVisualizer>
             ),
           ),
           child: Text(
-            userName,
+            PedometerService.instance.steps > 0
+                ? '$userName · 👟 ${PedometerService.instance.steps}'
+                : userName,
             style: AppTextStyles.caption.copyWith(
               color: isNight ? Colors.white : AppColors.textPrimary,
               fontWeight: FontWeight.w700,

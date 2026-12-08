@@ -61,7 +61,17 @@ const SocialPostSchema = new mongoose.Schema(
 
     category: {
       type: String,
-      enum: ['STATUS', 'PHOTO', 'VIDEO', 'MUSIC', 'RECIPE', 'NEWS'],
+      enum: [
+        'STATUS',
+        'PHOTO',
+        'VIDEO',
+        'MUSIC',
+        'RECIPE',
+        'NEWS',
+        'ACTIVITY',
+        'CHECKIN_STORY',
+        'SAFETY_TIP',
+      ],
       default: 'STATUS',
       index: true,
     },
@@ -113,6 +123,72 @@ const SocialPostSchema = new mongoose.Schema(
       type: { type: String, default: '' }, // NIGHT_SHIELD | MORNING_CHECKIN | SAFETY_CAPSULE | SAFE_ARRIVAL
       label: { type: String, default: '' },
     },
+
+    activityCard: {
+      activityType: { type: String, enum: ['RUN', 'WALK', 'CYCLE', ''], default: '' },
+      distanceKm: { type: Number, default: 0 },
+      steps: { type: Number, default: 0 },
+      durationSec: { type: Number, default: 0 },
+      avgPaceMinPerKm: { type: Number, default: 0 },
+      calories: { type: Number, default: 0 },
+      avgHeartRate: { type: Number, default: 0 },
+      areaLabel: { type: String, default: '', maxlength: 120 },
+      safetyShieldUsed: { type: Boolean, default: true },
+      workoutSessionId: { type: String, default: '' },
+    },
+
+    checkinStory: {
+      streakDays: { type: Number, default: 0 },
+      vitalityScore: { type: Number, default: 0 },
+      stepsToday: { type: Number, default: 0 },
+      stepGoal: { type: Number, default: 6000 },
+      waterMl: { type: Number, default: 0 },
+      waterGoalMl: { type: Number, default: 2000 },
+      moodLabel: { type: String, default: '', maxlength: 80 },
+      energyLevel: { type: Number, default: 4, min: 1, max: 5 },
+    },
+
+    domainEvent: {
+      eventType: { type: String, default: '' }, // SAFETY_ALERT | FIRST_AID_TIP | GROUP_RUN | HERO_CAMPAIGN | COMMUNITY_EVENT
+      locationLabel: { type: String, default: '', maxlength: 160 },
+      scheduledAt: { type: String, default: '', maxlength: 80 },
+      priority: { type: String, enum: ['INFO', 'ADVISORY', 'URGENT', ''], default: '' },
+      linkedHazardId: { type: String, default: '' },
+      rsvps: {
+        type: [
+          {
+            userId: { type: String, required: true },
+            userName: { type: String, default: 'Thành viên SafeSolo' },
+            status: { type: String, enum: ['GOING', 'INTERESTED'], default: 'GOING' },
+            updatedAt: { type: Date, default: Date.now },
+          },
+        ],
+        default: [],
+      },
+    },
+
+    poll: {
+      question: { type: String, default: '', maxlength: 200 },
+      options: {
+        type: [
+          {
+            id: { type: String, required: true },
+            label: { type: String, required: true, maxlength: 100 },
+            voterIds: { type: [String], default: [] },
+          },
+        ],
+        default: [],
+      },
+      expiresAt: { type: Date, default: null },
+    },
+
+    repostOf: {
+      postId: { type: String, default: '' },
+      authorName: { type: String, default: '' },
+      category: { type: String, default: '' },
+      snippet: { type: String, default: '', maxlength: 240 },
+    },
+    repostCount: { type: Number, default: 0 },
 
     reactions: { type: [SocialReactionSchema], default: [] },
     comments: { type: [SocialCommentSchema], default: [] },

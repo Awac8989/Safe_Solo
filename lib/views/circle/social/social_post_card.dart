@@ -23,6 +23,9 @@ class SocialPostCard extends StatefulWidget {
     required this.onOpenComments,
     required this.onToggleBookmark,
     required this.onShareToChat,
+    this.onVotePoll,
+    this.onToggleRsvp,
+    this.onRepost,
     this.onDelete,
     this.onReport,
   });
@@ -32,6 +35,9 @@ class SocialPostCard extends StatefulWidget {
   final VoidCallback onOpenComments;
   final VoidCallback onToggleBookmark;
   final VoidCallback onShareToChat;
+  final ValueChanged<String>? onVotePoll;
+  final ValueChanged<String>? onToggleRsvp;
+  final VoidCallback? onRepost;
   final VoidCallback? onDelete;
   final VoidCallback? onReport;
 
@@ -197,6 +203,12 @@ class _SocialPostCardState extends State<SocialPostCard> {
         return const Color(0xFF0284C7);
       case SocialPostCategory.photo:
         return const Color(0xFF10B981);
+      case SocialPostCategory.activity:
+        return const Color(0xFFF97316);
+      case SocialPostCategory.checkinStory:
+        return const Color(0xFF10B981);
+      case SocialPostCategory.safetyTip:
+        return const Color(0xFFDC2626);
       case SocialPostCategory.status:
         return AppColors.primary;
     }
@@ -263,20 +275,20 @@ class _SocialPostCardState extends State<SocialPostCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Flexible(
-                          child: Text(
-                            post.authorName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTextStyles.title.copyWith(
-                              fontSize: 14.5,
-                              color: textPrimary,
-                            ),
+                        Text(
+                          post.authorName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTextStyles.title.copyWith(
+                            fontSize: 14.5,
+                            color: textPrimary,
                           ),
                         ),
-                        const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                           decoration: BoxDecoration(
@@ -285,6 +297,8 @@ class _SocialPostCardState extends State<SocialPostCard> {
                           ),
                           child: Text(
                             '${post.category.emoji} ${post.category.labelVi}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
@@ -439,6 +453,61 @@ class _SocialPostCardState extends State<SocialPostCard> {
             _buildNewsCard(post.news!, isDark, textPrimary, textSecondary, cardSoft, borderColor),
           ],
 
+          if (post.activityCard != null && !post.activityCard!.isEmpty) ...[
+            const SizedBox(height: 12),
+            _buildActivityCard(post.activityCard!, isDark, textPrimary, textSecondary),
+          ],
+
+          if (post.checkinStory != null && !post.checkinStory!.isEmpty) ...[
+            const SizedBox(height: 12),
+            _buildCheckinStoryCard(post.checkinStory!, isDark, textPrimary, textSecondary, borderColor),
+          ],
+
+          if (post.domainEvent != null && !post.domainEvent!.isEmpty) ...[
+            const SizedBox(height: 12),
+            _buildDomainEventCard(post.domainEvent!, isDark, textPrimary, textSecondary, cardSoft, borderColor),
+          ],
+
+          if (post.poll != null && !post.poll!.isEmpty) ...[
+            const SizedBox(height: 12),
+            _buildPollCard(post.poll!, isDark, textPrimary, textSecondary, cardSoft, borderColor),
+          ],
+
+          if (post.repostOf != null && !post.repostOf!.isEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: cardSoft,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: borderColor),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '🔁 Đăng lại từ ${post.repostOf!.authorName}',
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  if (post.repostOf!.snippet.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      post.repostOf!.snippet,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: textSecondary, fontSize: 12),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+
           // 3. Video Attachment
           if (videoItems.isNotEmpty) ...[
             const SizedBox(height: 12),
@@ -571,7 +640,7 @@ class _SocialPostCardState extends State<SocialPostCard> {
           Divider(height: 1, color: borderColor),
           const SizedBox(height: 10),
 
-          // 9. Action Footer (React / Comment / Share)
+          // 9. Action Footer (React / Comment / Share / Repost)
           Row(
             children: [
               Expanded(
@@ -588,7 +657,7 @@ class _SocialPostCardState extends State<SocialPostCard> {
                   onLongPress: () => setState(() => _showReactionTray = !_showReactionTray),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               Expanded(
                 child: _SocialFooterButton(
                   icon: Icons.mode_comment_outlined,
@@ -598,7 +667,7 @@ class _SocialPostCardState extends State<SocialPostCard> {
                   onTap: widget.onOpenComments,
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               Expanded(
                 child: _SocialFooterButton(
                   icon: Icons.send_rounded,
@@ -606,7 +675,441 @@ class _SocialPostCardState extends State<SocialPostCard> {
                   onTap: widget.onShareToChat,
                 ),
               ),
+              if (widget.onRepost != null) ...[
+                const SizedBox(width: 4),
+                InkWell(
+                  key: Key('repost_btn_${post.id}'),
+                  onTap: widget.onRepost,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.repeat_rounded, size: 16, color: textSecondary),
+                        if (post.repostCount > 0) ...[
+                          const SizedBox(width: 2),
+                          Text(
+                            '${post.repostCount}',
+                            style: TextStyle(
+                              color: textSecondary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActivityCard(
+    SocialActivityAttachment act,
+    bool isDark,
+    Color textPrimary,
+    Color textSecondary,
+  ) {
+    return Container(
+      key: Key('activity_card_${widget.post.id}'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isDark
+              ? const [Color(0xFF1E293B), Color(0xFF0F172A)]
+              : const [Color(0xFFFFF7ED), Color(0xFFECFDF5)],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: const Color(0xFFF97316).withValues(alpha: isDark ? 0.45 : 0.3),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.directions_run_rounded, color: Color(0xFFF97316), size: 19),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  act.areaLabel.isNotEmpty
+                      ? '${act.activityLabelVi} · ${act.areaLabel}'
+                      : '${act.activityLabelVi} SafeRun',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: textPrimary, fontSize: 13.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+              if (act.safetyShieldUsed)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    '🛡️ An toàn',
+                    style: TextStyle(
+                      color: Color(0xFF10B981),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _activityStat('Quãng đường', '${act.distanceKm.toStringAsFixed(2)} km', const Color(0xFF0EA5E9), textSecondary),
+              _activityStat('Bước chân', '${act.steps}', const Color(0xFF10B981), textSecondary),
+              _activityStat('Thời gian', act.formattedDuration, const Color(0xFFF97316), textSecondary),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _activityStat('Tốc độ', act.formattedPace, textPrimary, textSecondary),
+              _activityStat('Calo', '${act.calories} kcal', const Color(0xFFEF4444), textSecondary),
+              if (act.avgHeartRate > 0)
+                _activityStat('Nhịp tim TB', '${act.avgHeartRate} BPM', const Color(0xFFEC4899), textSecondary),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _activityStat(String label, String value, Color valColor, Color labelColor) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: valColor, fontSize: 13.5, fontWeight: FontWeight.w900),
+          ),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: labelColor, fontSize: 10.5, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCheckinStoryCard(
+    SocialCheckinStoryAttachment story,
+    bool isDark,
+    Color textPrimary,
+    Color textSecondary,
+    Color borderColor,
+  ) {
+    return Container(
+      key: Key('checkin_story_card_${widget.post.id}'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF11221C) : const Color(0xFFECFDF5),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.verified_rounded, color: Color(0xFF10B981), size: 19),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Nhật ký Điểm danh & Sức khỏe',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: textPrimary, fontSize: 13, fontWeight: FontWeight.w800),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '⚡ ${story.vitalityScore}/100',
+                  style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _miniBadge('🔥 Chuỗi ${story.streakDays} ngày', const Color(0xFFF97316), isDark),
+              _miniBadge('👟 ${story.stepsToday}/${story.stepGoal}', const Color(0xFF10B981), isDark),
+              _miniBadge('💧 ${story.waterMl}/${story.waterGoalMl}ml', const Color(0xFF0EA5E9), isDark),
+              if (story.moodLabel.isNotEmpty)
+                _miniBadge('😊 ${story.moodLabel}', const Color(0xFF8B5CF6), isDark),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniBadge(String label, Color color, bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.22 : 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: isDark ? color.withValues(alpha: 0.95) : color,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDomainEventCard(
+    SocialDomainEventAttachment ev,
+    bool isDark,
+    Color textPrimary,
+    Color textSecondary,
+    Color cardSoft,
+    Color borderColor,
+  ) {
+    final isUrgent = ev.priority == 'URGENT';
+    final accent = isUrgent ? const Color(0xFFDC2626) : const Color(0xFF0284C7);
+    final going = ev.myRsvpStatus == 'GOING';
+    final interested = ev.myRsvpStatus == 'INTERESTED';
+
+    return Container(
+      key: Key('domain_event_card_${widget.post.id}'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: cardSoft,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                isUrgent ? Icons.warning_amber_rounded : Icons.event_available_rounded,
+                color: accent,
+                size: 18,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      ev.locationLabel.isNotEmpty ? ev.locationLabel : 'Hoạt động cộng đồng SafeSolo',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: textPrimary, fontSize: 13, fontWeight: FontWeight.w800),
+                    ),
+                    if (ev.scheduledAt.isNotEmpty)
+                      Text(
+                        ev.scheduledAt,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w700),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  key: Key('rsvp_going_btn_${widget.post.id}'),
+                  onTap: widget.onToggleRsvp == null ? null : () => widget.onToggleRsvp!('GOING'),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: going ? const Color(0xFF10B981) : const Color(0xFF10B981).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      going ? '✓ Đã tham gia (${ev.goingCount})' : 'Tham gia (${ev.goingCount})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: going ? Colors.white : const Color(0xFF10B981),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: InkWell(
+                  key: Key('rsvp_interested_btn_${widget.post.id}'),
+                  onTap: widget.onToggleRsvp == null ? null : () => widget.onToggleRsvp!('INTERESTED'),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: interested ? accent : accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      interested ? '★ Quan tâm (${ev.interestedCount})' : 'Quan tâm (${ev.interestedCount})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: interested ? Colors.white : accent,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPollCard(
+    SocialPollAttachment poll,
+    bool isDark,
+    Color textPrimary,
+    Color textSecondary,
+    Color cardSoft,
+    Color borderColor,
+  ) {
+    return Container(
+      key: Key('poll_card_${widget.post.id}'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: cardSoft,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.poll_rounded, color: Color(0xFF6366F1), size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  poll.question,
+                  style: TextStyle(color: textPrimary, fontSize: 13, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...poll.options.map((opt) {
+            final selected = poll.myOptionId == opt.id;
+            final showPct = poll.totalVotes > 0;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: InkWell(
+                key: Key('poll_opt_${widget.post.id}_${opt.id}'),
+                onTap: widget.onVotePoll == null ? null : () => widget.onVotePoll!(opt.id),
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? const Color(0xFF6366F1).withValues(alpha: isDark ? 0.25 : 0.14)
+                        : (isDark ? const Color(0xFF1E293B) : Colors.white),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: selected ? const Color(0xFF6366F1) : borderColor,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              selected ? '✓ ${opt.label}' : opt.label,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: textPrimary,
+                                fontSize: 12,
+                                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (showPct) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              '${opt.percent}%',
+                              style: TextStyle(
+                                color: selected ? const Color(0xFF6366F1) : textSecondary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (showPct) ...[
+                        const SizedBox(height: 4),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: (opt.percent / 100.0).clamp(0.0, 1.0),
+                            minHeight: 4,
+                            backgroundColor: borderColor,
+                            valueColor: AlwaysStoppedAnimation(
+                              selected ? const Color(0xFF6366F1) : AppColors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+          Text(
+            '${poll.totalVotes} lượt bình chọn',
+            style: TextStyle(color: textSecondary, fontSize: 11),
           ),
         ],
       ),
@@ -1272,7 +1775,7 @@ class _SocialFooterButton extends StatelessWidget {
         onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(12),
         child: Ink(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(12),
@@ -1281,17 +1784,17 @@ class _SocialFooterButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (emoji != null)
-                Text(emoji!, style: const TextStyle(fontSize: 14))
+                Text(emoji!, style: const TextStyle(fontSize: 13))
               else if (icon != null)
-                Icon(icon, size: 16, color: fg),
-              const SizedBox(width: 4),
+                Icon(icon, size: 15, color: fg),
+              const SizedBox(width: 3),
               Flexible(
                 child: Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w700,
                     color: fg,
                   ),

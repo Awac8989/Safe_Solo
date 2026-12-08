@@ -27,10 +27,10 @@ class SocialFeedSection extends StatefulWidget {
   final List<SocialPostModel>? initialPosts;
 
   @override
-  State<SocialFeedSection> createState() => _SocialFeedSectionState();
+  State<SocialFeedSection> createState() => SocialFeedSectionState();
 }
 
-class _SocialFeedSectionState extends State<SocialFeedSection> {
+class SocialFeedSectionState extends State<SocialFeedSection> {
   CircleScope _scope = CircleScope.family;
   String _selectedCategory = 'ALL'; // ALL | MUSIC | VIDEO | RECIPE | NEWS | PHOTO | STATUS | SAVED
   bool _showSearch = false;
@@ -120,6 +120,34 @@ class _SocialFeedSectionState extends State<SocialFeedSection> {
           });
         }
       }
+      return;
+    }
+    if (eventName == 'social:post_poll_voted' && payload['poll'] is Map) {
+      final postId = (payload['postId'] ?? '').toString();
+      final idx = _remotePosts.indexWhere((p) => p.id == postId);
+      if (idx != -1) {
+        setState(() {
+          _remotePosts[idx] = _remotePosts[idx].copyWith(
+            poll: SocialPollAttachment.fromJson(
+              Map<String, dynamic>.from(payload['poll'] as Map),
+            ),
+          );
+        });
+      }
+      return;
+    }
+    if (eventName == 'social:post_rsvp_updated' && payload['domainEvent'] is Map) {
+      final postId = (payload['postId'] ?? '').toString();
+      final idx = _remotePosts.indexWhere((p) => p.id == postId);
+      if (idx != -1) {
+        setState(() {
+          _remotePosts[idx] = _remotePosts[idx].copyWith(
+            domainEvent: SocialDomainEventAttachment.fromJson(
+              Map<String, dynamic>.from(payload['domainEvent'] as Map),
+            ),
+          );
+        });
+      }
     }
   }
 
@@ -171,13 +199,21 @@ class _SocialFeedSectionState extends State<SocialFeedSection> {
     }
   }
 
-  Future<void> _openComposer(SocialPostCategory initialCategory) async {
+  Future<void> openComposerWithPrefill({
+    required SocialPostCategory initialCategory,
+    SocialActivityAttachment? activityCard,
+    SocialCheckinStoryAttachment? checkinStory,
+    String initialCaption = '',
+  }) async {
     final created = await SocialComposerSheet.show(
       context,
       initialCategory: initialCategory,
       initialVisibility: _scope == CircleScope.community
           ? SocialVisibility.community
           : SocialVisibility.friends,
+      initialActivityCard: activityCard,
+      initialCheckinStory: checkinStory,
+      initialCaption: initialCaption,
     );
     if (!mounted) return;
     if (created != null) {
@@ -191,6 +227,115 @@ class _SocialFeedSectionState extends State<SocialFeedSection> {
         icon: Icons.check_circle_rounded,
       );
     }
+  }
+
+  Future<void> _openComposer(SocialPostCategory initialCategory) {
+    return openComposerWithPrefill(initialCategory: initialCategory);
+  }
+
+  Future<void> _handleVotePoll(SocialPostModel post, String optionId) async {
+    final poll = post.poll;
+    if (poll == null) return;
+    // Optimistic local update (works smoothly offline & in widget tests)
+    final prevMyOpt = poll.myOptionId;
+    final newOpts = poll.options.map((o) {
+      int v = o.votes;
+      if (prevMyOpt == o.id && v > 0) v -= 1;
+      if (o.id == optionId) v += 1;
+      return SocialPollOption(id: o.id, label: o.label, votes: v, percent: 0);
+    }).toList();
+    final total = newOpts.fold<int>(0, (s, o) => s + o.votes);
+    final updatedLocal = post.copyWith(
+      poll: SocialPollAttachment(
+        question: poll.question,
+        totalVotes: total,
+        myOptionId: optionId,
+        options: newOpts
+            .map((o) => SocialPollOption(
+                  id: o.id,
+                  label: o.label,
+                  votes: o.votes,
+                  percent: total > 0 ? ((o.votes / total) * 100).round() : 0,
+                ))
+            .toList(),
+      ),
+    );
+    _replacePost(updatedLocal);
+
+    if (post.isLocalLegacy || post.id.startsWith('local_') || WatchSyncManager.kIsTesting) return;
+    final appProvider = context.read<AppProvider>();
+    try {
+      final remote = await SocialFeedService.instance.votePoll(
+        post.id,
+        optionId,
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      if (mounted) _replacePost(remote);
+    } catch (_) {}
+  }
+
+  Future<void> _handleToggleRsvp(SocialPostModel post, String status) async {
+    final ev = post.domainEvent;
+    if (ev == null) return;
+    final prev = ev.myRsvpStatus;
+    int going = ev.goingCount;
+    int interested = ev.interestedCount;
+    if (prev == 'GOING' && going > 0) going -= 1;
+    if (prev == 'INTERESTED' && interested > 0) interested -= 1;
+    final nextStatus = prev == status ? null : status;
+    if (nextStatus == 'GOING') going += 1;
+    if (nextStatus == 'INTERESTED') interested += 1;
+
+    _replacePost(
+      post.copyWith(
+        domainEvent: ev.copyWith(
+          goingCount: going,
+          interestedCount: interested,
+          myRsvpStatus: nextStatus,
+          clearMyRsvp: nextStatus == null,
+        ),
+      ),
+    );
+
+    if (post.isLocalLegacy || post.id.startsWith('local_') || WatchSyncManager.kIsTesting) return;
+    final appProvider = context.read<AppProvider>();
+    try {
+      final remote = await SocialFeedService.instance.toggleEventRsvp(
+        post.id,
+        nextStatus ?? 'NONE',
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      if (mounted) _replacePost(remote);
+    } catch (_) {}
+  }
+
+  Future<void> _handleRepost(SocialPostModel post) async {
+    final appProvider = context.read<AppProvider>();
+    _replacePost(post.copyWith(repostCount: post.repostCount + 1));
+    if (post.isLocalLegacy || post.id.startsWith('local_') || WatchSyncManager.kIsTesting) {
+      if (mounted) {
+        TopToast.show(context, message: '🔁 Đã đăng lại bài viết lên tường của bạn!', icon: Icons.repeat_rounded);
+      }
+      return;
+    }
+    try {
+      final created = await SocialFeedService.instance.repostPost(
+        post.id,
+        visibility: _scope == CircleScope.community
+            ? SocialVisibility.community
+            : SocialVisibility.friends,
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _remotePosts.removeWhere((p) => p.id == created.id);
+        _remotePosts.insert(0, created);
+      });
+      TopToast.show(context, message: '🔁 Đã chia sẻ lại lên SafeFeed!', icon: Icons.repeat_rounded);
+    } catch (_) {}
   }
 
   Future<void> _handleReact(SocialPostModel post, SocialReactionType type) async {
@@ -326,10 +471,13 @@ class _SocialFeedSectionState extends State<SocialFeedSection> {
 
     const categoryFilters = [
       ('ALL', 'Tất cả', '🌐'),
+      ('ACTIVITY', 'Hoạt động', '🏃'),
+      ('CHECKIN_STORY', 'Điểm danh', '✅'),
+      ('NEWS', 'Tin tức', '📰'),
+      ('SAFETY_TIP', 'An toàn', '🛡️'),
       ('MUSIC', 'Nhạc', '🎵'),
       ('VIDEO', 'Video', '🎬'),
       ('RECIPE', 'Nấu ăn', '🍳'),
-      ('NEWS', 'Tin tức', '📰'),
       ('PHOTO', 'Ảnh', '📷'),
       ('STATUS', 'Trạng thái', '✨'),
       ('SAVED', 'Đã lưu', '🔖'),
@@ -541,6 +689,28 @@ class _SocialFeedSectionState extends State<SocialFeedSection> {
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  _composerShortcut(
+                    key: const Key('shortcut_activity'),
+                    emoji: '🏃',
+                    label: 'Hoạt động',
+                    color: const Color(0xFFF97316),
+                    onTap: () => _openComposer(SocialPostCategory.activity),
+                    isDark: isDark,
+                  ),
+                  const SizedBox(width: 6),
+                  _composerShortcut(
+                    key: const Key('shortcut_safety_tip'),
+                    emoji: '🛡️',
+                    label: 'Sự kiện / An toàn',
+                    color: const Color(0xFFDC2626),
+                    onTap: () => _openComposer(SocialPostCategory.safetyTip),
+                    isDark: isDark,
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -582,6 +752,9 @@ class _SocialFeedSectionState extends State<SocialFeedSection> {
               ),
               onToggleBookmark: () => _handleBookmark(post),
               onShareToChat: () => SocialShareToChatSheet.show(context, post: post),
+              onVotePoll: post.poll != null ? (optId) => _handleVotePoll(post, optId) : null,
+              onToggleRsvp: post.domainEvent != null ? (st) => _handleToggleRsvp(post, st) : null,
+              onRepost: !post.isLocalLegacy ? () => _handleRepost(post) : null,
               onDelete: post.isMine ? () => _handleDelete(post) : null,
               onReport: !post.isMine ? () => _handleReport(post) : null,
             ),

@@ -84,6 +84,7 @@ const friendRoutes = require('./friendRoutes');
 const heroProRoutes = require('./heroProRoutes');
 const mlRoutes = require('./mlRoutes');
 const socialRoutes = require('./socialRoutes');
+const vitalityRoutes = require('./vitalityRoutes');
 const callRoutes = require('./callRoutes');
 const publicCommsRoutes = require('./publicCommsRoutes');
 const officialDocumentService = require('../services/officialDocumentService');
@@ -121,6 +122,7 @@ apiRouter.use('/friends', friendRoutes);
 apiRouter.use('/hero-pro', heroProRoutes);
 apiRouter.use('/ml', mlRoutes);
 apiRouter.use('/social', socialRoutes);
+apiRouter.use('/vitality', vitalityRoutes);
 apiRouter.use('/calls', callRoutes);
 
 // Nhóm 38: Xác thực công khai Văn bản Điện tử qua QR (không yêu cầu đăng nhập, tự che PII)

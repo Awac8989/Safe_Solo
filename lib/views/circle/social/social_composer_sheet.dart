@@ -18,15 +18,24 @@ class SocialComposerSheet extends StatefulWidget {
     super.key,
     this.initialCategory = SocialPostCategory.status,
     this.initialVisibility = SocialVisibility.friends,
+    this.initialActivityCard,
+    this.initialCheckinStory,
+    this.initialCaption = '',
   });
 
   final SocialPostCategory initialCategory;
   final SocialVisibility initialVisibility;
+  final SocialActivityAttachment? initialActivityCard;
+  final SocialCheckinStoryAttachment? initialCheckinStory;
+  final String initialCaption;
 
   static Future<SocialPostModel?> show(
     BuildContext context, {
     SocialPostCategory initialCategory = SocialPostCategory.status,
     SocialVisibility initialVisibility = SocialVisibility.friends,
+    SocialActivityAttachment? initialActivityCard,
+    SocialCheckinStoryAttachment? initialCheckinStory,
+    String initialCaption = '',
   }) {
     return showModalBottomSheet<SocialPostModel>(
       context: context,
@@ -35,6 +44,9 @@ class SocialComposerSheet extends StatefulWidget {
       builder: (_) => SocialComposerSheet(
         initialCategory: initialCategory,
         initialVisibility: initialVisibility,
+        initialActivityCard: initialActivityCard,
+        initialCheckinStory: initialCheckinStory,
+        initialCaption: initialCaption,
       ),
     );
   }
@@ -87,6 +99,25 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
   final TextEditingController _newsSourceCtrl = TextEditingController();
   String _newsImageUrl = '';
 
+  // Nhóm 51: Activity, Check-in Story, Safety Domain Event & Optional Poll
+  String _activityType = 'RUN';
+  final TextEditingController _actDistCtrl = TextEditingController();
+  final TextEditingController _actStepsCtrl = TextEditingController();
+  final TextEditingController _actMinCtrl = TextEditingController();
+  final TextEditingController _actAreaCtrl = TextEditingController();
+  SocialActivityAttachment? _prefilledActivity;
+  SocialCheckinStoryAttachment? _prefilledCheckin;
+
+  final TextEditingController _eventLocCtrl = TextEditingController();
+  final TextEditingController _eventTimeCtrl = TextEditingController();
+  String _eventPriority = 'INFO';
+
+  bool _attachPoll = false;
+  final TextEditingController _pollQuestionCtrl = TextEditingController();
+  final TextEditingController _pollOpt1Ctrl = TextEditingController();
+  final TextEditingController _pollOpt2Ctrl = TextEditingController();
+  final TextEditingController _pollOpt3Ctrl = TextEditingController();
+
   // Media attachments (photos / voice note)
   final List<String> _localImagePaths = [];
   RecordedAudioNote? _recordedVoice;
@@ -99,10 +130,13 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
 
   static const List<SocialPostCategory> _composerTabs = [
     SocialPostCategory.status,
+    SocialPostCategory.activity,
+    SocialPostCategory.checkinStory,
+    SocialPostCategory.safetyTip,
+    SocialPostCategory.news,
     SocialPostCategory.music,
     SocialPostCategory.video,
     SocialPostCategory.recipe,
-    SocialPostCategory.news,
   ];
 
   @override
@@ -112,6 +146,24 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
         ? SocialPostCategory.status
         : widget.initialCategory;
     _visibility = widget.initialVisibility;
+    if (widget.initialCaption.isNotEmpty) {
+      _captionCtrl.text = widget.initialCaption;
+    }
+    _prefilledActivity = widget.initialActivityCard;
+    if (_prefilledActivity != null) {
+      _activityType = _prefilledActivity!.activityType;
+      if (_prefilledActivity!.distanceKm > 0) {
+        _actDistCtrl.text = _prefilledActivity!.distanceKm.toStringAsFixed(2);
+      }
+      if (_prefilledActivity!.steps > 0) {
+        _actStepsCtrl.text = '${_prefilledActivity!.steps}';
+      }
+      if (_prefilledActivity!.durationSec > 0) {
+        _actMinCtrl.text = '${(_prefilledActivity!.durationSec / 60).ceil()}';
+      }
+      _actAreaCtrl.text = _prefilledActivity!.areaLabel;
+    }
+    _prefilledCheckin = widget.initialCheckinStory;
   }
 
   @override
@@ -136,6 +188,16 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
     _newsHeadlineCtrl.dispose();
     _newsSummaryCtrl.dispose();
     _newsSourceCtrl.dispose();
+    _actDistCtrl.dispose();
+    _actStepsCtrl.dispose();
+    _actMinCtrl.dispose();
+    _actAreaCtrl.dispose();
+    _eventLocCtrl.dispose();
+    _eventTimeCtrl.dispose();
+    _pollQuestionCtrl.dispose();
+    _pollOpt1Ctrl.dispose();
+    _pollOpt2Ctrl.dispose();
+    _pollOpt3Ctrl.dispose();
     super.dispose();
   }
 
@@ -415,6 +477,77 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
         );
       }
 
+      SocialActivityAttachment? activityCard;
+      if (_category == SocialPostCategory.activity) {
+        final dist = double.tryParse(_actDistCtrl.text.trim().replaceAll(',', '.')) ??
+            (_prefilledActivity?.distanceKm ?? 0);
+        final st = int.tryParse(_actStepsCtrl.text.trim()) ?? (_prefilledActivity?.steps ?? 0);
+        final mins = int.tryParse(_actMinCtrl.text.trim()) ??
+            ((_prefilledActivity?.durationSec ?? 0) ~/ 60);
+        final durSec = _prefilledActivity != null && _prefilledActivity!.durationSec > 0
+            ? _prefilledActivity!.durationSec
+            : mins * 60;
+        final pace = dist > 0.01 && durSec > 0
+            ? double.parse(((durSec / 60.0) / dist).toStringAsFixed(2))
+            : (_prefilledActivity?.avgPaceMinPerKm ?? 0);
+        activityCard = SocialActivityAttachment(
+          activityType: _activityType,
+          distanceKm: dist,
+          steps: st,
+          durationSec: durSec,
+          avgPaceMinPerKm: pace,
+          calories: _prefilledActivity?.calories ?? (dist * 58).round(),
+          avgHeartRate: _prefilledActivity?.avgHeartRate ?? 0,
+          areaLabel: _actAreaCtrl.text.trim(),
+          safetyShieldUsed: true,
+          workoutSessionId: _prefilledActivity?.workoutSessionId ?? '',
+        );
+      }
+
+      SocialCheckinStoryAttachment? checkinStory;
+      if (_category == SocialPostCategory.checkinStory) {
+        checkinStory = _prefilledCheckin ??
+            SocialCheckinStoryAttachment(
+              streakDays: appProvider.streak,
+              vitalityScore: 82,
+              stepsToday: appProvider.stepsToday,
+              stepGoal: 6000,
+              waterMl: 1250,
+              waterGoalMl: 2000,
+              moodLabel: strings.moodLabel(_mood),
+              energyLevel: 4,
+            );
+      }
+
+      SocialDomainEventAttachment? domainEvent;
+      if (_category == SocialPostCategory.safetyTip &&
+          (_eventLocCtrl.text.trim().isNotEmpty || _eventTimeCtrl.text.trim().isNotEmpty)) {
+        domainEvent = SocialDomainEventAttachment(
+          eventType: _eventPriority == 'URGENT' ? 'SAFETY_ALERT' : 'COMMUNITY_EVENT',
+          locationLabel: _eventLocCtrl.text.trim(),
+          scheduledAt: _eventTimeCtrl.text.trim(),
+          priority: _eventPriority,
+        );
+      }
+
+      SocialPollAttachment? poll;
+      if (_attachPoll && _pollQuestionCtrl.text.trim().isNotEmpty) {
+        final rawOpts = [
+          _pollOpt1Ctrl.text.trim(),
+          _pollOpt2Ctrl.text.trim(),
+          _pollOpt3Ctrl.text.trim(),
+        ].where((s) => s.isNotEmpty).toList();
+        if (rawOpts.length >= 2) {
+          poll = SocialPollAttachment(
+            question: _pollQuestionCtrl.text.trim(),
+            options: List.generate(
+              rawOpts.length,
+              (i) => SocialPollOption(id: 'opt_${i + 1}', label: rawOpts[i]),
+            ),
+          );
+        }
+      }
+
       final created = await SocialFeedService.instance.createPost(
         category: effectiveCategory,
         visibility: _visibility,
@@ -430,6 +563,10 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
         music: music,
         recipe: recipe,
         news: news,
+        activityCard: activityCard,
+        checkinStory: checkinStory,
+        domainEvent: domainEvent,
+        poll: poll,
         token: appProvider.authToken,
         userId: appProvider.user?.id,
       );
@@ -437,7 +574,73 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
       if (!mounted) return;
       Navigator.pop(context, created);
     } catch (e) {
-      // Offline graceful fallback for quick text status
+      // Offline graceful fallback so Nhóm 51 posts work smoothly even when Azure VM is stopped
+      if (_category == SocialPostCategory.activity ||
+          _category == SocialPostCategory.checkinStory ||
+          _category == SocialPostCategory.safetyTip ||
+          _attachPoll) {
+        final localPost = SocialPostModel(
+          id: 'local_social_${DateTime.now().millisecondsSinceEpoch}',
+          authorId: appProvider.user?.id ?? 'me',
+          authorName: appProvider.user?.name ?? 'Bạn',
+          category: _category,
+          visibility: _visibility,
+          content: caption.isNotEmpty ? caption : 'Chia sẻ hoạt động từ SafeSolo',
+          tags: _parseTags(),
+          activityCard: _category == SocialPostCategory.activity
+              ? SocialActivityAttachment(
+                  activityType: _activityType,
+                  distanceKm: double.tryParse(_actDistCtrl.text.trim().replaceAll(',', '.')) ??
+                      (_prefilledActivity?.distanceKm ?? 0),
+                  steps: int.tryParse(_actStepsCtrl.text.trim()) ?? (_prefilledActivity?.steps ?? 0),
+                  durationSec: _prefilledActivity?.durationSec ??
+                      ((int.tryParse(_actMinCtrl.text.trim()) ?? 20) * 60),
+                  avgPaceMinPerKm: _prefilledActivity?.avgPaceMinPerKm ?? 0,
+                  calories: _prefilledActivity?.calories ?? 180,
+                  areaLabel: _actAreaCtrl.text.trim(),
+                  safetyShieldUsed: true,
+                )
+              : null,
+          checkinStory: _category == SocialPostCategory.checkinStory
+              ? (_prefilledCheckin ??
+                  SocialCheckinStoryAttachment(
+                    streakDays: appProvider.streak,
+                    vitalityScore: 82,
+                    stepsToday: appProvider.stepsToday,
+                    moodLabel: strings.moodLabel(_mood),
+                  ))
+              : null,
+          domainEvent: _category == SocialPostCategory.safetyTip &&
+                  (_eventLocCtrl.text.trim().isNotEmpty || _eventTimeCtrl.text.trim().isNotEmpty)
+              ? SocialDomainEventAttachment(
+                  locationLabel: _eventLocCtrl.text.trim(),
+                  scheduledAt: _eventTimeCtrl.text.trim(),
+                  priority: _eventPriority,
+                )
+              : null,
+          poll: _attachPoll && _pollQuestionCtrl.text.trim().isNotEmpty
+              ? SocialPollAttachment(
+                  question: _pollQuestionCtrl.text.trim(),
+                  options: [
+                    _pollOpt1Ctrl.text.trim(),
+                    _pollOpt2Ctrl.text.trim(),
+                    _pollOpt3Ctrl.text.trim(),
+                  ]
+                      .where((s) => s.isNotEmpty)
+                      .toList()
+                      .asMap()
+                      .entries
+                      .map((en) => SocialPollOption(id: 'opt_${en.key + 1}', label: en.value))
+                      .toList(),
+                )
+              : null,
+          isMine: true,
+          createdAt: DateTime.now(),
+        );
+        if (!mounted) return;
+        Navigator.pop(context, localPost);
+        return;
+      }
       if (_category == SocialPostCategory.status && caption.isNotEmpty) {
         await appProvider.createCirclePost(
           message: caption,
@@ -593,6 +796,12 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
                 children: [
                   if (_category == SocialPostCategory.status)
                     _buildStatusSection(strings, isDark, textPrimary, textSecondary, cardSoft),
+                  if (_category == SocialPostCategory.activity)
+                    _buildActivitySection(textPrimary, textSecondary, cardSoft),
+                  if (_category == SocialPostCategory.checkinStory)
+                    _buildCheckinStorySection(textPrimary, textSecondary, cardSoft),
+                  if (_category == SocialPostCategory.safetyTip)
+                    _buildSafetyTipSection(textPrimary, textSecondary, cardSoft),
                   if (_category == SocialPostCategory.music)
                     _buildMusicSection(isDark, textPrimary, textSecondary, cardSoft),
                   if (_category == SocialPostCategory.video)
@@ -601,6 +810,48 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
                     _buildRecipeSection(isDark, textPrimary, textSecondary, cardSoft, borderColor),
                   if (_category == SocialPostCategory.news)
                     _buildNewsSection(isDark, textPrimary, textSecondary, cardSoft),
+
+                  const SizedBox(height: 10),
+                  // Optional Poll Attachment Toggle
+                  SwitchListTile.adaptive(
+                    key: const Key('composer_poll_toggle'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      '📊 Đính kèm Bình chọn nhanh (Poll)',
+                      style: TextStyle(color: textPrimary, fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    value: _attachPoll,
+                    onChanged: (v) => setState(() => _attachPoll = v),
+                  ),
+                  if (_attachPoll) ...[
+                    TextField(
+                      controller: _pollQuestionCtrl,
+                      style: TextStyle(color: textPrimary, fontSize: 13),
+                      decoration: const InputDecoration(
+                        labelText: 'Câu hỏi bình chọn',
+                        hintText: 'Cuối tuần này nhóm mình chạy ở đâu?',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _pollOpt1Ctrl,
+                      style: TextStyle(color: textPrimary, fontSize: 13),
+                      decoration: const InputDecoration(labelText: 'Lựa chọn 1'),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _pollOpt2Ctrl,
+                      style: TextStyle(color: textPrimary, fontSize: 13),
+                      decoration: const InputDecoration(labelText: 'Lựa chọn 2'),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _pollOpt3Ctrl,
+                      style: TextStyle(color: textPrimary, fontSize: 13),
+                      decoration: const InputDecoration(labelText: 'Lựa chọn 3 (tùy chọn)'),
+                    ),
+                  ],
 
                   const SizedBox(height: 12),
                   TextField(
@@ -653,6 +904,148 @@ class _SocialComposerSheetState extends State<SocialComposerSheet> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildActivitySection(Color textPrimary, Color textSecondary, Color cardSoft) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('🏃 Chạy bộ'),
+              selected: _activityType == 'RUN',
+              onSelected: (_) => setState(() => _activityType = 'RUN'),
+            ),
+            ChoiceChip(
+              label: const Text('🚶 Đi bộ'),
+              selected: _activityType == 'WALK',
+              onSelected: (_) => setState(() => _activityType = 'WALK'),
+            ),
+            ChoiceChip(
+              label: const Text('🚴 Đạp xe'),
+              selected: _activityType == 'CYCLE',
+              onSelected: (_) => setState(() => _activityType = 'CYCLE'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _actDistCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: TextStyle(color: textPrimary),
+                decoration: const InputDecoration(labelText: 'Quãng đường (km)', hintText: '5.2'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _actStepsCtrl,
+                keyboardType: TextInputType.number,
+                style: TextStyle(color: textPrimary),
+                decoration: const InputDecoration(labelText: 'Số bước', hintText: '6500'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _actMinCtrl,
+                keyboardType: TextInputType.number,
+                style: TextStyle(color: textPrimary),
+                decoration: const InputDecoration(labelText: 'Phút', hintText: '32'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _actAreaCtrl,
+          style: TextStyle(color: textPrimary),
+          decoration: const InputDecoration(
+            labelText: 'Khu vực tập luyện',
+            hintText: 'Công viên Gia Định / Bờ kè Thủ Dầu Một',
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCheckinStorySection(Color textPrimary, Color textSecondary, Color cardSoft) {
+    final s = _prefilledCheckin;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cardSoft,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '✅ Thẻ Nhật ký Điểm danh & Sức khỏe đính kèm',
+            style: TextStyle(color: textPrimary, fontSize: 13, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            s != null
+                ? '🔥 Chuỗi ${s.streakDays} ngày · ⚡ ${s.vitalityScore}/100 · 👟 ${s.stepsToday} bước · 💧 ${s.waterMl}ml'
+                : 'Tự động đính kèm chuỗi điểm danh và chỉ số sức khỏe hôm nay để gia đình an tâm.',
+            style: TextStyle(color: textSecondary, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSafetyTipSection(Color textPrimary, Color textSecondary, Color cardSoft) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('Sự kiện / Rủ chạy'),
+              selected: _eventPriority == 'INFO',
+              onSelected: (_) => setState(() => _eventPriority = 'INFO'),
+            ),
+            ChoiceChip(
+              label: const Text('Lưu ý an toàn'),
+              selected: _eventPriority == 'ADVISORY',
+              onSelected: (_) => setState(() => _eventPriority = 'ADVISORY'),
+            ),
+            ChoiceChip(
+              label: const Text('Cảnh báo khẩn'),
+              selected: _eventPriority == 'URGENT',
+              onSelected: (_) => setState(() => _eventPriority = 'URGENT'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _eventLocCtrl,
+          style: TextStyle(color: textPrimary),
+          decoration: const InputDecoration(
+            labelText: 'Địa điểm / Khu vực (có nút RSVP tham gia)',
+            hintText: 'Công viên Thủ Dầu Một · Tập huấn sơ cứu / Chạy 5km',
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _eventTimeCtrl,
+          style: TextStyle(color: textPrimary),
+          decoration: const InputDecoration(
+            labelText: 'Thời gian diễn ra (tùy chọn)',
+            hintText: '06:00 Chủ nhật tuần này',
+          ),
+        ),
+      ],
     );
   }
 

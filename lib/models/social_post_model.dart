@@ -1,6 +1,16 @@
 import '../core/providers/app_provider.dart';
 
-enum SocialPostCategory { status, photo, video, music, recipe, news }
+enum SocialPostCategory {
+  status,
+  photo,
+  video,
+  music,
+  recipe,
+  news,
+  activity,
+  checkinStory,
+  safetyTip,
+}
 
 enum SocialVisibility { friends, family, community }
 
@@ -21,6 +31,12 @@ extension SocialPostCategoryX on SocialPostCategory {
         return 'RECIPE';
       case SocialPostCategory.news:
         return 'NEWS';
+      case SocialPostCategory.activity:
+        return 'ACTIVITY';
+      case SocialPostCategory.checkinStory:
+        return 'CHECKIN_STORY';
+      case SocialPostCategory.safetyTip:
+        return 'SAFETY_TIP';
     }
   }
 
@@ -38,6 +54,12 @@ extension SocialPostCategoryX on SocialPostCategory {
         return 'Nấu ăn';
       case SocialPostCategory.news:
         return 'Tin tức';
+      case SocialPostCategory.activity:
+        return 'Hoạt động';
+      case SocialPostCategory.checkinStory:
+        return 'Điểm danh';
+      case SocialPostCategory.safetyTip:
+        return 'An toàn';
     }
   }
 
@@ -55,6 +77,12 @@ extension SocialPostCategoryX on SocialPostCategory {
         return '🍳';
       case SocialPostCategory.news:
         return '📰';
+      case SocialPostCategory.activity:
+        return '🏃';
+      case SocialPostCategory.checkinStory:
+        return '✅';
+      case SocialPostCategory.safetyTip:
+        return '🛡️';
     }
   }
 
@@ -70,6 +98,12 @@ extension SocialPostCategoryX on SocialPostCategory {
         return SocialPostCategory.recipe;
       case 'NEWS':
         return SocialPostCategory.news;
+      case 'ACTIVITY':
+        return SocialPostCategory.activity;
+      case 'CHECKIN_STORY':
+        return SocialPostCategory.checkinStory;
+      case 'SAFETY_TIP':
+        return SocialPostCategory.safetyTip;
       case 'STATUS':
       default:
         return SocialPostCategory.status;
@@ -458,6 +492,282 @@ class SocialLinkPreview {
   }
 }
 
+class SocialActivityAttachment {
+  const SocialActivityAttachment({
+    this.activityType = 'RUN',
+    this.distanceKm = 0,
+    this.steps = 0,
+    this.durationSec = 0,
+    this.avgPaceMinPerKm = 0,
+    this.calories = 0,
+    this.avgHeartRate = 0,
+    this.areaLabel = '',
+    this.safetyShieldUsed = true,
+    this.workoutSessionId = '',
+  });
+
+  final String activityType; // RUN | WALK | CYCLE
+  final double distanceKm;
+  final int steps;
+  final int durationSec;
+  final double avgPaceMinPerKm;
+  final int calories;
+  final int avgHeartRate;
+  final String areaLabel;
+  final bool safetyShieldUsed;
+  final String workoutSessionId;
+
+  bool get isEmpty => distanceKm <= 0 && steps <= 0 && durationSec <= 0 && areaLabel.isEmpty;
+
+  String get activityLabelVi {
+    switch (activityType.toUpperCase()) {
+      case 'WALK':
+        return 'Đi bộ nhanh';
+      case 'CYCLE':
+        return 'Đạp xe';
+      case 'RUN':
+      default:
+        return 'Chạy bộ';
+    }
+  }
+
+  String get formattedDuration {
+    final m = durationSec ~/ 60;
+    final s = durationSec % 60;
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  String get formattedPace {
+    if (avgPaceMinPerKm <= 0) return '--:--';
+    final w = avgPaceMinPerKm.floor();
+    final sec = ((avgPaceMinPerKm - w) * 60).round().clamp(0, 59);
+    return "$w'${sec.toString().padLeft(2, '0')}\"";
+  }
+
+  Map<String, dynamic> toJson() => {
+        'activityType': activityType,
+        'distanceKm': distanceKm,
+        'steps': steps,
+        'durationSec': durationSec,
+        'avgPaceMinPerKm': avgPaceMinPerKm,
+        'calories': calories,
+        'avgHeartRate': avgHeartRate,
+        'areaLabel': areaLabel,
+        'safetyShieldUsed': safetyShieldUsed,
+        'workoutSessionId': workoutSessionId,
+      };
+
+  factory SocialActivityAttachment.fromJson(Map<String, dynamic> json) {
+    return SocialActivityAttachment(
+      activityType: (json['activityType'] ?? 'RUN').toString().toUpperCase(),
+      distanceKm: (json['distanceKm'] as num?)?.toDouble() ?? 0,
+      steps: (json['steps'] as num?)?.toInt() ?? 0,
+      durationSec: (json['durationSec'] as num?)?.toInt() ?? 0,
+      avgPaceMinPerKm: (json['avgPaceMinPerKm'] as num?)?.toDouble() ?? 0,
+      calories: (json['calories'] as num?)?.toInt() ?? 0,
+      avgHeartRate: (json['avgHeartRate'] as num?)?.toInt() ?? 0,
+      areaLabel: (json['areaLabel'] ?? '').toString(),
+      safetyShieldUsed: json['safetyShieldUsed'] != false,
+      workoutSessionId: (json['workoutSessionId'] ?? '').toString(),
+    );
+  }
+}
+
+class SocialCheckinStoryAttachment {
+  const SocialCheckinStoryAttachment({
+    this.streakDays = 0,
+    this.vitalityScore = 0,
+    this.stepsToday = 0,
+    this.stepGoal = 6000,
+    this.waterMl = 0,
+    this.waterGoalMl = 2000,
+    this.moodLabel = '',
+    this.energyLevel = 4,
+  });
+
+  final int streakDays;
+  final int vitalityScore;
+  final int stepsToday;
+  final int stepGoal;
+  final int waterMl;
+  final int waterGoalMl;
+  final String moodLabel;
+  final int energyLevel;
+
+  bool get isEmpty => streakDays <= 0 && vitalityScore <= 0 && moodLabel.isEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'streakDays': streakDays,
+        'vitalityScore': vitalityScore,
+        'stepsToday': stepsToday,
+        'stepGoal': stepGoal,
+        'waterMl': waterMl,
+        'waterGoalMl': waterGoalMl,
+        'moodLabel': moodLabel,
+        'energyLevel': energyLevel,
+      };
+
+  factory SocialCheckinStoryAttachment.fromJson(Map<String, dynamic> json) {
+    return SocialCheckinStoryAttachment(
+      streakDays: (json['streakDays'] as num?)?.toInt() ?? 0,
+      vitalityScore: (json['vitalityScore'] as num?)?.toInt() ?? 0,
+      stepsToday: (json['stepsToday'] as num?)?.toInt() ?? 0,
+      stepGoal: (json['stepGoal'] as num?)?.toInt() ?? 6000,
+      waterMl: (json['waterMl'] as num?)?.toInt() ?? 0,
+      waterGoalMl: (json['waterGoalMl'] as num?)?.toInt() ?? 2000,
+      moodLabel: (json['moodLabel'] ?? '').toString(),
+      energyLevel: (json['energyLevel'] as num?)?.toInt() ?? 4,
+    );
+  }
+}
+
+class SocialDomainEventAttachment {
+  const SocialDomainEventAttachment({
+    this.eventType = 'COMMUNITY_EVENT',
+    this.locationLabel = '',
+    this.scheduledAt = '',
+    this.priority = 'INFO',
+    this.linkedHazardId = '',
+    this.goingCount = 0,
+    this.interestedCount = 0,
+    this.myRsvpStatus,
+  });
+
+  final String eventType;
+  final String locationLabel;
+  final String scheduledAt;
+  final String priority; // INFO | ADVISORY | URGENT
+  final String linkedHazardId;
+  final int goingCount;
+  final int interestedCount;
+  final String? myRsvpStatus; // GOING | INTERESTED | null
+
+  bool get isEmpty => eventType.isEmpty && locationLabel.isEmpty && scheduledAt.isEmpty;
+
+  SocialDomainEventAttachment copyWith({
+    int? goingCount,
+    int? interestedCount,
+    String? myRsvpStatus,
+    bool clearMyRsvp = false,
+  }) {
+    return SocialDomainEventAttachment(
+      eventType: eventType,
+      locationLabel: locationLabel,
+      scheduledAt: scheduledAt,
+      priority: priority,
+      linkedHazardId: linkedHazardId,
+      goingCount: goingCount ?? this.goingCount,
+      interestedCount: interestedCount ?? this.interestedCount,
+      myRsvpStatus: clearMyRsvp ? null : (myRsvpStatus ?? this.myRsvpStatus),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'eventType': eventType,
+        'locationLabel': locationLabel,
+        'scheduledAt': scheduledAt,
+        'priority': priority,
+        if (linkedHazardId.isNotEmpty) 'linkedHazardId': linkedHazardId,
+      };
+
+  factory SocialDomainEventAttachment.fromJson(Map<String, dynamic> json) {
+    return SocialDomainEventAttachment(
+      eventType: (json['eventType'] ?? '').toString(),
+      locationLabel: (json['locationLabel'] ?? '').toString(),
+      scheduledAt: (json['scheduledAt'] ?? '').toString(),
+      priority: (json['priority'] ?? 'INFO').toString().toUpperCase(),
+      linkedHazardId: (json['linkedHazardId'] ?? '').toString(),
+      goingCount: (json['goingCount'] as num?)?.toInt() ?? 0,
+      interestedCount: (json['interestedCount'] as num?)?.toInt() ?? 0,
+      myRsvpStatus: json['myRsvpStatus']?.toString(),
+    );
+  }
+}
+
+class SocialPollOption {
+  const SocialPollOption({
+    required this.id,
+    required this.label,
+    this.votes = 0,
+    this.percent = 0,
+  });
+
+  final String id;
+  final String label;
+  final int votes;
+  final int percent;
+
+  Map<String, dynamic> toJson() => {'id': id, 'label': label};
+
+  factory SocialPollOption.fromJson(Map<String, dynamic> json) {
+    return SocialPollOption(
+      id: (json['id'] ?? '').toString(),
+      label: (json['label'] ?? '').toString(),
+      votes: (json['votes'] as num?)?.toInt() ?? 0,
+      percent: (json['percent'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class SocialPollAttachment {
+  const SocialPollAttachment({
+    required this.question,
+    required this.options,
+    this.totalVotes = 0,
+    this.myOptionId,
+  });
+
+  final String question;
+  final List<SocialPollOption> options;
+  final int totalVotes;
+  final String? myOptionId;
+
+  bool get isEmpty => question.trim().isEmpty || options.length < 2;
+
+  Map<String, dynamic> toJson() => {
+        'question': question,
+        'options': options.map((o) => o.toJson()).toList(),
+      };
+
+  factory SocialPollAttachment.fromJson(Map<String, dynamic> json) {
+    final opts = (json['options'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((m) => SocialPollOption.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+    return SocialPollAttachment(
+      question: (json['question'] ?? '').toString(),
+      options: opts,
+      totalVotes: (json['totalVotes'] as num?)?.toInt() ?? 0,
+      myOptionId: json['myOptionId']?.toString(),
+    );
+  }
+}
+
+class SocialRepostAttachment {
+  const SocialRepostAttachment({
+    required this.postId,
+    required this.authorName,
+    this.category = '',
+    this.snippet = '',
+  });
+
+  final String postId;
+  final String authorName;
+  final String category;
+  final String snippet;
+
+  bool get isEmpty => postId.trim().isEmpty;
+
+  factory SocialRepostAttachment.fromJson(Map<String, dynamic> json) {
+    return SocialRepostAttachment(
+      postId: (json['postId'] ?? '').toString(),
+      authorName: (json['authorName'] ?? '').toString(),
+      category: (json['category'] ?? '').toString(),
+      snippet: (json['snippet'] ?? '').toString(),
+    );
+  }
+}
+
 class SocialPostModel {
   const SocialPostModel({
     required this.id,
@@ -477,6 +787,12 @@ class SocialPostModel {
     this.recipe,
     this.news,
     this.safetyBadge,
+    this.activityCard,
+    this.checkinStory,
+    this.domainEvent,
+    this.poll,
+    this.repostOf,
+    this.repostCount = 0,
     this.myReaction,
     this.reactionCounts = const {},
     this.reactionsCount = 0,
@@ -505,6 +821,12 @@ class SocialPostModel {
   final SocialRecipeAttachment? recipe;
   final SocialNewsAttachment? news;
   final SocialSafetyBadge? safetyBadge;
+  final SocialActivityAttachment? activityCard;
+  final SocialCheckinStoryAttachment? checkinStory;
+  final SocialDomainEventAttachment? domainEvent;
+  final SocialPollAttachment? poll;
+  final SocialRepostAttachment? repostOf;
+  final int repostCount;
   final SocialReactionType? myReaction;
   final Map<String, int> reactionCounts;
   final int reactionsCount;
@@ -523,6 +845,9 @@ class SocialPostModel {
     int? commentsCount,
     List<SocialCommentModel>? comments,
     bool? isBookmarked,
+    SocialPollAttachment? poll,
+    SocialDomainEventAttachment? domainEvent,
+    int? repostCount,
   }) {
     return SocialPostModel(
       id: id,
@@ -542,6 +867,12 @@ class SocialPostModel {
       recipe: recipe,
       news: news,
       safetyBadge: safetyBadge,
+      activityCard: activityCard,
+      checkinStory: checkinStory,
+      domainEvent: domainEvent ?? this.domainEvent,
+      poll: poll ?? this.poll,
+      repostOf: repostOf,
+      repostCount: repostCount ?? this.repostCount,
       myReaction: clearMyReaction ? null : (myReaction ?? this.myReaction),
       reactionCounts: reactionCounts ?? this.reactionCounts,
       reactionsCount: reactionsCount ?? this.reactionsCount,
@@ -575,6 +906,21 @@ class SocialPostModel {
     final rawBadge = json['safetyBadge'] is Map
         ? SocialSafetyBadge.fromJson(Map<String, dynamic>.from(json['safetyBadge'] as Map))
         : null;
+    final rawActivity = json['activityCard'] is Map
+        ? SocialActivityAttachment.fromJson(Map<String, dynamic>.from(json['activityCard'] as Map))
+        : null;
+    final rawCheckin = json['checkinStory'] is Map
+        ? SocialCheckinStoryAttachment.fromJson(Map<String, dynamic>.from(json['checkinStory'] as Map))
+        : null;
+    final rawEvent = json['domainEvent'] is Map
+        ? SocialDomainEventAttachment.fromJson(Map<String, dynamic>.from(json['domainEvent'] as Map))
+        : null;
+    final rawPoll = json['poll'] is Map
+        ? SocialPollAttachment.fromJson(Map<String, dynamic>.from(json['poll'] as Map))
+        : null;
+    final rawRepost = json['repostOf'] is Map
+        ? SocialRepostAttachment.fromJson(Map<String, dynamic>.from(json['repostOf'] as Map))
+        : null;
 
     return SocialPostModel(
       id: (json['id'] ?? json['_id'] ?? '').toString(),
@@ -597,6 +943,12 @@ class SocialPostModel {
       recipe: (rawRecipe != null && !rawRecipe.isEmpty) ? rawRecipe : null,
       news: (rawNews != null && !rawNews.isEmpty) ? rawNews : null,
       safetyBadge: (rawBadge != null && !rawBadge.isEmpty) ? rawBadge : null,
+      activityCard: (rawActivity != null && !rawActivity.isEmpty) ? rawActivity : null,
+      checkinStory: (rawCheckin != null && !rawCheckin.isEmpty) ? rawCheckin : null,
+      domainEvent: (rawEvent != null && !rawEvent.isEmpty) ? rawEvent : null,
+      poll: (rawPoll != null && !rawPoll.isEmpty) ? rawPoll : null,
+      repostOf: (rawRepost != null && !rawRepost.isEmpty) ? rawRepost : null,
+      repostCount: (json['repostCount'] as num?)?.toInt() ?? 0,
       myReaction: SocialReactionTypeX.fromApi(json['myReaction']?.toString()),
       reactionCounts: counts,
       reactionsCount: (json['reactionsCount'] as num?)?.toInt() ?? 0,

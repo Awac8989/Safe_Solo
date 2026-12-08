@@ -226,6 +226,52 @@ class SocialController {
       next(err);
     }
   }
+
+  async votePoll(req, res, next) {
+    try {
+      const userId = req.user.id;
+      const { postId } = req.params;
+      const optionId = req.body?.optionId || '';
+      const io = getIoFromReq(req);
+      const post = await socialService.votePoll(userId, postId, optionId, io);
+      res.json({ success: true, data: { post } });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async toggleEventRsvp(req, res, next) {
+    try {
+      const userId = req.user.id;
+      const { postId } = req.params;
+      const status = req.body?.status || 'GOING';
+      const io = getIoFromReq(req);
+      const post = await socialService.toggleEventRsvp(userId, postId, status, io);
+      res.json({ success: true, data: { post } });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async repostPost(req, res, next) {
+    try {
+      const userId = req.user.id;
+      const { postId } = req.params;
+      const io = getIoFromReq(req);
+      const post = await socialService.repostPost(
+        userId,
+        postId,
+        {
+          comment: req.body?.comment || '',
+          visibility: req.body?.visibility || 'FRIENDS',
+        },
+        io,
+      );
+      res.status(201).json({ success: true, data: { post } });
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 module.exports = new SocialController();

@@ -179,6 +179,10 @@ class SocialFeedService {
     SocialRecipeAttachment? recipe,
     SocialNewsAttachment? news,
     SocialSafetyBadge? safetyBadge,
+    SocialActivityAttachment? activityCard,
+    SocialCheckinStoryAttachment? checkinStory,
+    SocialDomainEventAttachment? domainEvent,
+    SocialPollAttachment? poll,
     String? token,
     String? userId,
   }) async {
@@ -196,6 +200,13 @@ class SocialFeedService {
       if (news != null && !news.isEmpty) 'news': news.toJson(),
       if (safetyBadge != null && !safetyBadge.isEmpty)
         'safetyBadge': safetyBadge.toJson(),
+      if (activityCard != null && !activityCard.isEmpty)
+        'activityCard': activityCard.toJson(),
+      if (checkinStory != null && !checkinStory.isEmpty)
+        'checkinStory': checkinStory.toJson(),
+      if (domainEvent != null && !domainEvent.isEmpty)
+        'domainEvent': domainEvent.toJson(),
+      if (poll != null && !poll.isEmpty) 'poll': poll.toJson(),
     };
     final res = await _client.post(
       uri,
@@ -313,5 +324,75 @@ class SocialFeedService {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('Không thể gửi báo cáo (${res.statusCode})');
     }
+  }
+
+  Future<SocialPostModel> votePoll(
+    String postId,
+    String optionId, {
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/social/posts/$postId/poll-vote');
+    final res = await _client.post(
+      uri,
+      headers: _headers(token: token, userId: userId),
+      body: jsonEncode({'optionId': optionId}),
+    );
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final postMap = Map<String, dynamic>.from(
+        (decoded['data'] as Map?)?['post'] as Map? ?? const {},
+      );
+      return SocialPostModel.fromJson(postMap);
+    }
+    throw Exception('Không thể bình chọn (${res.statusCode})');
+  }
+
+  Future<SocialPostModel> toggleEventRsvp(
+    String postId,
+    String status, {
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/social/posts/$postId/rsvp');
+    final res = await _client.post(
+      uri,
+      headers: _headers(token: token, userId: userId),
+      body: jsonEncode({'status': status}),
+    );
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final postMap = Map<String, dynamic>.from(
+        (decoded['data'] as Map?)?['post'] as Map? ?? const {},
+      );
+      return SocialPostModel.fromJson(postMap);
+    }
+    throw Exception('Không thể cập nhật tham gia (${res.statusCode})');
+  }
+
+  Future<SocialPostModel> repostPost(
+    String sourcePostId, {
+    String comment = '',
+    SocialVisibility visibility = SocialVisibility.friends,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/social/posts/$sourcePostId/repost');
+    final res = await _client.post(
+      uri,
+      headers: _headers(token: token, userId: userId),
+      body: jsonEncode({
+        'comment': comment.trim(),
+        'visibility': visibility.apiValue,
+      }),
+    );
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final postMap = Map<String, dynamic>.from(
+        (decoded['data'] as Map?)?['post'] as Map? ?? const {},
+      );
+      return SocialPostModel.fromJson(postMap);
+    }
+    throw Exception('Không thể đăng lại bài viết (${res.statusCode})');
   }
 }

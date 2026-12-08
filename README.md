@@ -6,8 +6,8 @@
 <p align="center">
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com"><img src="https://img.shields.io/badge/☁️_Azure_Web_Admin_TOC-LIVE_24%2F7-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white" alt="Azure Live 24/7" /></a>
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com/api/health"><img src="https://img.shields.io/badge/⚡_Backend_API_Health-HTTP_200_OK-10B981?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Azure API Health" /></a>
-  <a href="https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk"><img src="https://img.shields.io/badge/📱_Tải_APK_Android_(Azure)-48.31_MB-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
-  <img src="https://img.shields.io/badge/🧪_Automated_Tests-545%2F545_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="545/545 Tests Pass" />
+  <a href="https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk"><img src="https://img.shields.io/badge/📱_Tải_APK_Android_(Azure)-48.56_MB-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
+  <img src="https://img.shields.io/badge/🧪_Automated_Tests-553%2F553_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="553/553 Tests Pass" />
 </p>
 
 <p align="center">
@@ -28,8 +28,8 @@ Các gói cài đặt **Release APK** dưới đây đã được biên dịch t
 
 | Gói cài đặt (`releases/`) | Thiết bị tương thích | Dung lượng | Tải trực tiếp | Mã kiểm tra `SHA-256` (16 ký tự đầu) |
 | :--- | :--- | :---: | :---: | :--- |
-| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **48,31 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `16C0C82F77530F2B` |
-| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **40,03 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `2D9EB3F4102A25F1` |
+| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **48,56 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `D554AF498BDD807E` |
+| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **40,30 MB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `837229D2E7D4B6BA` |
 
 > [!TIP]
 > **Hướng dẫn cài đặt nhanh trên điện thoại Android (3 bước):**
@@ -127,7 +127,7 @@ SafeSolo áp dụng kiến trúc phân tầng **Edge-First Autonomous Detection 
 
 ### 🌟 08 Điểm nổi bật về Kỹ thuật & Pháp lý Thực tiễn
 1. **Phát hiện Tự động tại Thiết bị Biên (Edge TinyML + DSP + Bộ lọc 5 tầng `PhoneMotionGuard`):** Giám sát liên tục PPG và 3-Axis IMU từ Galaxy Watch 5 / điện thoại; tách biệt hoàn toàn đường cảm biến Watch vs Điện thoại, chống báo té ngã giả khi lắc nhẹ (bộ lọc dao động nhịp điệu + rơi tự do + đổi góc ≥ 45° + bất động ≥ 80% + hiệu chuẩn lắc 1–5 + ML-1 tự hủy), nhận diện nhịp tim nguy kịch (`BPM < 45` hoặc `> 130`), tụt oxy máu (`SpO₂ < 90%`) và HRV/AFib sớm.
-2. **Điểm danh Sinh tồn 7 Cơ chế, SafeCall Video HD 2.0, SafeMessenger 3.0 Next-Gen & `SafeFeed`:** Gọi video siêu nét **WebRTC phần cứng H.264 (`HD 720p / Full HD 1080p @ 30fps`)** + dự phòng **Camera2 HD 1-Pass**; **SafeMessenger 3.0 Next-Gen** tích hợp **Chuỗi ngày trò chuyện (`🔥 Chat Streak` UTC+7, cột mốc `3/7/14/30/60/100/365`, cảnh báo `⌛` & Khiên đóng băng `🛡️` 1 lần/tháng, bản đồ nhiệt 28 ngày)**, **Lịch sử & Kho Lưu trữ 4 tab** *(Ảnh & Video, Video chia sẻ, Liên kết, Theo ngày)*, tìm kiếm tiếng Việt không dấu, ghim tối đa 5 tin nhắn, vuốt trả lời, 7 cảm xúc Emoji, sửa/thu hồi, trạng thái *Đang nhập* & *Đã xem*, **5 chủ đề Sáng/Tối**, **Ghi chú trạng thái 24h (Active Notes)** và **Chia sẻ Video/Link đa ứng dụng Native Android (`ACTION_SEND`)** từ TikTok, YouTube/Shorts, Facebook/Instagram Reels & Thư viện (có bảo vệ khi bật Máy tính ẩn); cùng **Tương tác Gia đình 1 chạm** và mạng xã hội mini **SafeFeed**.
+2. **Điểm danh Sinh tồn 7 Cơ chế, SafeVitality Pro & Đấu trường Chạy (`SafeRun Arena`), SafeCall HD 2.0, SafeMessenger 3.0 & `SafeFeed 2.0`:** Gọi video siêu nét **WebRTC phần cứng H.264 (`HD 720p / Full HD 1080p @ 30fps`)**; **SafeVitality Pro (Samsung Health × Xiaomi Mi Fitness style)** với **Điểm Năng lượng 0–100**, **3 Vòng Hoạt động Cầu vồng**, biểu đồ bước chân 24h, **Smart Check-in Pro 2.0** (bản đồ nhiệt 7 ngày, tâm trạng & năng lượng 1–5), **Bento Sức khỏe** (Uống nước `+250ml`, BioActive Watch 5 đo 30s, Giấc ngủ, Tủ thuốc), **Buồng lái Tập luyện Trực tiếp** (Chạy/Đi bộ/Đạp xe + SOS an toàn) & **Đấu trường Thi đấu Chạy** (Bảng xếp hạng tuần Top 1–3, tạo cuộc đua Bước/Km/Hợp lực gia đình, chống gian lận cadence/speed, cổ vũ realtime); **SafeMessenger 3.0 Next-Gen** (Chuỗi ngày `🔥 Chat Streak` + `🛡️ Freeze`, Kho Lưu trữ 4 tab, Chia sẻ Video đa ứng dụng `ACTION_SEND`, Ghi chú 24h, 5 chủ đề); và **SafeFeed 2.0** (Mạng xã hội chia sẻ *Hoạt động thể thao*, *Nhật ký Điểm danh*, *Tin tức & Sự kiện An toàn* kèm **Poll bình chọn**, **RSVP Tham gia** và **Đăng lại Repost**).
 3. **Kích hoạt Khẩn cấp Đa phương thức, Máy tính Ẩn 2.0 (Tự đặt PIN + Khôi phục OTP Gmail/Vân tay) & Chống Cưỡng ép:** SOS 1 chạm, lắc máy (*Shake-to-SOS*), khẩu lệnh (*Keyword Spotting*), máy tính bỏ túi ngụy trang (*Stealth Calculator 2.0*) bắt buộc người dùng tự đặt mã PIN riêng 4–8 chữ số (băm `bcrypt`, xóa hoàn toàn mã mặc định `1909`), hỗ trợ khôi phục khi quên qua **Mã OTP 6 chữ số Gmail** (kênh chính) & **Vân tay / Khóa màn hình máy** (dự phòng ngoại tuyến), cùng **Duress PIN** phát báo động câm không để lại dấu vết trên màn hình nạn nhân.
 4. **Mạng lưới Hiệp sĩ 6 Ngạch KYC & Giao tiếp SBAR:** Định vị 2dsphere Haversine trong bán kính 1–5 km, khóa phiên nguyên tử (*Atomic Lock*) ngăn xung đột nhận ca, dẫn đường Waze/Google Maps và bàn giao hồ sơ lâm sàng chuẩn **SBAR** qua mã QR cho đội 115.
 5. **Trung tâm Điều hành Web Admin TOC Bán Tự Động (HITL):** Đếm ngược an toàn 30 giây (*Grace Period*), bộ lọc cảnh báo giả, chế độ sự cố hàng loạt (*MCI*), Trợ lý AI Copilot (Gemini RAG) và xuất Công văn chuyển giao pháp lý A4 ký số HMAC-SHA256.
@@ -163,9 +163,9 @@ Toàn bộ pipeline huấn luyện và tái lập thực nghiệm nằm tại [`
 
 | Hạng mục kiểm chứng | Phạm vi thực hiện | Kết quả đo đạc thực tế |
 | :--- | :--- | :--- |
-| **Kiểm thử Flutter Mobile & Wear OS** | `flutter test` (73 tệp kiểm thử — Sáng/Tối & 360dp) | **414 / 414 PASS (100%)** |
-| **Kiểm thử Backend API, Bảo mật & Workers** | `cd backend && npm test` (22 bộ `nhom29`–`nhom50`) | **131 / 131 PASS (100%)** |
-| **Tổng hợp Kiểm thử Tự động Toàn hệ thống** | Flutter + Backend | **545 / 545 PASS (100%)** |
+| **Kiểm thử Flutter Mobile & Wear OS** | `flutter test` (74 tệp kiểm thử — Sáng/Tối & 360dp) | **417 / 417 PASS (100%)** |
+| **Kiểm thử Backend API, Bảo mật & Workers** | `cd backend && npm test` (23 bộ `nhom29`–`nhom51`) | **136 / 136 PASS (100%)** |
+| **Tổng hợp Kiểm thử Tự động Toàn hệ thống** | Flutter + Backend | **553 / 553 PASS (100%)** |
 | **Build Production Cổng Web Admin TOC** | `cd web-admin && npm run build` | **2.792 modules — 0 lỗi TypeScript** |
 | **Kiểm thử Chịu tải Máy chủ (Grafana k6)** | `backend/tests/k6/` (100 người dùng ảo đồng thời) | **p95 = 84,5 ms • Tỷ lệ lỗi = 0%** |
 | **Độ trễ Đồng bộ E2E & Edge TinyML** | Galaxy Watch 5 → Mobile → Azure → Web Admin TOC | **~84 ms E2E • Edge ML F1 = 96,52%** |
@@ -224,10 +224,10 @@ flutter run -d <wear-os-device-id> --route /wear-os
 
 ### 4. Chạy Toàn bộ Bộ Kiểm thử Tự động
 ```bash
-# 1. Kiểm thử 414 ca Flutter Mobile & Wear OS:
+# 1. Kiểm thử 417 ca Flutter Mobile & Wear OS:
 flutter test
 
-# 2. Kiểm thử 131 ca Backend (22 bộ Nhóm 29–50):
+# 2. Kiểm thử 136 ca Backend (23 bộ Nhóm 29–51):
 cd backend && npm test
 
 # 3. Kiểm tra Build Production Web Admin:
@@ -245,22 +245,22 @@ SafeSolo/
 ├── assets/models/                          # 03 mô hình Edge TinyML (.tflite) & metadata JSON (ML-0, ML-1, ML-2)
 ├── azure/                                  # Hạ tầng Azure 24/7 (Bicep IaC, Caddy HTTPS, Docker Compose, Backup script)
 ├── backend/                                # Máy chủ Cloud Node.js 20 / Express 4.22 / Socket.IO 4.8 / BullMQ
-│   ├── src/models/                         # 51 Mongoose Schemas (chỉ mục 2dsphere & TTL 24h Notes)
-│   ├── src/routes/                         # 34 phân hệ REST API (525+ endpoints, gồm SafeMessenger 3.0 & WebRTC ICE)
-│   ├── src/services/                       # 57 dịch vụ nghiệp vụ (AES-256-GCM, 8 Lá chắn, Chat Streak, oEmbed, SoloCare AI 4.0)
+│   ├── src/models/                         # 53 Mongoose Schemas (chỉ mục 2dsphere, TTL 24h Notes, WorkoutSession & RunningChallenge)
+│   ├── src/routes/                         # 35 phân hệ REST API (538+ endpoints, gồm SafeVitality Pro, SafeFeed 2.0 & SafeMessenger 3.0)
+│   ├── src/services/                       # 58 dịch vụ nghiệp vụ (AES-256-GCM, 8 Lá chắn, Vitality/Anti-Cheat, Chat Streak, SoloCare AI 4.0)
 │   ├── src/ml/                             # Bộ suy luận Cloud ML (ML-3, ML-4, ML-5)
 │   ├── src/workers/                        # 04 Background Workers: deadmanWorker, dispatchWorker, duressWorker, certWatchdog
 │   ├── scripts/                            # 06 script seed dữ liệu & di trú MongoDB / Azure Blob
-│   └── tests/                              # 22 bộ kiểm thử tự động (nhom29..nhom50) + kịch bản chịu tải Grafana k6
+│   └── tests/                              # 23 bộ kiểm thử tự động (nhom29..nhom51) + kịch bản chịu tải Grafana k6
 ├── docs/                                   # Hồ sơ nộp Khóa luận Tốt nghiệp chính thức
 │   ├── 02_Đoàn Minh Quân_D22KTPM03.docx        # Báo cáo Khóa luận Tốt nghiệp (199 trang, chuẩn TDMU)
 │   └── 02_Đoàn Minh Quân_D22KTPM03_Slide.pptx  # Slide Thuyết trình Bảo vệ (15 trang, tông xanh biển TDMU)
 ├── lib/                                    # Mã nguồn ứng dụng Flutter (Mobile App + Wear OS 4 Galaxy Watch 5)
 ├── releases/                               # Gói cài đặt Release APK kết nối sẵn máy chủ Azure 24/7
-│   ├── SafeSolo-v1.0.0-Azure-arm64-v8a.apk     # Bản 64-bit cho điện thoại Android (48,31 MB — Khuyến nghị)
-│   └── SafeSolo-v1.0.0-Azure-armeabi-v7a.apk   # Bản 32-bit cho Wear OS Galaxy Watch 5 & thiết bị cũ (40,03 MB)
+│   ├── SafeSolo-v1.0.0-Azure-arm64-v8a.apk     # Bản 64-bit cho điện thoại Android (48,56 MB — Khuyến nghị)
+│   └── SafeSolo-v1.0.0-Azure-armeabi-v7a.apk   # Bản 32-bit cho Wear OS Galaxy Watch 5 & thiết bị cũ (40,30 MB)
 ├── scripts/                                # Pipeline huấn luyện 6 mô hình ML (scripts/ml/), sinh Test Cases & Demo orchestrator
-├── test/                                   # 73 tệp kiểm thử tự động Flutter (414/414 PASS)
+├── test/                                   # 74 tệp kiểm thử tự động Flutter (417/417 PASS)
 ├── web-admin/                              # Cổng Điều hành Web Admin TOC (React 19, TanStack Start, MapLibre GL)
 ├── START_DEMO_KHOALUAN.bat                 # Khởi chạy nhanh toàn bộ sân khấu Demo 3 thiết bị + Web Admin TOC
 ├── CAI_DAT_VA_CHAY_DEMO.bat                # Build/cài APK & cấp quyền tự động cho thiết bị thật qua ADB

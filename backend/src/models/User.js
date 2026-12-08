@@ -486,6 +486,30 @@ const UserSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    dailyWaterGoalMl: { type: Number, default: 2000, min: 500, max: 6000 },
+    hydrationHistory: {
+      type: [
+        {
+          dayKey: { type: String, required: true },
+          waterMl: { type: Number, default: 0, min: 0 },
+          cups: { type: Number, default: 0, min: 0 },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
+    sleepFeedbackHistory: {
+      type: [
+        {
+          dayKey: { type: String, required: true },
+          quality: { type: String, enum: ['GREAT', 'OK', 'TIRED'], default: 'OK' },
+          hoursEstimate: { type: Number, default: 0, min: 0, max: 24 },
+          note: { type: String, default: '', maxlength: 200 },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,
