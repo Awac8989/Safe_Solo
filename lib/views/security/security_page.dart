@@ -5,6 +5,7 @@ import '../../core/app_strings.dart';
 import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/app_shell.dart';
+import 'widgets/stealth_pin_setup_sheet.dart';
 
 class SecurityPage extends StatefulWidget {
   const SecurityPage({super.key});
@@ -17,8 +18,6 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
   late TabController _tabController;
 
   // PIN & Stealth State
-  final _realPinController = TextEditingController();
-  final _duressPinController = TextEditingController();
   bool _stealthMode = false;
   int _autoWipeDays = 0;
 
@@ -37,8 +36,6 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
     final security = context.read<AppProvider>().security;
-    _realPinController.text = security.realPin;
-    _duressPinController.text = security.duressPin;
     _stealthMode = security.stealthMode;
     _autoWipeDays = security.autoWipeDays;
     _loadSessions();
@@ -47,8 +44,6 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
   @override
   void dispose() {
     _tabController.dispose();
-    _realPinController.dispose();
-    _duressPinController.dispose();
     super.dispose();
   }
 
@@ -850,60 +845,192 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
   }
 
   Widget _buildPinVaultTab(AppStrings strings) {
+    final provider = context.watch<AppProvider>();
+    final security = provider.security;
+    final maskedGmail = provider.maskedRecoveryGmail;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? AppDarkColors.surfaceElevated : AppColors.surface;
+    final borderCol = isDark ? AppDarkColors.border : AppColors.border;
+    final textPri = AppTheme.textPrimary(context);
+    final textSec = AppTheme.textSecondary(context);
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         Text(
-          strings.text('Mã PIN khẩn cấp & Két sắt ngụy trang', 'Emergency PIN & Stealth Vault'),
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+          strings.text('Mã PIN Máy tính ẩn & Két sắt sinh tử', 'Stealth Calculator & Vault PIN'),
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: textPri),
         ),
         const SizedBox(height: 6),
         Text(
           strings.text(
-            'Lưu ý: PIN giả có thể dùng để mở app trong tình huống bị ép buộc, app sẽ tự động hiển thị máy tính Casio vô hại.',
-            'Note: Duress PIN opens a harmless calculator interface when you are coerced.',
+            'Tự đặt mật khẩu 4–8 chữ số của riêng bạn để mở lại SafeSolo từ Máy tính ẩn. Không còn mã mặc định — quên mật khẩu khôi phục ngay qua Gmail hoặc Vân tay.',
+            'Set your own 4–8 digit PIN to unlock SafeSolo from the disguised calculator. Forgot PIN? Recover via Gmail OTP or Biometrics.',
           ),
-          style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
-        ),
-        const SizedBox(height: 20),
-        TextFormField(
-          controller: _realPinController,
-          decoration: InputDecoration(
-            labelText: strings.text('PIN thật', 'Real PIN'),
-            border: const OutlineInputBorder(),
-            prefixIcon: const Icon(Icons.pin_rounded),
-            hintText: strings.text(
-              'PIN để mở thông tin thật',
-              'PIN to open real SafeSolo data',
-            ),
-          ),
-          obscureText: true,
+          style: TextStyle(color: textSec, fontSize: 13),
         ),
         const SizedBox(height: 16),
-        TextFormField(
-          controller: _duressPinController,
-          decoration: InputDecoration(
-            labelText: strings.text('PIN giả (Ngụy trang)', 'Duress PIN (Covert)'),
-            border: const OutlineInputBorder(),
-            prefixIcon: const Icon(Icons.shield_outlined),
-            hintText: strings.text(
-              'PIN giả để kích hoạt chế độ ngụy trang',
-              'Covert PIN triggering calculator stealth mode',
-            ),
+
+        // Thẻ trạng thái PIN & kênh khôi phục
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: borderCol),
           ),
-          obscureText: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: (security.hasCustomPin ? const Color(0xFF10B981) : AppColors.warning)
+                          .withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      security.hasCustomPin ? Icons.verified_user_rounded : Icons.lock_clock_outlined,
+                      color: security.hasCustomPin ? const Color(0xFF10B981) : AppColors.warning,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          security.hasCustomPin
+                              ? strings.text('Đã thiết lập mã PIN riêng', 'Custom PIN configured')
+                              : strings.text('Chưa đặt mã PIN riêng', 'No custom PIN yet'),
+                          style: AppTextStyles.bodyStrong.copyWith(color: textPri),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          security.hasDuressPin
+                              ? strings.text('Đã cài mã PIN khẩn bí mật (gửi SOS ngầm)', 'Covert duress PIN enabled')
+                              : strings.text('Chưa cài mã PIN khẩn bí mật (tùy chọn)', 'No covert duress PIN set'),
+                          style: AppTextStyles.caption.copyWith(color: textSec),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (security.pinHint.trim().isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '${strings.text('Gợi ý nhớ PIN', 'PIN hint')}: ${security.pinHint}',
+                  style: AppTextStyles.caption.copyWith(color: textSec),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  const Icon(Icons.mark_email_read_outlined, color: Color(0xFF0284C7), size: 17),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      maskedGmail.isNotEmpty
+                          ? strings.text(
+                              'Gmail khôi phục OTP: $maskedGmail',
+                              'Recovery Gmail OTP: $maskedGmail',
+                            )
+                          : strings.text(
+                              'Chưa gắn Gmail — hỗ trợ mở bằng Vân tay / Khóa máy',
+                              'No Gmail linked — offline device lock supported',
+                            ),
+                      style: AppTextStyles.caption.copyWith(color: textSec),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  key: const Key('security_setup_pin_btn'),
+                  onPressed: () async {
+                    final saved = await showStealthPinSetupSheet(context);
+                    if (saved && mounted) {
+                      setState(() {
+                        _stealthMode = context.read<AppProvider>().security.stealthMode;
+                      });
+                    }
+                  },
+                  icon: const Icon(Icons.pin_rounded, size: 18),
+                  label: Text(
+                    security.hasCustomPin
+                        ? strings.text('Đổi mã PIN & Cài đặt khôi phục', 'Change PIN & Recovery Settings')
+                        : strings.text('Đặt mã PIN riêng ngay', 'Set Custom PIN Now'),
+                  ),
+                ),
+              ),
+              if (security.hasCustomPin) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const Key('security_recover_pin_btn'),
+                    onPressed: () async {
+                      final recovered = await showStealthGmailRecoverySheet(context);
+                      if (recovered && mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              strings.text(
+                                'Đã khôi phục và đặt lại mã PIN mới thành công!',
+                                'PIN successfully reset!',
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.mark_email_unread_outlined, size: 18),
+                    label: Text(
+                      strings.text('Quên mã PIN? Khôi phục qua Gmail / Vân tay', 'Forgot PIN? Recover via Gmail / Biometrics'),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
+
         const SizedBox(height: 16),
         SwitchListTile(
-          title: Text(strings.text('Chế độ ẩn danh', 'Stealth mode')),
+          key: const Key('security_stealth_switch'),
+          title: Text(strings.text('Chế độ ẩn danh (Máy tính)', 'Stealth mode (Calculator)')),
           subtitle: Text(
-            strings.text(
-              'Rút gọn giao diện khi mở app từ màn hình nguỵ trang.',
-              'Keeps disguised interface when opening the app.',
-            ),
+            security.hasCustomPin
+                ? strings.text(
+                    'Ngụy trang thành máy tính bỏ túi — gõ PIN của bạn + "=" để mở lại.',
+                    'Disguises app as a calculator — enter your PIN + "=" to unlock.',
+                  )
+                : strings.text(
+                    'Cần đặt mã PIN riêng trước khi bật Máy tính ẩn.',
+                    'Requires setting your custom PIN before activation.',
+                  ),
           ),
           value: _stealthMode,
-          onChanged: (value) => setState(() => _stealthMode = value),
+          onChanged: (value) async {
+            if (value && !context.read<AppProvider>().security.hasCustomPin) {
+              final activated = await showStealthPinSetupSheet(
+                context,
+                activateStealthAfterSave: true,
+              );
+              if (activated && mounted) {
+                setState(() => _stealthMode = true);
+                Navigator.pushNamedAndRemoveUntil(context, '/stealth', (_) => false);
+              }
+              return;
+            }
+            setState(() => _stealthMode = value);
+          },
         ),
         const Divider(),
         ListTile(
@@ -916,25 +1043,35 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
           trailing: const Icon(Icons.chevron_right),
           onTap: () => _showAutoWipeDialog(context),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Colors.blue.shade50,
+            color: (isDark ? const Color(0xFF0C4A6E) : Colors.blue.shade50)
+                .withValues(alpha: isDark ? 0.35 : 1.0),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.blue.shade200),
+            border: Border.all(
+              color: isDark ? const Color(0xFF0284C7) : Colors.blue.shade200,
+            ),
           ),
           child: Row(
             children: [
-              Icon(Icons.info_outline_rounded, color: Colors.blue.shade700, size: 22),
+              Icon(
+                Icons.info_outline_rounded,
+                color: isDark ? const Color(0xFF38BDF8) : Colors.blue.shade700,
+                size: 22,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   strings.text(
-                    'Chế độ ẩn danh giúp chuyển đổi nhanh sang giao diện máy tính cầm tay khi có người lạ nhìn vào điện thoại.',
-                    'Stealth mode instantly transforms the app into a functional calculator when viewed by strangers.',
+                    'Khi đang ở màn hình Máy tính ẩn, nếu quên mật khẩu hãy nhấn giữ chữ "Máy tính" ở góc trên bên trái để nhận mã OTP 6 số về Gmail hoặc mở bằng Vân tay.',
+                    'In stealth calculator mode, long-press the "Máy tính" title to recover your PIN via Gmail OTP or biometrics.',
                   ),
-                  style: TextStyle(color: Colors.blue.shade800, fontSize: 12.5),
+                  style: TextStyle(
+                    color: isDark ? const Color(0xFFBAE6FD) : Colors.blue.shade800,
+                    fontSize: 12.5,
+                  ),
                 ),
               ),
             ],
@@ -991,15 +1128,27 @@ class _SecurityPageState extends State<SecurityPage> with SingleTickerProviderSt
 
   Future<void> _saveSecuritySettings() async {
     final strings = _strings(context);
-    final security = Security(
-      realPin: _realPinController.text.trim(),
-      duressPin: _duressPinController.text.trim(),
-      stealthMode: _stealthMode,
-      autoWipeDays: _autoWipeDays,
-      encryptionEnabled: context.read<AppProvider>().security.encryptionEnabled,
-    );
+    final provider = context.read<AppProvider>();
+    final current = provider.security;
 
-    await context.read<AppProvider>().setSecurity(security);
+    if (_stealthMode && !current.hasCustomPin) {
+      final activated = await showStealthPinSetupSheet(
+        context,
+        activateStealthAfterSave: true,
+      );
+      if (!mounted) return;
+      if (activated) {
+        Navigator.pushNamedAndRemoveUntil(context, '/stealth', (_) => false);
+      }
+      return;
+    }
+
+    await provider.setSecurity(
+      current.copyWith(
+        stealthMode: _stealthMode,
+        autoWipeDays: _autoWipeDays,
+      ),
+    );
     if (!mounted) {
       return;
     }

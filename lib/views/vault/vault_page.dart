@@ -7,6 +7,8 @@ import '../../core/app_theme.dart';
 import '../../core/providers/app_provider.dart';
 import '../../core/widgets/top_toast.dart';
 import '../../services/api_service.dart';
+import '../../services/native_alarm_bridge.dart';
+import '../security/widgets/stealth_pin_setup_sheet.dart';
 
 class VaultPage extends StatefulWidget {
   const VaultPage({super.key});
@@ -31,33 +33,92 @@ class _VaultPageState extends State<VaultPage> {
   };
 
   Future<void> _unlock() async {
+    final provider = context.read<AppProvider>();
+    final security = provider.security;
+
+    // Nếu chưa đặt mã PIN riêng, mở luôn bảng thiết lập PIN thay vì dùng mã mặc định '1909'
+    if (!security.hasCustomPin) {
+      final created = await showStealthPinSetupSheet(context);
+      if (created && mounted) {
+        setState(() => _unlocked = true);
+      }
+      return;
+    }
+
     final controller = TextEditingController();
-    final security = context.read<AppProvider>().security;
-    final validPin = security.realPin.isEmpty ? '1909' : security.realPin;
     var wrongPin = false;
 
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
+        builder: (ctx, setDialogState) => AlertDialog(
           title: const Text('Mở két sắt sinh tử'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 TextField(
+                  key: const Key('vault_unlock_pin_input'),
                   controller: controller,
                   keyboardType: TextInputType.number,
                   obscureText: true,
+                  maxLength: 8,
                   decoration: InputDecoration(
-                    labelText: 'Nhập PIN chính',
-                    errorText: wrongPin ? 'PIN không đúng.' : null,
+                    labelText: 'Nhập PIN chính (4–8 số)',
+                    counterText: '',
+                    errorText: wrongPin ? 'Mã PIN không đúng.' : null,
                   ),
                 ),
-                const SizedBox(height: 12),
+                if (security.pinHint.trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Gợi ý nhớ PIN: ${security.pinHint}',
+                    style: AppTextStyles.caption,
+                  ),
+                ],
+                const SizedBox(height: 10),
                 Text(
-                  'Két chỉ mở bằng mã PIN thật. Mã PIN khẩn bí mật không có tác dụng ở đây.',
+                  'Két chỉ mở bằng mã PIN thật bạn đã đặt. Mã PIN khẩn bí mật không mở két sắt.',
                   style: AppTextStyles.caption,
+                ),
+                if (security.allowBiometricRecovery) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      key: const Key('vault_biometric_unlock_btn'),
+                      onPressed: () async {
+                        final res = await NativeAlarmBridge.instance.authenticateDeviceOwner(
+                          title: 'Mở Két sắt sinh tử SafeSolo',
+                          subtitle: 'Dùng vân tay, khuôn mặt hoặc khóa màn hình để mở két',
+                        );
+                        if (!dialogContext.mounted) return;
+                        if (res['authenticated'] == true) {
+                          setState(() => _unlocked = true);
+                          Navigator.pop(dialogContext);
+                        }
+                      },
+                      icon: const Icon(Icons.fingerprint_rounded, size: 18),
+                      label: const Text('Mở nhanh bằng Vân tay / Khóa máy'),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const Key('vault_forgot_pin_btn'),
+                    onPressed: () async {
+                      Navigator.pop(dialogContext);
+                      final recovered = await showStealthGmailRecoverySheet(context);
+                      if (recovered && mounted) {
+                        setState(() => _unlocked = true);
+                      }
+                    },
+                    icon: const Icon(Icons.mark_email_unread_outlined, size: 17),
+                    label: const Text('Quên PIN? Khôi phục qua Gmail'),
+                  ),
                 ),
               ],
             ),
@@ -68,8 +129,13 @@ class _VaultPageState extends State<VaultPage> {
               child: const Text('Huỷ'),
             ),
             ElevatedButton(
-              onPressed: () {
-                if (controller.text.trim() == validPin) {
+              key: const Key('vault_unlock_submit_btn'),
+              onPressed: () async {
+                final match = await context.read<AppProvider>().verifyStealthPin(
+                  controller.text.trim(),
+                );
+                if (!dialogContext.mounted) return;
+                if (match == 'REAL') {
                   setState(() => _unlocked = true);
                   Navigator.pop(dialogContext);
                   return;

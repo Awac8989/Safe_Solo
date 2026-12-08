@@ -489,4 +489,31 @@ class NativeAlarmBridge {
       return {'ok': false, 'code': 'UNAVAILABLE'};
     }
   }
+
+  /// Nhóm 49: Kiểm tra thiết bị có bật khóa màn hình / vân tay / khuôn mặt để làm lớp khôi phục ngoại tuyến hay không.
+  Future<bool> canAuthenticateDeviceOwner() async {
+    if (kIsWeb) return false;
+    try {
+      return await _channel.invokeMethod<bool>('canAuthenticateDeviceOwner') == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Nhóm 49: Xác thực chủ máy bằng Vân tay / Khuôn mặt / Khóa màn hình hệ thống (chạy 100% ngoại tuyến).
+  Future<Map<String, dynamic>> authenticateDeviceOwner({
+    String title = 'Xác minh chủ máy SafeSolo',
+    String subtitle = 'Dùng vân tay, khuôn mặt hoặc mật khẩu màn hình để mở khóa & đặt lại PIN',
+  }) async {
+    if (kIsWeb) return {'authenticated': false, 'code': 'WEB'};
+    try {
+      final res = await _channel.invokeMethod<Map>('authenticateDeviceOwner', {
+        'title': title,
+        'subtitle': subtitle,
+      });
+      return Map<String, dynamic>.from(res ?? const {'authenticated': false, 'code': 'EMPTY'});
+    } catch (_) {
+      return {'authenticated': false, 'code': 'UNAVAILABLE'};
+    }
+  }
 }

@@ -23,6 +23,9 @@ const {
   updateAutomationSettings,
   getSecuritySettings,
   updateSecuritySettings,
+  verifySecurityPin,
+  sendPinRecoveryOtp,
+  recoverSecurityPin,
   listDeviceSignals,
   createDeviceSignal,
   registerPushToken,
@@ -159,6 +162,9 @@ apiRouter.get('/users/:id/automation-settings', getAutomationSettings);
 apiRouter.patch('/users/:id/automation-settings', updateAutomationSettings);
 apiRouter.get('/users/:id/security-settings', getSecuritySettings);
 apiRouter.patch('/users/:id/security-settings', updateSecuritySettings);
+apiRouter.post('/users/:id/security-settings/verify-pin', verifySecurityPin);
+apiRouter.post('/users/:id/security-settings/send-recovery-otp', sendPinRecoveryOtp);
+apiRouter.post('/users/:id/security-settings/recover-pin', recoverSecurityPin);
 apiRouter.get('/users/:id/device-signals', listDeviceSignals);
 apiRouter.post('/users/:id/device-signals', createDeviceSignal);
 apiRouter.post('/users/:id/push-tokens', registerPushToken);

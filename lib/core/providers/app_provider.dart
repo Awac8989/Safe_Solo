@@ -699,6 +699,11 @@ class Security {
   bool stealthMode;
   int autoWipeDays;
   bool encryptionEnabled;
+  String pinHint;
+  bool allowBiometricRecovery;
+  bool hasRemoteRealPin;
+  bool hasRemoteDuressPin;
+  String recoveryEmailMasked;
 
   Security({
     this.realPin = '',
@@ -706,7 +711,42 @@ class Security {
     this.stealthMode = false,
     this.autoWipeDays = 0,
     this.encryptionEnabled = true,
+    this.pinHint = '',
+    this.allowBiometricRecovery = true,
+    this.hasRemoteRealPin = false,
+    this.hasRemoteDuressPin = false,
+    this.recoveryEmailMasked = '',
   });
+
+  /// True khi người dùng đã tự thiết lập mã PIN riêng (tránh dùng mặc định '1909').
+  bool get hasCustomPin => realPin.trim().isNotEmpty || hasRemoteRealPin;
+  bool get hasDuressPin => duressPin.trim().isNotEmpty || hasRemoteDuressPin;
+
+  Security copyWith({
+    String? realPin,
+    String? duressPin,
+    bool? stealthMode,
+    int? autoWipeDays,
+    bool? encryptionEnabled,
+    String? pinHint,
+    bool? allowBiometricRecovery,
+    bool? hasRemoteRealPin,
+    bool? hasRemoteDuressPin,
+    String? recoveryEmailMasked,
+  }) {
+    return Security(
+      realPin: realPin ?? this.realPin,
+      duressPin: duressPin ?? this.duressPin,
+      stealthMode: stealthMode ?? this.stealthMode,
+      autoWipeDays: autoWipeDays ?? this.autoWipeDays,
+      encryptionEnabled: encryptionEnabled ?? this.encryptionEnabled,
+      pinHint: pinHint ?? this.pinHint,
+      allowBiometricRecovery: allowBiometricRecovery ?? this.allowBiometricRecovery,
+      hasRemoteRealPin: hasRemoteRealPin ?? this.hasRemoteRealPin,
+      hasRemoteDuressPin: hasRemoteDuressPin ?? this.hasRemoteDuressPin,
+      recoveryEmailMasked: recoveryEmailMasked ?? this.recoveryEmailMasked,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'realPin': realPin,
@@ -714,6 +754,11 @@ class Security {
     'stealthMode': stealthMode,
     'autoWipeDays': autoWipeDays,
     'encryptionEnabled': encryptionEnabled,
+    'pinHint': pinHint,
+    'allowBiometricRecovery': allowBiometricRecovery,
+    'hasRemoteRealPin': hasRemoteRealPin,
+    'hasRemoteDuressPin': hasRemoteDuressPin,
+    'recoveryEmailMasked': recoveryEmailMasked,
   };
 
   factory Security.fromJson(Map<String, dynamic> json) => Security(
@@ -722,6 +767,11 @@ class Security {
     stealthMode: json['stealthMode'] as bool? ?? false,
     autoWipeDays: json['autoWipeDays'] as int? ?? 0,
     encryptionEnabled: json['encryptionEnabled'] as bool? ?? true,
+    pinHint: json['pinHint'] as String? ?? '',
+    allowBiometricRecovery: json['allowBiometricRecovery'] as bool? ?? true,
+    hasRemoteRealPin: json['hasRemoteRealPin'] as bool? ?? false,
+    hasRemoteDuressPin: json['hasRemoteDuressPin'] as bool? ?? false,
+    recoveryEmailMasked: json['recoveryEmailMasked'] as String? ?? '',
   );
 }
 
@@ -4385,20 +4435,28 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     await _saveToStorage();
     notifyListeners();
 
-    if (current != null) {
+    if (current != null && !WatchSyncManager.kIsTesting) {
       try {
         final remote = await _api.updateSecuritySettings(
           userId: current.id,
           stealthMode: security.stealthMode,
           autoWipeDays: security.autoWipeDays,
           encryptionEnabled: security.encryptionEnabled,
+          realPin: security.realPin.trim().isNotEmpty ? security.realPin.trim() : null,
+          duressPin: security.duressPin.trim(),
+          pinHint: security.pinHint,
+          allowBiometricRecovery: security.allowBiometricRecovery,
         );
-        _security = Security(
-          realPin: security.realPin,
-          duressPin: security.duressPin,
-          stealthMode: security.stealthMode,
+        _security = security.copyWith(
           autoWipeDays: remote.autoWipeDays,
           encryptionEnabled: remote.encryptionEnabled,
+          pinHint: remote.pinHint.isNotEmpty ? remote.pinHint : security.pinHint,
+          allowBiometricRecovery: remote.allowBiometricRecovery,
+          hasRemoteRealPin: remote.hasRealPin || security.realPin.trim().isNotEmpty,
+          hasRemoteDuressPin: remote.hasDuressPin || security.duressPin.trim().isNotEmpty,
+          recoveryEmailMasked: remote.recoveryEmailMasked.isNotEmpty
+              ? remote.recoveryEmailMasked
+              : security.recoveryEmailMasked,
         );
         _updateBadges();
         await _saveToStorage();
@@ -4407,6 +4465,133 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         debugPrint('[AppProvider.setSecurity] Sync remote failed, saved locally: $e');
       }
     }
+  }
+
+  /// Nhóm 49: Địa chỉ Gmail đã ẩn một phần dùng cho màn hình khôi phục PIN.
+  String get maskedRecoveryGmail {
+    if (_security.recoveryEmailMasked.trim().isNotEmpty) {
+      return _security.recoveryEmailMasked.trim();
+    }
+    final raw = (_user?.email ?? '').trim().toLowerCase();
+    if (!raw.contains('@')) return '';
+    final parts = raw.split('@');
+    final local = parts[0];
+    final visible = local.length <= 2 ? local.substring(0, 1) : local.substring(0, 2);
+    return '$visible***@${parts[1]}';
+  }
+
+  /// Nhóm 49: Kiểm tra PIN Máy tính Ẩn (ưu tiên local nhanh, fallback server bcrypt khi đổi máy).
+  /// Trả về `'REAL'`, `'DURESS'` hoặc `'NONE'`.
+  Future<String> verifyStealthPin(String rawPin) async {
+    final pin = rawPin.trim();
+    if (pin.isEmpty) return 'NONE';
+    final localDuress = _security.duressPin.trim();
+    if (localDuress.isNotEmpty && pin == localDuress) {
+      return 'DURESS';
+    }
+    final localReal = _security.realPin.trim();
+    if (localReal.isNotEmpty && pin == localReal) {
+      return 'REAL';
+    }
+    final current = _user;
+    if (current != null &&
+        !WatchSyncManager.kIsTesting &&
+        (_security.hasRemoteRealPin || _security.hasRemoteDuressPin) &&
+        RegExp(r'^\d{4,8}$').hasMatch(pin)) {
+      try {
+        final matched = await _api.verifySecurityPin(userId: current.id, pin: pin);
+        if (matched == 'REAL') {
+          _security = _security.copyWith(realPin: pin, hasRemoteRealPin: true);
+          unawaited(_saveToStorage());
+          return 'REAL';
+        }
+        if (matched == 'DURESS') {
+          _security = _security.copyWith(duressPin: pin, hasRemoteDuressPin: true);
+          unawaited(_saveToStorage());
+          return 'DURESS';
+        }
+      } catch (e) {
+        debugPrint('[AppProvider.verifyStealthPin] Remote verify error: $e');
+      }
+    }
+    return 'NONE';
+  }
+
+  /// Nhóm 49: Gửi mã OTP 6 chữ số về Gmail đã đăng ký của tài khoản.
+  Future<Map<String, dynamic>> sendStealthRecoveryGmailOtp() async {
+    final current = _user;
+    if (current == null) {
+      throw Exception('Không tìm thấy phiên đăng nhập tài khoản.');
+    }
+    final email = current.email.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      throw Exception('Tài khoản của bạn chưa gắn địa chỉ Gmail. Hãy dùng Vân tay / Khóa màn hình máy để mở khóa.');
+    }
+    return _api.sendStealthPinRecoveryOtp(userId: current.id, email: email);
+  }
+
+  /// Nhóm 49: Xác minh mã OTP 6 chữ số nhận qua Gmail, đặt lại mã PIN mới và tắt Máy tính Ẩn.
+  Future<void> recoverStealthPinWithGmailOtp({
+    required String otpCode,
+    required String newRealPin,
+    String? newPinHint,
+  }) async {
+    final current = _user;
+    if (current == null) {
+      throw Exception('Không tìm thấy phiên đăng nhập tài khoản.');
+    }
+    final cleanPin = newRealPin.trim();
+    if (!RegExp(r'^\d{4,8}$').hasMatch(cleanPin)) {
+      throw Exception('Mã PIN mới phải gồm từ 4 đến 8 chữ số.');
+    }
+    if (_security.duressPin.trim().isNotEmpty && cleanPin == _security.duressPin.trim()) {
+      throw Exception('Mã PIN mới tuyệt đối không được trùng với mã PIN cưỡng ép!');
+    }
+
+    final res = await _api.recoverStealthPinWithOtp(
+      userId: current.id,
+      otpCode: otpCode.trim(),
+      newRealPin: cleanPin,
+      pinHint: newPinHint,
+      emailForFallback: current.email,
+    );
+
+    final updated = _security.copyWith(
+      realPin: cleanPin,
+      stealthMode: false,
+      pinHint: newPinHint ?? _security.pinHint,
+      hasRemoteRealPin: true,
+    );
+    if (res['usedAuthFallback'] == true) {
+      await setSecurity(updated);
+    } else {
+      _security = updated;
+      _updateBadges();
+      await _saveToStorage();
+      notifyListeners();
+    }
+  }
+
+  /// Nhóm 49: Lưu PIN mới & tắt Stealth Mode sau khi chủ máy đã xác thực thành công bằng Vân tay / Khóa màn hình máy.
+  Future<void> completeBiometricPinReset({
+    required String newRealPin,
+    String? newPinHint,
+  }) async {
+    final cleanPin = newRealPin.trim();
+    if (!RegExp(r'^\d{4,8}$').hasMatch(cleanPin)) {
+      throw Exception('Mã PIN mới phải gồm từ 4 đến 8 chữ số.');
+    }
+    if (_security.duressPin.trim().isNotEmpty && cleanPin == _security.duressPin.trim()) {
+      throw Exception('Mã PIN mới tuyệt đối không được trùng với mã PIN cưỡng ép!');
+    }
+    await setSecurity(
+      _security.copyWith(
+        realPin: cleanPin,
+        stealthMode: false,
+        pinHint: newPinHint ?? _security.pinHint,
+        hasRemoteRealPin: true,
+      ),
+    );
   }
 
   Future<void> saveVaultEntry({
@@ -7458,6 +7643,13 @@ Security _mergeSecuritySettings(Security local, SecuritySettingsModel remote) {
     stealthMode: remote.stealthMode,
     autoWipeDays: remote.autoWipeDays,
     encryptionEnabled: remote.encryptionEnabled,
+    pinHint: remote.pinHint.isNotEmpty ? remote.pinHint : local.pinHint,
+    allowBiometricRecovery: remote.allowBiometricRecovery,
+    hasRemoteRealPin: remote.hasRealPin || local.realPin.trim().isNotEmpty,
+    hasRemoteDuressPin: remote.hasDuressPin || local.duressPin.trim().isNotEmpty,
+    recoveryEmailMasked: remote.recoveryEmailMasked.isNotEmpty
+        ? remote.recoveryEmailMasked
+        : local.recoveryEmailMasked,
   );
 }
 

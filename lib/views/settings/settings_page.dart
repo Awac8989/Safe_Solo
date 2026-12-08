@@ -21,6 +21,7 @@ import '../../services/push_notification_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../emergency/solocare_ai_sheet.dart';
 import '../health/health_history_page.dart';
+import '../security/widgets/stealth_pin_setup_sheet.dart';
 import 'widgets/checkin_ringtone_sheet.dart';
 import 'widgets/settings_bento_grid.dart';
 import 'widgets/settings_profile_header.dart';
@@ -556,21 +557,96 @@ class _SettingsPageState extends State<SettingsPage> {
               : strings.text('${security.autoWipeDays} ngày', '${security.autoWipeDays} days'),
           onTap: () => _showAutoWipeSheet(context),
         ),
+      if (_matchesQuery('ma pin mat khau may tinh an ket sat khoi phuc gmail stealth pin'))
+        SettingsActionTile(
+          key: const Key('settings_stealth_pin_tile'),
+          icon: Icons.pin_rounded,
+          accentColor: const Color(0xFF0284C7),
+          title: strings.text('Mã PIN Máy tính ẩn & Két sắt', 'Stealth Calculator & Vault PIN'),
+          subtitle: strings.text(
+            'Tự đặt mật khẩu riêng, mã PIN khẩn & Gmail khôi phục khi quên',
+            'Set custom PIN, duress code & Gmail recovery',
+          ),
+          valueText: security.hasCustomPin
+              ? strings.text('Đã đặt PIN', 'PIN set')
+              : strings.text('Chưa đặt', 'Not set'),
+          onTap: () => showStealthPinSetupSheet(context),
+        ),
       if (_matchesQuery('nguy trang ung dung thanh may tinh che do an danh stealth calculator'))
         SettingsSwitchTile(
+          key: const Key('settings_stealth_mode_switch'),
           icon: Icons.calculate_rounded,
           accentColor: const Color(0xFF64748B),
           title: strings.text('Ngụy trang thành máy tính', 'Disguise app as calculator'),
           subtitle: strings.text(
-            'Hiển thị màn hình máy tính bỏ túi khi cần giữ kín ứng dụng',
-            'Show a normal calculator screen for extra privacy',
+            security.hasCustomPin
+                ? 'Hiển thị máy tính bỏ túi — gõ PIN của bạn + "=" để mở lại'
+                : 'Cần tự đặt mã PIN riêng trước khi bật chế độ máy tính ẩn',
+            security.hasCustomPin
+                ? 'Show calculator screen — enter your PIN + "=" to unlock'
+                : 'Set your own custom PIN before activating stealth calculator',
           ),
           value: security.stealthMode,
           onChanged: (value) async {
-            await _saveSecurity(provider, stealthMode: value);
-            if (value && context.mounted) {
-              Navigator.pushNamedAndRemoveUntil(context, '/stealth', (_) => false);
+            if (value) {
+              if (!provider.security.hasCustomPin) {
+                final activated = await showStealthPinSetupSheet(
+                  context,
+                  activateStealthAfterSave: true,
+                );
+                if (activated && context.mounted) {
+                  Navigator.pushNamedAndRemoveUntil(context, '/stealth', (_) => false);
+                }
+                return;
+              }
+              final maskedGmail = provider.maskedRecoveryGmail;
+              final action = await showDialog<String>(
+                context: context,
+                builder: (dialogCtx) => AlertDialog(
+                  key: const Key('settings_stealth_enter_confirm_dialog'),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                  title: const Text('Bật Máy tính ẩn?'),
+                  content: Text(
+                    maskedGmail.isNotEmpty
+                        ? 'Ứng dụng sẽ chuyển thành màn hình Máy tính.\n\n• Mở lại: gõ mã PIN bạn đã đặt rồi bấm "=".\n• Nếu quên PIN: nhấn giữ chữ "Máy tính" góc trên trái để nhận mã OTP 6 số qua Gmail ($maskedGmail) hoặc dùng Vân tay.'
+                        : 'Ứng dụng sẽ chuyển thành màn hình Máy tính.\n\n• Mở lại: gõ mã PIN bạn đã đặt rồi bấm "=".\n• Nếu quên PIN: nhấn giữ chữ "Máy tính" góc trên trái để mở bằng Vân tay / Khóa màn hình.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogCtx, 'cancel'),
+                      child: const Text('Hủy'),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogCtx, 'change_pin'),
+                      child: const Text('Đổi PIN'),
+                    ),
+                    ElevatedButton(
+                      key: const Key('settings_stealth_confirm_enter_btn'),
+                      onPressed: () => Navigator.pop(dialogCtx, 'enter'),
+                      child: const Text('Bật ngay'),
+                    ),
+                  ],
+                ),
+              );
+              if (!context.mounted) return;
+              if (action == 'change_pin') {
+                final activated = await showStealthPinSetupSheet(
+                  context,
+                  activateStealthAfterSave: true,
+                );
+                if (activated && context.mounted) {
+                  Navigator.pushNamedAndRemoveUntil(context, '/stealth', (_) => false);
+                }
+                return;
+              }
+              if (action != 'enter') return;
+              await _saveSecurity(provider, stealthMode: true);
+              if (context.mounted) {
+                Navigator.pushNamedAndRemoveUntil(context, '/stealth', (_) => false);
+              }
+              return;
             }
+            await _saveSecurity(provider, stealthMode: false);
           },
         ),
       if (_matchesQuery('thong bao day khan cap canh bao push notifications'))
@@ -1871,12 +1947,11 @@ class _SettingsPageState extends State<SettingsPage> {
     final current = provider.security;
     await _runGuarded(
       () => provider.setSecurity(
-        Security(
-          realPin: realPin ?? current.realPin,
-          duressPin: duressPin ?? current.duressPin,
-          stealthMode: stealthMode ?? current.stealthMode,
-          autoWipeDays: autoWipeDays ?? current.autoWipeDays,
-          encryptionEnabled: current.encryptionEnabled,
+        current.copyWith(
+          realPin: realPin,
+          duressPin: duressPin,
+          stealthMode: stealthMode,
+          autoWipeDays: autoWipeDays,
         ),
       ),
     );

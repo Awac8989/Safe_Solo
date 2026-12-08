@@ -1,6 +1,7 @@
 package com.example.safesolo
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,12 +11,15 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.location.LocationManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
@@ -82,6 +86,7 @@ class MainActivity : FlutterActivity() {
     private var pendingRingtonePickerResult: MethodChannel.Result? = null
     private var pendingMusicFilePickerResult: MethodChannel.Result? = null
     private var pendingVoiceDictationResult: MethodChannel.Result? = null
+    private var pendingDeviceCredentialResult: MethodChannel.Result? = null
     private var authMethodChannel: MethodChannel? = null
     private var alarmMethodChannel: MethodChannel? = null
     private var pendingAuthMagicLink: Map<String, String>? = null
@@ -91,6 +96,7 @@ class MainActivity : FlutterActivity() {
     private val REQ_CODE_PICK_RINGTONE = 2027
     private val REQ_CODE_PICK_MUSIC_FILE = 2028
     private val REQ_CODE_VOICE_DICTATION = 2029
+    private val REQ_CODE_DEVICE_CREDENTIAL = 2049
     private val REQ_CODE_CAMERA_STREAM = 1012
     private var pendingCameraFacing: String = "back"
     private var pendingCameraQuality: String? = null
@@ -140,6 +146,16 @@ class MainActivity : FlutterActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_CODE_DEVICE_CREDENTIAL) {
+            val cb = pendingDeviceCredentialResult
+            pendingDeviceCredentialResult = null
+            if (resultCode == android.app.Activity.RESULT_OK) {
+                cb?.success(mapOf("authenticated" to true, "method" to "DEVICE_CREDENTIAL"))
+            } else {
+                cb?.success(mapOf("authenticated" to false, "code" to "CANCELLED"))
+            }
+            return
+        }
         if (requestCode == REQ_CODE_PICK_RINGTONE) {
             val cb = pendingRingtonePickerResult
             pendingRingtonePickerResult = null
@@ -1151,6 +1167,96 @@ class MainActivity : FlutterActivity() {
                                     "error" to (e.message ?: "Thiết bị không hỗ trợ nhận diện giọng nói")
                                 )
                             )
+                        }
+                    }
+                    "canAuthenticateDeviceOwner" -> {
+                        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                        val secured = km?.isDeviceSecure == true
+                        result.success(secured)
+                    }
+                    "authenticateDeviceOwner" -> {
+                        val title = call.argument<String>("title") ?: "Xác minh chủ máy SafeSolo"
+                        val subtitle = call.argument<String>("subtitle")
+                            ?: "Dùng vân tay, khuôn mặt hoặc mật khẩu màn hình để mở khóa & đặt lại PIN"
+                        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                        if (km == null || !km.isDeviceSecure) {
+                            result.success(
+                                mapOf(
+                                    "authenticated" to false,
+                                    "code" to "NO_DEVICE_LOCK",
+                                    "error" to "Điện thoại chưa bật khóa màn hình / vân tay. Vui lòng dùng mã OTP Gmail để khôi phục."
+                                )
+                            )
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            var replied = false
+                            fun replyOnce(payload: Map<String, Any>) {
+                                if (replied) return
+                                replied = true
+                                runOnUiThread {
+                                    runCatching { result.success(payload) }
+                                }
+                            }
+                            try {
+                                val prompt = BiometricPrompt.Builder(this)
+                                    .setTitle(title)
+                                    .setSubtitle(subtitle)
+                                    .setAllowedAuthenticators(
+                                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                    )
+                                    .build()
+                                prompt.authenticate(
+                                    CancellationSignal(),
+                                    mainExecutor,
+                                    object : BiometricPrompt.AuthenticationCallback() {
+                                        override fun onAuthenticationSucceeded(authResult: BiometricPrompt.AuthenticationResult?) {
+                                            replyOnce(mapOf("authenticated" to true, "method" to "BIOMETRIC_OR_DEVICE_LOCK"))
+                                        }
+
+                                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                                            replyOnce(
+                                                mapOf(
+                                                    "authenticated" to false,
+                                                    "code" to "AUTH_ERROR_$errorCode",
+                                                    "error" to (errString?.toString() ?: "Đã hủy xác thực")
+                                                )
+                                            )
+                                        }
+                                    }
+                                )
+                            } catch (e: Exception) {
+                                replyOnce(
+                                    mapOf(
+                                        "authenticated" to false,
+                                        "code" to "PROMPT_FAILED",
+                                        "error" to (e.message ?: "Không mở được xác thực vân tay")
+                                    )
+                                )
+                            }
+                        } else {
+                            pendingDeviceCredentialResult?.success(mapOf("authenticated" to false, "code" to "SUPERSEDED"))
+                            pendingDeviceCredentialResult = result
+                            try {
+                                @Suppress("DEPRECATION")
+                                val intent = km.createConfirmDeviceCredentialIntent(title, subtitle)
+                                if (intent != null) {
+                                    @Suppress("DEPRECATION")
+                                    startActivityForResult(intent, REQ_CODE_DEVICE_CREDENTIAL)
+                                } else {
+                                    pendingDeviceCredentialResult = null
+                                    result.success(mapOf("authenticated" to false, "code" to "NO_DEVICE_LOCK"))
+                                }
+                            } catch (e: Exception) {
+                                pendingDeviceCredentialResult = null
+                                result.success(
+                                    mapOf(
+                                        "authenticated" to false,
+                                        "code" to "UNAVAILABLE",
+                                        "error" to (e.message ?: "Không mở được xác thực thiết bị")
+                                    )
+                                )
+                            }
                         }
                     }
                     else -> result.notImplemented()

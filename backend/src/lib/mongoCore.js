@@ -289,17 +289,30 @@ function mapAutomationSettingDoc(doc) {
   };
 }
 
-function mapSecuritySettingDoc(doc) {
+function mapSecuritySettingDoc(doc, userDoc = null) {
   if (!doc) {
     return null;
   }
   const row = doc.toObject ? doc.toObject() : doc;
+  const email = String(userDoc?.email || '').trim().toLowerCase();
+  let recoveryEmailMasked = '';
+  if (email.includes('@')) {
+    const [local, domain] = email.split('@');
+    const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+    recoveryEmailMasked = `${visible}***@${domain}`;
+  }
   return {
     userId: row.userId,
     stealthMode: Boolean(row.stealthMode),
     autoWipeDays: row.autoWipeDays ?? 0,
     encryptionEnabled: Boolean(row.encryptionEnabled),
     lastAutoWipeDueAt: toIso(row.lastAutoWipeDueAt),
+    pinHint: String(row.pinHint || ''),
+    allowBiometricRecovery: row.allowBiometricRecovery !== false,
+    pinUpdatedAt: toIso(row.pinUpdatedAt),
+    hasRealPin: userDoc ? Boolean(String(userDoc.realPin || '').trim()) : Boolean(row.pinUpdatedAt),
+    hasDuressPin: userDoc ? Boolean(String(userDoc.duressPin || '').trim()) : false,
+    recoveryEmailMasked,
     createdAt: toIso(row.createdAt),
     updatedAt: toIso(row.updatedAt),
   };

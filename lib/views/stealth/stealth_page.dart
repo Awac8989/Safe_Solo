@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/providers/app_provider.dart';
 import '../../services/ghost_mode_service.dart';
 import '../emergency/ghost_breadcrumbs_sheet.dart';
+import '../security/widgets/stealth_pin_setup_sheet.dart';
 
 /// CHẾ ĐỘ ẨN DANH / MÁY TÍNH NGỤY TRANG (STEALTH CALCULATOR VAULT)
 /// Đề tài tốt nghiệp: SafeSolo - Hệ thống an toàn cá nhân & Cứu hộ độc hành
@@ -30,6 +31,8 @@ class _StealthPageState extends State<StealthPage> {
 
   String _display = '0';
   bool _resetOnNextInput = false;
+  int _failedUnlockAttempts = 0;
+  DateTime? _unlockLockedUntil;
 
   void _press(String key) {
     HapticFeedback.selectionClick();
@@ -138,46 +141,37 @@ class _StealthPageState extends State<StealthPage> {
   }
 
   Future<void> _resolvePinOrCalc() async {
-    final security = context.read<AppProvider>().security;
-    final realPin = security.realPin.trim().isEmpty ? '1909' : security.realPin.trim();
-    final duressPin = security.duressPin.trim();
+    final provider = context.read<AppProvider>();
     final rawInput = _display.trim();
 
-    // 1. PIN CƯỠNG ÉP (Duress PIN) kiểm tra trước: Kích hoạt Silent SOS & Ghost Mode ngầm (vẫn hiển thị máy tính vô hại!)
-    if (duressPin.isNotEmpty && rawInput == duressPin) {
-      HapticFeedback.heavyImpact();
-      unawaited(context.read<AppProvider>().triggerSilentSos());
-      unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
-      setState(() {
-        _display = '0';
-        _resetOnNextInput = true;
-      });
-      return;
+    // Chỉ kiểm tra PIN khi chuỗi nhập vào là dãy số 4-8 chữ số (không lẫn toán tử số học)
+    if (RegExp(r'^\d{4,8}$').hasMatch(rawInput)) {
+      final matched = await provider.verifyStealthPin(rawInput);
+      if (!mounted) return;
+
+      // 1. PIN CƯỠNG ÉP (Duress PIN): Kích hoạt Silent SOS & Ghost Mode ngầm (vẫn giữ màn hình máy tính vô hại!)
+      if (matched == 'DURESS') {
+        HapticFeedback.heavyImpact();
+        unawaited(provider.triggerSilentSos());
+        unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
+        setState(() {
+          _display = '0';
+          _resetOnNextInput = true;
+        });
+        return;
+      }
+
+      // 2. PIN THẬT do chính người dùng đặt: Thoát Chế độ Ẩn danh (không có mã mặc định 1909 hay backdoor!)
+      if (matched == 'REAL') {
+        HapticFeedback.mediumImpact();
+        _failedUnlockAttempts = 0;
+        _unlockLockedUntil = null;
+        await _performUnlock();
+        return;
+      }
     }
 
-    // 2. PIN THẬT duy nhất: Thoát Chế độ Ẩn danh (xóa toàn bộ backdoor 000000/8888/1234/9999 để chống kẻ xấu mở lậu!)
-    if (rawInput == realPin) {
-      HapticFeedback.mediumImpact();
-      try {
-        await context.read<AppProvider>().setSecurity(
-          Security(
-            realPin: realPin,
-            duressPin: duressPin,
-            stealthMode: false,
-            autoWipeDays: security.autoWipeDays,
-            encryptionEnabled: security.encryptionEnabled,
-          ),
-        );
-      } catch (e) {
-        debugPrint('[StealthPage] setSecurity error: $e');
-      }
-      if (mounted) {
-        Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
-      }
-      return;
-    }
-
-    // 4. Tính toán biểu thức máy tính thông thường
+    // 3. Tính toán biểu thức máy tính thông thường
     try {
       final result = _evaluateArithmetic(_display);
       setState(() {
@@ -281,16 +275,11 @@ class _StealthPageState extends State<StealthPage> {
   }
 
   Future<void> _performUnlock() async {
-    final sec = context.read<AppProvider>().security;
+    final provider = context.read<AppProvider>();
+    final sec = provider.security;
     try {
-      await context.read<AppProvider>().setSecurity(
-        Security(
-          realPin: sec.realPin.isEmpty ? '1909' : sec.realPin,
-          duressPin: sec.duressPin.isEmpty ? '9111' : sec.duressPin,
-          stealthMode: false,
-          autoWipeDays: sec.autoWipeDays,
-          encryptionEnabled: sec.encryptionEnabled,
-        ),
+      await provider.setSecurity(
+        sec.copyWith(stealthMode: false),
       );
     } catch (e) {
       debugPrint('[StealthPage._performUnlock] error: $e');
@@ -302,75 +291,195 @@ class _StealthPageState extends State<StealthPage> {
 
   void _showMasterUnlockDialog() {
     final controller = TextEditingController();
+    var showHint = false;
+    var verifying = false;
+    String? inlineError;
+
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
-        title: const Row(
-          children: [
-            Icon(Icons.lock_open_rounded, color: Color(0xFF38BDF8)),
-            SizedBox(width: 8),
-            Expanded(
-              child: Text('Mở Khóa Khẩn Cấp', style: TextStyle(color: Colors.white, fontSize: 16)),
-            ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Nhập mã PIN thật (Mặc định: 1909) hoặc bấm "Thoát ngay" để về màn hình chính SafeSolo:',
-                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: controller,
-                keyboardType: TextInputType.number,
-                obscureText: true,
-                style: const TextStyle(color: Colors.white, fontSize: 18, letterSpacing: 4),
-                decoration: InputDecoration(
-                  hintText: 'Nhập mã PIN...',
-                  hintStyle: const TextStyle(color: Colors.white38),
-                  filled: true,
-                  fillColor: const Color(0xFF0F172A),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          final provider = context.watch<AppProvider>();
+          final sec = provider.security;
+          final now = DateTime.now();
+          final lockRemaining = _unlockLockedUntil != null && _unlockLockedUntil!.isAfter(now)
+              ? _unlockLockedUntil!.difference(now).inSeconds + 1
+              : 0;
+          final isLocked = lockRemaining > 0;
+
+          return AlertDialog(
+            backgroundColor: const Color(0xFF1E293B),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Row(
+              children: [
+                Icon(Icons.lock_open_rounded, color: Color(0xFF38BDF8)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Mở khóa SafeSolo',
+                    style: TextStyle(color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.w700),
+                  ),
                 ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    sec.hasCustomPin
+                        ? 'Nhập mã PIN riêng bạn đã thiết lập để thoát Máy tính ẩn về SafeSolo:'
+                        : 'Bạn chưa đặt mã PIN riêng cho máy tính ẩn. Hãy chọn khôi phục qua Gmail hoặc Vân tay bên dưới để đặt PIN mới.',
+                    style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5, height: 1.35),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('stealth_unlock_pin_input'),
+                    controller: controller,
+                    keyboardType: TextInputType.number,
+                    obscureText: true,
+                    maxLength: 8,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    style: const TextStyle(color: Colors.white, fontSize: 18, letterSpacing: 4),
+                    decoration: InputDecoration(
+                      hintText: 'Nhập mã PIN (4–8 số)...',
+                      hintStyle: const TextStyle(color: Colors.white38, letterSpacing: 0, fontSize: 14),
+                      counterText: '',
+                      filled: true,
+                      fillColor: const Color(0xFF0F172A),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  if (sec.pinHint.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    InkWell(
+                      key: const Key('stealth_show_hint_btn'),
+                      onTap: () => setDialogState(() => showHint = !showHint),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.lightbulb_outline_rounded, color: Color(0xFFFBBF24), size: 16),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                showHint
+                                    ? 'Gợi ý của bạn: ${sec.pinHint}'
+                                    : 'Xem gợi ý nhớ mã PIN',
+                                style: const TextStyle(
+                                  color: Color(0xFFFDE68A),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (isLocked) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Nhập sai quá 5 lần. Vui lòng thử lại sau ${lockRemaining}s hoặc dùng kênh khôi phục Gmail bên dưới.',
+                      style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 12),
+                    ),
+                  ] else if (inlineError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      inlineError!,
+                      style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 12),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      key: const Key('stealth_forgot_pin_btn'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF38BDF8),
+                        side: const BorderSide(color: Color(0xFF334155)),
+                        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 10),
+                      ),
+                      onPressed: () async {
+                        Navigator.pop(dialogCtx);
+                        final recovered = await showStealthGmailRecoverySheet(
+                          context,
+                          darkSurface: true,
+                        );
+                        if (recovered && mounted) {
+                          Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
+                        }
+                      },
+                      icon: const Icon(Icons.mark_email_unread_rounded, size: 18),
+                      label: const Text(
+                        'Quên mật khẩu? Khôi phục qua Gmail / Vân tay',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: const Text('Hủy', style: TextStyle(color: Colors.white60)),
+              ),
+              ElevatedButton(
+                key: const Key('stealth_unlock_submit_btn'),
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0284C7)),
+                onPressed: (verifying || !sec.hasCustomPin)
+                    ? null
+                    : () async {
+                        final pin = controller.text.trim();
+                        if (pin.isEmpty) {
+                          setDialogState(() => inlineError = 'Vui lòng nhập mã PIN.');
+                          return;
+                        }
+                        // Luôn kiểm tra Duress PIN kể cả khi đang tạm khóa chống dò
+                        final appProvider = context.read<AppProvider>();
+                        final matched = await appProvider.verifyStealthPin(pin);
+                        if (!dialogCtx.mounted || !mounted) return;
+
+                        if (matched == 'DURESS') {
+                          Navigator.pop(dialogCtx);
+                          unawaited(appProvider.triggerSilentSos());
+                          unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
+                          return;
+                        }
+                        if (isLocked) {
+                          setDialogState(() {
+                            inlineError = 'Đang tạm khóa chống dò mật khẩu. Hãy chờ vài giây hoặc khôi phục qua Gmail.';
+                          });
+                          return;
+                        }
+                        setDialogState(() => verifying = true);
+                        if (matched == 'REAL') {
+                          _failedUnlockAttempts = 0;
+                          _unlockLockedUntil = null;
+                          Navigator.pop(dialogCtx);
+                          await _performUnlock();
+                          return;
+                        }
+                        _failedUnlockAttempts += 1;
+                        if (_failedUnlockAttempts >= 5) {
+                          _unlockLockedUntil = DateTime.now().add(const Duration(seconds: 30));
+                          _failedUnlockAttempts = 0;
+                        }
+                        setDialogState(() {
+                          verifying = false;
+                          inlineError = 'Mã PIN không chính xác!';
+                        });
+                      },
+                child: const Text('Xác nhận', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Hủy', style: TextStyle(color: Colors.white60)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0284C7)),
-            onPressed: () async {
-              final pin = controller.text.trim();
-              final sec = context.read<AppProvider>().security;
-              final real = sec.realPin.trim().isEmpty ? '1909' : sec.realPin.trim();
-              final duress = sec.duressPin.trim();
-              if (duress.isNotEmpty && pin == duress) {
-                Navigator.pop(ctx);
-                unawaited(context.read<AppProvider>().triggerSilentSos());
-                unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
-                return;
-              }
-              if (pin.isNotEmpty && pin == real) {
-                Navigator.pop(ctx);
-                await _performUnlock();
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Mã PIN không chính xác!')),
-                );
-              }
-            },
-            child: const Text('Xác nhận', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -394,7 +503,8 @@ class _StealthPageState extends State<StealthPage> {
                   children: [
                     Flexible(
                       child: GestureDetector(
-                        // Chạm đơn không lộ hộp thoại mở khóa; chỉ nhấn giữ tiêu đề "Máy tính" mới mở xác thực PIN thật
+                        key: const Key('stealth_header_title'),
+                        // Chạm đơn không lộ hộp thoại mở khóa; chỉ nhấn giữ tiêu đề "Máy tính" mới mở xác thực PIN thật & khôi phục Gmail
                         onLongPress: _showMasterUnlockDialog,
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),

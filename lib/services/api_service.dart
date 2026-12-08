@@ -498,21 +498,135 @@ class ApiService {
     required bool stealthMode,
     required int autoWipeDays,
     required bool encryptionEnabled,
+    String? realPin,
+    String? duressPin,
+    String? pinHint,
+    bool? allowBiometricRecovery,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/security-settings');
+    final body = <String, dynamic>{
+      'stealthMode': stealthMode,
+      'autoWipeDays': autoWipeDays,
+      'encryptionEnabled': encryptionEnabled,
+      if (realPin != null && realPin.trim().isNotEmpty) 'realPin': realPin.trim(),
+      if (duressPin != null) 'duressPin': duressPin.trim(),
+      if (pinHint != null) 'pinHint': pinHint.trim(),
+      if (allowBiometricRecovery != null) 'allowBiometricRecovery': allowBiometricRecovery,
+    };
     final response = await _safeRequest(
       _client.patch(
         uri,
         headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'stealthMode': stealthMode,
-          'autoWipeDays': autoWipeDays,
-          'encryptionEnabled': encryptionEnabled,
-        }),
+        body: jsonEncode(body),
       ),
     );
     _throwIfFailed(response);
     return SecuritySettingsModel.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+  }
+
+  /// Nhóm 49: Xác thực PIN với server (bcrypt) khi đổi thiết bị chưa có cache local.
+  Future<String> verifySecurityPin({
+    required String userId,
+    required String pin,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/security-settings/verify-pin');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        body: jsonEncode({'pin': pin.trim()}),
+      ),
+    );
+    if (response.statusCode == 404) return 'UNSUPPORTED';
+    _throwIfFailed(response);
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    return (decoded['matched'] ?? 'NONE').toString().toUpperCase();
+  }
+
+  /// Nhóm 49: Gửi mã OTP 6 chữ số về Gmail đã đăng ký để khôi phục khi quên PIN Máy tính Ẩn.
+  /// Tự động tương thích ngược với `/api/auth/gmail/send-otp` nếu server Azure chưa cập nhật route mới.
+  Future<Map<String, dynamic>> sendStealthPinRecoveryOtp({
+    required String userId,
+    String? email,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/security-settings/send-recovery-otp');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        body: jsonEncode({
+          if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
+        }),
+      ),
+    );
+    if (response.statusCode == 404 && email != null && email.trim().contains('@')) {
+      // Fallback tương thích live Azure (dùng sẵn cổng Gmail OTP thật đang chạy 24/7)
+      final fallbackUri = Uri.parse('${AppConstants.backendBaseUrl}/auth/gmail/send-otp');
+      final fbResp = await _safeRequest(
+        _client.post(
+          fallbackUri,
+          headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+          body: jsonEncode({'email': email.trim()}),
+        ),
+      );
+      _throwIfFailed(fbResp);
+      final fbData = jsonDecode(fbResp.body) as Map<String, dynamic>;
+      return {
+        'success': true,
+        'sent': true,
+        'usedAuthFallback': true,
+        'maskedEmail': email.trim(),
+        'expiresInSeconds': 600,
+        'message': (fbData['message'] ?? 'Đã gửi mã OTP 6 chữ số về Gmail của bạn!').toString(),
+      };
+    }
+    _throwIfFailed(response);
+    return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+  }
+
+  /// Nhóm 49: Xác minh mã OTP Gmail + đặt lại mã PIN mới và tắt Stealth Mode.
+  Future<Map<String, dynamic>> recoverStealthPinWithOtp({
+    required String userId,
+    required String otpCode,
+    required String newRealPin,
+    String? pinHint,
+    String? emailForFallback,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/security-settings/recover-pin');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        body: jsonEncode({
+          'otpCode': otpCode.trim(),
+          'newRealPin': newRealPin.trim(),
+          if (pinHint != null) 'pinHint': pinHint.trim(),
+        }),
+      ),
+    );
+    if (response.statusCode == 404 && emailForFallback != null && emailForFallback.trim().contains('@')) {
+      // Fallback tương thích live Azure: xác minh OTP thật qua /api/auth/verify-otp rồi tắt stealthMode!
+      final fbUri = Uri.parse('${AppConstants.backendBaseUrl}/auth/verify-otp');
+      final fbResp = await _safeRequest(
+        _client.post(
+          fbUri,
+          headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+          body: jsonEncode({
+            'email': emailForFallback.trim(),
+            'otp': otpCode.trim(),
+          }),
+        ),
+      );
+      _throwIfFailed(fbResp);
+      return {
+        'success': true,
+        'recovered': true,
+        'usedAuthFallback': true,
+        'message': 'Xác minh Gmail OTP thành công! Đã đặt lại mã PIN mới.',
+      };
+    }
+    _throwIfFailed(response);
+    return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
   }
 
   Future<void> createDeviceSignal({

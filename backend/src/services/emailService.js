@@ -1287,6 +1287,55 @@ class EmailService {
       },
     });
   }
+
+  /**
+   * Nhóm 49: Gửi mã OTP 6 chữ số về Gmail chính chủ để khôi phục khi quên mật khẩu Máy tính Ẩn / Két sắt.
+   */
+  async sendStealthPinRecoveryOtpEmail(toEmail, { fullName = 'Bạn', otpCode, expiresMinutes = 10 }) {
+    const safeName = String(fullName || 'Bạn').replace(/[<>&"]/g, '');
+    const safeOtp = String(otpCode || '').trim();
+    const subject = `🔐 Mã OTP khôi phục Máy tính Ẩn SafeSolo: ${safeOtp}`;
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:24px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 10px 25px rgba(15,23,42,0.06);">
+    <div style="background:linear-gradient(135deg,#059669,#0f766e);color:#ffffff;padding:22px 24px;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;opacity:0.85;">SAFESOLO SECURITY · KHÔI PHỤC MÃ PIN</div>
+      <h1 style="margin:6px 0 0;font-size:20px;font-weight:800;">Mã xác thực mở khóa Máy tính Ẩn</h1>
+    </div>
+    <div style="padding:24px;">
+      <p style="margin:0 0 12px;font-size:14.5px;line-height:1.55;">Xin chào <strong>${safeName}</strong>,</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#334155;">
+        Chúng tôi nhận được yêu cầu <strong>khôi phục &amp; đặt lại mã PIN Máy tính Ẩn / Két sắt SafeSolo</strong> cho tài khoản của bạn. Hãy nhập mã OTP 6 chữ số dưới đây trong ứng dụng:
+      </p>
+      <div style="text-align:center;margin:20px 0;">
+        <div style="display:inline-block;padding:14px 28px;background:#ecfdf5;border:2px dashed #10b981;border-radius:14px;font-size:32px;font-weight:900;letter-spacing:8px;color:#047857;">
+          ${safeOtp}
+        </div>
+      </div>
+      <p style="margin:14px 0 0;font-size:12.5px;color:#64748b;line-height:1.5;">
+        • Mã có hiệu lực trong <strong>${expiresMinutes} phút</strong> và chỉ sử dụng 1 lần.<br/>
+        • <strong>Tuyệt đối không chia sẻ</strong> mã này cho bất kỳ ai.<br/>
+        • Nếu không phải bạn yêu cầu, hãy bỏ qua thư này — mã PIN Máy tính Ẩn của bạn vẫn được giữ nguyên an toàn.
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    return this.sendMail({
+      to: toEmail,
+      subject,
+      html,
+      text: `SafeSolo: Ma OTP khoi phuc mat khau May tinh An cua ban la ${safeOtp} (hieu luc ${expiresMinutes} phut). Khong chia se ma nay cho bat ky ai.`,
+      meta: {
+        templateType: 'STEALTH_PIN_RECOVERY_OTP',
+        recipientRole: 'USER',
+        dedupWindowMs: 5000,
+      },
+    });
+  }
 }
 
 module.exports = new EmailService();

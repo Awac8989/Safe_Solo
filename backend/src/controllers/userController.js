@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const User = require('../models/User');
 const CheckInHistory = require('../models/CheckInHistory');
 const AlertEvent = require('../models/AlertEvent');
@@ -324,13 +325,13 @@ async function ensureAutomationSettings(userId) {
   return mapAutomationSettingDoc(settings);
 }
 
-async function ensureSecuritySettings(userId) {
+async function ensureSecuritySettings(userId, userDoc = null) {
   let settings = await SecuritySetting.findOne({ userId });
   if (!settings) {
     settings = await SecuritySetting.create({ userId });
   }
-
-  return mapSecuritySettingDoc(settings);
+  const resolvedUser = userDoc || (await User.findById(userId).select('realPin duressPin email').lean().catch(() => null));
+  return mapSecuritySettingDoc(settings, resolvedUser);
 }
 
 async function registerUser(req, res) {
@@ -1539,13 +1540,33 @@ async function updateAutomationSettings(req, res) {
   return res.json(mapAutomationSettingDoc(settings));
 }
 
+const STEALTH_PIN_REGEX = /^\d{4,8}$/;
+const PIN_RECOVERY_OTP_TTL_MS = 10 * 60 * 1000;
+const PIN_RECOVERY_RESEND_COOLDOWN_MS = 60 * 1000;
+const PIN_RECOVERY_MAX_ATTEMPTS = 5;
+
+function hashPinRecoveryOtp(userId, otpCode) {
+  return crypto
+    .createHash('sha256')
+    .update(`${String(userId)}:${String(otpCode).trim()}:safesolo-stealth-pin-v49`)
+    .digest('hex');
+}
+
+function maskEmailForPinRecovery(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean.includes('@')) return '';
+  const [local, domain] = clean.split('@');
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
 async function getSecuritySettings(req, res) {
   const { id } = req.params;
   const userDoc = await ensureUserById(id);
   if (!userDoc) {
     return res.status(404).json({ message: 'User not found' });
   }
-  return res.json(await ensureSecuritySettings(id));
+  return res.json(await ensureSecuritySettings(id, userDoc));
 }
 
 async function updateSecuritySettings(req, res) {
@@ -1555,12 +1576,89 @@ async function updateSecuritySettings(req, res) {
     return res.status(404).json({ message: 'User not found' });
   }
 
-  const current = await ensureSecuritySettings(id);
+  const { hashPin, verifyPin } = require('../lib/securityCrypto');
+  const current = await ensureSecuritySettings(id, userDoc);
   const autoWipeDays = Number(req.body.autoWipeDays ?? current.autoWipeDays);
   const stealthMode = req.body.stealthMode ?? current.stealthMode;
   const encryptionEnabled = req.body.encryptionEnabled ?? current.encryptionEnabled;
-  if (Number.isNaN(autoWipeDays) || autoWipeDays < 0 || autoWipeDays > 60) {
-    return res.status(400).json({ message: 'autoWipeDays must be between 0 and 60' });
+  const allowBiometricRecovery =
+    typeof req.body.allowBiometricRecovery === 'boolean'
+      ? req.body.allowBiometricRecovery
+      : current.allowBiometricRecovery;
+  const pinHint =
+    typeof req.body.pinHint === 'string'
+      ? req.body.pinHint.trim().slice(0, 80)
+      : current.pinHint;
+
+  if (Number.isNaN(autoWipeDays) || autoWipeDays < 0 || autoWipeDays > 365) {
+    return res.status(400).json({ message: 'autoWipeDays must be between 0 and 365' });
+  }
+
+  const hasNewRealPin = typeof req.body.realPin === 'string' && req.body.realPin.trim().length > 0;
+  const newRealPin = hasNewRealPin ? req.body.realPin.trim() : '';
+  const duressPinProvided = typeof req.body.duressPin === 'string';
+  const newDuressPin = duressPinProvided ? req.body.duressPin.trim() : '';
+
+  if (hasNewRealPin && !STEALTH_PIN_REGEX.test(newRealPin)) {
+    return res.status(400).json({
+      message: 'Mã PIN mở khóa phải gồm từ 4 đến 8 chữ số.',
+      code: 'INVALID_REAL_PIN_FORMAT',
+    });
+  }
+  if (duressPinProvided && newDuressPin.length > 0 && !STEALTH_PIN_REGEX.test(newDuressPin)) {
+    return res.status(400).json({
+      message: 'Mã PIN cưỡng ép (Duress PIN) phải gồm từ 4 đến 8 chữ số.',
+      code: 'INVALID_DURESS_PIN_FORMAT',
+    });
+  }
+  if (hasNewRealPin && newDuressPin.length > 0 && newRealPin === newDuressPin) {
+    return res.status(400).json({
+      message: 'Mã PIN cưỡng ép tuyệt đối không được giống mã PIN mở khóa thật!',
+      code: 'DURESS_EQUALS_REAL_PIN',
+    });
+  }
+  if (hasNewRealPin && !duressPinProvided && String(userDoc.duressPin || '').trim()) {
+    const conflictsWithExistingDuress = await verifyPin(newRealPin, userDoc.duressPin);
+    if (conflictsWithExistingDuress) {
+      return res.status(400).json({
+        message: 'Mã PIN mở khóa mới không được trùng với mã PIN cưỡng ép hiện tại!',
+        code: 'DURESS_EQUALS_REAL_PIN',
+      });
+    }
+  }
+  if (duressPinProvided && newDuressPin.length > 0 && !hasNewRealPin && String(userDoc.realPin || '').trim()) {
+    const conflictsWithExistingReal = await verifyPin(newDuressPin, userDoc.realPin);
+    if (conflictsWithExistingReal) {
+      return res.status(400).json({
+        message: 'Mã PIN cưỡng ép tuyệt đối không được giống mã PIN mở khóa thật!',
+        code: 'DURESS_EQUALS_REAL_PIN',
+      });
+    }
+  }
+
+  let userModified = false;
+  let pinUpdatedAt = current.pinUpdatedAt ? new Date(current.pinUpdatedAt) : null;
+  if (hasNewRealPin) {
+    userDoc.realPin = await hashPin(newRealPin);
+    pinUpdatedAt = new Date();
+    userModified = true;
+  }
+  if (duressPinProvided) {
+    userDoc.duressPin = newDuressPin.length > 0 ? await hashPin(newDuressPin) : '';
+    pinUpdatedAt = new Date();
+    userModified = true;
+  }
+
+  const effectiveHasRealPin = Boolean(String(userDoc.realPin || '').trim());
+  if (Boolean(stealthMode) && !effectiveHasRealPin) {
+    return res.status(400).json({
+      message: 'Vui lòng tự đặt mã PIN riêng (4–8 chữ số) trước khi bật Máy tính Ẩn.',
+      code: 'STEALTH_PIN_REQUIRED',
+    });
+  }
+
+  if (userModified) {
+    await userDoc.save();
   }
 
   const settings = await SecuritySetting.findOneAndUpdate(
@@ -1571,6 +1669,9 @@ async function updateSecuritySettings(req, res) {
       autoWipeDays,
       encryptionEnabled: Boolean(encryptionEnabled),
       lastAutoWipeDueAt: current.lastAutoWipeDueAt,
+      pinHint,
+      allowBiometricRecovery,
+      pinUpdatedAt,
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
@@ -1581,15 +1682,215 @@ async function updateSecuritySettings(req, res) {
     status: 'SECURITY_UPDATED',
     source: 'USER',
     title: 'Cap nhat bao mat',
-    message: 'Stealth mode, auto-wipe va trang thai ma hoa da duoc cap nhat',
+    message: 'Stealth mode, ma PIN va cai dat bao mat da duoc cap nhat',
     metadata: {
       stealthMode: Boolean(stealthMode),
       autoWipeDays,
       encryptionEnabled: Boolean(encryptionEnabled),
+      hasRealPin: effectiveHasRealPin,
+      hasDuressPin: Boolean(String(userDoc.duressPin || '').trim()),
+      allowBiometricRecovery,
     },
   });
 
-  return res.json(mapSecuritySettingDoc(settings));
+  return res.json(mapSecuritySettingDoc(settings, userDoc));
+}
+
+async function verifySecurityPin(req, res) {
+  const { id } = req.params;
+  const userDoc = await ensureUserById(id);
+  if (!userDoc) {
+    return res.status(404).json({ message: 'User not found' });
+  }
+  const enteredPin = String(req.body?.pin || '').trim();
+  if (!enteredPin) {
+    return res.status(400).json({ matched: 'NONE', message: 'Vui lòng nhập mã PIN.' });
+  }
+
+  const { verifyPin } = require('../lib/securityCrypto');
+  const hasDuress = Boolean(String(userDoc.duressPin || '').trim());
+  if (hasDuress && (await verifyPin(enteredPin, userDoc.duressPin))) {
+    return res.json({ matched: 'DURESS' });
+  }
+
+  const hasReal = Boolean(String(userDoc.realPin || '').trim());
+  if (hasReal && (await verifyPin(enteredPin, userDoc.realPin))) {
+    return res.json({ matched: 'REAL' });
+  }
+
+  return res.json({ matched: 'NONE' });
+}
+
+async function sendPinRecoveryOtp(req, res) {
+  const { id } = req.params;
+  const userDoc = await ensureUserById(id);
+  if (!userDoc) {
+    return res.status(404).json({ message: 'User not found' });
+  }
+
+  const registeredEmail = String(userDoc.email || '').trim().toLowerCase();
+  if (!registeredEmail || !registeredEmail.includes('@')) {
+    return res.status(400).json({
+      code: 'NO_RECOVERY_GMAIL',
+      message: 'Tài khoản chưa liên kết địa chỉ Gmail. Vui lòng dùng Vân tay / Khóa màn hình máy để khôi phục.',
+    });
+  }
+
+  const requestedEmail = String(req.body?.email || '').trim().toLowerCase();
+  if (requestedEmail && requestedEmail !== registeredEmail) {
+    return res.status(403).json({
+      code: 'EMAIL_MISMATCH',
+      message: 'Địa chỉ Gmail không khớp với Gmail đã đăng ký của tài khoản này.',
+    });
+  }
+
+  let settings = await SecuritySetting.findOne({ userId: id });
+  if (!settings) {
+    settings = await SecuritySetting.create({ userId: id });
+  }
+
+  const nowMs = Date.now();
+  if (settings.pinRecoveryOtpSentAt) {
+    const elapsedMs = nowMs - new Date(settings.pinRecoveryOtpSentAt).getTime();
+    if (elapsedMs < PIN_RECOVERY_RESEND_COOLDOWN_MS) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((PIN_RECOVERY_RESEND_COOLDOWN_MS - elapsedMs) / 1000));
+      return res.status(429).json({
+        code: 'OTP_COOLDOWN',
+        retryAfterSeconds,
+        message: `Vui lòng đợi ${retryAfterSeconds} giây trước khi gửi lại mã OTP Gmail.`,
+      });
+    }
+  }
+
+  const otpCode = String(crypto.randomInt(100000, 1000000));
+  settings.pinRecoveryOtpHash = hashPinRecoveryOtp(id, otpCode);
+  settings.pinRecoveryOtpExpiresAt = new Date(nowMs + PIN_RECOVERY_OTP_TTL_MS);
+  settings.pinRecoveryOtpSentAt = new Date(nowMs);
+  settings.pinRecoveryAttempts = 0;
+  await settings.save();
+
+  const emailService = require('../services/emailService');
+  const mailRes = await emailService.sendStealthPinRecoveryOtpEmail(registeredEmail, {
+    fullName: userDoc.fullName || 'Bạn',
+    otpCode,
+    expiresMinutes: 10,
+  });
+
+  return res.json({
+    success: true,
+    sent: Boolean(mailRes?.success !== false),
+    maskedEmail: maskEmailForPinRecovery(registeredEmail),
+    expiresInSeconds: 600,
+    mode: mailRes?.mode || 'gmail-live',
+    message: `Đã gửi mã OTP 6 chữ số về ${maskEmailForPinRecovery(registeredEmail)}. Vui lòng kiểm tra hộp thư (kể cả mục Thư rác/Spam).`,
+  });
+}
+
+async function recoverSecurityPin(req, res) {
+  const { id } = req.params;
+  const userDoc = await ensureUserById(id);
+  if (!userDoc) {
+    return res.status(404).json({ message: 'User not found' });
+  }
+
+  const otpCode = String(req.body?.otpCode || '').trim();
+  const newRealPin = String(req.body?.newRealPin || '').trim();
+  const newPinHint = typeof req.body?.pinHint === 'string' ? req.body.pinHint.trim().slice(0, 80) : undefined;
+
+  if (!/^\d{6}$/.test(otpCode)) {
+    return res.status(400).json({
+      code: 'INVALID_OTP_FORMAT',
+      message: 'Vui lòng nhập đủ 6 chữ số mã OTP nhận từ Gmail.',
+    });
+  }
+  if (!STEALTH_PIN_REGEX.test(newRealPin)) {
+    return res.status(400).json({
+      code: 'INVALID_REAL_PIN_FORMAT',
+      message: 'Mã PIN mới phải gồm từ 4 đến 8 chữ số.',
+    });
+  }
+
+  const settings = await SecuritySetting.findOne({ userId: id });
+  if (!settings || !settings.pinRecoveryOtpHash || !settings.pinRecoveryOtpExpiresAt) {
+    return res.status(400).json({
+      code: 'OTP_NOT_REQUESTED',
+      message: 'Bạn chưa yêu cầu mã OTP hoặc mã đã được sử dụng. Hãy nhấn gửi lại mã OTP về Gmail.',
+    });
+  }
+
+  if ((settings.pinRecoveryAttempts || 0) >= PIN_RECOVERY_MAX_ATTEMPTS) {
+    return res.status(429).json({
+      code: 'OTP_MAX_ATTEMPTS',
+      message: 'Bạn đã nhập sai OTP quá 5 lần. Vui lòng gửi lại mã OTP Gmail mới.',
+    });
+  }
+
+  if (new Date(settings.pinRecoveryOtpExpiresAt).getTime() < Date.now()) {
+    return res.status(400).json({
+      code: 'OTP_EXPIRED',
+      message: 'Mã OTP đã hết hạn (quá 10 phút). Vui lòng gửi lại mã OTP mới về Gmail.',
+    });
+  }
+
+  const candidateBuf = Buffer.from(hashPinRecoveryOtp(id, otpCode), 'hex');
+  const storedBuf = Buffer.from(String(settings.pinRecoveryOtpHash), 'hex');
+  const otpMatches =
+    candidateBuf.length === storedBuf.length && crypto.timingSafeEqual(candidateBuf, storedBuf);
+
+  if (!otpMatches) {
+    settings.pinRecoveryAttempts = (settings.pinRecoveryAttempts || 0) + 1;
+    await settings.save();
+    const remaining = Math.max(0, PIN_RECOVERY_MAX_ATTEMPTS - settings.pinRecoveryAttempts);
+    return res.status(400).json({
+      code: 'OTP_INCORRECT',
+      remainingAttempts: remaining,
+      message:
+        remaining > 0
+          ? `Mã OTP không đúng (còn ${remaining} lần thử). Vui lòng kiểm tra lại Gmail.`
+          : 'Bạn đã nhập sai OTP quá 5 lần. Vui lòng yêu cầu mã OTP Gmail mới.',
+    });
+  }
+
+  const { hashPin, verifyPin } = require('../lib/securityCrypto');
+  if (String(userDoc.duressPin || '').trim() && (await verifyPin(newRealPin, userDoc.duressPin))) {
+    return res.status(400).json({
+      code: 'DURESS_EQUALS_REAL_PIN',
+      message: 'Mã PIN mới không được trùng với mã PIN cưỡng ép hiện tại!',
+    });
+  }
+
+  userDoc.realPin = await hashPin(newRealPin);
+  await userDoc.save();
+
+  settings.stealthMode = false;
+  settings.pinRecoveryOtpHash = '';
+  settings.pinRecoveryOtpExpiresAt = null;
+  settings.pinRecoveryAttempts = 0;
+  settings.pinUpdatedAt = new Date();
+  if (newPinHint !== undefined) {
+    settings.pinHint = newPinHint;
+  }
+  await settings.save();
+
+  await createAlertEvent({
+    userId: id,
+    level: 'INFO',
+    status: 'STEALTH_PIN_RECOVERED',
+    source: 'USER',
+    title: 'Khoi phuc ma PIN May tinh An thanh cong',
+    message: 'Chu tai khoan da xac minh OTP Gmail, dat lai ma PIN moi va tat che do May tinh An.',
+    metadata: {
+      channel: 'GMAIL_OTP',
+      maskedEmail: maskEmailForPinRecovery(userDoc.email),
+    },
+  });
+
+  return res.json({
+    success: true,
+    recovered: true,
+    message: 'Khôi phục thành công! Đã cập nhật mã PIN mới và tắt chế độ Máy tính Ẩn.',
+    security: mapSecuritySettingDoc(settings, userDoc),
+  });
 }
 
 async function listDeviceSignals(req, res) {
@@ -1917,7 +2218,7 @@ async function sendFamilyPing(req, res) {
         chatMessageId = String(pingMsg.id || pingMsg._id || '');
         await chatService.broadcastMessage(io, directRoom._id, pingMsg);
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   return res.status(201).json({
@@ -2434,6 +2735,9 @@ module.exports = {
   updateAutomationSettings,
   getSecuritySettings,
   updateSecuritySettings,
+  verifySecurityPin,
+  sendPinRecoveryOtp,
+  recoverSecurityPin,
   listDeviceSignals,
   createDeviceSignal,
   registerPushToken,
