@@ -618,6 +618,8 @@ async function checkin(req, res) {
       userDoc.lastActivityAt = now;
       userDoc.currentStatus = 'SAFE';
       userDoc.checkinStage = 'SAFE';
+      userDoc.deadmanStage = 0;
+      userDoc.deadmanEscalationTriggeredAt = null;
       await userDoc.save();
 
       await CheckInHistory.create({
@@ -755,6 +757,9 @@ async function checkin(req, res) {
         userDoc.lastCheckinTime = now;
         userDoc.nextDeadline = newDeadline;
         userDoc.currentStatus = 'SAFE';
+        userDoc.checkinStage = 'SAFE';
+        userDoc.deadmanStage = 0;
+        userDoc.deadmanEscalationTriggeredAt = null;
         userDoc.lastWarningAt = null;
         userDoc.lastReminderAt = null;
         await userDoc.save();
@@ -868,6 +873,9 @@ async function checkin(req, res) {
       userDoc.lastCheckinTime = now;
       userDoc.nextDeadline = newDeadline;
       userDoc.currentStatus = 'SAFE';
+      userDoc.checkinStage = 'SAFE';
+      userDoc.deadmanStage = 0;
+      userDoc.deadmanEscalationTriggeredAt = null;
       await userDoc.save();
 
       await CheckInHistory.create({
@@ -2004,6 +2012,9 @@ async function createDeviceSignal(req, res) {
       );
       userDoc.lastKnownLocation = { lat, lng, updatedAt: now };
       userDoc.currentStatus = 'SAFE';
+      userDoc.checkinStage = 'SAFE';
+      userDoc.deadmanStage = 0;
+      userDoc.deadmanEscalationTriggeredAt = null;
       await userDoc.save();
 
       await CheckInHistory.create({
@@ -2294,6 +2305,9 @@ async function respondFamilyPing(req, res) {
   targetUser.consecutiveSoftCheckins = 0;
   targetUser.snoozeCountToday = 0;
   targetUser.currentStatus = 'SAFE';
+  targetUser.checkinStage = 'SAFE';
+  targetUser.deadmanStage = 0;
+  targetUser.deadmanEscalationTriggeredAt = null;
   if (location && typeof location.lat === 'number' && typeof location.lng === 'number') {
     targetUser.lastKnownLocation = { lat: location.lat, lng: location.lng, updatedAt: now };
   }
@@ -2595,6 +2609,8 @@ async function upsertDailySteps(req, res) {
           user.lastCheckinTime = nowDate;
           user.currentStatus = 'SAFE';
           user.checkinStage = 'SAFE';
+          user.deadmanStage = 0;
+          user.deadmanEscalationTriggeredAt = null;
           user.consecutiveSoftCheckins = (user.consecutiveSoftCheckins || 0) + 1;
         }
       }

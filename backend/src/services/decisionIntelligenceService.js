@@ -5,6 +5,8 @@ const KYCDocument = require('../models/KYCDocument');
 const HeroRewardLedger = require('../models/HeroRewardLedger');
 const User = require('../models/User');
 const SystemLog = require('../models/SystemLog');
+const { ACTIVE_INCIDENT_STATUSES } = require('../constants/incidentStates');
+const { haversineKm } = require('../lib/utils');
 const mlIntelligenceService = require('./mlIntelligenceService');
 const mlDataOpsService = require('./mlDataOpsService');
 const officialDocumentService = require('./officialDocumentService');
@@ -30,23 +32,30 @@ async function getUnifiedDecisionQueue({ type = 'ALL', limit = 30 } = {}) {
   // 1. Sự cố SOS đang mở -> Hợp nhất ML-5 (Nghi bẫy XAI) + ML-4 (Xếp hạng Hiệp sĩ)
   if (type === 'ALL' || type === 'SOS_DISPATCH' || type === 'AMBUSH_FRAUD_REVIEW') {
     const activeIncidents = await RescueIncident.find({
-      status: { $in: ['OPEN', 'SEARCHING', 'ASSIGNED', 'EN_ROUTE', 'ON_SCENE'] },
+      status: { $in: ACTIVE_INCIDENT_STATUSES },
     })
       .sort({ createdAt: -1 })
       .limit(12)
       .lean()
       .catch(() => []);
 
-    const verifiedHeroes = await User.find({
-      isKycVerified: true,
-      isActive: { $ne: false },
-    })
-      .limit(20)
-      .lean()
-      .catch(() => []);
+    const victimIds = [...new Set(activeIncidents.map((inc) => inc.victimId).filter(Boolean).map(String))];
+    const [verifiedHeroes, victimDocs] = await Promise.all([
+      User.find({
+        isKycVerified: true,
+        isActive: { $ne: false },
+      })
+        .limit(20)
+        .lean()
+        .catch(() => []),
+      victimIds.length > 0
+        ? User.find({ _id: { $in: victimIds } }).lean().catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const victimById = new Map((victimDocs || []).map((v) => [String(v._id), v]));
 
     for (const inc of activeIncidents) {
-      const victim = inc.victimId ? await User.findById(inc.victimId).lean().catch(() => null) : null;
+      const victim = inc.victimId ? victimById.get(String(inc.victimId)) || null : null;
       const ambush = inc.ambushRisk?.score != null
         ? inc.ambushRisk
         : await evaluateSosAmbushRisk(victim || {}, {
@@ -55,7 +64,11 @@ async function getUnifiedDecisionQueue({ type = 'ALL', limit = 30 } = {}) {
             exactLng: inc.exactLng,
           }).catch(() => ({ score: 10, level: 'LOW', xaiTopDrivers: [], enforceBuddyPair: false }));
 
-      // Chấm ML-4 cho các Hiệp sĩ đủ điều kiện Scope-of-Practice
+      // Chấm ML-4 cho các Hiệp sĩ đủ điều kiện Scope-of-Practice (tính Haversine thật từ GPS)
+      const incLat = Number(inc.exactLat);
+      const incLng = Number(inc.exactLng);
+      const hasIncCoords = Number.isFinite(incLat) && Number.isFinite(incLng) && (incLat !== 0 || incLng !== 0);
+
       const eligibleCandidates = verifiedHeroes
         .filter((h) => String(h._id) !== String(inc.victimId))
         .map((h) => {
@@ -65,10 +78,18 @@ async function getUnifiedDecisionQueue({ type = 'ALL', limit = 30 } = {}) {
             ambushRiskScore: ambush.score || 0,
           });
           if (!scope.eligible) return null;
+          const hLat = Number(h.lastKnownLocation?.lat);
+          const hLng = Number(h.lastKnownLocation?.lng);
+          const hasHeroCoords = Number.isFinite(hLat) && Number.isFinite(hLng) && (hLat !== 0 || hLng !== 0);
+          const realDistanceKm =
+            hasIncCoords && hasHeroCoords
+              ? Number(Math.max(0.05, haversineKm(incLat, incLng, hLat, hLng)).toFixed(2))
+              : 5.0;
           return {
             id: String(h._id),
             fullName: h.fullName || 'Hiệp sĩ SafeSolo',
-            distanceKm: 1.3,
+            distanceKm: realDistanceKm,
+            locationEstimated: !(hasIncCoords && hasHeroCoords),
             heroVehicleType: h.heroVehicleType || 'MOTORBIKE',
             rescuesCount: h.rescuesCount || 0,
             trustScore: h.trustScore || 80,
@@ -76,7 +97,8 @@ async function getUnifiedDecisionQueue({ type = 'ALL', limit = 30 } = {}) {
             offeredRole: scope.offeredRole,
           };
         })
-        .filter(Boolean);
+        .filter(Boolean)
+        .sort((a, b) => Number(a.locationEstimated) - Number(b.locationEstimated) || a.distanceKm - b.distanceKm);
 
       const topHeroes = mlIntelligenceService.rankHeroCandidatesWithMl(eligibleCandidates, {}).slice(0, 3);
       const isAmbushHigh = Number(ambush.score || 0) >= 60;

@@ -3,6 +3,7 @@ const KYCDocument = require('../models/KYCDocument');
 const HeroRewardLedger = require('../models/HeroRewardLedger');
 const User = require('../models/User');
 const OfficialDocument = require('../models/OfficialDocument');
+const { ACTIVE_INCIDENT_STATUSES, TERMINAL_INCIDENT_STATUSES } = require('../constants/incidentStates');
 const tocPolicyService = require('./tocPolicyService');
 const mlDataOpsService = require('./mlDataOpsService');
 const officialDocumentService = require('./officialDocumentService');
@@ -51,8 +52,20 @@ function evaluateSlaFromRecords({
     }
   }
   for (const inc of recentResolvedIncidents) {
+    let responseSec = null;
+    if (Number.isFinite(Number(inc.firstResponseSeconds)) && Number(inc.firstResponseSeconds) >= 0) {
+      responseSec = Number(inc.firstResponseSeconds);
+    } else if (Number.isFinite(Number(inc.dispatchLatencySeconds)) && Number(inc.dispatchLatencySeconds) >= 0) {
+      responseSec = Number(inc.dispatchLatencySeconds);
+    } else if (inc.createdAt && (inc.acceptedAt || inc.firstResponseAt)) {
+      const startMs = new Date(inc.createdAt).getTime();
+      const respMs = new Date(inc.acceptedAt || inc.firstResponseAt).getTime();
+      if (Number.isFinite(startMs) && Number.isFinite(respMs) && respMs >= startMs) {
+        responseSec = Math.round((respMs - startMs) / 1000);
+      }
+    }
+    if (responseSec === null) continue;
     p1Checked += 1;
-    const responseSec = Number(inc.firstResponseSeconds ?? inc.dispatchLatencySeconds ?? 35);
     if (responseSec <= p1TargetSec) p1OnTime += 1;
   }
   const p1CompliancePct = p1Checked > 0 ? Number(((p1OnTime / p1Checked) * 100).toFixed(1)) : 100;
@@ -139,7 +152,7 @@ function evaluateSlaFromRecords({
 async function getWorkloadBadges() {
   const policy = tocPolicyService.getActivePolicySync().settings;
   const [activeIncidents, pendingKycs, pendingEscrows, signedDocsCount] = await Promise.all([
-    RescueIncident.find({ status: { $in: ['OPEN', 'SEARCHING', 'ASSIGNED', 'EN_ROUTE', 'ON_SCENE'] } })
+    RescueIncident.find({ status: { $in: ACTIVE_INCIDENT_STATUSES } })
       .select('_id incidentType assignedVolunteerId createdAt')
       .lean()
       .catch(() => []),
@@ -179,12 +192,12 @@ async function getExecutiveSummary() {
     docVaultChain,
     totalDocs,
   ] = await Promise.all([
-    RescueIncident.find({ status: { $in: ['OPEN', 'SEARCHING', 'ASSIGNED', 'EN_ROUTE', 'ON_SCENE'] } })
+    RescueIncident.find({ status: { $in: ACTIVE_INCIDENT_STATUSES } })
       .sort({ createdAt: -1 })
       .limit(40)
       .lean()
       .catch(() => []),
-    RescueIncident.find({ status: { $in: ['RESOLVED', 'CLOSED'] } })
+    RescueIncident.find({ status: { $in: TERMINAL_INCIDENT_STATUSES } })
       .sort({ updatedAt: -1 })
       .limit(40)
       .lean()

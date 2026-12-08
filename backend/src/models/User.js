@@ -334,6 +334,7 @@ const UserSchema = new mongoose.Schema(
     lastSosAt: { type: Date, default: null },
     quietHoursStart: { type: String, default: '23:00' },
     quietHoursEnd: { type: String, default: '06:00' },
+    timezoneOffsetMinutes: { type: Number, default: 420 },
     sleepModeUntil: { type: Date, default: null },
     falseAlertGraceMinutes: { type: Number, default: 3, min: 0, max: 30 },
     deadmanStage: { type: Number, default: 0 },

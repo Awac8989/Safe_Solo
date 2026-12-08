@@ -4,6 +4,9 @@ const User = require('../models/User');
 const RescueIncident = require('../models/RescueIncident');
 const SecuritySetting = require('../models/SecuritySetting');
 const Vault = require('../models/Vault');
+const { ACTIVE_INCIDENT_STATUSES } = require('../constants/incidentStates');
+const { evaluateCheckinEscalation } = require('../services/checkinPolicyService');
+const { acquireLockWithToken, releaseLockWithToken } = require('../lib/distributedLock');
 const emergencyService = require('../services/emergencyService');
 const vaultService = require('../services/vaultService');
 const systemLogService = require('../services/systemLogService');
@@ -13,49 +16,44 @@ const queueName = 'duress';
 let duressQueue = null;
 let jobScheduler = null;
 
-async function acquireLock(lockKey, ttl = 240000) {
-  if (!redis) {
-    return true;
-  }
-  try {
-    const result = await redis.set(lockKey, 'locked', 'NX', 'PX', ttl);
-    return result === 'OK';
-  } catch (_err) {
-    return true;
-  }
-}
-
-async function releaseLock(lockKey) {
-  if (!redis) {
-    return;
-  }
-  try {
-    await redis.del(lockKey);
-  } catch (_error) {
-    // ignore release errors
-  }
-}
-
-async function monitorCheckinsJob() {
-  const now = new Date();
-
+async function monitorCheckinsJob(now = new Date()) {
   const users = await User.find({
+    isActive: { $ne: false },
+    checkinEnabled: { $ne: false },
     nextDeadline: { $lt: now },
-    role: 'user',
+    role: { $in: ['user', 'hero'] },
   });
 
+  let processed = 0;
   for (const user of users) {
+    // Nhóm 61 (P0-A4): Tôn trọng 100% checkinPolicyService (quietHours, PAUSED, DORMANT, DISABLED)
+    const evalRes = evaluateCheckinEscalation(user, now);
+    if (!['WELFARE_CHECK', 'ESCALATED_SOS', 'VAULT_72H'].includes(evalRes.stage)) {
+      continue;
+    }
+
+    // Tránh báo động trùng kép khi DeadManWorker đã gửi Welfare Check / SOS trong cùng chu kỳ
+    const alreadyHandledByDeadman =
+      process.env.ENABLE_LEGACY_DURESS_MONITOR !== 'true' &&
+      ((user.lastWelfareCheckAt &&
+        (!user.lastCheckinTime || new Date(user.lastWelfareCheckAt) >= new Date(user.lastCheckinTime))) ||
+        user.checkinStage === 'WELFARE_CHECK' ||
+        user.checkinStage === 'ESCALATED_SOS');
+    if (alreadyHandledByDeadman) {
+      continue;
+    }
+
     const activeIncident = await RescueIncident.findOne({
       victimId: user._id,
-      status: 'ACTIVE',
+      status: { $in: ACTIVE_INCIDENT_STATUSES },
     });
     if (activeIncident) {
       continue;
     }
 
     const lockKey = `deadman:lock:${user._id}`;
-    const locked = await acquireLock(lockKey);
-    if (!locked) {
+    const lock = await acquireLockWithToken(lockKey, 240000, redis);
+    if (!lock.acquired) {
       continue;
     }
 
@@ -64,10 +62,28 @@ async function monitorCheckinsJob() {
         continue;
       }
 
-      await emergencyService.notifyGuardians(user, 1);
-      user.deadmanStage = 1;
-      user.deadmanEscalationTriggeredAt = new Date();
-      await user.save();
+      // Atomic CAS: chỉ chuyển deadmanStage -> 1 nếu user chưa điểm danh lại đồng thời
+      const casFilter = {
+        _id: user._id,
+        $or: [{ deadmanStage: { $lt: 1 } }, { deadmanStage: { $exists: false } }],
+        lastCheckinTime: user.lastCheckinTime ?? null,
+      };
+      const claimed = await User.findOneAndUpdate(
+        casFilter,
+        {
+          $set: {
+            deadmanStage: 1,
+            deadmanEscalationTriggeredAt: now,
+          },
+        },
+        { new: true },
+      );
+      if (!claimed) {
+        continue;
+      }
+
+      await emergencyService.notifyGuardians(claimed, 1);
+      processed += 1;
 
       if (duressQueue) {
         await duressQueue.add(
@@ -92,13 +108,15 @@ async function monitorCheckinsJob() {
         description: `Failed to process dead man check for user ${user._id}: ${error.message}`,
       });
     } finally {
-      await releaseLock(lockKey);
+      await releaseLockWithToken(lockKey, lock.token, redis);
     }
   }
+  return processed;
 }
 
 async function escalateUserJob(data) {
   const { userId } = data;
+  const now = new Date();
   const user = await User.findById(userId);
 
   if (!user) {
@@ -109,17 +127,22 @@ async function escalateUserJob(data) {
     return;
   }
 
+  const evalRes = evaluateCheckinEscalation(user, now);
+  if (!['WELFARE_CHECK', 'ESCALATED_SOS', 'VAULT_72H'].includes(evalRes.stage)) {
+    return;
+  }
+
   if (Number(user.deadmanStage || 0) !== 1) {
     return;
   }
 
-  if (user.nextDeadline && user.nextDeadline > new Date()) {
+  if (user.nextDeadline && user.nextDeadline > now) {
     return;
   }
 
   const activeIncident = await RescueIncident.findOne({
     victimId: userId,
-    status: 'ACTIVE',
+    status: { $in: ACTIVE_INCIDENT_STATUSES },
   });
 
   if (activeIncident) {
@@ -130,10 +153,25 @@ async function escalateUserJob(data) {
     return;
   }
 
-  await emergencyService.notifyGuardians(user, 2);
-  user.deadmanStage = 2;
-  user.deadmanEscalationTriggeredAt = new Date();
-  await user.save();
+  const claimed = await User.findOneAndUpdate(
+    {
+      _id: user._id,
+      deadmanStage: 1,
+      lastCheckinTime: user.lastCheckinTime ?? null,
+    },
+    {
+      $set: {
+        deadmanStage: 2,
+        deadmanEscalationTriggeredAt: now,
+      },
+    },
+    { new: true },
+  );
+  if (!claimed) {
+    return;
+  }
+
+  await emergencyService.notifyGuardians(claimed, 2);
 
   await systemLogService.createLog({
     actionType: 'DEADMAN_LEVEL_2_SENT',
@@ -141,15 +179,30 @@ async function escalateUserJob(data) {
   });
 }
 
-async function autoWipeJob() {
-  const now = new Date();
+async function autoWipeJob(now = new Date()) {
   const securitySettings = await SecuritySetting.find({
     autoWipeDays: { $gt: 0 },
   });
+  if (!securitySettings.length) return 0;
 
+  const userIds = [...new Set(securitySettings.map((s) => s.userId).filter(Boolean))];
+  const users = await User.find({
+    _id: { $in: userIds },
+    isActive: { $ne: false },
+    checkinEnabled: { $ne: false },
+  });
+  const userById = new Map(users.map((u) => [String(u._id), u]));
+
+  let wipedCount = 0;
   for (const security of securitySettings) {
-    const user = await User.findById(security.userId);
+    const user = userById.get(String(security.userId));
     if (!user || !user.lastCheckinTime) {
+      continue;
+    }
+
+    const pauseUntil = user.checkinPausedUntil ? new Date(user.checkinPausedUntil) : null;
+    const sleepUntil = user.sleepModeUntil ? new Date(user.sleepModeUntil) : null;
+    if ((pauseUntil && pauseUntil > now) || (sleepUntil && sleepUntil > now)) {
       continue;
     }
 
@@ -170,11 +223,13 @@ async function autoWipeJob() {
     await vaultService.shredVaultForUser(user._id);
     security.lastAutoWipeDueAt = new Date();
     await security.save();
+    wipedCount += 1;
     await systemLogService.createLog({
       actionType: 'AUTO_WIPE_EXECUTED',
       description: `User ${user._id} vault data shredded after ${security.autoWipeDays} days overdue`,
     });
   }
+  return wipedCount;
 }
 
 function startDuressWorkers() {
@@ -188,15 +243,16 @@ function startDuressWorkers() {
     duressQueue = new Queue(queueName, { connection: redis });
     jobScheduler = new JobScheduler(queueName, { connection: redis });
 
+    // BullMQ v5: dùng `pattern` thay cho `cron` cũ
     const oneMinuteMonitor = {
-      repeat: { cron: '*/1 * * * *' },
+      repeat: { pattern: '*/1 * * * *' },
       jobId: 'deadman-monitor-checkins',
       removeOnComplete: true,
       removeOnFail: false,
     };
 
     const dailyAutoWipe = {
-      repeat: { cron: '0 0 * * *' },
+      repeat: { pattern: '0 0 * * *' },
       jobId: 'deadman-auto-wipe',
       removeOnComplete: true,
       removeOnFail: false,
@@ -235,11 +291,16 @@ function startDuressWorkers() {
     );
 
     // eslint-disable-next-line no-console
-    console.log('Duress workers started: deadman monitor and auto-wipe');
+    console.log('Duress workers started (BullMQ v5 pattern + unified checkinPolicy)');
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to start duress BullMQ workers:', error.message);
   }
 }
 
-module.exports = { startDuressWorkers };
+module.exports = {
+  startDuressWorkers,
+  monitorCheckinsJob,
+  escalateUserJob,
+  autoWipeJob,
+};

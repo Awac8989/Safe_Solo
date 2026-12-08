@@ -7,6 +7,12 @@ const trustService = require('../services/trustService');
 const { createAlertEvent } = require('../services/alertEventService');
 const { getIo } = require('../sockets/socketServer');
 const { sanitizeUser } = require('../lib/utils');
+const {
+  acquireLockWithToken,
+  releaseLockWithToken,
+  acquireLock: acquireDistributedLock,
+  releaseLock: releaseDistributedLock,
+} = require('../lib/distributedLock');
 
 let workerIntervalId = null;
 let isProcessing = false;
@@ -22,29 +28,18 @@ const P1_RING_2_TIMEOUT_MS = 35 * 1000; // 35 giây kết nối 115 nếu ca kh�
 const P1_WATCHDOG_TIMEOUT_MS = 45 * 1000; // 45 giây phát hiện đứng im cho ca khẩn cấp
 
 async function acquireLock(lockKey, ttlMs = 12000, redisClient = redis) {
-  if (!redisClient) return true;
-  try {
-    const result = await redisClient.set(lockKey, 'locked', 'NX', 'PX', ttlMs);
-    return result === 'OK';
-  } catch (_err) {
-    return true;
-  }
+  return acquireDistributedLock(lockKey, ttlMs, redisClient);
 }
 
-async function releaseLock(lockKey, redisClient = redis) {
-  if (!redisClient) return;
-  try {
-    await redisClient.del(lockKey);
-  } catch (_err) {
-    // ignore release errors
-  }
+async function releaseLock(lockKey, redisClient = redis, token = null) {
+  return releaseDistributedLock(lockKey, redisClient, token);
 }
 
 async function processDispatchLifecycle() {
   if (isProcessing) return;
   const lockKey = 'safesolo:lock:dispatch_lifecycle';
-  const locked = await acquireLock(lockKey, 12000);
-  if (!locked) return;
+  const lock = await acquireLockWithToken(lockKey, 12000, redis);
+  if (!lock.acquired) return;
   isProcessing = true;
 
   try {
@@ -87,9 +82,7 @@ async function processDispatchLifecycle() {
 
     for (const incident of ring1Candidates) {
       try {
-        incident.status = 'DISPATCHING_R2';
-        incident.dispatchRadiusKm = 5.0;
-        incident.ring2StartedAt = now;
+        // Nhóm 61 (P0-A6): Atomic CAS — tránh ghi đè ngược ACCEPTED/RESOLVED nếu Hiệp sĩ vừa nhận ca hoặc nạn nhân vừa hủy SOS
         RescueIncident.appendHashedAudit(incident, {
           action: 'DISPATCH_RING_EXPANDED',
           details: 'Mở rộng bán kính điều phối từ Vòng 1 sang Vòng 2 (5.0km)',
@@ -101,7 +94,34 @@ async function processDispatchLifecycle() {
             ),
           },
         });
-        await incident.save();
+        const auditEntry = Array.isArray(incident.auditTrail) && incident.auditTrail.length > 0
+          ? incident.auditTrail[incident.auditTrail.length - 1]
+          : null;
+        const ring1CasFilter = {
+          _id: incident._id,
+          status: 'DISPATCHING_R1',
+          severityLevel: { $ne: 'P0_SILENT' },
+          duressEscalated: { $ne: true },
+          $or: [
+            { assignedVolunteerId: null },
+            { buddyStatus: 'WAITING_BUDDY', backupVolunteerIds: { $size: 0 } },
+          ],
+        };
+        const claimed = await RescueIncident.findOneAndUpdate(
+          ring1CasFilter,
+          {
+            $set: {
+              status: 'DISPATCHING_R2',
+              dispatchRadiusKm: 5.0,
+              ring2StartedAt: now,
+            },
+            ...(auditEntry ? { $push: { auditTrail: auditEntry } } : {}),
+          },
+          { new: true },
+        );
+        if (!claimed) {
+          continue;
+        }
 
         // Tìm thêm hiệp sĩ trong bán kính mở rộng 5.0km theo năng lực chuyên môn
         const existingResponses = await VolunteerResponse.find({
@@ -186,9 +206,7 @@ async function processDispatchLifecycle() {
 
     for (const incident of ring2Timeouts) {
       try {
-        incident.status = 'ESCALATED_115';
-
-        // Gợi ý bệnh viện đích thật từ hospitalDispatchService khi tự động leo thang 115
+        // Gợi ý bệnh viện đích thật từ hospitalDispatchService TRƯỚC khi CAS để không giữ race window
         let recommendedHospital = null;
         try {
           const hospitalDispatchService = require('../services/hospitalDispatchService');
@@ -216,7 +234,27 @@ async function processDispatchLifecycle() {
             ),
           },
         });
-        await incident.save();
+        const auditEntry = Array.isArray(incident.auditTrail) && incident.auditTrail.length > 0
+          ? incident.auditTrail[incident.auditTrail.length - 1]
+          : null;
+
+        // Nhóm 61 (P0-A6): Atomic CAS — chỉ chuyển ESCALATED_115 nếu vẫn đang DISPATCHING_R2 và chưa có Hiệp sĩ nhận
+        const claimed = await RescueIncident.findOneAndUpdate(
+          {
+            _id: incident._id,
+            status: 'DISPATCHING_R2',
+            assignedVolunteerId: null,
+            severityLevel: { $ne: 'P0_SILENT' },
+          },
+          {
+            $set: { status: 'ESCALATED_115' },
+            ...(auditEntry ? { $push: { auditTrail: auditEntry } } : {}),
+          },
+          { new: true },
+        );
+        if (!claimed) {
+          continue;
+        }
 
         await createAlertEvent({
           userId: incident.victimId,
@@ -663,7 +701,7 @@ async function processDispatchLifecycle() {
     console.error('[DispatchWorker] Global loop error:', loopError.message);
   } finally {
     isProcessing = false;
-    await releaseLock(lockKey);
+    await releaseLockWithToken(lockKey, lock.token, redis);
   }
 }
 

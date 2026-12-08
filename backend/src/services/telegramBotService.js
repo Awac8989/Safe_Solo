@@ -19,18 +19,7 @@ function formatVnTime(date) {
   });
 }
 
-const ACTIVE_INCIDENT_STATUSES = [
-  'OPEN',
-  'SEARCHING',
-  'ACTIVE',
-  'TRIGGERED',
-  'DISPATCHING_R1',
-  'DISPATCHING_R2',
-  'ASSIGNED',
-  'ACCEPTED',
-  'EN_ROUTE',
-  'ON_SCENE',
-];
+const { ACTIVE_INCIDENT_STATUSES } = require('../constants/incidentStates');
 
 const TRACK_LABELS_VI = {
   MEDICAL_EMERGENCY: 'Bác sĩ / Cấp cứu Ngoại viện (Tier S)',

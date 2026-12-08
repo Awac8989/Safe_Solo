@@ -153,21 +153,47 @@ function normalizeScheduleTimes(rawTimes, fallbackTimes = ['21:00']) {
     .map(formatMinuteOfDay);
 }
 
-function getVnTimeParts(dateUtc) {
-  const vn = new Date(dateUtc.getTime() + VN_OFFSET_MS);
+function resolveUserOffsetMs(userOrOffset) {
+  let offsetMin = null;
+  if (typeof userOrOffset === 'number' && Number.isFinite(userOrOffset)) {
+    offsetMin = userOrOffset;
+  } else if (
+    userOrOffset &&
+    typeof userOrOffset === 'object' &&
+    userOrOffset.timezoneOffsetMinutes !== undefined &&
+    userOrOffset.timezoneOffsetMinutes !== null &&
+    Number.isFinite(Number(userOrOffset.timezoneOffsetMinutes))
+  ) {
+    offsetMin = Number(userOrOffset.timezoneOffsetMinutes);
+  }
+  if (offsetMin === null) return VN_OFFSET_MS;
+  const clamped = Math.max(-720, Math.min(840, Math.round(offsetMin)));
+  return clamped * 60 * 1000;
+}
+
+function getTimePartsInOffset(dateUtc, offsetMs = VN_OFFSET_MS) {
+  const local = new Date(dateUtc.getTime() + offsetMs);
   return {
-    year: vn.getUTCFullYear(),
-    month: vn.getUTCMonth(),
-    day: vn.getUTCDate(),
-    hour: vn.getUTCHours(),
-    minute: vn.getUTCMinutes(),
-    minuteOfDay: vn.getUTCHours() * 60 + vn.getUTCMinutes(),
+    year: local.getUTCFullYear(),
+    month: local.getUTCMonth(),
+    day: local.getUTCDate(),
+    hour: local.getUTCHours(),
+    minute: local.getUTCMinutes(),
+    minuteOfDay: local.getUTCHours() * 60 + local.getUTCMinutes(),
   };
 }
 
+function buildUtcDateFromOffset(year, month, day, hour, minute, offsetMs = VN_OFFSET_MS) {
+  const localUtcMs = Date.UTC(year, month, day, hour, minute, 0, 0);
+  return new Date(localUtcMs - offsetMs);
+}
+
+function getVnTimeParts(dateUtc) {
+  return getTimePartsInOffset(dateUtc, VN_OFFSET_MS);
+}
+
 function buildUtcDateFromVn(year, month, day, hour, minute) {
-  const vnUtcMs = Date.UTC(year, month, day, hour, minute, 0, 0);
-  return new Date(vnUtcMs - VN_OFFSET_MS);
+  return buildUtcDateFromOffset(year, month, day, hour, minute, VN_OFFSET_MS);
 }
 
 function isMinuteInQuietHours(minuteOfDay, startStr, endStr) {
@@ -180,38 +206,58 @@ function isMinuteInQuietHours(minuteOfDay, startStr, endStr) {
   return minuteOfDay >= startMin || minuteOfDay < endMin;
 }
 
-function isDateInQuietHours(dateUtc, startStr, endStr) {
-  const parts = getVnTimeParts(dateUtc);
+function isDateInQuietHours(dateUtc, startStr, endStr, offsetMs = VN_OFFSET_MS) {
+  const parts = getTimePartsInOffset(dateUtc, offsetMs);
   return isMinuteInQuietHours(parts.minuteOfDay, startStr, endStr);
 }
 
 /**
  * Nếu một mốc thời gian rơi vào Giờ Yên Tĩnh (Quiet Hours),
- * tự động dời mốc đó sang (quietHoursEnd + 30 phút) để tuyệt đối không làm phiền hay nổ SOS giữa đêm.
+ * tự động dời mốc đó sang (quietHoursEnd + wakeBufferMinutes) để tuyệt đối không làm phiền hay nổ SOS giữa đêm.
+ * Nhóm 61 P1-A8: Xử lý đúng tràn qua nửa đêm (VD: quietHoursEnd='23:45' + 30p -> 00:15 ngày hôm sau) và timezoneOffsetMinutes.
  */
-function deferOutOfQuietHours(dateUtc, startStr, endStr, wakeBufferMinutes = 30) {
-  if (!isDateInQuietHours(dateUtc, startStr, endStr)) {
+function deferOutOfQuietHours(dateUtc, startStr, endStr, wakeBufferMinutes = 30, offsetMs = VN_OFFSET_MS) {
+  if (!isDateInQuietHours(dateUtc, startStr, endStr, offsetMs)) {
     return dateUtc;
   }
-  const parts = getVnTimeParts(dateUtc);
+  const parts = getTimePartsInOffset(dateUtc, offsetMs);
   const startMin = parseTimeToMinuteOfDay(startStr, 23 * 60);
   const endMin = parseTimeToMinuteOfDay(endStr, 6 * 60);
-  const targetMin = (endMin + wakeBufferMinutes) % 1440;
+  const rawTargetMin = endMin + Math.max(0, Number(wakeBufferMinutes || 0));
+  const wrapDays = Math.floor(rawTargetMin / 1440);
+  const targetMin = ((rawTargetMin % 1440) + 1440) % 1440;
   const targetH = Math.floor(targetMin / 60);
   const targetM = targetMin % 60;
 
-  let dayOffset = 0;
+  let dayOffset = wrapDays;
   if (startMin > endMin && parts.minuteOfDay >= startMin) {
     // Đang ở buổi tối sau quietHoursStart (VD: 23:30) -> chuyển sang sáng hôm sau
-    dayOffset = 1;
+    dayOffset += 1;
   }
-  return buildUtcDateFromVn(parts.year, parts.month, parts.day + dayOffset, targetH, targetM);
+  const deferred = buildUtcDateFromOffset(
+    parts.year,
+    parts.month,
+    parts.day + dayOffset,
+    targetH,
+    targetM,
+    offsetMs,
+  );
+  if (deferred.getTime() <= dateUtc.getTime()) {
+    return buildUtcDateFromOffset(
+      parts.year,
+      parts.month,
+      parts.day + dayOffset + 1,
+      targetH,
+      targetM,
+      offsetMs,
+    );
+  }
+  return deferred;
 }
 
 /**
  * Tính mốc Check-in kế tiếp theo nghiệp vụ thực tế:
- * - SCHEDULED: Neo chặt vào các khung giờ cố định trong ngày (UTC+7). Điểm danh sớm trong cửa sổ
- *   earlyWindowMinutes (mặc định 120 phút) được tính là đã hoàn thành mốc sắp tới và nhảy sang mốc kế tiếp.
+ * - SCHEDULED: Neo chặt vào các khung giờ cố định trong ngày (theo múi giờ người dùng, mặc định UTC+7).
  * - INTERVAL: Cộng timerIntervalMinutes từ now, đồng thời tự động dời khỏi Giờ Yên Tĩnh.
  */
 function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMinutes = 120 } = {}) {
@@ -219,6 +265,7 @@ function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMi
   const mode = user.checkinMode === 'INTERVAL' ? 'INTERVAL' : 'SCHEDULED';
   const quietStart = user.quietHoursStart || preset.quietHoursStart;
   const quietEnd = user.quietHoursEnd || preset.quietHoursEnd;
+  const offsetMs = resolveUserOffsetMs(user);
 
   // Nếu đang bật Tạm nghỉ (Vacation Pause) hoặc Ngủ (Sleep Mode), tính mốc đầu tiên sau khi hết nghỉ
   const pauseEndMs = Math.max(
@@ -230,7 +277,7 @@ function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMi
   if (mode === 'INTERVAL') {
     const intervalMin = Math.max(30, Number(user.timerIntervalMinutes || 720));
     const rawNext = new Date(effectiveNow.getTime() + intervalMin * 60 * 1000);
-    return deferOutOfQuietHours(rawNext, quietStart, quietEnd, 30);
+    return deferOutOfQuietHours(rawNext, quietStart, quietEnd, 30, offsetMs);
   }
 
   const scheduleTimes = normalizeScheduleTimes(
@@ -238,21 +285,22 @@ function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMi
     preset.scheduleTimes,
   );
   const thresholdMs = effectiveNow.getTime() + earlyWindowMinutes * 60 * 1000;
-  const parts = getVnTimeParts(effectiveNow);
+  const parts = getTimePartsInOffset(effectiveNow, offsetMs);
 
   // Tìm mốc đầu tiên trong hôm nay hoặc ngày mai > effectiveNow + earlyWindowMinutes
   for (let dayOffset = 0; dayOffset <= 2; dayOffset++) {
     for (const slot of scheduleTimes) {
       const slotMin = parseTimeToMinuteOfDay(slot, 21 * 60);
-      const candidate = buildUtcDateFromVn(
+      const candidate = buildUtcDateFromOffset(
         parts.year,
         parts.month,
         parts.day + dayOffset,
         Math.floor(slotMin / 60),
         slotMin % 60,
+        offsetMs,
       );
       if (candidate.getTime() > thresholdMs) {
-        return deferOutOfQuietHours(candidate, quietStart, quietEnd, 30);
+        return deferOutOfQuietHours(candidate, quietStart, quietEnd, 30, offsetMs);
       }
     }
   }
@@ -263,6 +311,7 @@ function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMi
     quietStart,
     quietEnd,
     30,
+    offsetMs,
   );
 }
 
@@ -285,7 +334,8 @@ function evaluateCheckinEscalation(user = {}, now = new Date()) {
 
   const quietStart = user.quietHoursStart || preset.quietHoursStart;
   const quietEnd = user.quietHoursEnd || preset.quietHoursEnd;
-  if (isDateInQuietHours(now, quietStart, quietEnd)) {
+  const offsetMs = resolveUserOffsetMs(user);
+  if (isDateInQuietHours(now, quietStart, quietEnd, offsetMs)) {
     return { stage: 'QUIET_DEFERRED', overdueMinutes: 0, minutesUntilDeadline: null, preset };
   }
 
@@ -340,11 +390,16 @@ function applyActiveProofToUserDoc(userDoc, now = new Date(), confirmedBy = null
   userDoc.lastLevel4EscalationAt = null;
   userDoc.vaultReleasedAt = null;
   userDoc.welfareConfirmedBy = confirmedBy;
+  userDoc.deadmanStage = 0;
+  userDoc.deadmanEscalationTriggeredAt = null;
   return userDoc.nextDeadline;
 }
 
 module.exports = {
   VN_OFFSET_MS,
+  resolveUserOffsetMs,
+  getTimePartsInOffset,
+  buildUtcDateFromOffset,
   DORMANT_THRESHOLD_MINUTES,
   VAULT_THRESHOLD_MINUTES,
   PERSONA_CHECKIN_PRESETS,

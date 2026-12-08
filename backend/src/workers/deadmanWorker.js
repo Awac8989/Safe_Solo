@@ -10,27 +10,45 @@ const { mapUserDoc, toIso } = require('../lib/mongoCore');
 const {
   evaluateCheckinEscalation,
   deferOutOfQuietHours,
+  resolveUserOffsetMs,
 } = require('../services/checkinPolicyService');
+const {
+  acquireLockWithToken,
+  releaseLockWithToken,
+  acquireLock: acquireDistributedLock,
+  releaseLock: releaseDistributedLock,
+} = require('../lib/distributedLock');
 
 /**
- * Nhóm 42: Quét & gửi nhắc uống thuốc hằng ngày qua Telegram Super-Bot 3.0 kèm nút 1-chạm "✅ Đã uống"
+ * Nhóm 42 + Nhóm 61 (P1-A8): Quét & gửi nhắc uống thuốc hằng ngày qua Telegram Super-Bot 3.0.
+ * Dùng cửa sổ trượt 3 phút ([now-2p, now-1p, now]) + múi giờ người dùng + dedup `reminderKey`
+ * để chống bỏ sót cữ thuốc khi `setInterval` bị drift.
  */
 async function checkAndSendDailyMedicationReminders(now = new Date()) {
-  const vnNow = new Date(now.getTime() + 7 * 60 * 60 * 1000);
-  const todayKey = vnNow.toISOString().slice(0, 10);
-  const currentHHmm = `${String(vnNow.getUTCHours()).padStart(2, '0')}:${String(vnNow.getUTCMinutes()).padStart(2, '0')}`;
-
   const users = await User.find({
     isActive: { $ne: false },
     telegramChatId: { $regex: /^-?\d+$/ },
     'dailyMedications.0': { $exists: true },
-  }).select('_id fullName telegramChatId telegramNotificationPrefs quietHoursStart quietHoursEnd dailyMedications lastTelegramMedReminderKeys');
+  }).select('_id fullName telegramChatId telegramNotificationPrefs quietHoursStart quietHoursEnd timezoneOffsetMinutes dailyMedications lastTelegramMedReminderKeys');
 
   if (!users.length) return 0;
   const telegramBotService = require('../services/telegramBotService');
   let sentCount = 0;
 
   for (const u of users) {
+    const offsetMs = resolveUserOffsetMs(u);
+    const localNow = new Date(now.getTime() + offsetMs);
+    const todayKey = localNow.toISOString().slice(0, 10);
+
+    // Cửa sổ 3 phút gần nhất theo múi giờ người dùng (chống timer drift bỏ lỡ phút chính xác)
+    const windowSlots = [];
+    for (let deltaMin = 2; deltaMin >= 0; deltaMin -= 1) {
+      const sample = new Date(now.getTime() - deltaMin * 60 * 1000 + offsetMs);
+      const dayKey = sample.toISOString().slice(0, 10);
+      const hhmm = `${String(sample.getUTCHours()).padStart(2, '0')}:${String(sample.getUTCMinutes()).padStart(2, '0')}`;
+      windowSlots.push({ dayKey, hhmm });
+    }
+
     const sentKeys = new Set(Array.isArray(u.lastTelegramMedReminderKeys) ? u.lastTelegramMedReminderKeys : []);
     let dirty = false;
 
@@ -45,14 +63,15 @@ async function checkAndSendDailyMedicationReminders(now = new Date()) {
             ? [med.timeHHmm]
             : [];
 
-      if (!scheduleTimes.includes(currentHHmm)) continue;
+      const matchedSlot = windowSlots.find((slot) => scheduleTimes.includes(slot.hhmm));
+      if (!matchedSlot) continue;
 
       const medId = String(med.id || med._id || med.name);
-      const reminderKey = `${todayKey}|${medId}|${currentHHmm}`;
+      const reminderKey = `${matchedSlot.dayKey}|${medId}|${matchedSlot.hhmm}`;
       if (sentKeys.has(reminderKey)) continue;
 
       const res = await telegramBotService.sendSmartNotification(u, 'medicationReminders', {
-        title: `Đến giờ uống thuốc (${currentHHmm})`,
+        title: `Đến giờ uống thuốc (${matchedSlot.hhmm})`,
         body: `💊 Thuốc: ${med.name}${med.dosage ? ` (${med.dosage})` : ''}\n${med.notes ? `📝 Ghi chú: ${med.notes}` : 'Hãy uống đúng liều và bấm xác nhận bên dưới để đồng bộ lên App SafeSolo!'}`,
         inlineKeyboard: [
           [
@@ -61,7 +80,7 @@ async function checkAndSendDailyMedicationReminders(now = new Date()) {
           ],
         ],
         dedupKey: `tg:med:${u._id}:${reminderKey}`,
-        dedupWindowMs: 120000,
+        dedupWindowMs: 180000,
       });
 
       if (res?.ok) {
@@ -81,22 +100,11 @@ async function checkAndSendDailyMedicationReminders(now = new Date()) {
 }
 
 async function acquireLock(lockKey, ttlMs = 55000, redisClient = redis) {
-  if (!redisClient) return true;
-  try {
-    const result = await redisClient.set(lockKey, 'locked', 'NX', 'PX', ttlMs);
-    return result === 'OK';
-  } catch (_err) {
-    return true;
-  }
+  return acquireDistributedLock(lockKey, ttlMs, redisClient);
 }
 
-async function releaseLock(lockKey, redisClient = redis) {
-  if (!redisClient) return;
-  try {
-    await redisClient.del(lockKey);
-  } catch (_err) {
-    // ignore release errors
-  }
+async function releaseLock(lockKey, redisClient = redis, token = null) {
+  return releaseDistributedLock(lockKey, redisClient, token);
 }
 
 function startDeadManWorker(io) {
@@ -105,8 +113,8 @@ function startDeadManWorker(io) {
   setInterval(async () => {
     const lockKey = 'safesolo:lock:deadman_sweep';
     const lockTtlMs = Math.max(workerInterval - 5000, 15000);
-    const locked = await acquireLock(lockKey, lockTtlMs);
-    if (!locked) return;
+    const lock = await acquireLockWithToken(lockKey, lockTtlMs, redis);
+    if (!lock.acquired) return;
     try {
       // 1. Kiểm tra và xử lý khẩn cấp các hành trình lộ trình quá hạn & lệch tuyến >30s không phản hồi
       try {
@@ -163,23 +171,29 @@ function startDeadManWorker(io) {
               user.quietHoursStart || preset.quietHoursStart,
               user.quietHoursEnd || preset.quietHoursEnd,
               30,
+              resolveUserOffsetMs(user),
             );
             if (deferred.getTime() > new Date(userDoc.nextDeadline).getTime()) {
-              userDoc.nextDeadline = deferred;
-              await userDoc.save().catch(() => {});
+              await User.findOneAndUpdate(
+                { _id: userDoc._id, lastCheckinTime: userDoc.lastCheckinTime ?? null },
+                { $set: { nextDeadline: deferred } },
+              ).catch(() => {});
             }
           }
           continue;
         }
 
-        // Tài khoản bỏ app > 14 ngày -> chuyển DORMANT để không tạo rác cảnh báo trên TOC
+        // Tài khoản bỏ app > 7 ngày (DORMANT_THRESHOLD_MINUTES) -> chuyển DORMANT để không tạo rác cảnh báo trên TOC
         if (stage === 'DORMANT') {
           if (userDoc.checkinStage !== 'DORMANT') {
-            userDoc.checkinStage = 'DORMANT';
+            const setFields = { checkinStage: 'DORMANT' };
             if (userDoc.currentStatus === 'WARNING' || userDoc.currentStatus === 'REMINDER') {
-              userDoc.currentStatus = 'SAFE';
+              setFields.currentStatus = 'SAFE';
             }
-            await userDoc.save().catch(() => {});
+            await User.findOneAndUpdate(
+              { _id: userDoc._id, lastCheckinTime: userDoc.lastCheckinTime ?? null },
+              { $set: setFields },
+            ).catch(() => {});
           }
           continue;
         }
@@ -206,17 +220,29 @@ function startDeadManWorker(io) {
           io?.to(`user:${user._id}`).emit('ALERT_EVENT', event);
         }
 
-        // TẦNG 1: REMINDER (Trước mốc 20-30p -> Chỉ nhắc người dùng, KHÔNG làm phiền người thân / TOC)
+        // TẦNG 1: REMINDER (Atomic CAS theo lastCheckinTime để không ghi đè điểm danh đồng thời)
         if (
           stage === 'REMINDER' &&
           (!user.lastReminderAt ||
             !user.lastCheckinTime ||
             new Date(user.lastReminderAt) < new Date(user.lastCheckinTime))
         ) {
-          userDoc.currentStatus = 'REMINDER';
-          userDoc.checkinStage = 'REMINDER';
-          userDoc.lastReminderAt = now;
-          await userDoc.save();
+          const claimedReminder = await User.findOneAndUpdate(
+            {
+              _id: userDoc._id,
+              lastCheckinTime: userDoc.lastCheckinTime ?? null,
+              currentStatus: { $ne: 'SOS' },
+            },
+            {
+              $set: {
+                currentStatus: 'REMINDER',
+                checkinStage: 'REMINDER',
+                lastReminderAt: now,
+              },
+            },
+            { new: true },
+          );
+          if (!claimedReminder) continue;
 
           io?.to(`user:${user._id}`).emit('CHECKIN_REMINDER', {
             userId: user._id,
@@ -262,17 +288,30 @@ function startDeadManWorker(io) {
           continue;
         }
 
-        // TẦNG 2: WELFARE_CHECK (Quá hạn theo Persona -> Nhắc mạnh User + Gửi thẻ Hỏi thăm nhẹ tới Người bảo hộ, CHƯA nổ SOS 115)
+        // TẦNG 2: WELFARE_CHECK (Atomic CAS theo lastCheckinTime & checkinStage)
         if (
           stage === 'WELFARE_CHECK' &&
           userDoc.checkinStage !== 'WELFARE_CHECK' &&
           userDoc.currentStatus !== 'SOS'
         ) {
-          userDoc.currentStatus = 'WARNING';
-          userDoc.checkinStage = 'WELFARE_CHECK';
-          userDoc.lastWarningAt = now;
-          userDoc.lastWelfareCheckAt = now;
-          await userDoc.save();
+          const claimedWelfare = await User.findOneAndUpdate(
+            {
+              _id: userDoc._id,
+              lastCheckinTime: userDoc.lastCheckinTime ?? null,
+              checkinStage: { $ne: 'WELFARE_CHECK' },
+              currentStatus: { $ne: 'SOS' },
+            },
+            {
+              $set: {
+                currentStatus: 'WARNING',
+                checkinStage: 'WELFARE_CHECK',
+                lastWarningAt: now,
+                lastWelfareCheckAt: now,
+              },
+            },
+            { new: true },
+          );
+          if (!claimedWelfare) continue;
 
           const welfarePayload = {
             targetUserId: String(user._id),
@@ -375,13 +414,21 @@ function startDeadManWorker(io) {
           continue;
         }
 
-        // TẦNG 3: ESCALATED_SOS (Quá hạn sâu theo Persona -> Mở sự cố Mất liên lạc lên Web Admin TOC)
+        // TẦNG 3: ESCALATED_SOS (Atomic CAS theo lastCheckinTime để ngăn nổ SOS sau khi user vừa check-in)
         if (
           (stage === 'ESCALATED_SOS' || stage === 'VAULT_72H') &&
           user.currentStatus !== 'SOS'
         ) {
-          userDoc.checkinStage = 'ESCALATED_SOS';
-          await userDoc.save().catch(() => {});
+          const claimedSos = await User.findOneAndUpdate(
+            {
+              _id: userDoc._id,
+              lastCheckinTime: userDoc.lastCheckinTime ?? null,
+              currentStatus: { $ne: 'SOS' },
+            },
+            { $set: { checkinStage: 'ESCALATED_SOS' } },
+            { new: true },
+          );
+          if (!claimedSos) continue;
           await triggerSosForUser(io, user, {
             incidentType: 'DEADMAN_EXPIRED',
             triggerSource: 'DEADMAN_EXPIRED',
@@ -397,25 +444,42 @@ function startDeadManWorker(io) {
           overdueMinutes >= preset.escalateSosAfterMinutes + 15 &&
           !userDoc.lastLevel4EscalationAt
         ) {
-          userDoc.lastLevel4EscalationAt = now;
-          await userDoc.save().catch(() => {});
-          const event = await createAlertEvent({
-            userId: user._id,
-            level: 'LEVEL_4_RESCUE_CALL',
-            status: 'RESCUE_CALL_QUEUED',
-            source: 'SYSTEM',
-            title: 'Quá hạn mất liên lạc nghiêm trọng',
-            message: 'Đã quá ngưỡng mất liên lạc mà chưa có xác nhận an toàn, cần TOC / người thân liên hệ trực tiếp.',
-            metadata: { overdueMinutes, policy },
-          });
-          io?.to(`user:${user._id}`).emit('ALERT_EVENT', event);
-          io?.to('admin_toc').emit('ALERT_EVENT', event);
+          const claimedL4 = await User.findOneAndUpdate(
+            {
+              _id: userDoc._id,
+              lastCheckinTime: userDoc.lastCheckinTime ?? null,
+              lastLevel4EscalationAt: null,
+            },
+            { $set: { lastLevel4EscalationAt: now } },
+            { new: true },
+          );
+          if (claimedL4) {
+            const event = await createAlertEvent({
+              userId: user._id,
+              level: 'LEVEL_4_RESCUE_CALL',
+              status: 'RESCUE_CALL_QUEUED',
+              source: 'SYSTEM',
+              title: 'Quá hạn mất liên lạc nghiêm trọng',
+              message: 'Đã quá ngưỡng mất liên lạc mà chưa có xác nhận an toàn, cần TOC / người thân liên hệ trực tiếp.',
+              metadata: { overdueMinutes, policy },
+            });
+            io?.to(`user:${user._id}`).emit('ALERT_EVENT', event);
+            io?.to('admin_toc').emit('ALERT_EVENT', event);
+          }
         }
 
-        // TẦNG 4: Tự động mở Két sinh tử sau 72 giờ mất liên lạc
+        // TẦNG 4: Tự động mở Két sinh tử sau 72 giờ mất liên lạc (Atomic CAS chống mở 2 lần)
         if (stage === 'VAULT_72H' && !userDoc.vaultReleasedAt) {
-          userDoc.vaultReleasedAt = now;
-          await userDoc.save();
+          const claimedVault = await User.findOneAndUpdate(
+            {
+              _id: userDoc._id,
+              lastCheckinTime: userDoc.lastCheckinTime ?? null,
+              vaultReleasedAt: null,
+            },
+            { $set: { vaultReleasedAt: now } },
+            { new: true },
+          );
+          if (!claimedVault) continue;
 
           const releaseResult = await vaultService.releaseVaultToGuardians(user._id);
           const vaultEvent = await createAlertEvent({
@@ -435,7 +499,7 @@ function startDeadManWorker(io) {
       // eslint-disable-next-line no-console
       console.error('DeadMan worker failed:', error.message);
     } finally {
-      await releaseLock(lockKey);
+      await releaseLockWithToken(lockKey, lock.token, redis);
     }
   }, workerInterval);
 
