@@ -117,6 +117,57 @@ function detectMusicProvider(urlObj) {
   return null;
 }
 
+function detectSocialVideoPlatform(urlObj) {
+  const host = urlObj.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+  const pathname = String(urlObj.pathname || '').toLowerCase();
+
+  if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+    return { platform: 'TIKTOK', siteName: 'TikTok', aspectRatio: '9:16', isVideo: true };
+  }
+  if (host === 'youtube.com' || host === 'youtu.be' || host === 'music.youtube.com') {
+    const isShort = pathname.startsWith('/shorts/');
+    return {
+      platform: isShort ? 'YOUTUBE_SHORTS' : 'YOUTUBE',
+      siteName: isShort
+        ? 'YouTube Shorts'
+        : host === 'music.youtube.com'
+          ? 'YouTube Music'
+          : 'YouTube',
+      aspectRatio: isShort ? '9:16' : '16:9',
+      isVideo: host !== 'music.youtube.com',
+    };
+  }
+  if (host === 'facebook.com' || host === 'fb.watch' || host.endsWith('.facebook.com')) {
+    const isReel = pathname.includes('/reel/') || pathname.includes('/reels/');
+    const isVid = isReel || host === 'fb.watch' || pathname.includes('/watch') || pathname.includes('/videos/');
+    return {
+      platform: 'FACEBOOK',
+      siteName: isReel ? 'Facebook Reels' : 'Facebook',
+      aspectRatio: isReel ? '9:16' : '16:9',
+      isVideo: isVid,
+    };
+  }
+  if (host === 'instagram.com' || host.endsWith('.instagram.com')) {
+    const isReel = pathname.includes('/reel/') || pathname.includes('/reels/');
+    return {
+      platform: 'INSTAGRAM',
+      siteName: isReel ? 'Instagram Reels' : 'Instagram',
+      aspectRatio: '9:16',
+      isVideo: isReel,
+    };
+  }
+  if (host === 'threads.net' || host === 'threads.com') {
+    return { platform: 'THREADS', siteName: 'Threads', aspectRatio: '16:9', isVideo: false };
+  }
+  if (host === 'vimeo.com' || host.endsWith('.vimeo.com')) {
+    return { platform: 'VIMEO', siteName: 'Vimeo', aspectRatio: '16:9', isVideo: true };
+  }
+  if (host === 'x.com' || host === 'twitter.com') {
+    return { platform: 'X', siteName: 'X', aspectRatio: '16:9', isVideo: false };
+  }
+  return { platform: 'LINK', siteName: host, aspectRatio: '16:9', isVideo: false };
+}
+
 function decodeHtmlEntities(str) {
   return String(str || '')
     .replace(/&amp;/g, '&')
@@ -206,6 +257,7 @@ async function fetchLinkPreview(rawUrl) {
   const normalizedUrl = urlObj.toString();
   const host = urlObj.hostname.toLowerCase().replace(/^www\./, '');
   const musicProvider = detectMusicProvider(urlObj);
+  const socialPlatform = detectSocialVideoPlatform(urlObj);
   const ytId = extractYouTubeVideoId(urlObj);
 
   const basePreview = {
@@ -213,15 +265,41 @@ async function fetchLinkPreview(rawUrl) {
     title: host,
     description: '',
     imageUrl: ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : '',
-    siteName: host,
+    siteName: socialPlatform.siteName || host,
     authorName: '',
-    provider: musicProvider || 'LINK',
+    provider: musicProvider || (socialPlatform.platform !== 'LINK' ? socialPlatform.platform : 'LINK'),
+    platform: socialPlatform.platform,
+    aspectRatio: socialPlatform.aspectRatio,
+    isVideo: socialPlatform.isVideo,
     suggestedCategory: musicProvider
       ? (host === 'music.youtube.com' || musicProvider !== 'YOUTUBE' ? 'MUSIC' : 'VIDEO')
-      : 'NEWS',
+      : (socialPlatform.isVideo ? 'VIDEO' : 'NEWS'),
   };
 
-  // Fast-path: YouTube oEmbed gives crisp title + channel name + thumbnail
+  // Fast-path 1: TikTok oEmbed (works for tiktok.com, vt.tiktok.com, vm.tiktok.com)
+  if (socialPlatform.platform === 'TIKTOK') {
+    try {
+      const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(normalizedUrl)}`;
+      const oembedRes = await fetchHtmlSnippet(oembedUrl, 4000);
+      if (oembedRes.ok && oembedRes.text && oembedRes.text.trim().startsWith('{')) {
+        const parsed = JSON.parse(oembedRes.text);
+        if (parsed && (parsed.title || parsed.thumbnail_url || parsed.author_name)) {
+          return {
+            ...basePreview,
+            title: String(parsed.title || `Video TikTok của ${parsed.author_name || 'TikTok'}`).slice(0, 200),
+            authorName: String(parsed.author_name || '').slice(0, 120),
+            siteName: 'TikTok',
+            imageUrl: String(parsed.thumbnail_url || basePreview.imageUrl),
+            description: parsed.author_name ? `@${parsed.author_name} · TikTok` : 'Video TikTok',
+          };
+        }
+      }
+    } catch (_) {
+      // Fall through to OpenGraph extraction
+    }
+  }
+
+  // Fast-path 2: YouTube oEmbed gives crisp title + channel name + thumbnail
   if (ytId) {
     try {
       const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(normalizedUrl)}&format=json`;
@@ -232,7 +310,9 @@ async function fetchLinkPreview(rawUrl) {
           ...basePreview,
           title: String(parsed.title || basePreview.title).slice(0, 200),
           authorName: String(parsed.author_name || '').slice(0, 120),
-          siteName: host === 'music.youtube.com' ? 'YouTube Music' : 'YouTube',
+          siteName: socialPlatform.platform === 'YOUTUBE_SHORTS'
+            ? 'YouTube Shorts'
+            : (host === 'music.youtube.com' ? 'YouTube Music' : 'YouTube'),
           imageUrl: String(parsed.thumbnail_url || basePreview.imageUrl),
           description: parsed.author_name ? `Kênh: ${parsed.author_name}` : '',
         };
@@ -280,4 +360,6 @@ module.exports = {
   validatePublicUrlSync,
   isPrivateIp,
   extractYouTubeVideoId,
+  detectMusicProvider,
+  detectSocialVideoPlatform,
 };

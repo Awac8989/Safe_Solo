@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../services/native_share_receiver_service.dart';
 import '../../views/circle/circle_page.dart';
 import '../../views/emergency/widgets/solocare_floating_orb.dart';
 import '../../views/heroes/heroes_page.dart';
 import '../../views/home/home_page.dart';
 import '../../views/messenger/messenger_page.dart';
+import '../../views/messenger/widgets/incoming_share_picker_sheet.dart';
 import '../../views/settings/settings_page.dart';
 import '../providers/app_provider.dart';
 import 'custom_bottom_nav.dart';
@@ -30,7 +32,25 @@ class _MainNavigationState extends State<MainNavigation> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    NativeShareReceiverService.instance.attach(_onIncomingCrossAppShare);
+  }
+
+  void _onIncomingCrossAppShare(IncomingSharePayload payload) {
+    if (!mounted) return;
+    final provider = context.read<AppProvider>();
+    // Bảo vệ tuyệt đối Máy tính Ẩn (Nhóm 49): không bao giờ bung Share Sheet khi đang Stealth Mode
+    if (provider.security.stealthMode) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showIncomingSharePickerSheet(context, payload: payload);
+    });
+  }
+
+  @override
   void dispose() {
+    NativeShareReceiverService.instance.detach();
     _pageController.dispose();
     super.dispose();
   }

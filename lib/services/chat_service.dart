@@ -43,6 +43,7 @@ class ChatService {
 
   final List<Function(Map<String, dynamic>)> _messageListeners = [];
   final List<Function(Map<String, dynamic>)> _familyCardUpdateListeners = [];
+  final List<Function(String, Map<String, dynamic>)> _chatEventListeners = [];
   final List<Function(String, Map<String, dynamic>)> _inboxListeners = [];
   final List<Function(Map<String, dynamic>)> _momentListeners = [];
   final List<Function(String, Map<String, dynamic>)> _momentUpdateListeners = [];
@@ -129,6 +130,28 @@ class ChatService {
 
   void removeFamilyCardUpdateListener(Function(Map<String, dynamic>) listener) {
     _familyCardUpdateListeners.remove(listener);
+  }
+
+  /// Nhóm 50: Lắng nghe sự kiện realtime mở rộng của phòng chat
+  /// (`chat:message_updated`, `chat:pinned_updated`, `chat:streak_updated`,
+  ///  `chat:theme_updated`, `chat:typing`, `chat:read_receipt`, `chat:note_updated`).
+  void addChatEventListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    if (!_chatEventListeners.contains(listener)) {
+      _chatEventListeners.add(listener);
+    }
+  }
+
+  void removeChatEventListener(Function(String eventName, Map<String, dynamic> payload) listener) {
+    _chatEventListeners.remove(listener);
+  }
+
+  void emitTyping(String roomId, bool isTyping, {String? fullName}) {
+    if (roomId.isEmpty || _socket == null || !_socket!.connected) return;
+    _socket?.emit('chat:typing', {
+      'roomId': roomId,
+      'isTyping': isTyping,
+      if (fullName != null && fullName.isNotEmpty) 'fullName': fullName,
+    });
   }
 
   String get _socketUrl {
@@ -261,6 +284,24 @@ class ChatService {
         }
       }
     });
+
+    const nextGenChatEvents = [
+      'chat:message_updated',
+      'chat:pinned_updated',
+      'chat:streak_updated',
+      'chat:theme_updated',
+      'chat:typing',
+      'chat:read_receipt',
+      'chat:note_updated',
+    ];
+    for (final ev in nextGenChatEvents) {
+      _socket!.on(ev, (data) {
+        final payload = data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+        for (final listener in List.of(_chatEventListeners)) {
+          listener(ev, payload);
+        }
+      });
+    }
 
     // SafeCall 2-Way Voice & Video Call Events (bao gồm WebRTC Signaling HD Nhóm 48)
     const callEvents = [
@@ -609,6 +650,7 @@ class ChatService {
     required String messageType,
     String content = '',
     Map<String, dynamic>? metadata,
+    String? replyToMessageId,
     String? token,
     String? userId,
   }) async {
@@ -620,6 +662,8 @@ class ChatService {
         'messageType': messageType,
         'content': content,
         if (metadata != null) 'metadata': metadata,
+        if (replyToMessageId != null && replyToMessageId.isNotEmpty)
+          'replyToMessageId': replyToMessageId,
       }),
     );
     if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -682,5 +726,330 @@ class ChatService {
     }
     _throwIfFriendshipError(response);
     throw Exception('Failed to upload voice: ${response.body}');
+  }
+
+  // ==================== NHÓM 50: SAFEMESSENGER 3.0 NEXT-GEN ====================
+
+  Future<Map<String, dynamic>> getMessagesPage({
+    required String roomId,
+    String? before,
+    int limit = 50,
+    String? aroundMessageId,
+    String? token,
+    String? userId,
+  }) async {
+    final query = <String, String>{
+      'limit': '$limit',
+      if (before != null && before.isNotEmpty) 'before': before,
+      if (aroundMessageId != null && aroundMessageId.isNotEmpty)
+        'aroundMessageId': aroundMessageId,
+    };
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/messages')
+        .replace(queryParameters: query);
+    final response = await _client.get(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data'] is Map) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      }
+    }
+    _throwIfFriendshipError(response);
+    throw Exception('Failed to load messages page: ${response.body}');
+  }
+
+  Future<Map<String, dynamic>> fetchLinkPreview({
+    required String url,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/link-preview');
+    final response = await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({'url': url}),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['preview'] is Map) {
+        return Map<String, dynamic>.from(data['data']['preview'] as Map);
+      }
+    }
+    throw Exception('Không thể xem trước liên kết');
+  }
+
+  Future<Map<String, dynamic>> uploadVideo({
+    required String roomId,
+    required String filePath,
+    String? caption,
+    int? durationSeconds,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/upload-video');
+    final request = http.MultipartRequest('POST', uri)
+      ..headers.addAll(_buildHeaders(token: token, userId: userId, jsonContent: false))
+      ..files.add(await http.MultipartFile.fromPath('video', filePath));
+    if (caption != null && caption.trim().isNotEmpty) {
+      request.fields['caption'] = caption.trim();
+    }
+    if (durationSeconds != null && durationSeconds > 0) {
+      request.fields['durationSeconds'] = '$durationSeconds';
+    }
+    final streamed = await request.send();
+    final response = await http.Response.fromStream(streamed);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['message'] is Map) {
+        return Map<String, dynamic>.from(data['data']['message'] as Map);
+      }
+    }
+    _throwIfFriendshipError(response);
+    throw Exception('Failed to upload video: ${response.body}');
+  }
+
+  Future<Map<String, dynamic>> getRoomStreak({
+    required String roomId,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/streak');
+    final response = await _client.get(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['streak'] is Map) {
+        return Map<String, dynamic>.from(data['data']['streak'] as Map);
+      }
+    }
+    throw Exception('Failed to load room streak');
+  }
+
+  Future<Map<String, dynamic>> restoreRoomStreak({
+    required String roomId,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/streak/restore');
+    final response = await _client.post(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data'] is Map) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      }
+    }
+    try {
+      final err = jsonDecode(response.body);
+      throw Exception(err['message'] ?? err['error'] ?? 'Không thể khôi phục chuỗi');
+    } catch (_) {
+      throw Exception('Không thể khôi phục chuỗi');
+    }
+  }
+
+  Future<Map<String, dynamic>> getRoomHistorySummary({
+    required String roomId,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/history-summary');
+    final response = await _client.get(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data'] is Map) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      }
+    }
+    throw Exception('Failed to load history summary');
+  }
+
+  Future<List<Map<String, dynamic>>> getRoomMediaVault({
+    required String roomId,
+    String tab = 'MEDIA',
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/media-vault')
+        .replace(queryParameters: {'tab': tab});
+    final response = await _client.get(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['items'] is List) {
+        return (data['data']['items'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    }
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> searchRoomMessages({
+    required String roomId,
+    String query = '',
+    String? date,
+    String? token,
+    String? userId,
+  }) async {
+    final params = <String, String>{
+      if (query.trim().isNotEmpty) 'q': query.trim(),
+      if (date != null && date.trim().isNotEmpty) 'date': date.trim(),
+    };
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/search')
+        .replace(queryParameters: params);
+    final response = await _client.get(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['results'] is List) {
+        return (data['data']['results'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    }
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> toggleReaction({
+    required String roomId,
+    required String messageId,
+    required String emoji,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/messages/$messageId/react');
+    final response = await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({'emoji': emoji}),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['message'] is Map) {
+        return Map<String, dynamic>.from(data['data']['message'] as Map);
+      }
+    }
+    _throwIfFriendshipError(response);
+    throw Exception('Failed to toggle reaction');
+  }
+
+  Future<Map<String, dynamic>> togglePinMessage({
+    required String roomId,
+    required String messageId,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/messages/$messageId/pin');
+    final response = await _client.post(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data'] is Map) {
+        return Map<String, dynamic>.from(data['data'] as Map);
+      }
+    }
+    _throwIfFriendshipError(response);
+    throw Exception('Failed to pin message');
+  }
+
+  Future<Map<String, dynamic>> editMessage({
+    required String roomId,
+    required String messageId,
+    required String content,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/messages/$messageId');
+    final response = await _client.patch(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({'content': content}),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['message'] is Map) {
+        return Map<String, dynamic>.from(data['data']['message'] as Map);
+      }
+    }
+    throw Exception('Không thể chỉnh sửa tin nhắn');
+  }
+
+  Future<Map<String, dynamic>> deleteMessage({
+    required String roomId,
+    required String messageId,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/messages/$messageId');
+    final response = await _client.delete(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['message'] is Map) {
+        return Map<String, dynamic>.from(data['data']['message'] as Map);
+      }
+    }
+    throw Exception('Không thể thu hồi tin nhắn');
+  }
+
+  Future<String> updateRoomTheme({
+    required String roomId,
+    required String themeId,
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/$roomId/theme');
+    final response = await _client.patch(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({'themeId': themeId}),
+    );
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      return (data['data']?['themeId'] ?? themeId).toString();
+    }
+    throw Exception('Không thể đổi chủ đề phòng chat');
+  }
+
+  Future<List<Map<String, dynamic>>> getActiveNotes({
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/notes');
+    final response = await _client.get(uri, headers: _buildHeaders(token: token, userId: userId));
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      final data = jsonDecode(response.body);
+      if (data['success'] == true && data['data']?['notes'] is List) {
+        return (data['data']['notes'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    }
+    return const [];
+  }
+
+  Future<void> upsertActiveNote({
+    required String text,
+    String emoji = '✨',
+    String musicTitle = '',
+    String moodColor = 'emerald',
+    String? token,
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/notes');
+    final response = await _client.post(
+      uri,
+      headers: _buildHeaders(token: token, userId: userId),
+      body: jsonEncode({
+        'text': text,
+        'emoji': emoji,
+        'musicTitle': musicTitle,
+        'moodColor': moodColor,
+      }),
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Không thể đăng ghi chú 24h');
+    }
+  }
+
+  Future<void> deleteActiveNote({String? token, String? userId}) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/chat/notes');
+    await _client.delete(uri, headers: _buildHeaders(token: token, userId: userId));
   }
 }

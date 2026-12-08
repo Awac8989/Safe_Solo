@@ -240,6 +240,8 @@ const chatSchemas = {
         'LOCATION',
         'VOICE_NOTE',
         'IMAGE',
+        'VIDEO',
+        'EXTERNAL_VIDEO',
         'MOMENT_REPLY',
         'CALL_LOG',
         'SAFETY_CARD',
@@ -248,6 +250,7 @@ const chatSchemas = {
       .required(),
     content: Joi.string().allow('', null).default(''),
     metadata: Joi.object().unknown(true).allow(null).optional(),
+    replyToMessageId: Joi.string().allow('', null).optional(),
   }),
 };
 

@@ -589,6 +589,18 @@ function initializeSocket(server) {
       });
     });
 
+    // Nhóm 50: Live typing indicator in chat rooms
+    socket.on('chat:typing', ({ roomId, isTyping, fullName } = {}) => {
+      if (!roomId || !socket.userId) return;
+      socket.to(String(roomId)).emit('chat:typing', {
+        roomId: String(roomId),
+        userId: String(socket.userId),
+        fullName: fullName || 'Người thân',
+        isTyping: Boolean(isTyping),
+        ts: Date.now(),
+      });
+    });
+
     socket.on('disconnect', async () => {
       for (const [roomId, peersMap] of activeWebRtcRooms.entries()) {
         if (peersMap.has(socket.id)) {

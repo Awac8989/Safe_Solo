@@ -32,9 +32,11 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.sqrt
@@ -52,6 +54,7 @@ class MainActivity : FlutterActivity() {
     private val EVENT_CHANNEL = "com.example.safesolo/watch_sensors"
     private val CALL_MEDIA_EVENT_CHANNEL = "com.example.safesolo/call_media_stream"
     private val AUTH_METHOD_CHANNEL = "com.example.safesolo/auth_native"
+    private val SHARE_METHOD_CHANNEL = "com.example.safesolo/share_native"
 
     private var sensorManager: SensorManager? = null
     private var heartRateSensor: Sensor? = null
@@ -89,9 +92,12 @@ class MainActivity : FlutterActivity() {
     private var pendingDeviceCredentialResult: MethodChannel.Result? = null
     private var authMethodChannel: MethodChannel? = null
     private var alarmMethodChannel: MethodChannel? = null
+    private var shareMethodChannel: MethodChannel? = null
     private var pendingAuthMagicLink: Map<String, String>? = null
     private var pendingCheckinAlarmPayload: Map<String, Any?>? = null
     private var pendingEmergencyLaunchPayload: Map<String, Any?>? = null
+    private var pendingSharedPayload: Map<String, Any?>? = null
+    private val shareCopyExecutor = Executors.newSingleThreadExecutor()
 
     private val REQ_CODE_PICK_RINGTONE = 2027
     private val REQ_CODE_PICK_MUSIC_FILE = 2028
@@ -110,6 +116,7 @@ class MainActivity : FlutterActivity() {
         handleWearLaunchIntent(intent)
         handleAuthDeepLinkIntent(intent)
         handleCheckinAlarmIntent(intent)
+        handleIncomingShareIntent(intent)
     }
 
     override fun onRequestPermissionsResult(
@@ -142,6 +149,145 @@ class MainActivity : FlutterActivity() {
         handleWearLaunchIntent(intent)
         handleAuthDeepLinkIntent(intent)
         handleCheckinAlarmIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    /**
+     * Nhóm 50: Bắt Intent ACTION_SEND / ACTION_SEND_MULTIPLE từ TikTok, YouTube,
+     * Facebook, Instagram, Chrome hoặc Thư viện ảnh/video (0 KB phình APK).
+     */
+    private fun handleIncomingShareIntent(incomingIntent: Intent?) {
+        if (incomingIntent == null) return
+        val action = incomingIntent.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val mime = incomingIntent.type ?: ""
+        val subject = incomingIntent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim() ?: ""
+        val extraText = incomingIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: ""
+
+        if (action == Intent.ACTION_SEND && mime.startsWith("text/")) {
+            val urlMatch = Regex("""https?://[^\s<>"'\)\]]+""").find(extraText)
+            val extractedUrl = urlMatch?.value?.trimEnd('.', ',', ';') ?: ""
+            val payload = mapOf<String, Any?>(
+                "kind" to if (extractedUrl.isNotEmpty()) "LINK" else "TEXT",
+                "text" to extraText,
+                "url" to extractedUrl,
+                "subject" to subject,
+                "mimeType" to mime,
+                "filePaths" to emptyList<String>(),
+                "receivedAt" to System.currentTimeMillis()
+            )
+            deliverIncomingSharePayload(payload)
+            return
+        }
+
+        if (mime.startsWith("video/") || mime.startsWith("image/")) {
+            val uris = mutableListOf<Uri>()
+            if (action == Intent.ACTION_SEND) {
+                @Suppress("DEPRECATION")
+                val singleUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    incomingIntent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    incomingIntent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (singleUri != null) uris.add(singleUri)
+            } else {
+                @Suppress("DEPRECATION")
+                val multi: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    incomingIntent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    incomingIntent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (multi != null) uris.addAll(multi.take(3))
+            }
+            if (uris.isEmpty()) return
+
+            val isVideo = mime.startsWith("video/")
+            val defaultExt = if (isVideo) "mp4" else "jpg"
+            val maxBytes = 30L * 1024L * 1024L
+
+            shareCopyExecutor.execute {
+                try {
+                    val outDir = File(cacheDir, "shared_incoming")
+                    if (!outDir.exists()) outDir.mkdirs()
+                    val cutoff = System.currentTimeMillis() - 6L * 3600L * 1000L
+                    outDir.listFiles()?.forEach { f ->
+                        if (f.lastModified() < cutoff) runCatching { f.delete() }
+                    }
+
+                    val copiedPaths = mutableListOf<String>()
+                    for ((idx, uri) in uris.withIndex()) {
+                        val ext = resolveExtensionFromUri(uri, mime, defaultExt)
+                        val outFile = File(outDir, "share_${System.currentTimeMillis()}_${idx}.$ext")
+                        var totalBytes = 0L
+                        var exceeded = false
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(outFile).use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    totalBytes += read
+                                    if (totalBytes > maxBytes) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    output.write(buf, 0, read)
+                                }
+                            }
+                        }
+                        if (exceeded) {
+                            runCatching { outFile.delete() }
+                        } else if (outFile.exists() && outFile.length() > 0L) {
+                            copiedPaths.add(outFile.absolutePath)
+                        }
+                    }
+
+                    if (copiedPaths.isNotEmpty()) {
+                        val payload = mapOf<String, Any?>(
+                            "kind" to if (isVideo) "VIDEO" else "IMAGE",
+                            "text" to extraText,
+                            "url" to "",
+                            "subject" to subject,
+                            "mimeType" to mime,
+                            "filePaths" to copiedPaths,
+                            "receivedAt" to System.currentTimeMillis()
+                        )
+                        deliverIncomingSharePayload(payload)
+                    }
+                } catch (e: Exception) {
+                    Log.w("MainActivity", "handleIncomingShareIntent copy failed: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun resolveExtensionFromUri(uri: Uri, fallbackMime: String, defaultExt: String): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = c.getString(idx) ?: ""
+                        if (name.contains('.')) {
+                            val ext = name.substringAfterLast('.').lowercase().replace(Regex("[^a-z0-9]"), "")
+                            if (ext.isNotEmpty() && ext.length <= 6) return ext
+                        }
+                    }
+                }
+            }
+        }
+        val detectedMime = runCatching { contentResolver.getType(uri) }.getOrNull() ?: fallbackMime
+        val fromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(detectedMime)
+        return if (!fromMime.isNullOrBlank()) fromMime else defaultExt
+    }
+
+    private fun deliverIncomingSharePayload(payload: Map<String, Any?>) {
+        pendingSharedPayload = payload
+        mainHandler.post {
+            runCatching {
+                shareMethodChannel?.invokeMethod("onIncomingShare", payload)
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -414,6 +560,19 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        // Nhóm 50: Native Cross-App Share Receiver Channel (TikTok, YouTube, FB, IG, Gallery)
+        shareMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_METHOD_CHANNEL)
+        shareMethodChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "consumePendingShare" -> {
+                    val payload = pendingSharedPayload
+                    pendingSharedPayload = null
+                    result.success(payload)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->

@@ -3,11 +3,13 @@ const path = require('path');
 const multer = require('multer');
 const chatService = require('../services/chatService');
 const storageService = require('../services/storageService');
+const { fetchLinkPreview } = require('../services/linkPreviewService');
 const User = require('../models/User');
 
 const voiceUploadDir = path.join(__dirname, '../../uploads/voices');
 const imageUploadDir = path.join(__dirname, '../../uploads/chat-images');
-for (const dir of [voiceUploadDir, imageUploadDir]) {
+const videoUploadDir = path.join(__dirname, '../../uploads/chat-videos');
+for (const dir of [voiceUploadDir, imageUploadDir, videoUploadDir]) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -101,6 +103,42 @@ const uploadImageMulter = multer({
   },
 });
 
+const videoStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    if (!fs.existsSync(videoUploadDir)) {
+      fs.mkdirSync(videoUploadDir, { recursive: true });
+    }
+    cb(null, videoUploadDir);
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+    const ext = path.extname(file.originalname || '').toLowerCase() || '.mp4';
+    cb(null, `vid-${uniqueSuffix}${ext}`);
+  },
+});
+
+const videoFileFilter = (req, file, cb) => {
+  const allowedExtensions = new Set(['.mp4', '.mov', '.m4v', '.webm', '.3gp']);
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  if (
+    (file.mimetype && file.mimetype.startsWith('video/')) ||
+    allowedExtensions.has(ext) ||
+    file.mimetype === 'application/octet-stream'
+  ) {
+    cb(null, true);
+  } else {
+    cb(new Error('Chỉ hỗ trợ tệp video MP4, MOV, M4V, WEBM, 3GP (tối đa 30MB).'), false);
+  }
+};
+
+const uploadVideoMulter = multer({
+  storage: videoStorage,
+  fileFilter: videoFileFilter,
+  limits: {
+    fileSize: 30 * 1024 * 1024, // 30MB limit
+  },
+});
+
 class ChatController {
   // @desc    Send message to chat room
   // @route   POST /api/chat/:roomId/messages
@@ -109,7 +147,7 @@ class ChatController {
     try {
       const { roomId } = req.params;
       const userId = req.user.id;
-      const { messageType, content, metadata } = req.body;
+      const { messageType, content, metadata, replyToMessageId } = req.body;
 
       await chatService.checkUserAccessToRoom(userId, roomId);
       const message = await chatService.createMessage(
@@ -118,6 +156,7 @@ class ChatController {
         messageType,
         content || '',
         metadata || null,
+        { replyToMessageId: replyToMessageId || null },
       );
 
       // If user sent a SAFE_CHECKIN or FAMILY_STATUS_PULSE / MEDICATION_TAKEN card, extend Dead-Man countdown!
@@ -265,20 +304,24 @@ class ChatController {
     }
   }
 
-  // @desc    Get chat room messages
+  // @desc    Get chat room messages (supports cursor pagination & aroundMessageId)
   // @route   GET /api/chat/:roomId/messages
   // @access  Private
   async getMessages(req, res, next) {
     try {
       const { roomId } = req.params;
       const userId = req.user.id;
+      const { before, limit, aroundMessageId } = req.query || {};
 
-      await chatService.checkUserAccessToRoom(userId, roomId, { allowReadOnly: true });
-      const messages = await chatService.getMessagesByRoomId(roomId);
+      const page = await chatService.getMessagesPaginated(userId, roomId, {
+        before: before || null,
+        limit: limit ? Number(limit) : 60,
+        aroundMessageId: aroundMessageId || null,
+      });
 
       res.json({
         success: true,
-        data: { messages },
+        data: page,
       });
     } catch (error) {
       next(error);
@@ -292,8 +335,8 @@ class ChatController {
     try {
       const { roomId } = req.params;
       const userId = req.user.id;
-      const result = await chatService.markRoomRead(userId, roomId);
       const io = getIoFromReq(req);
+      const result = await chatService.markRoomRead(userId, roomId, io);
       if (io && userId) {
         io.to(`user:${userId}`).emit('inbox:read', result);
       }
@@ -437,6 +480,233 @@ class ChatController {
         success: true,
         data: result,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // ==================== NHÓM 50: SAFEMESSENGER 3.0 NEXT-GEN ====================
+
+  async previewLink(req, res, next) {
+    try {
+      const url = String(req.body?.url || req.query?.url || '').trim();
+      if (!url) {
+        return res.status(400).json({ success: false, error: 'Vui lòng cung cấp URL cần xem trước.' });
+      }
+      const preview = await fetchLinkPreview(url);
+      return res.json({ success: true, data: { preview } });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async uploadVideo(req, res, next) {
+    try {
+      const { roomId } = req.params;
+      const userId = req.user.id;
+
+      await chatService.checkUserAccessToRoom(userId, roomId);
+
+      uploadVideoMulter.single('video')(req, res, async (err) => {
+        if (err) {
+          if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+            return res.status(400).json({
+              success: false,
+              error: 'Video quá lớn. Dung lượng tối đa là 30MB.',
+            });
+          }
+          return res.status(400).json({ success: false, error: err.message });
+        }
+        if (!req.file) {
+          return res.status(400).json({ success: false, error: 'Không có tệp video được gửi lên.' });
+        }
+
+        try {
+          const fileUrl = await storageService.persistUploadedFile(req.file, 'chat-videos');
+          const caption = String(req.body?.caption || '').trim().slice(0, 300);
+          const durationSeconds = Number(req.body?.durationSeconds || 0) || null;
+          const metadata = {
+            ...(caption ? { caption } : {}),
+            ...(durationSeconds ? { durationSeconds } : {}),
+            fileSizeBytes: req.file.size || 0,
+            mimeType: req.file.mimetype || 'video/mp4',
+          };
+
+          const message = await chatService.createMessage(
+            roomId,
+            userId,
+            'VIDEO',
+            fileUrl,
+            metadata,
+          );
+
+          const io = getIoFromReq(req);
+          await chatService.broadcastMessage(io, roomId, message);
+
+          return res.status(201).json({
+            success: true,
+            data: { message, fileUrl },
+          });
+        } catch (innerErr) {
+          return next(innerErr);
+        }
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getRoomStreak(req, res, next) {
+    try {
+      const data = await chatService.getRoomStreak(req.user.id, req.params.roomId);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async restoreRoomStreak(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const data = await chatService.restoreRoomStreak(req.user.id, req.params.roomId, io);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getRoomHistorySummary(req, res, next) {
+    try {
+      const data = await chatService.getRoomHistorySummary(req.user.id, req.params.roomId);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getRoomMediaVault(req, res, next) {
+    try {
+      const tab = req.query?.tab || 'MEDIA';
+      const data = await chatService.getRoomMediaVault(req.user.id, req.params.roomId, tab);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async searchRoomMessages(req, res, next) {
+    try {
+      const data = await chatService.searchRoomMessages(req.user.id, req.params.roomId, {
+        q: req.query?.q || '',
+        date: req.query?.date || '',
+      });
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async toggleMessageReaction(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const data = await chatService.toggleMessageReaction(
+        req.user.id,
+        req.params.roomId,
+        req.params.messageId,
+        req.body?.emoji,
+        io,
+      );
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async togglePinMessage(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const data = await chatService.togglePinMessage(
+        req.user.id,
+        req.params.roomId,
+        req.params.messageId,
+        io,
+      );
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async editMessage(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const data = await chatService.editMessage(
+        req.user.id,
+        req.params.roomId,
+        req.params.messageId,
+        req.body?.content,
+        io,
+      );
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async deleteMessage(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const data = await chatService.deleteMessage(
+        req.user.id,
+        req.params.roomId,
+        req.params.messageId,
+        io,
+      );
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async updateRoomTheme(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const data = await chatService.updateRoomTheme(
+        req.user.id,
+        req.params.roomId,
+        req.body?.themeId,
+        io,
+      );
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getActiveNotes(req, res, next) {
+    try {
+      const notes = await chatService.getActiveNotes(req.user.id);
+      res.json({ success: true, data: { notes } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async upsertActiveNote(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const note = await chatService.upsertActiveNote(req.user.id, req.body || {}, io);
+      res.status(201).json({ success: true, data: { note } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async deleteActiveNote(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const result = await chatService.deleteActiveNote(req.user.id, io);
+      res.json({ success: true, data: result });
     } catch (error) {
       next(error);
     }

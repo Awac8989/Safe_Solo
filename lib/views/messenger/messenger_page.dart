@@ -25,7 +25,12 @@ import '../audio/fake_call_setup_sheet.dart';
 import '../audio/walkie_talkie_dialog.dart';
 import '../friends/friends_hub_page.dart';
 import '../friends/universal_qr_scanner_screen.dart';
+import 'widgets/chat_history_vault_sheet.dart';
+import 'widgets/chat_message_enhancements.dart';
+import 'widgets/chat_streak_widgets.dart';
+import 'widgets/chat_video_widgets.dart';
 import 'widgets/family_messenger_widgets.dart';
+import 'widgets/messenger_active_notes_bar.dart';
 
 class MessengerPage extends StatefulWidget {
   const MessengerPage({
@@ -33,11 +38,13 @@ class MessengerPage extends StatefulWidget {
     this.initialRooms,
     this.initialContacts,
     this.initialFamilyHub,
+    this.initialNotes,
   });
 
   final List<Map<String, dynamic>>? initialRooms;
   final List<Map<String, dynamic>>? initialContacts;
   final Map<String, dynamic>? initialFamilyHub;
+  final List<Map<String, dynamic>>? initialNotes;
 
   @override
   State<MessengerPage> createState() => _MessengerPageState();
@@ -46,6 +53,7 @@ class MessengerPage extends StatefulWidget {
 class _MessengerPageState extends State<MessengerPage> {
   List<Map<String, dynamic>> _rooms = [];
   List<Map<String, dynamic>> _contacts = [];
+  List<Map<String, dynamic>> _activeNotes = [];
   Map<String, dynamic>? _familyHub;
   String _inboxFilter = 'ALL';
   bool _isLoading = false;
@@ -57,6 +65,9 @@ class _MessengerPageState extends State<MessengerPage> {
     super.initState();
     if (widget.initialFamilyHub != null) {
       _familyHub = Map<String, dynamic>.from(widget.initialFamilyHub!);
+    }
+    if (widget.initialNotes != null) {
+      _activeNotes = List<Map<String, dynamic>>.from(widget.initialNotes!);
     }
     if (widget.initialRooms != null || widget.initialContacts != null) {
       _rooms = List<Map<String, dynamic>>.from(widget.initialRooms ?? const []);
@@ -103,15 +114,18 @@ class _MessengerPageState extends State<MessengerPage> {
         ChatService.instance.getInbox(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
         ChatService.instance.getContacts(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
         ChatService.instance.getFamilyHub(token: token, userId: userId).catchError((_) => <String, dynamic>{}),
+        ChatService.instance.getActiveNotes(token: token, userId: userId).catchError((_) => <Map<String, dynamic>>[]),
       ]);
       if (!mounted) return;
       final rooms = results[0] as List<Map<String, dynamic>>;
       final contacts = results[1] as List<Map<String, dynamic>>;
       final hub = results[2] as Map<String, dynamic>;
+      final notes = results[3] as List<Map<String, dynamic>>;
       appProvider.syncUnreadFromInbox(rooms);
       setState(() {
         _rooms = rooms;
         _contacts = contacts;
+        _activeNotes = notes;
         if (hub.isNotEmpty) _familyHub = hub;
         _isLoading = false;
       });
@@ -258,6 +272,8 @@ class _MessengerPageState extends State<MessengerPage> {
         .toList();
     final memberCount = (room['memberCount'] as num?)?.toInt() ?? participants.length;
     final onlineCount = (room['onlineCount'] as num?)?.toInt() ?? 0;
+    final streakMap = room['streak'] is Map ? Map<String, dynamic>.from(room['streak'] as Map) : null;
+    final themeId = (room['themeId'] ?? 'safesolo_emerald').toString();
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -277,6 +293,8 @@ class _MessengerPageState extends State<MessengerPage> {
           participants: participants,
           memberCount: memberCount,
           onlineCount: onlineCount,
+          initialStreak: streakMap,
+          initialThemeId: themeId,
         ),
       ),
     );
@@ -615,7 +633,7 @@ class _MessengerPageState extends State<MessengerPage> {
         onRefresh: _refreshAll,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-          padding: const EdgeInsets.only(top: 18, bottom: 26),
+          padding: const EdgeInsets.only(top: 12, bottom: 24),
           children: [
             // Header
             Row(
@@ -711,7 +729,7 @@ class _MessengerPageState extends State<MessengerPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
 
             // Quick Audio Tools (Walkie-Talkie + Fake Call)
             Row(
@@ -828,7 +846,65 @@ class _MessengerPageState extends State<MessengerPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
+
+            // Nhóm 50: Dải Ghi chú trạng thái 24h (Active Notes kiểu Instagram / Messenger)
+            MessengerActiveNotesBar(
+              notes: _activeNotes,
+              myName: appProvider.user?.name ?? 'Bạn',
+              onCreateOrEditMyNote: () {
+                final existing = _activeNotes.where((n) => n['isMe'] == true).firstOrNull;
+                showActiveNoteComposerSheet(
+                  context,
+                  existingNote: existing,
+                  onSave: (text, emoji, music) async {
+                    if (!WatchSyncManager.kIsTesting) {
+                      await ChatService.instance.upsertActiveNote(
+                        text: text,
+                        emoji: emoji,
+                        musicTitle: music,
+                        token: appProvider.authToken,
+                        userId: appProvider.user?.id,
+                      );
+                      unawaited(_refreshAll(silent: true));
+                    } else if (mounted) {
+                      setState(() {
+                        _activeNotes.removeWhere((n) => n['isMe'] == true);
+                        _activeNotes.insert(0, {
+                          'userId': appProvider.user?.id ?? 'me',
+                          'isMe': true,
+                          'fullName': appProvider.user?.name ?? 'Bạn',
+                          'text': text,
+                          'emoji': emoji,
+                          'musicTitle': music,
+                        });
+                      });
+                    }
+                  },
+                  onDelete: existing == null
+                      ? null
+                      : () async {
+                          if (!WatchSyncManager.kIsTesting) {
+                            await ChatService.instance.deleteActiveNote(
+                              token: appProvider.authToken,
+                              userId: appProvider.user?.id,
+                            );
+                            unawaited(_refreshAll(silent: true));
+                          } else if (mounted) {
+                            setState(() => _activeNotes.removeWhere((n) => n['isMe'] == true));
+                          }
+                        },
+                );
+              },
+              onTapFriendNote: (note) {
+                final uid = (note['userId'] ?? '').toString();
+                final name = (note['fullName'] ?? 'Bạn bè').toString();
+                if (uid.isNotEmpty) {
+                  _openDirectRoomWith(targetUserId: uid, targetName: name);
+                }
+              },
+            ),
+            const SizedBox(height: 8),
 
             // Nhóm 48: Tương tác Gia đình ngay trên đầu trang Tin nhắn
             FamilyMessengerHubCard(
@@ -850,7 +926,7 @@ class _MessengerPageState extends State<MessengerPage> {
               onCallWelfareTarget: _handleWelfareCall,
               onConfirmWelfareSafe: _handleWelfareConfirmSafe,
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
 
             // Online SafeSolo Friends Strip (chỉ hiển thị bạn bè đã kết bạn 2 chiều)
             Row(
@@ -1262,6 +1338,13 @@ class _MessengerPageState extends State<MessengerPage> {
                               ),
                             ),
                           ],
+                          if (room['streak'] is Map) ...[
+                            const SizedBox(width: 5),
+                            ChatStreakBadge(
+                              streak: Map<String, dynamic>.from(room['streak'] as Map),
+                              compact: true,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -1386,6 +1469,9 @@ class RealChatRoomScreen extends StatefulWidget {
     this.participants = const [],
     this.memberCount = 0,
     this.onlineCount = 0,
+    this.initialStreak,
+    this.initialThemeId,
+    this.initialPinnedMessages,
   });
 
   final String roomId;
@@ -1405,6 +1491,9 @@ class RealChatRoomScreen extends StatefulWidget {
   final List<Map<String, dynamic>> participants;
   final int memberCount;
   final int onlineCount;
+  final Map<String, dynamic>? initialStreak;
+  final String? initialThemeId;
+  final List<Map<String, dynamic>>? initialPinnedMessages;
 
   @override
   State<RealChatRoomScreen> createState() => _RealChatRoomScreenState();
@@ -1418,6 +1507,24 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
   final AudioNoteService _audioNoteService = AudioNoteService();
 
   List<Map<String, dynamic>> _messages = [];
+  List<Map<String, dynamic>> _pinnedMessages = [];
+  Map<String, dynamic>? _streak;
+  String _themeId = 'safesolo_emerald';
+  Map<String, String> _readReceipts = {};
+  bool _hasMoreHistory = false;
+  String? _nextBefore;
+  bool _loadingOlder = false;
+  Map<String, dynamic>? _replyingTo;
+  Map<String, dynamic>? _editingMessage;
+  String? _typingPeerName;
+  Timer? _typingClearTimer;
+  DateTime? _lastTypingEmit;
+  Map<String, dynamic>? _draftLinkPreview;
+  bool _loadingLinkPreview = false;
+  String _lastPreviewedUrl = '';
+  Timer? _linkPreviewDebounce;
+  String? _highlightedMsgId;
+
   final Set<String> _respondingMsgIds = {};
   bool _isLoading = false;
   bool _isSending = false;
@@ -1442,6 +1549,12 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
     _relationStatus = widget.relationStatus;
     _isReadOnly = widget.isReadOnly;
     _friendConnectionId = widget.friendConnectionId;
+    _streak = widget.initialStreak != null ? Map<String, dynamic>.from(widget.initialStreak!) : null;
+    final rawTheme = (widget.initialThemeId ?? '').trim();
+    _themeId = rawTheme.isEmpty ? 'safesolo_emerald' : rawTheme;
+    if (widget.initialPinnedMessages != null) {
+      _pinnedMessages = List<Map<String, dynamic>>.from(widget.initialPinnedMessages!);
+    }
     _audioPlayer.onPlayerComplete.listen((_) {
       if (mounted) setState(() => _playingMsgId = null);
     });
@@ -1455,6 +1568,7 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       ChatService.instance.joinRoom(widget.roomId);
       ChatService.instance.addMessageListener(_onRealtimeMessage);
       ChatService.instance.addFamilyCardUpdateListener(_onFamilyCardUpdated);
+      ChatService.instance.addChatEventListener(_onChatRoomEvent);
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1491,8 +1605,12 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
     if (widget.localThreadId == null && widget.initialMessages == null && !WatchSyncManager.kIsTesting) {
       ChatService.instance.removeMessageListener(_onRealtimeMessage);
       ChatService.instance.removeFamilyCardUpdateListener(_onFamilyCardUpdated);
+      ChatService.instance.removeChatEventListener(_onChatRoomEvent);
+      ChatService.instance.emitTyping(widget.roomId, false);
       ChatService.instance.leaveRoom(widget.roomId);
     }
+    _typingClearTimer?.cancel();
+    _linkPreviewDebounce?.cancel();
     _recordTimer?.cancel();
     _audioNoteService.dispose();
     _audioPlayer.dispose();
@@ -1521,24 +1639,413 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
     }).toList();
   }
 
-  Future<void> _loadRemoteMessages() async {
+  Future<void> _loadRemoteMessages({String? aroundMessageId}) async {
     final appProvider = context.read<AppProvider>();
     setState(() => _isLoading = true);
     try {
-      final list = await ChatService.instance.getMessages(
-        widget.roomId,
-        appProvider.authToken,
+      final page = await ChatService.instance.getMessagesPage(
+        roomId: widget.roomId,
+        aroundMessageId: aroundMessageId,
+        limit: 50,
+        token: appProvider.authToken,
         userId: appProvider.user?.id,
       );
       if (!mounted) return;
+      final list = (page['messages'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final pinned = (page['pinnedMessages'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final rawReceipts = page['readReceipts'] is Map ? page['readReceipts'] as Map : const {};
       setState(() {
         _messages = list;
+        _pinnedMessages = pinned;
+        _hasMoreHistory = page['hasMore'] == true;
+        _nextBefore = page['nextBefore']?.toString();
+        if (page['streak'] is Map) {
+          _streak = Map<String, dynamic>.from(page['streak'] as Map);
+        }
+        if ((page['themeId'] ?? '').toString().isNotEmpty) {
+          _themeId = page['themeId'].toString();
+        }
+        _readReceipts = {
+          for (final entry in rawReceipts.entries)
+            entry.key.toString(): entry.value.toString(),
+        };
         _isLoading = false;
       });
-      _scrollToBottom();
+      if (aroundMessageId == null) {
+        _scrollToBottom();
+      }
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _loadOlderMessages() async {
+    if (_loadingOlder || !_hasMoreHistory || _nextBefore == null || _nextBefore!.isEmpty) return;
+    final appProvider = context.read<AppProvider>();
+    setState(() => _loadingOlder = true);
+    try {
+      final page = await ChatService.instance.getMessagesPage(
+        roomId: widget.roomId,
+        before: _nextBefore,
+        limit: 40,
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      if (!mounted) return;
+      final older = (page['messages'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final existingIds = _messages.map((m) => (m['id'] ?? m['_id']).toString()).toSet();
+      final fresh = older.where((m) => !existingIds.contains((m['id'] ?? m['_id']).toString())).toList();
+      setState(() {
+        _messages = [...fresh, ..._messages];
+        _hasMoreHistory = page['hasMore'] == true;
+        _nextBefore = page['nextBefore']?.toString();
+        _loadingOlder = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingOlder = false);
+    }
+  }
+
+  void _onChatRoomEvent(String eventName, Map<String, dynamic> payload) {
+    if (!mounted) return;
+    final eventRoomId = (payload['roomId'] ?? '').toString();
+    if (eventRoomId.isNotEmpty && eventRoomId != widget.roomId) return;
+    final myId = _appProviderRef?.user?.id ?? '';
+
+    switch (eventName) {
+      case 'chat:message_updated':
+        final updated = payload['message'] is Map
+            ? Map<String, dynamic>.from(payload['message'] as Map)
+            : null;
+        if (updated == null) return;
+        final uid = (updated['id'] ?? updated['_id'] ?? '').toString();
+        setState(() {
+          final idx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == uid);
+          if (idx >= 0) _messages[idx] = updated;
+        });
+        break;
+      case 'chat:pinned_updated':
+        final list = (payload['pinnedMessages'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        setState(() => _pinnedMessages = list);
+        break;
+      case 'chat:streak_updated':
+        if (payload['streak'] is Map) {
+          setState(() => _streak = Map<String, dynamic>.from(payload['streak'] as Map));
+        }
+        break;
+      case 'chat:theme_updated':
+        final tid = (payload['themeId'] ?? '').toString();
+        if (tid.isNotEmpty) setState(() => _themeId = tid);
+        break;
+      case 'chat:typing':
+        final sender = (payload['userId'] ?? '').toString();
+        if (sender == myId) return;
+        final isTyping = payload['isTyping'] == true;
+        _typingClearTimer?.cancel();
+        if (isTyping) {
+          setState(() => _typingPeerName = (payload['fullName'] ?? widget.roomTitle).toString());
+          _typingClearTimer = Timer(const Duration(seconds: 4), () {
+            if (mounted) setState(() => _typingPeerName = null);
+          });
+        } else {
+          setState(() => _typingPeerName = null);
+        }
+        break;
+      case 'chat:read_receipt':
+        final reader = (payload['userId'] ?? '').toString();
+        final readAt = (payload['readAt'] ?? '').toString();
+        if (reader.isNotEmpty && readAt.isNotEmpty) {
+          setState(() => _readReceipts[reader] = readAt);
+        }
+        break;
+    }
+  }
+
+  void _onComposerTextChanged(String text) {
+    if (widget.localThreadId != null || WatchSyncManager.kIsTesting) return;
+    // Throttled typing indicator
+    final now = DateTime.now();
+    if (_lastTypingEmit == null || now.difference(_lastTypingEmit!).inMilliseconds > 2200) {
+      _lastTypingEmit = now;
+      ChatService.instance.emitTyping(
+        widget.roomId,
+        text.trim().isNotEmpty,
+        fullName: _appProviderRef?.user?.name,
+      );
+    }
+
+    // Debounced auto-preview for TikTok / YouTube / Facebook / Instagram URLs
+    final match = RegExp(r'https?://[^\s<>")\]]+').firstMatch(text);
+    final url = match?.group(0) ?? '';
+    if (url.isEmpty) {
+      if (_draftLinkPreview != null || _loadingLinkPreview) {
+        setState(() {
+          _draftLinkPreview = null;
+          _loadingLinkPreview = false;
+          _lastPreviewedUrl = '';
+        });
+      }
+      return;
+    }
+    if (url == _lastPreviewedUrl) return;
+    _linkPreviewDebounce?.cancel();
+    _linkPreviewDebounce = Timer(const Duration(milliseconds: 500), () async {
+      if (!mounted) return;
+      _lastPreviewedUrl = url;
+      setState(() => _loadingLinkPreview = true);
+      try {
+        final preview = await ChatService.instance.fetchLinkPreview(
+          url: url,
+          token: _appProviderRef?.authToken,
+          userId: _appProviderRef?.user?.id,
+        );
+        if (!mounted) return;
+        setState(() {
+          _draftLinkPreview = preview;
+          _loadingLinkPreview = false;
+        });
+      } catch (_) {
+        if (mounted) setState(() => _loadingLinkPreview = false);
+      }
+    });
+  }
+
+  Future<void> _jumpToMessage(String messageId) async {
+    if (messageId.isEmpty) return;
+    final idx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == messageId);
+    if (idx < 0 && !WatchSyncManager.kIsTesting) {
+      await _loadRemoteMessages(aroundMessageId: messageId);
+    }
+    if (!mounted) return;
+    setState(() => _highlightedMsgId = messageId);
+    final targetIdx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == messageId);
+    if (targetIdx >= 0 && _scrollCtrl.hasClients) {
+      final approxOffset = (targetIdx * 82.0).clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+      await _scrollCtrl.animateTo(
+        approxOffset,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted && _highlightedMsgId == messageId) {
+        setState(() => _highlightedMsgId = null);
+      }
+    });
+  }
+
+  Future<void> _handleReact(String msgId, String emoji) async {
+    final app = context.read<AppProvider>();
+    final myId = app.user?.id ?? 'me';
+    if (widget.initialMessages != null || WatchSyncManager.kIsTesting) {
+      setState(() {
+        final idx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == msgId);
+        if (idx < 0) return;
+        final copy = Map<String, dynamic>.from(_messages[idx]);
+        final list = List<Map<String, dynamic>>.from(
+          ((copy['reactions'] as List?) ?? const [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e)),
+        );
+        final existingIdx = list.indexWhere((r) => r['userId'] == myId && r['emoji'] == emoji);
+        if (existingIdx >= 0) {
+          list.removeAt(existingIdx);
+        } else {
+          list.add({'emoji': emoji, 'userId': myId});
+        }
+        copy['reactions'] = list;
+        _messages[idx] = copy;
+      });
+      return;
+    }
+    try {
+      final updated = await ChatService.instance.toggleReaction(
+        roomId: widget.roomId,
+        messageId: msgId,
+        emoji: emoji,
+        token: app.authToken,
+        userId: app.user?.id,
+      );
+      _onChatRoomEvent('chat:message_updated', {'roomId': widget.roomId, 'message': updated});
+    } catch (_) {}
+  }
+
+  Future<void> _handleTogglePin(String msgId) async {
+    final app = context.read<AppProvider>();
+    if (widget.initialMessages != null || WatchSyncManager.kIsTesting) {
+      setState(() {
+        final idx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == msgId);
+        if (idx < 0) return;
+        final copy = Map<String, dynamic>.from(_messages[idx]);
+        final next = copy['isPinned'] != true;
+        copy['isPinned'] = next;
+        _messages[idx] = copy;
+        if (next) {
+          _pinnedMessages.removeWhere((p) => (p['id'] ?? p['_id']).toString() == msgId);
+          _pinnedMessages.insert(0, copy);
+        } else {
+          _pinnedMessages.removeWhere((p) => (p['id'] ?? p['_id']).toString() == msgId);
+        }
+      });
+      return;
+    }
+    try {
+      final res = await ChatService.instance.togglePinMessage(
+        roomId: widget.roomId,
+        messageId: msgId,
+        token: app.authToken,
+        userId: app.user?.id,
+      );
+      if (res['message'] is Map) {
+        _onChatRoomEvent('chat:message_updated', {
+          'roomId': widget.roomId,
+          'message': Map<String, dynamic>.from(res['message'] as Map),
+        });
+      }
+      if (res['pinnedMessages'] is List) {
+        _onChatRoomEvent('chat:pinned_updated', {
+          'roomId': widget.roomId,
+          'pinnedMessages': res['pinnedMessages'],
+        });
+      }
+    } catch (e) {
+      if (mounted) TopToast.show(context, message: 'Không thể ghim tin nhắn: $e');
+    }
+  }
+
+  Future<void> _handleDeleteMessage(String msgId) async {
+    final app = context.read<AppProvider>();
+    if (widget.initialMessages != null || WatchSyncManager.kIsTesting) {
+      setState(() {
+        final idx = _messages.indexWhere((m) => (m['id'] ?? m['_id']).toString() == msgId);
+        if (idx >= 0) {
+          final copy = Map<String, dynamic>.from(_messages[idx]);
+          copy['isDeleted'] = true;
+          copy['content'] = 'Tin nhắn đã được thu hồi';
+          copy['reactions'] = const [];
+          _messages[idx] = copy;
+        }
+      });
+      return;
+    }
+    try {
+      final updated = await ChatService.instance.deleteMessage(
+        roomId: widget.roomId,
+        messageId: msgId,
+        token: app.authToken,
+        userId: app.user?.id,
+      );
+      _onChatRoomEvent('chat:message_updated', {'roomId': widget.roomId, 'message': updated});
+    } catch (e) {
+      if (mounted) TopToast.show(context, message: 'Không thể thu hồi tin nhắn: $e');
+    }
+  }
+
+  Future<void> _pickAndSendVideo(ImageSource source) async {
+    final picked = await _imagePicker.pickVideo(
+      source: source,
+      maxDuration: const Duration(minutes: 2),
+    );
+    if (picked == null || !mounted) return;
+
+    final appProvider = context.read<AppProvider>();
+    setState(() => _isSending = true);
+    try {
+      final msg = await ChatService.instance.uploadVideo(
+        roomId: widget.roomId,
+        filePath: picked.path,
+        token: appProvider.authToken,
+        userId: appProvider.user?.id,
+      );
+      _onRealtimeMessage(msg);
+      if (mounted) {
+        TopToast.show(context, message: '🎬 Đã gửi video tới ${widget.roomTitle}!', icon: Icons.videocam_rounded);
+      }
+    } catch (e) {
+      if (mounted) {
+        TopToast.show(context, message: 'Lỗi gửi video: $e', icon: Icons.error_outline_rounded);
+      }
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  void _openStreakSheet() {
+    final app = context.read<AppProvider>();
+    final data = _streak ??
+        {
+          'currentStreak': 0,
+          'longestStreak': 0,
+          'totalActiveDays': 0,
+          'daysTogether': 1,
+          'status': 'INACTIVE',
+          'nextMilestone': 3,
+          'milestoneLabel': 'Khởi đầu Tia lửa',
+          'tierIcon': '🔥',
+          'freezesRemaining': 1,
+          'activeDaysHistory': const <String>[],
+        };
+    showChatStreakDetailSheet(
+      context,
+      roomTitle: widget.roomTitle,
+      streak: data,
+      onSendSpark: () async {
+        _textCtrl.text = '🔥 Giữ lửa chuỗi trò chuyện hôm nay cùng nhau nha!';
+        await _sendText();
+      },
+      onRestoreFreeze: () async {
+        if (WatchSyncManager.kIsTesting) return null;
+        final res = await ChatService.instance.restoreRoomStreak(
+          roomId: widget.roomId,
+          token: app.authToken,
+          userId: app.user?.id,
+        );
+        if (res['streak'] is Map && mounted) {
+          final next = Map<String, dynamic>.from(res['streak'] as Map);
+          setState(() => _streak = next);
+          return next;
+        }
+        return null;
+      },
+    );
+  }
+
+  void _openHistoryVault() {
+    final app = context.read<AppProvider>();
+    showChatHistoryVaultSheet(
+      context,
+      roomId: widget.roomId,
+      roomTitle: widget.roomTitle,
+      currentThemeId: _themeId,
+      token: app.authToken,
+      userId: app.user?.id,
+      onJumpToMessage: _jumpToMessage,
+      onSelectTheme: (themeId) async {
+        setState(() => _themeId = themeId);
+        if (!WatchSyncManager.kIsTesting && widget.localThreadId == null) {
+          try {
+            await ChatService.instance.updateRoomTheme(
+              roomId: widget.roomId,
+              themeId: themeId,
+              token: app.authToken,
+              userId: app.user?.id,
+            );
+          } catch (_) {}
+        }
+      },
+    );
   }
 
   void _onRealtimeMessage(Map<String, dynamic> data) {
@@ -1753,7 +2260,17 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
   Future<void> _sendText() async {
     final text = _textCtrl.text.trim();
     if (text.isEmpty || _isSending) return;
+    final editing = _editingMessage;
+    final replying = _replyingTo;
+    final linkPreview = _draftLinkPreview;
+
     _textCtrl.clear();
+    setState(() {
+      _editingMessage = null;
+      _replyingTo = null;
+      _draftLinkPreview = null;
+      _lastPreviewedUrl = '';
+    });
 
     final appProvider = context.read<AppProvider>();
     if (widget.localThreadId != null) {
@@ -1763,15 +2280,64 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       return;
     }
 
+    // Chế độ chỉnh sửa tin nhắn cũ
+    if (editing != null) {
+      final editId = (editing['id'] ?? editing['_id'] ?? '').toString();
+      setState(() => _isSending = true);
+      try {
+        final updated = await ChatService.instance.editMessage(
+          roomId: widget.roomId,
+          messageId: editId,
+          content: text,
+          token: appProvider.authToken,
+          userId: appProvider.user?.id,
+        );
+        _onChatRoomEvent('chat:message_updated', {'roomId': widget.roomId, 'message': updated});
+      } catch (e) {
+        if (mounted) TopToast.show(context, message: 'Không thể sửa tin nhắn: $e');
+      } finally {
+        if (mounted) setState(() => _isSending = false);
+      }
+      return;
+    }
+
     setState(() => _isSending = true);
     try {
-      final msg = await ChatService.instance.sendMessage(
-        roomId: widget.roomId,
-        messageType: 'TEXT',
-        content: text,
-        token: appProvider.authToken,
-        userId: appProvider.user?.id,
-      );
+      ChatService.instance.emitTyping(widget.roomId, false);
+      final replyId = replying != null ? (replying['id'] ?? replying['_id'] ?? '').toString() : null;
+      final isVideoShare = linkPreview != null &&
+          (linkPreview['isVideo'] == true ||
+              ['TIKTOK', 'YOUTUBE', 'YOUTUBE_SHORTS', 'FACEBOOK', 'INSTAGRAM']
+                  .contains((linkPreview['platform'] ?? '').toString().toUpperCase()));
+
+      final msg = isVideoShare
+          ? await ChatService.instance.sendMessage(
+              roomId: widget.roomId,
+              messageType: 'EXTERNAL_VIDEO',
+              content: (linkPreview['url'] ?? text).toString(),
+              replyToMessageId: replyId,
+              metadata: {
+                'url': (linkPreview['url'] ?? text).toString(),
+                'title': (linkPreview['title'] ?? text).toString(),
+                'imageUrl': (linkPreview['imageUrl'] ?? '').toString(),
+                'siteName': (linkPreview['siteName'] ?? 'Video chia sẻ').toString(),
+                'authorName': (linkPreview['authorName'] ?? '').toString(),
+                'platform': (linkPreview['platform'] ?? 'LINK').toString(),
+                'aspectRatio': (linkPreview['aspectRatio'] ?? '16:9').toString(),
+                if (text != (linkPreview['url'] ?? '').toString())
+                  'caption': text.replaceAll((linkPreview['url'] ?? '').toString(), '').trim(),
+              },
+              token: appProvider.authToken,
+              userId: appProvider.user?.id,
+            )
+          : await ChatService.instance.sendMessage(
+              roomId: widget.roomId,
+              messageType: 'TEXT',
+              content: text,
+              replyToMessageId: replyId,
+              token: appProvider.authToken,
+              userId: appProvider.user?.id,
+            );
       _onRealtimeMessage(msg);
     } on FriendshipRequiredException catch (e) {
       if (mounted) {
@@ -2025,6 +2591,29 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                   _pickAndSendImage(ImageSource.gallery);
                 },
               ),
+              ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFEC4899),
+                  child: Icon(Icons.video_library_rounded, color: Colors.white),
+                ),
+                title: const Text('Gửi Video từ Thư viện (tối đa 30MB)', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Phát video trực tiếp trong khung chat'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickAndSendVideo(ImageSource.gallery);
+                },
+              ),
+              ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFF97316),
+                  child: Icon(Icons.videocam_rounded, color: Colors.white),
+                ),
+                title: const Text('Quay Video ngắn gửi ngay', style: TextStyle(fontWeight: FontWeight.w700)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickAndSendVideo(ImageSource.camera);
+                },
+              ),
             ],
           ),
         ),
@@ -2164,6 +2753,30 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
     final textSecondary = AppTheme.textSecondary(context);
     final isIncident = widget.roomType == 'INCIDENT';
     final canCallPeer = !isIncident && widget.peerId != null && widget.peerId!.isNotEmpty && _canCommunicateInDirectRoom;
+    final themePalette = ChatRoomThemePalette.byId(_themeId);
+
+    // Tìm tin nhắn mới nhất của chính mình để gắn ReadReceiptFooter
+    int lastOwnIdx = -1;
+    for (int i = _messages.length - 1; i >= 0; i--) {
+      final sid = (_messages[i]['senderId'] ?? '').toString();
+      final mine = myUserId.isNotEmpty ? sid == myUserId : sid == 'me';
+      if (mine && (_messages[i]['messageType'] ?? '') != 'SYSTEM') {
+        lastOwnIdx = i;
+        break;
+      }
+    }
+    String? peerReadAtIso;
+    if (lastOwnIdx >= 0) {
+      final lastMsgTime = DateTime.tryParse((_messages[lastOwnIdx]['createdAt'] ?? '').toString());
+      for (final entry in _readReceipts.entries) {
+        if (entry.key == myUserId) continue;
+        final readDt = DateTime.tryParse(entry.value);
+        if (readDt != null && (lastMsgTime == null || !readDt.isBefore(lastMsgTime))) {
+          peerReadAtIso = entry.value;
+          break;
+        }
+      }
+    }
 
     return Scaffold(
       backgroundColor: isDark ? AppDarkColors.background : AppColors.background,
@@ -2173,59 +2786,87 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
         iconTheme: IconThemeData(color: textPrimary),
         elevation: 0.5,
         titleSpacing: 0,
-        title: Row(
-          children: [
-            CircleAvatar(
-              radius: 18,
-              backgroundColor: (widget.isFamilyRoom || widget.roomType == 'GROUP')
-                  ? const Color(0xFF059669).withValues(alpha: 0.16)
-                  : (isDark ? AppDarkColors.primarySoft : AppColors.primarySoft),
-              child: (widget.isFamilyRoom || widget.roomType == 'GROUP')
-                  ? const Icon(Icons.family_restroom_rounded, color: Color(0xFF059669), size: 20)
-                  : Text(
-                      widget.roomTitle.trim().isNotEmpty ? widget.roomTitle.trim()[0].toUpperCase() : 'S',
-                      style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800),
-                    ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    widget.roomTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyles.title.copyWith(fontSize: 15.5, color: textPrimary),
-                  ),
-                  Text(
-                    widget.roomType == 'GROUP'
-                        ? (widget.memberCount > 0 || widget.participants.isNotEmpty
-                            ? '${widget.memberCount > 0 ? widget.memberCount : widget.participants.length} thành viên · ${widget.onlineCount} đang hoạt động'
-                            : 'Nhóm Gia đình SafeSolo · Mã hóa')
-                        : widget.roomType == 'DIRECT' && !_isFriend
-                            ? '🔒 Chưa kết bạn · Chế độ chỉ xem'
-                            : widget.peerOnline
-                                ? '● Đang hoạt động'
-                                : 'SafeSolo Messenger · Mã hóa',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: widget.roomType == 'DIRECT' && !_isFriend
-                          ? const Color(0xFFD97706)
-                          : (widget.peerOnline || (widget.roomType == 'GROUP' && widget.onlineCount > 0))
-                              ? const Color(0xFF16A34A)
-                              : textSecondary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+        title: InkWell(
+          onTap: _openStreakSheet,
+          borderRadius: BorderRadius.circular(12),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 17,
+                backgroundColor: (widget.isFamilyRoom || widget.roomType == 'GROUP')
+                    ? const Color(0xFF059669).withValues(alpha: 0.16)
+                    : (isDark ? AppDarkColors.primarySoft : AppColors.primarySoft),
+                child: (widget.isFamilyRoom || widget.roomType == 'GROUP')
+                    ? const Icon(Icons.family_restroom_rounded, color: Color(0xFF059669), size: 19)
+                    : Text(
+                        widget.roomTitle.trim().isNotEmpty ? widget.roomTitle.trim()[0].toUpperCase() : 'S',
+                        style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800),
+                      ),
               ),
-            ),
-          ],
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            widget.roomTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyles.title.copyWith(fontSize: 15, color: textPrimary),
+                          ),
+                        ),
+                        if (_streak != null) ...[
+                          const SizedBox(width: 5),
+                          ChatStreakBadge(
+                            key: const Key('chat_header_streak_badge'),
+                            streak: _streak,
+                            compact: true,
+                            onTap: _openStreakSheet,
+                          ),
+                        ],
+                      ],
+                    ),
+                    Text(
+                      widget.roomType == 'GROUP'
+                          ? (widget.memberCount > 0 || widget.participants.isNotEmpty
+                              ? '${widget.memberCount > 0 ? widget.memberCount : widget.participants.length} thành viên · ${widget.onlineCount} online'
+                              : 'Nhóm Gia đình SafeSolo · Mã hóa')
+                          : widget.roomType == 'DIRECT' && !_isFriend
+                              ? '🔒 Chưa kết bạn · Chỉ xem'
+                              : widget.peerOnline
+                                  ? '● Đang hoạt động'
+                                  : 'SafeSolo Messenger · Mã hóa',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: widget.roomType == 'DIRECT' && !_isFriend
+                            ? const Color(0xFFD97706)
+                            : (widget.peerOnline || (widget.roomType == 'GROUP' && widget.onlineCount > 0))
+                                ? const Color(0xFF16A34A)
+                                : textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
+          IconButton(
+            key: const Key('chat_open_history_vault_btn'),
+            tooltip: 'Tìm kiếm, Lịch sử & Chủ đề',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            padding: EdgeInsets.zero,
+            icon: Icon(Icons.manage_search_rounded, color: themePalette.accentColor, size: 22),
+            onPressed: _openHistoryVault,
+          ),
           if (widget.roomType == 'GROUP' || widget.isFamilyRoom) ...[
             IconButton(
               key: const Key('chat_family_rollcall_btn'),
@@ -2346,36 +2987,122 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
           ],
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _messages.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
-                            'Hãy gửi lời chào, ảnh chụp hoặc chia sẻ vị trí bình an với ${widget.roomTitle}!',
-                            textAlign: TextAlign.center,
-                            style: AppTextStyles.body.copyWith(color: textSecondary),
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: themePalette.backgroundGradient(isDark),
+        ),
+        child: Column(
+          children: [
+            // Thanh tin nhắn đã ghim (Nhóm 50)
+            PinnedMessagesBanner(
+              pinnedMessages: _pinnedMessages,
+              onJumpToMessage: _jumpToMessage,
+              onUnpin: (mid) => _handleTogglePin(mid),
+            ),
+
+            Expanded(
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _messages.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Hãy gửi lời chào, video hoặc chia sẻ bình an để bắt đầu chuỗi ngày cùng ${widget.roomTitle}!',
+                                  textAlign: TextAlign.center,
+                                  style: AppTextStyles.body.copyWith(color: textSecondary),
+                                ),
+                                const SizedBox(height: 12),
+                                OutlinedButton.icon(
+                                  onPressed: _openStreakSheet,
+                                  icon: const Icon(Icons.local_fire_department_rounded, color: Color(0xFFEA580C), size: 18),
+                                  label: const Text('Xem Chuỗi ngày & Kỷ niệm'),
+                                ),
+                              ],
+                            ),
                           ),
+                        )
+                      : ListView.builder(
+                          controller: _scrollCtrl,
+                          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                          itemCount: _messages.length + (_hasMoreHistory ? 1 : 0) + (_typingPeerName != null ? 1 : 0),
+                          itemBuilder: (_, rawIdx) {
+                            var idx = rawIdx;
+                            if (_hasMoreHistory) {
+                              if (idx == 0) {
+                                return Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(bottom: 10),
+                                    child: OutlinedButton.icon(
+                                      key: const Key('chat_load_older_btn'),
+                                      onPressed: _loadingOlder ? null : _loadOlderMessages,
+                                      icon: _loadingOlder
+                                          ? const SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(strokeWidth: 2),
+                                            )
+                                          : const Icon(Icons.history_rounded, size: 16),
+                                      label: Text(
+                                        _loadingOlder ? 'Đang tải lịch sử...' : 'Tải thêm tin nhắn cũ hơn',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+                              idx -= 1;
+                            }
+
+                            if (_typingPeerName != null && idx == _messages.length) {
+                              return TypingIndicatorBubble(typingName: _typingPeerName!);
+                            }
+
+                            final msg = _messages[idx];
+                            final senderId = (msg['senderId'] ?? '').toString();
+                            final isMine = myUserId.isNotEmpty
+                                ? senderId == myUserId
+                                : senderId == 'me';
+                            final msgDt = DateTime.tryParse((msg['createdAt'] ?? '').toString());
+                            String? dateHeader;
+                            if (msgDt != null) {
+                              final curLabel = formatChatDateHeader(msgDt);
+                              if (idx == 0) {
+                                dateHeader = curLabel;
+                              } else {
+                                final prevDt = DateTime.tryParse((_messages[idx - 1]['createdAt'] ?? '').toString());
+                                if (prevDt == null || formatChatDateHeader(prevDt) != curLabel) {
+                                  dateHeader = curLabel;
+                                }
+                              }
+                            }
+
+                            final showReadReceipt = idx == lastOwnIdx && isMine;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (dateHeader != null)
+                                  DateDividerPill(
+                                    label: dateHeader,
+                                    onTap: _openHistoryVault,
+                                  ),
+                                _buildMessageBubble(msg, isMine, themePalette: themePalette),
+                                if (showReadReceipt)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: ReadReceiptFooter(
+                                      isRead: peerReadAtIso != null,
+                                      readAtIso: peerReadAtIso,
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
-                      )
-                    : ListView.builder(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-                        itemCount: _messages.length,
-                        itemBuilder: (_, idx) {
-                          final msg = _messages[idx];
-                          final senderId = (msg['senderId'] ?? '').toString();
-                          final isMine = myUserId.isNotEmpty
-                              ? senderId == myUserId
-                              : senderId == 'me';
-                          return _buildMessageBubble(msg, isMine);
-                        },
-                      ),
-          ),
+            ),
 
           // Recording Banner
           if (_isRecording)
@@ -2395,6 +3122,71 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                   ),
                 ],
               ),
+            ),
+
+          // Thanh trả lời trích dẫn / chỉnh sửa tin nhắn & xem trước link video (Nhóm 50)
+          if (_replyingTo != null || _editingMessage != null)
+            Container(
+              key: const Key('chat_reply_edit_bar'),
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: isDark ? AppDarkColors.surfaceElevated : Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border(
+                  left: BorderSide(color: themePalette.accentColor, width: 3.5),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _editingMessage != null
+                              ? 'Đang chỉnh sửa tin nhắn'
+                              : 'Đang trả lời ${_replyingTo?['senderName'] ?? 'Người thân'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: themePalette.accentColor,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          (_editingMessage?['content'] ?? _replyingTo?['content'] ?? '').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: textSecondary, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    onPressed: () => setState(() {
+                      _replyingTo = null;
+                      _editingMessage = null;
+                    }),
+                    icon: Icon(Icons.close_rounded, size: 17, color: textSecondary),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_draftLinkPreview != null || _loadingLinkPreview)
+            LinkPreviewDraftBar(
+              preview: _draftLinkPreview,
+              loading: _loadingLinkPreview,
+              onDismiss: () => setState(() {
+                _draftLinkPreview = null;
+                _loadingLinkPreview = false;
+              }),
             ),
 
           // Thanh tương tác gia đình 1 chạm (trong Nhóm Gia đình hoặc chat với Người bảo hộ)
@@ -2510,8 +3302,11 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                             style: TextStyle(color: textPrimary),
                             minLines: 1,
                             maxLines: 4,
+                            onChanged: _onComposerTextChanged,
                             decoration: InputDecoration(
-                              hintText: 'Nhập tin nhắn...',
+                              hintText: _editingMessage != null
+                                  ? 'Chỉnh sửa tin nhắn...'
+                                  : 'Nhắn tin hoặc dán link video...',
                               filled: true,
                               fillColor: isDark ? AppDarkColors.input : const Color(0xFFF1F5F9),
                               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
@@ -2558,15 +3353,32 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                   ),
           ),
         ],
+        ),
       ),
     );
   }
 
-  Widget _buildMessageBubble(Map<String, dynamic> msg, bool isMine) {
+  Widget _buildMessageBubble(
+    Map<String, dynamic> msg,
+    bool isMine, {
+    ChatRoomThemePalette? themePalette,
+  }) {
+    final palette = themePalette ?? ChatRoomThemePalette.byId(_themeId);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final type = (msg['messageType'] ?? 'TEXT').toString().toUpperCase();
     final content = (msg['content'] ?? '').toString();
     final msgId = (msg['id'] ?? msg['_id'] ?? '${msg.hashCode}').toString();
     final meta = msg['metadata'] is Map ? Map<String, dynamic>.from(msg['metadata'] as Map) : <String, dynamic>{};
+    final isDeleted = msg['isDeleted'] == true;
+    final isEdited = msg['editedAt'] != null && msg['editedAt'].toString().isNotEmpty;
+    final isPinned = msg['isPinned'] == true;
+    final isHighlighted = _highlightedMsgId != null && _highlightedMsgId == msgId;
+    final reactions = msg['reactions'] is List ? msg['reactions'] as List : const [];
+    final replySnapshot = meta['replySnapshot'] is Map
+        ? Map<String, dynamic>.from(meta['replySnapshot'] as Map)
+        : null;
+    final msgDt = DateTime.tryParse((msg['createdAt'] ?? '').toString());
+    final clockText = msgDt != null ? formatChatClockTime(msgDt) : '';
 
     if (type == 'CALL_LOG') {
       return _buildCallLogBubble(content, meta);
@@ -2578,23 +3390,67 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
           margin: const EdgeInsets.symmetric(vertical: 6),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
           decoration: BoxDecoration(
-            color: const Color(0xFFE2E8F0),
+            color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
             content,
-            style: const TextStyle(color: Color(0xFF475569), fontSize: 11.5, fontWeight: FontWeight.w600),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       );
     }
 
     final align = isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    final bubbleColor = isMine ? AppColors.primary : Colors.white;
-    final textColor = isMine ? Colors.white : AppColors.textPrimary;
+    final bubbleColor = isMine
+        ? palette.myBubbleColor(isDark)
+        : (isDark ? AppDarkColors.surfaceElevated : Colors.white);
+    final textColor = isMine ? Colors.white : AppTheme.textPrimary(context);
+    final myUserId = context.read<AppProvider>().user?.id ?? 'me';
 
     Widget body;
-    switch (type) {
+    if (isDeleted) {
+      body = Container(
+        constraints: const BoxConstraints(maxWidth: 250),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+        decoration: BoxDecoration(
+          color: (isDark ? Colors.white : Colors.black).withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: isDark ? AppDarkColors.border : AppColors.border),
+        ),
+        child: Text(
+          'Tin nhắn đã được thu hồi',
+          style: TextStyle(
+            color: AppTheme.textSecondary(context),
+            fontSize: 12.5,
+            fontStyle: FontStyle.italic,
+          ),
+        ),
+      );
+    } else {
+      switch (type) {
+      case 'VIDEO':
+        body = InlineChatVideoBubble(
+          msgId: msgId,
+          videoUrl: content,
+          caption: (meta['caption'] ?? '').toString(),
+          durationSec: (meta['durationSeconds'] as num?)?.toInt() ?? 0,
+          isMine: isMine,
+        );
+        break;
+      case 'EXTERNAL_VIDEO':
+        body = ExternalVideoMessageCard(
+          msgId: msgId,
+          content: content,
+          meta: meta,
+          isMine: isMine,
+        );
+        break;
       case 'IMAGE':
         final resolvedUrl = AppConstants.resolveMediaUrl(content);
         final caption = (meta['caption'] ?? '').toString();
@@ -2860,21 +3716,83 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
               bottomLeft: Radius.circular(isMine ? 18 : 4),
               bottomRight: Radius.circular(isMine ? 4 : 18),
             ),
-            border: isMine ? null : Border.all(color: AppColors.border),
+            border: isMine ? null : Border.all(color: isDark ? AppDarkColors.border : AppColors.border),
           ),
-          child: Text(
-            content,
-            style: TextStyle(color: textColor, fontSize: 14.5, height: 1.38),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (replySnapshot != null)
+                ReplyQuotePreview(
+                  replySnapshot: replySnapshot,
+                  isMine: isMine,
+                  onTap: () {
+                    final origId = (replySnapshot['id'] ?? '').toString();
+                    if (origId.isNotEmpty) _jumpToMessage(origId);
+                  },
+                ),
+              Text(
+                content,
+                style: TextStyle(color: textColor, fontSize: 14.5, height: 1.38),
+              ),
+              if (clockText.isNotEmpty || isEdited || isPinned) ...[
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isPinned) ...[
+                      Icon(
+                        Icons.push_pin_rounded,
+                        size: 11,
+                        color: isMine ? Colors.white70 : const Color(0xFFD97706),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    if (isEdited)
+                      Text(
+                        'đã sửa · ',
+                        style: TextStyle(
+                          color: isMine ? Colors.white70 : AppTheme.textSecondary(context),
+                          fontSize: 10,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    if (clockText.isNotEmpty)
+                      Text(
+                        clockText,
+                        style: TextStyle(
+                          color: isMine ? Colors.white70 : AppTheme.textSecondary(context),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
           ),
         );
+      }
     }
 
     final showGroupSender = !isMine && (widget.roomType == 'GROUP' || widget.roomType == 'INCIDENT');
     final senderName = (msg['senderName'] ?? msg['sender']?['fullName'] ?? 'Thành viên').toString();
     final senderInitial = senderName.trim().isNotEmpty ? senderName.trim()[0].toUpperCase() : 'G';
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+    final bubbleWidget = AnimatedContainer(
+      duration: const Duration(milliseconds: 280),
+      padding: EdgeInsets.only(
+        bottom: 10,
+        left: isHighlighted ? 6 : 0,
+        right: isHighlighted ? 6 : 0,
+        top: isHighlighted ? 4 : 0,
+      ),
+      decoration: isHighlighted
+          ? BoxDecoration(
+              color: palette.accentColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(18),
+            )
+          : null,
       child: Column(
         crossAxisAlignment: align,
         children: [
@@ -2908,9 +3826,52 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                 ],
               ),
             ),
-          body,
+          GestureDetector(
+            onLongPress: isDeleted || !_canCommunicateInDirectRoom
+                ? null
+                : () {
+                    HapticFeedback.mediumImpact();
+                    showMessageActionsSheet(
+                      context,
+                      message: msg,
+                      isMine: isMine,
+                      onReact: (emoji) => _handleReact(msgId, emoji),
+                      onReply: () => setState(() {
+                        _editingMessage = null;
+                        _replyingTo = msg;
+                      }),
+                      onTogglePin: () => _handleTogglePin(msgId),
+                      onEdit: isMine && type == 'TEXT'
+                          ? () {
+                              setState(() {
+                                _replyingTo = null;
+                                _editingMessage = msg;
+                                _textCtrl.text = content;
+                              });
+                            }
+                          : null,
+                      onDelete: isMine ? () => _handleDeleteMessage(msgId) : null,
+                    );
+                  },
+            child: body,
+          ),
+          if (!isDeleted && reactions.isNotEmpty)
+            ReactionBadgesRow(
+              reactions: reactions,
+              myUserId: myUserId,
+              onToggleEmoji: (emoji) => _handleReact(msgId, emoji),
+            ),
         ],
       ),
+    );
+
+    return SwipeToReplyWrapper(
+      enabled: !isDeleted && _canCommunicateInDirectRoom,
+      onReply: () => setState(() {
+        _editingMessage = null;
+        _replyingTo = msg;
+      }),
+      child: bubbleWidget,
     );
   }
 

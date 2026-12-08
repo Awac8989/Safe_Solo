@@ -2,6 +2,7 @@ const path = require('path');
 
 const ChatRoom = require('../models/ChatRoom');
 const Message = require('../models/Message');
+const MessengerNote = require('../models/MessengerNote');
 const EmergencyLog = require('../models/EmergencyLog');
 const RescueIncident = require('../models/RescueIncident');
 const User = require('../models/User');
@@ -11,6 +12,44 @@ const { decryptMessagePayload, encryptMessagePayload } = require('../lib/sensiti
 const { decryptUserSensitivePayload } = require('../lib/userSensitiveCodec');
 const { resolveGuardiansForUser } = require('./guardianResolverService');
 const fcmService = require('./fcmService');
+const chatStreakService = require('./chatStreakService');
+
+const ALLOWED_REACTION_EMOJIS = new Set(['❤️', '😂', '😮', '😢', '🙏', '🔥', '👍']);
+const ALLOWED_CHAT_THEMES = new Set([
+  'safesolo_emerald',
+  'warm_sunset',
+  'starry_night',
+  'pine_forest',
+  'family_hearth',
+]);
+const MAX_PINNED_MESSAGES = 5;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+function normalizeVietnameseSearch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .trim();
+}
+
+function getAllRoomReadReceipts(room) {
+  const out = {};
+  if (!room || !room.lastReadAtByUser) return out;
+  if (typeof room.lastReadAtByUser.forEach === 'function') {
+    room.lastReadAtByUser.forEach((val, key) => {
+      const d = new Date(val);
+      if (!Number.isNaN(d.getTime())) out[String(key)] = d.toISOString();
+    });
+  } else if (typeof room.lastReadAtByUser === 'object') {
+    for (const [key, val] of Object.entries(room.lastReadAtByUser)) {
+      const d = new Date(val);
+      if (!Number.isNaN(d.getTime())) out[String(key)] = d.toISOString();
+    }
+  }
+  return out;
+}
 
 function getUserLastReadAt(room, userId) {
   if (!room || !userId || !room.lastReadAtByUser) return null;
@@ -377,12 +416,22 @@ class ChatService {
 
   formatPreviewText(message) {
     if (!message) return 'Bắt đầu cuộc trò chuyện an toàn';
+    if (message.isDeleted) {
+      return 'Tin nhắn đã được thu hồi';
+    }
     const type = String(message.messageType || 'TEXT').toUpperCase();
     const content = String(message.content || '').trim();
     const meta = message.metadata || {};
     switch (type) {
       case 'IMAGE':
         return meta.caption ? `📷 ${meta.caption}` : '📷 Đã gửi một ảnh';
+      case 'VIDEO':
+        return meta.caption ? `🎬 ${meta.caption}` : '🎬 Đã gửi một video';
+      case 'EXTERNAL_VIDEO': {
+        const site = String(meta.siteName || meta.platform || 'Video').trim();
+        const title = String(meta.title || '').trim();
+        return title ? `🎬 ${site}: ${title}` : `🎬 Chia sẻ video ${site}`;
+      }
       case 'AUDIO':
       case 'VOICE_NOTE':
         return '🎙️ Tin nhắn thoại';
@@ -439,13 +488,30 @@ class ChatService {
   async enrichMessage(message) {
     const sender = message.senderId ? await User.findById(message.senderId).lean() : null;
     const payload = message.toObject ? message.toObject() : message;
-    const sensitive = decryptMessagePayload(payload);
+    const sensitive = payload.isDeleted
+      ? { content: 'Tin nhắn đã được thu hồi', metadata: null }
+      : decryptMessagePayload(payload);
     const sanitized = sender ? sanitizeCrossPartyUser(sender) : null;
+    const reactions = Array.isArray(payload.reactions)
+      ? payload.reactions.map((r) => ({
+          emoji: r.emoji,
+          userId: String(r.userId || ''),
+          createdAt: r.createdAt || null,
+        }))
+      : [];
     return {
       ...payload,
       id: payload._id,
       content: sensitive.content,
       metadata: sensitive.metadata,
+      replyToMessageId: payload.replyToMessageId || null,
+      reactions,
+      isPinned: Boolean(payload.isPinned),
+      pinnedAt: payload.pinnedAt || null,
+      pinnedBy: payload.pinnedBy || null,
+      editedAt: payload.editedAt || null,
+      isDeleted: Boolean(payload.isDeleted),
+      deletedAt: payload.deletedAt || null,
       sender: sanitized,
       senderName: sanitized?.fullName || (payload.senderId ? 'Người thân' : 'Hệ thống'),
       senderPhone: '',
@@ -453,22 +519,62 @@ class ChatService {
     };
   }
 
-  async createMessage(roomId, senderId, messageType, content, metadata = null) {
+  async createMessage(roomId, senderId, messageType, content, metadata = null, options = {}) {
+    let roomDoc = null;
     if (senderId) {
-      await this.ensureRoomAccess(senderId, roomId);
+      const access = await this.ensureRoomAccess(senderId, roomId);
+      roomDoc = access?.room || null;
     }
 
     const now = new Date();
+    const nextMeta = metadata && typeof metadata === 'object' ? { ...metadata } : null;
+    let resolvedReplyId = options?.replyToMessageId
+      ? String(options.replyToMessageId).trim()
+      : (nextMeta?.replyToMessageId ? String(nextMeta.replyToMessageId).trim() : null);
+
+    // Embed compact replySnapshot inside encryptedPayload.metadata if replying to a message in this room
+    if (resolvedReplyId) {
+      try {
+        const orig = await Message.findOne({ _id: resolvedReplyId, roomId }).lean();
+        if (orig) {
+          const origDec = orig.isDeleted
+            ? { content: 'Tin nhắn đã được thu hồi', metadata: null }
+            : decryptMessagePayload(orig);
+          const origSender = orig.senderId
+            ? await User.findById(orig.senderId).lean().catch(() => null)
+            : null;
+          const replySnapshot = {
+            id: String(orig._id),
+            senderId: orig.senderId ? String(orig.senderId) : null,
+            senderName: origSender?.fullName || (orig.senderId ? 'Người thân' : 'Hệ thống'),
+            messageType: orig.messageType || 'TEXT',
+            preview: this.formatPreviewText({ ...orig, ...origDec }).slice(0, 120),
+          };
+          if (nextMeta) {
+            nextMeta.replySnapshot = replySnapshot;
+          } else {
+            metadata = { replySnapshot };
+          }
+        } else {
+          resolvedReplyId = null;
+        }
+      } catch (_) {
+        // Non-blocking fallback when mocked in unit tests
+      }
+    }
+
+    const effectiveMeta = nextMeta || metadata || null;
     const message = await Message.create({
       roomId,
       senderId: senderId || null,
       messageType,
       content: '',
       metadata: null,
+      replyToMessageId: resolvedReplyId || null,
       encryptedPayload: encryptMessagePayload({
         roomId,
         content: content || '',
-        metadata: metadata || null,
+        metadata: effectiveMeta,
       }),
       encryptionVersion: 1,
       createdAt: now,
@@ -478,25 +584,68 @@ class ChatService {
     if (senderId) {
       roomUpdate[`lastReadAtByUser.${String(senderId)}`] = now;
     }
+
+    // Nhóm 50: Update Chat Streak (UTC+7) automatically on real user messages
+    let streakEvent = null;
+    if (senderId && messageType !== 'SYSTEM') {
+      try {
+        const targetRoom = roomDoc || (await ChatRoom.findById(roomId).lean().catch(() => null));
+        if (targetRoom && (targetRoom.roomType === 'DIRECT' || targetRoom.roomType === 'GROUP')) {
+          const res = chatStreakService.recordMessageActivity(targetRoom, senderId, now);
+          roomUpdate.streak = res.nextStreakObj;
+          if (res.completedTodayNow || res.milestoneUnlocked > 0) {
+            streakEvent = {
+              roomId: String(roomId),
+              streak: chatStreakService.computeStreakSnapshot(
+                { ...targetRoom, streak: res.nextStreakObj },
+                senderId,
+                now,
+              ),
+              completedTodayNow: res.completedTodayNow,
+              milestoneUnlocked: res.milestoneUnlocked,
+            };
+          }
+        }
+      } catch (_) {
+        // Keep chat sending resilient even if room streak metadata is mocked/unavailable
+      }
+    }
+
     await ChatRoom.updateOne({ _id: roomId }, { $set: roomUpdate }).catch(() => {});
 
-    return this.enrichMessage(message);
+    const enriched = await this.enrichMessage(message);
+    if (streakEvent) {
+      enriched._streakEvent = streakEvent;
+    }
+    return enriched;
   }
 
-  async markRoomRead(userId, roomId) {
+  async markRoomRead(userId, roomId, io = null) {
     const cleanUserId = String(userId || '').trim();
-    await this.ensureRoomAccess(cleanUserId, roomId, { allowReadOnly: true });
+    const { room } = await this.ensureRoomAccess(cleanUserId, roomId, { allowReadOnly: true });
     const now = new Date();
     await ChatRoom.updateOne(
       { _id: roomId },
       { $set: { [`lastReadAtByUser.${cleanUserId}`]: now } },
     );
-    return {
+    const payload = {
       roomId: String(roomId),
       userId: cleanUserId,
       readAt: now.toISOString(),
       unreadCount: 0,
     };
+    if (io && room) {
+      const allMembers = [...new Set([
+        ...(room.participantIds || []),
+        ...(room.responderIds || []),
+      ].map((id) => String(id || '').trim()).filter(Boolean))];
+      let target = io.to(String(roomId));
+      for (const pid of allMembers) {
+        if (pid !== cleanUserId) target = target.to(`user:${pid}`);
+      }
+      target.emit('chat:read_receipt', payload);
+    }
+    return payload;
   }
 
   async broadcastMessage(io, roomId, enrichedMessage) {
@@ -517,7 +666,29 @@ class ChatService {
         for (const pid of allMembers) {
           target = target.to(`user:${pid}`);
         }
+        const streakEvent = enrichedMessage._streakEvent || null;
+        if (streakEvent) {
+          delete enrichedMessage._streakEvent;
+        }
         target.emit('new_message', enrichedMessage);
+
+        if (streakEvent) {
+          target.emit('chat:streak_updated', streakEvent);
+          if (streakEvent.milestoneUnlocked > 0) {
+            const milestone = streakEvent.milestoneUnlocked;
+            const meta = chatStreakService.getMilestoneMeta(milestone);
+            const sysMsg = await this.createMessage(
+              roomId,
+              null,
+              'SYSTEM',
+              `${meta.tierIcon} Chúc mừng chuỗi ${milestone} ngày trò chuyện cùng nhau (${meta.milestoneLabel})!`,
+              { systemEvent: 'STREAK_MILESTONE', milestone },
+            ).catch(() => null);
+            if (sysMsg) {
+              target.emit('new_message', sysMsg);
+            }
+          }
+        }
 
         // Notify non-sender recipients' inbox listeners for instant unread badge & preview updates
         if (nonSenderRecipients.length > 0) {
@@ -570,16 +741,590 @@ class ChatService {
 
     return messages.map((message) => {
       const sanitized = message.senderId ? senderMap.get(message.senderId) || null : null;
+      const sensitive = message.isDeleted
+        ? { content: 'Tin nhắn đã được thu hồi', metadata: null }
+        : decryptMessagePayload(message);
       return {
         ...message,
         id: message._id,
-        ...decryptMessagePayload(message),
+        ...sensitive,
+        replyToMessageId: message.replyToMessageId || null,
+        reactions: Array.isArray(message.reactions) ? message.reactions : [],
+        isPinned: Boolean(message.isPinned),
+        pinnedAt: message.pinnedAt || null,
+        pinnedBy: message.pinnedBy || null,
+        editedAt: message.editedAt || null,
+        isDeleted: Boolean(message.isDeleted),
+        deletedAt: message.deletedAt || null,
         sender: sanitized,
         senderName: sanitized?.fullName || (message.senderId ? 'Thành viên SafeSolo' : 'Hệ thống'),
         senderPhone: '',
         senderAvatar: sanitized?.avatar || null,
       };
     });
+  }
+
+  async _enrichMessageBatch(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return [];
+    const senderIds = [...new Set(messages.map((item) => item.senderId).filter(Boolean))];
+    const senders = senderIds.length
+      ? await User.find({ _id: { $in: senderIds } }).lean()
+      : [];
+    const senderMap = new Map(senders.map((item) => [String(item._id), sanitizeCrossPartyUser(item)]));
+
+    return messages.map((message) => {
+      const sanitized = message.senderId ? senderMap.get(String(message.senderId)) || null : null;
+      const sensitive = message.isDeleted
+        ? { content: 'Tin nhắn đã được thu hồi', metadata: null }
+        : decryptMessagePayload(message);
+      return {
+        ...message,
+        id: message._id,
+        ...sensitive,
+        replyToMessageId: message.replyToMessageId || null,
+        reactions: Array.isArray(message.reactions) ? message.reactions : [],
+        isPinned: Boolean(message.isPinned),
+        pinnedAt: message.pinnedAt || null,
+        pinnedBy: message.pinnedBy || null,
+        editedAt: message.editedAt || null,
+        isDeleted: Boolean(message.isDeleted),
+        deletedAt: message.deletedAt || null,
+        sender: sanitized,
+        senderName: sanitized?.fullName || (message.senderId ? 'Thành viên SafeSolo' : 'Hệ thống'),
+        senderPhone: '',
+        senderAvatar: sanitized?.avatar || null,
+      };
+    });
+  }
+
+  async getMessagesPaginated(userId, roomId, { before = null, limit = 50, aroundMessageId = null } = {}) {
+    const { room } = await this.ensureRoomAccess(userId, roomId, { allowReadOnly: true });
+    const safeLimit = Math.min(100, Math.max(10, Number(limit) || 50));
+    const totalCount = await Message.countDocuments({ roomId });
+
+    let rawMessages = [];
+    let hasMore = false;
+
+    if (aroundMessageId) {
+      const anchor = await Message.findOne({ _id: aroundMessageId, roomId }).lean();
+      if (anchor) {
+        const half = Math.max(10, Math.floor(safeLimit / 2));
+        const [older, newer] = await Promise.all([
+          Message.find({ roomId, createdAt: { $lte: anchor.createdAt } })
+            .sort({ createdAt: -1 })
+            .limit(half + 1)
+            .lean(),
+          Message.find({ roomId, createdAt: { $gt: anchor.createdAt } })
+            .sort({ createdAt: 1 })
+            .limit(half)
+            .lean(),
+        ]);
+        hasMore = older.length > half;
+        const olderTrimmed = older.slice(0, half).reverse();
+        rawMessages = [...olderTrimmed, ...newer];
+      }
+    }
+
+    if (rawMessages.length === 0) {
+      const filter = { roomId };
+      if (before) {
+        const parsedBefore = new Date(before);
+        if (!Number.isNaN(parsedBefore.getTime())) {
+          filter.createdAt = { $lt: parsedBefore };
+        }
+      }
+      const fetched = await Message.find(filter)
+        .sort({ createdAt: -1 })
+        .limit(safeLimit + 1)
+        .lean();
+      hasMore = fetched.length > safeLimit;
+      rawMessages = fetched.slice(0, safeLimit).reverse();
+    }
+
+    const pinnedRaw = Array.isArray(room?.pinnedMessageIds) && room.pinnedMessageIds.length > 0
+      ? await Message.find({ _id: { $in: room.pinnedMessageIds }, roomId, isDeleted: { $ne: true } })
+          .sort({ pinnedAt: -1, createdAt: -1 })
+          .lean()
+      : [];
+
+    const [messages, pinnedMessages] = await Promise.all([
+      this._enrichMessageBatch(rawMessages),
+      this._enrichMessageBatch(pinnedRaw),
+    ]);
+
+    const nextBefore = messages.length > 0 && hasMore
+      ? new Date(messages[0].createdAt).toISOString()
+      : null;
+
+    return {
+      messages,
+      hasMore,
+      nextBefore,
+      totalCount,
+      pinnedMessages,
+      themeId: room?.themeId || 'safesolo_emerald',
+      streak: chatStreakService.computeStreakSnapshot(room, userId),
+      readReceipts: getAllRoomReadReceipts(room),
+    };
+  }
+
+  async getRoomHistorySummary(userId, roomId) {
+    const { room } = await this.ensureRoomAccess(userId, roomId, { allowReadOnly: true });
+    const allMsgs = await Message.find({ roomId, isDeleted: { $ne: true } })
+      .sort({ createdAt: 1 })
+      .lean();
+
+    const dayMap = new Map();
+    let mediaCount = 0;
+    let videoCount = 0;
+    let linkCount = 0;
+
+    for (const m of allMsgs) {
+      const dayKey = chatStreakService.getVietnamDayKey(m.createdAt || new Date());
+      if (!dayMap.has(dayKey)) {
+        dayMap.set(dayKey, {
+          date: dayKey,
+          count: 0,
+          firstMessageId: String(m._id),
+          lastMessageAt: m.createdAt,
+        });
+      }
+      const entry = dayMap.get(dayKey);
+      entry.count += 1;
+      entry.lastMessageAt = m.createdAt;
+
+      const t = String(m.messageType || '').toUpperCase();
+      if (t === 'IMAGE') mediaCount += 1;
+      if (t === 'VIDEO' || t === 'EXTERNAL_VIDEO') {
+        videoCount += 1;
+        mediaCount += 1;
+      }
+      if (t === 'EXTERNAL_VIDEO' || t === 'SOCIAL_SHARE') {
+        linkCount += 1;
+      } else if (t === 'TEXT') {
+        const dec = decryptMessagePayload(m);
+        if (/https?:\/\/\S+/i.test(String(dec.content || ''))) {
+          linkCount += 1;
+        }
+      }
+    }
+
+    const timelineDays = [...dayMap.values()].sort((a, b) => b.date.localeCompare(a.date));
+    const pinnedRaw = Array.isArray(room?.pinnedMessageIds) && room.pinnedMessageIds.length > 0
+      ? await Message.find({ _id: { $in: room.pinnedMessageIds }, roomId, isDeleted: { $ne: true } })
+          .sort({ pinnedAt: -1 })
+          .lean()
+      : [];
+    const pinnedMessages = await this._enrichMessageBatch(pinnedRaw);
+
+    return {
+      roomId: String(roomId),
+      firstMessageAt: allMsgs.length > 0 ? allMsgs[0].createdAt : room.createdAt,
+      totalMessages: allMsgs.length,
+      mediaCount,
+      videoCount,
+      linkCount,
+      timelineDays,
+      pinnedMessages,
+      themeId: room?.themeId || 'safesolo_emerald',
+      streak: chatStreakService.computeStreakSnapshot(room, userId),
+    };
+  }
+
+  async getRoomMediaVault(userId, roomId, tab = 'MEDIA') {
+    await this.ensureRoomAccess(userId, roomId, { allowReadOnly: true });
+    const normalizedTab = String(tab || 'MEDIA').trim().toUpperCase();
+    const baseFilter = { roomId, isDeleted: { $ne: true } };
+
+    if (normalizedTab === 'MEDIA') {
+      baseFilter.messageType = { $in: ['IMAGE', 'VIDEO'] };
+    } else if (normalizedTab === 'VIDEO') {
+      baseFilter.messageType = { $in: ['VIDEO', 'EXTERNAL_VIDEO'] };
+    } else if (normalizedTab === 'FAMILY') {
+      baseFilter.messageType = { $in: ['SAFETY_CARD', 'MOMENT_REPLY'] };
+    } else if (normalizedTab === 'LINK') {
+      baseFilter.messageType = { $in: ['EXTERNAL_VIDEO', 'SOCIAL_SHARE', 'TEXT'] };
+    }
+
+    const rows = await Message.find(baseFilter).sort({ createdAt: -1 }).limit(200).lean();
+    let enriched = await this._enrichMessageBatch(rows);
+
+    if (normalizedTab === 'LINK') {
+      enriched = enriched.filter((m) => {
+        const t = String(m.messageType || '').toUpperCase();
+        if (t === 'EXTERNAL_VIDEO' || t === 'SOCIAL_SHARE') return true;
+        return /https?:\/\/\S+/i.test(String(m.content || ''));
+      });
+    }
+
+    return {
+      roomId: String(roomId),
+      tab: normalizedTab,
+      items: enriched.slice(0, 120),
+    };
+  }
+
+  async searchRoomMessages(userId, roomId, { q = '', date = '' } = {}) {
+    await this.ensureRoomAccess(userId, roomId, { allowReadOnly: true });
+    const cleanQ = normalizeVietnameseSearch(q);
+    const cleanDate = String(date || '').trim();
+    if (!cleanQ && !cleanDate) {
+      return { roomId: String(roomId), results: [] };
+    }
+
+    const allRows = await Message.find({
+      roomId,
+      isDeleted: { $ne: true },
+      messageType: { $ne: 'SYSTEM' },
+    })
+      .sort({ createdAt: -1 })
+      .limit(500)
+      .lean();
+
+    const enriched = await this._enrichMessageBatch(allRows);
+    const matched = enriched.filter((m) => {
+      if (cleanDate) {
+        const mDay = chatStreakService.getVietnamDayKey(m.createdAt || new Date());
+        if (mDay !== cleanDate) return false;
+      }
+      if (cleanQ) {
+        const haystack = normalizeVietnameseSearch(
+          `${m.content || ''} ${m.metadata?.caption || ''} ${m.metadata?.title || ''} ${m.metadata?.siteName || ''} ${m.senderName || ''}`,
+        );
+        if (!haystack.includes(cleanQ)) return false;
+      }
+      return true;
+    });
+
+    return {
+      roomId: String(roomId),
+      query: q,
+      date: cleanDate || null,
+      results: matched.slice(0, 50),
+    };
+  }
+
+  _emitToRoomAndMembers(io, room, eventName, payload) {
+    if (!io || !room) return;
+    const allMembers = [...new Set([
+      ...(room.participantIds || []),
+      ...(room.responderIds || []),
+    ].map((id) => String(id || '').trim()).filter(Boolean))];
+    let target = io.to(String(room._id));
+    for (const pid of allMembers) {
+      target = target.to(`user:${pid}`);
+    }
+    target.emit(eventName, payload);
+  }
+
+  async toggleMessageReaction(userId, roomId, messageId, emoji, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const cleanEmoji = String(emoji || '').trim();
+    if (!ALLOWED_REACTION_EMOJIS.has(cleanEmoji)) {
+      throw new AppError('Biểu cảm không được hỗ trợ.', 400);
+    }
+    const { room } = await this.ensureRoomAccess(cleanUserId, roomId);
+    const message = await Message.findOne({ _id: messageId, roomId });
+    if (!message || message.isDeleted) {
+      throw new AppError('Không tìm thấy tin nhắn.', 404);
+    }
+
+    const existing = Array.isArray(message.reactions) ? [...message.reactions] : [];
+    const idx = existing.findIndex(
+      (r) => String(r.userId) === cleanUserId && String(r.emoji) === cleanEmoji,
+    );
+    let action = 'ADDED';
+    if (idx >= 0) {
+      existing.splice(idx, 1);
+      action = 'REMOVED';
+    } else {
+      existing.push({ emoji: cleanEmoji, userId: cleanUserId, createdAt: new Date() });
+    }
+    message.reactions = existing;
+    await message.save();
+
+    const enriched = await this.enrichMessage(message);
+    this._emitToRoomAndMembers(io, room, 'chat:message_updated', {
+      roomId: String(roomId),
+      messageId: String(messageId),
+      message: enriched,
+      updateType: 'REACTION',
+    });
+    return { message: enriched, action };
+  }
+
+  async togglePinMessage(userId, roomId, messageId, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const { room } = await this.ensureRoomAccess(cleanUserId, roomId);
+    const message = await Message.findOne({ _id: messageId, roomId });
+    if (!message || message.isDeleted) {
+      throw new AppError('Không tìm thấy tin nhắn để ghim.', 404);
+    }
+
+    const currentPinnedIds = Array.isArray(room.pinnedMessageIds)
+      ? room.pinnedMessageIds.map(String)
+      : [];
+    const alreadyPinned = Boolean(message.isPinned) || currentPinnedIds.includes(String(messageId));
+    let nextPinnedIds;
+
+    if (alreadyPinned) {
+      message.isPinned = false;
+      message.pinnedAt = null;
+      message.pinnedBy = null;
+      nextPinnedIds = currentPinnedIds.filter((id) => id !== String(messageId));
+    } else {
+      message.isPinned = true;
+      message.pinnedAt = new Date();
+      message.pinnedBy = cleanUserId;
+      nextPinnedIds = [String(messageId), ...currentPinnedIds.filter((id) => id !== String(messageId))].slice(
+        0,
+        MAX_PINNED_MESSAGES,
+      );
+    }
+
+    await message.save();
+    room.pinnedMessageIds = nextPinnedIds;
+    await ChatRoom.updateOne({ _id: roomId }, { $set: { pinnedMessageIds: nextPinnedIds } });
+
+    const enriched = await this.enrichMessage(message);
+    const pinnedDocs = nextPinnedIds.length
+      ? await Message.find({ _id: { $in: nextPinnedIds }, roomId, isDeleted: { $ne: true } })
+          .sort({ pinnedAt: -1 })
+          .lean()
+      : [];
+    const pinnedMessages = await this._enrichMessageBatch(pinnedDocs);
+
+    this._emitToRoomAndMembers(io, room, 'chat:message_updated', {
+      roomId: String(roomId),
+      messageId: String(messageId),
+      message: enriched,
+      updateType: 'PIN',
+    });
+    this._emitToRoomAndMembers(io, room, 'chat:pinned_updated', {
+      roomId: String(roomId),
+      pinnedMessages,
+    });
+    return { message: enriched, pinned: !alreadyPinned, pinnedMessages };
+  }
+
+  async editMessage(userId, roomId, messageId, newContent, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const cleanContent = String(newContent || '').trim();
+    if (!cleanContent) {
+      throw new AppError('Nội dung tin nhắn chỉnh sửa không được để trống.', 400);
+    }
+    const { room } = await this.ensureRoomAccess(cleanUserId, roomId);
+    const message = await Message.findOne({ _id: messageId, roomId });
+    if (!message || message.isDeleted) {
+      throw new AppError('Không tìm thấy tin nhắn.', 404);
+    }
+    if (String(message.senderId || '') !== cleanUserId) {
+      throw new AppError('Bạn chỉ có thể chỉnh sửa tin nhắn của chính mình.', 403);
+    }
+    if (String(message.messageType || '').toUpperCase() !== 'TEXT') {
+      throw new AppError('Chỉ hỗ trợ chỉnh sửa tin nhắn văn bản.', 400);
+    }
+    const ageMs = Date.now() - new Date(message.createdAt || 0).getTime();
+    if (ageMs > EDIT_WINDOW_MS) {
+      throw new AppError('Chỉ có thể chỉnh sửa tin nhắn trong vòng 15 phút sau khi gửi.', 400);
+    }
+
+    const decoded = decryptMessagePayload(message);
+    message.encryptedPayload = encryptMessagePayload({
+      roomId,
+      content: cleanContent.slice(0, 2000),
+      metadata: decoded.metadata || null,
+    });
+    message.encryptionVersion = 1;
+    message.editedAt = new Date();
+    await message.save();
+
+    const enriched = await this.enrichMessage(message);
+    this._emitToRoomAndMembers(io, room, 'chat:message_updated', {
+      roomId: String(roomId),
+      messageId: String(messageId),
+      message: enriched,
+      updateType: 'EDIT',
+    });
+    return { message: enriched };
+  }
+
+  async deleteMessage(userId, roomId, messageId, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const { room } = await this.ensureRoomAccess(cleanUserId, roomId);
+    const message = await Message.findOne({ _id: messageId, roomId });
+    if (!message) {
+      throw new AppError('Không tìm thấy tin nhắn.', 404);
+    }
+    if (String(message.senderId || '') !== cleanUserId) {
+      throw new AppError('Bạn chỉ có thể thu hồi tin nhắn của chính mình.', 403);
+    }
+
+    message.content = '';
+    message.metadata = null;
+    message.encryptedPayload = encryptMessagePayload({
+      roomId,
+      content: '',
+      metadata: null,
+    });
+    message.isDeleted = true;
+    message.deletedAt = new Date();
+    message.isPinned = false;
+    message.reactions = [];
+    await message.save();
+
+    if (Array.isArray(room.pinnedMessageIds) && room.pinnedMessageIds.includes(String(messageId))) {
+      const nextPinnedIds = room.pinnedMessageIds.filter((id) => String(id) !== String(messageId));
+      await ChatRoom.updateOne({ _id: roomId }, { $set: { pinnedMessageIds: nextPinnedIds } });
+    }
+
+    const enriched = await this.enrichMessage(message);
+    this._emitToRoomAndMembers(io, room, 'chat:message_updated', {
+      roomId: String(roomId),
+      messageId: String(messageId),
+      message: enriched,
+      updateType: 'DELETE',
+    });
+    return { message: enriched };
+  }
+
+  async updateRoomTheme(userId, roomId, themeId, io = null) {
+    const cleanTheme = String(themeId || '').trim();
+    if (!ALLOWED_CHAT_THEMES.has(cleanTheme)) {
+      throw new AppError('Chủ đề phòng chat không hợp lệ.', 400);
+    }
+    const { room } = await this.ensureRoomAccess(userId, roomId);
+    await ChatRoom.updateOne({ _id: roomId }, { $set: { themeId: cleanTheme } });
+    this._emitToRoomAndMembers(io, room, 'chat:theme_updated', {
+      roomId: String(roomId),
+      themeId: cleanTheme,
+      updatedBy: String(userId),
+    });
+    return { roomId: String(roomId), themeId: cleanTheme };
+  }
+
+  async getRoomStreak(userId, roomId) {
+    const { room } = await this.ensureRoomAccess(userId, roomId, { allowReadOnly: true });
+    return {
+      roomId: String(roomId),
+      streak: chatStreakService.computeStreakSnapshot(room, userId),
+    };
+  }
+
+  async restoreRoomStreak(userId, roomId, io = null) {
+    const { room } = await this.ensureRoomAccess(userId, roomId);
+    const res = chatStreakService.restoreStreakWithFreeze(room);
+    if (!res.ok) {
+      throw new AppError(res.message, 400, { code: res.code });
+    }
+    await ChatRoom.updateOne({ _id: roomId }, { $set: { streak: res.nextStreakObj } });
+    const snapshot = chatStreakService.computeStreakSnapshot(
+      { ...(room.toObject ? room.toObject() : room), streak: res.nextStreakObj },
+      userId,
+    );
+    this._emitToRoomAndMembers(io, room, 'chat:streak_updated', {
+      roomId: String(roomId),
+      streak: snapshot,
+      restoredWithFreeze: true,
+    });
+    return { roomId: String(roomId), restored: true, streak: snapshot };
+  }
+
+  async getActiveNotes(userId) {
+    const cleanUserId = String(userId || '').trim();
+    const FriendConnection = require('../models/FriendConnection');
+    const [conns, familyIds] = await Promise.all([
+      FriendConnection.find({
+        $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
+      })
+        .lean()
+        .catch(() => []),
+      this._resolveFamilyMemberIds(cleanUserId).catch(() => [cleanUserId]),
+    ]);
+
+    const blockedSet = new Set();
+    const allowedSet = new Set([cleanUserId, ...(familyIds || []).map(String)]);
+    for (const c of conns || []) {
+      const other = String(c.requesterId === cleanUserId ? c.recipientId : c.requesterId);
+      if (!other) continue;
+      if (c.status === 'BLOCKED') {
+        blockedSet.add(other);
+        allowedSet.delete(other);
+      } else if (c.status === 'ACCEPTED') {
+        allowedSet.add(other);
+      }
+    }
+
+    const visibleIds = [...allowedSet].filter((id) => !blockedSet.has(id));
+    const now = new Date();
+    const notes = await MessengerNote.find({
+      userId: { $in: visibleIds },
+      expiresAt: { $gt: now },
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const userDocs = notes.length
+      ? await User.find({ _id: { $in: notes.map((n) => n.userId) } }).lean()
+      : [];
+    const userMap = new Map(userDocs.map((u) => [String(u._id), sanitizeCrossPartyUser(u)]));
+
+    const enriched = notes.map((n) => {
+      const u = userMap.get(String(n.userId));
+      return {
+        id: String(n._id),
+        userId: String(n.userId),
+        isMe: String(n.userId) === cleanUserId,
+        fullName: u?.fullName || 'Người thân',
+        avatar: u?.avatar || null,
+        text: n.text,
+        emoji: n.emoji || '✨',
+        musicTitle: n.musicTitle || '',
+        moodColor: n.moodColor || 'emerald',
+        createdAt: n.createdAt,
+        expiresAt: n.expiresAt,
+      };
+    });
+
+    enriched.sort((a, b) => (a.isMe === b.isMe ? 0 : a.isMe ? -1 : 1));
+    return enriched;
+  }
+
+  async upsertActiveNote(userId, { text = '', emoji = '✨', musicTitle = '', moodColor = 'emerald' } = {}, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    const cleanText = String(text || '').trim().slice(0, 60);
+    if (!cleanText) {
+      throw new AppError('Vui lòng nhập nội dung ghi chú (tối đa 60 ký tự).', 400);
+    }
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const note = await MessengerNote.findOneAndUpdate(
+      { userId: cleanUserId },
+      {
+        userId: cleanUserId,
+        text: cleanText,
+        emoji: String(emoji || '✨').trim().slice(0, 8),
+        musicTitle: String(musicTitle || '').trim().slice(0, 80),
+        moodColor: String(moodColor || 'emerald').trim().slice(0, 32),
+        createdAt: now,
+        expiresAt,
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+
+    if (io) {
+      io.to(`user:${cleanUserId}`).emit('chat:note_updated', { userId: cleanUserId });
+    }
+    return note;
+  }
+
+  async deleteActiveNote(userId, io = null) {
+    const cleanUserId = String(userId || '').trim();
+    await MessengerNote.deleteOne({ userId: cleanUserId });
+    if (io) {
+      io.to(`user:${cleanUserId}`).emit('chat:note_updated', { userId: cleanUserId, deleted: true });
+    }
+    return { deleted: true };
   }
 
   /**
@@ -872,6 +1617,11 @@ class ChatService {
           lastMessagePreview: this.formatPreviewText(lastDecoded),
           lastMessageType: lastDecoded?.messageType || null,
           lastMessageAt: lastDecoded?.createdAt || room.updatedAt || room.createdAt,
+          themeId: room.themeId || 'safesolo_emerald',
+          pinnedCount: Array.isArray(room.pinnedMessageIds) ? room.pinnedMessageIds.length : 0,
+          streak: (isDirect || isGroup)
+            ? chatStreakService.computeStreakSnapshot(room, cleanUserId)
+            : null,
         };
       }),
     );
