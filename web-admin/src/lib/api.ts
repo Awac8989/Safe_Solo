@@ -95,13 +95,13 @@ export function getStoredAdminToken(): string | null {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getStoredAdminToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
     headers: {
       "Content-Type": "application/json",
       "x-api-key": "default-public-api-key-123",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers || {}),
     },
-    ...init,
   });
 
   const data = await response.json().catch(() => null);

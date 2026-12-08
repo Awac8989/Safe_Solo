@@ -178,19 +178,20 @@ class EmergencyService {
       isAnonymous: true,
     });
 
+    const decryptedMemo = mapMemo(memo);
     const room = await chatService.getChatRoomByIncident(incidentId);
     const memoMessage = await chatService.createMessage(
       room._id || room.id,
       userId,
       'VOICE_NOTE',
-      memo.contentUrl || memo.transcript || 'Emergency memo',
+      decryptedMemo.contentUrl || decryptedMemo.transcript || 'Emergency memo',
       {
         memoId: memo._id,
         duration: memo.duration,
         lat: memo.lat,
         lng: memo.lng,
-        approxAddress: memo.approxAddress,
-        transcript: memo.transcript,
+        approxAddress: decryptedMemo.approxAddress,
+        transcript: decryptedMemo.transcript,
       },
     );
     try {

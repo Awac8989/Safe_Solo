@@ -173,14 +173,16 @@ async function resolveScopeUserIds(viewerId, scope = 'FRIENDS') {
       }).lean(),
       guardianResolverService
         .resolveGuardiansForUser(viewerId)
-        .catch(() => ({ guardians: [] })),
+        .catch(() => []),
     ]);
     for (const c of friendConns || []) {
       const peer = c.requesterId === viewerId ? c.recipientId : c.requesterId;
       if (peer && !blocked.has(String(peer))) visible.add(String(peer));
     }
-    for (const g of guardians?.guardians || []) {
-      if (g.userId && !blocked.has(String(g.userId))) visible.add(String(g.userId));
+    const guardianList = Array.isArray(guardians) ? guardians : (guardians?.guardians || []);
+    for (const g of guardianList) {
+      const gid = g?.userId || g?._id || g?.id;
+      if (gid && !blocked.has(String(gid))) visible.add(String(gid));
     }
     return { ids: Array.from(visible), blocked };
   }

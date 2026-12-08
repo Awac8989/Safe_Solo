@@ -439,6 +439,22 @@ function initializeSocket(server) {
         startedAt: session.startedAt,
       });
 
+      // Nhóm 58 P0-3: Đẩy FCM ưu tiên cao đánh thức máy người nhận khi app bị tắt nền
+      try {
+        const fcmService = require('../services/fcmService');
+        fcmService
+          .sendIncomingCallPush(calleeId, {
+            callId,
+            callerId,
+            callerName: session.callerName,
+            callType,
+            roomId: session.roomId || '',
+          })
+          .catch(() => {});
+      } catch (_fcmErr) {
+        // optional push
+      }
+
       socket.emit('call:ringing', {
         callId,
         roomId: session.roomId,

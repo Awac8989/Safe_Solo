@@ -16,6 +16,16 @@ import '../models/user_model.dart';
 import '../models/live_journey_model.dart';
 import '../models/disaster_alert_model.dart';
 
+class ApiHttpException implements Exception {
+  const ApiHttpException(this.statusCode, this.message);
+
+  final int statusCode;
+  final String message;
+
+  @override
+  String toString() => 'Exception: $message (HTTP $statusCode)';
+}
+
 class _ApiKeyClient extends http.BaseClient {
   final http.Client _inner;
   _ApiKeyClient(this._inner);
@@ -1692,7 +1702,7 @@ class ApiService {
     } catch (_) {
       message = response.body;
     }
-    throw Exception(message);
+    throw ApiHttpException(response.statusCode, message);
   }
 
   Future<http.Response> _safeRequest(
@@ -1774,6 +1784,42 @@ class ApiService {
           if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
         },
         body: jsonEncode(body),
+      ),
+    );
+    _throwIfFailed(response);
+  }
+
+  Future<void> patchRaw(String endpoint, Map<String, dynamic> body) async {
+    final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
+    final uid = body['userId']?.toString();
+    final response = await _safeRequest(
+      _client.patch(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+        },
+        body: jsonEncode(body),
+      ),
+    );
+    _throwIfFailed(response);
+  }
+
+  Future<void> deleteRaw(String endpoint, {Map<String, dynamic>? body}) async {
+    final cleanEndpoint = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}$cleanEndpoint');
+    final uid = body?['userId']?.toString();
+    final response = await _safeRequest(
+      _client.delete(
+        uri,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'android-app-key-abc',
+          if (uid != null && uid.isNotEmpty) 'x-user-id': uid,
+        },
+        body: body != null && body.isNotEmpty ? jsonEncode(body) : null,
       ),
     );
     _throwIfFailed(response);

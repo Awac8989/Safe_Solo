@@ -4,6 +4,7 @@ const path = require('path');
 const admin = require('firebase-admin');
 
 const GuardianRelationship = require('../models/GuardianRelationship');
+const FriendConnection = require('../models/FriendConnection');
 const User = require('../models/User');
 const { sanitizeUser } = require('../lib/utils');
 
@@ -65,7 +66,14 @@ function normalizeTokens(tokens) {
 function shouldBroadcastEvent(event) {
   const status = String(event?.status || '').toUpperCase();
   const level = String(event?.level || '').toUpperCase();
-  if (level === 'SOS' || level === 'WARNING') {
+  if (
+    level === 'SOS' ||
+    level === 'WARNING' ||
+    level === 'CRITICAL' ||
+    level === 'EMERGENCY' ||
+    level === 'LEVEL_4_RESCUE_CALL' ||
+    level === 'VAULT_72H_RELEASE'
+  ) {
     return true;
   }
   return new Set([
@@ -86,6 +94,13 @@ function shouldBroadcastEvent(event) {
     'AUTO_CHECKIN',
     'AUTO_WIPE_DUE',
     'VAULT_RELEASED',
+    'VAULT_UNLOCKED_SENT_TO_GUARDIANS',
+    'SOS_BROADCASTED',
+    'GUARDIAN_SOS',
+    'HERO_DISPATCH_REQUEST',
+    'INCIDENT_CREATED',
+    'INCOMING_CALL',
+    'SAFETY_TIMER_OVERDUE',
   ]).has(status);
 }
 
@@ -378,21 +393,40 @@ async function getVictimTokens(userId) {
 }
 
 async function getGuardianTokens(userId) {
-  const relationships = await GuardianRelationship.find({
-    requesterId: userId,
-    status: 'ACCEPTED',
-  }).lean();
-  const guardianIds = [...new Set(relationships.map((item) => item.guardianId))];
+  const cleanUserId = String(userId || '').trim();
+  if (!cleanUserId) return [];
+
+  const [relationships, friendConns] = await Promise.all([
+    GuardianRelationship.find({
+      requesterId: cleanUserId,
+      status: 'ACCEPTED',
+    }).lean().catch(() => []),
+    FriendConnection.find({
+      $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
+      status: 'ACCEPTED',
+      relationshipType: 'GUARDIAN_SOS',
+    }).lean().catch(() => []),
+  ]);
+
+  const guardianIdSet = new Set();
+  for (const rel of relationships || []) {
+    if (rel?.guardianId && String(rel.guardianId) !== cleanUserId) {
+      guardianIdSet.add(String(rel.guardianId));
+    }
+  }
+  for (const fc of friendConns || []) {
+    const peerId = String(fc.requesterId) === cleanUserId ? String(fc.recipientId) : String(fc.requesterId);
+    if (peerId && peerId !== cleanUserId) {
+      guardianIdSet.add(peerId);
+    }
+  }
+
+  const guardianIds = [...guardianIdSet];
   const guardians = guardianIds.length
     ? await User.find({ _id: { $in: guardianIds }, isActive: { $ne: false } }).lean()
     : [];
-  const guardianMap = new Map(guardians.map((item) => [item._id, item]));
   const tokens = [];
-  for (const relationship of relationships) {
-    const guardian = guardianMap.get(relationship.guardianId);
-    if (!guardian) {
-      continue;
-    }
+  for (const guardian of guardians || []) {
     tokens.push(...normalizeTokens(guardian.pushTokens || []));
   }
   return normalizeTokens(tokens);
@@ -618,13 +652,78 @@ async function sendChatMessagePush({
   }
 }
 
+async function sendIncomingCallPush(
+  calleeId,
+  { callId = '', callerId = '', callerName = 'Người thân SafeSolo', callType = 'VOICE', roomId = '' } = {},
+) {
+  try {
+    const { tokens } = await getVictimTokens(calleeId);
+    const safeTokens = normalizeTokens(tokens);
+    if (!safeTokens.length || !isConfigured() || !ensureInitialized()) {
+      return {
+        skipped: true,
+        reason: safeTokens.length ? 'FCM not configured' : 'No callee push tokens',
+        tokens: safeTokens.length,
+      };
+    }
+
+    const isVideo = String(callType || 'VOICE').toUpperCase() === 'VIDEO';
+    const title = isVideo ? `Cuộc gọi video từ ${callerName}` : `Cuộc gọi thoại từ ${callerName}`;
+    const body = 'Mở SafeSolo ngay để nghe máy.';
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens: safeTokens,
+      notification: { title, body },
+      data: {
+        type: 'INCOMING_CALL',
+        callId: String(callId || ''),
+        callerId: String(callerId || ''),
+        callerName: String(callerName || ''),
+        callType: isVideo ? 'VIDEO' : 'VOICE',
+        roomId: String(roomId || ''),
+      },
+      android: {
+        priority: 'high',
+        ttl: 30 * 1000,
+        notification: {
+          channelId: 'safesolo_incoming_call',
+          priority: 'max',
+          sound: 'default',
+        },
+      },
+      apns: {
+        headers: {
+          'apns-priority': '10',
+        },
+        payload: {
+          aps: {
+            alert: { title, body },
+            sound: 'default',
+            'content-available': 1,
+          },
+        },
+      },
+    });
+
+    return {
+      skipped: false,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+    };
+  } catch (err) {
+    return { skipped: true, reason: err.message };
+  }
+}
+
 module.exports = {
   ensureInitialized,
   isConfigured,
+  shouldBroadcastEvent,
+  getGuardianTokens,
   registerPushToken,
   removePushToken,
   sendAlertFanout,
   sendDirectToUser,
   sendHeroDispatchPush,
   sendChatMessagePush,
+  sendIncomingCallPush,
 };

@@ -584,6 +584,66 @@ class SafeCallWebRtcEngine {
     }
   }
 
+  /// Nhóm 58 P1-7: Bật camera giữa cuộc gọi thoại bằng cách gắn video track mới và tái thương lượng SDP offer.
+  Future<bool> enableVideoAndRenegotiate({
+    required String callId,
+    required bool frontCamera,
+    required void Function(String event, Map<String, dynamic> data) emitSignal,
+  }) async {
+    final pc = _pc;
+    if (pc == null || _disposing || WatchSyncManager.kIsTesting) return false;
+    final existingTracks = _localStream?.getVideoTracks() ?? const [];
+    if (existingTracks.isNotEmpty) {
+      for (final t in existingTracks) {
+        t.enabled = true;
+      }
+      return true;
+    }
+    try {
+      final videoConstraints = buildMediaConstraints(
+        videoEnabled: true,
+        frontCamera: frontCamera,
+        quality: _quality,
+      );
+      final videoStream = await navigator.mediaDevices.getUserMedia({
+        'audio': false,
+        'video': videoConstraints['video'],
+      });
+      final tracks = videoStream.getVideoTracks();
+      if (tracks.isEmpty) return false;
+      final track = tracks.first;
+      _localStream ??= videoStream;
+      if (_localStream != videoStream) {
+        await _localStream!.addTrack(track);
+      }
+      if (_localRenderer != null) {
+        _localRenderer!.srcObject = _localStream;
+      }
+      await pc.addTrack(track, _localStream!);
+      final offer = await pc.createOffer({
+        'offerToReceiveAudio': true,
+        'offerToReceiveVideo': true,
+      });
+      final tunedSdp = optimizeSdpForSharpVideo(offer.sdp ?? '', _quality);
+      final tunedOffer = RTCSessionDescription(tunedSdp, offer.type);
+      await pc.setLocalDescription(tunedOffer);
+      await _applySenderEncodingParameters(_quality);
+      emitSignal('call:webrtc_offer', {
+        'callId': callId,
+        'sdp': tunedOffer.sdp,
+        'type': tunedOffer.type,
+        'quality': _quality.code,
+        'renegotiate': true,
+      });
+      return true;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[SafeCallWebRtcEngine] enableVideoAndRenegotiate error: $e');
+      }
+      return false;
+    }
+  }
+
   Future<bool> switchCamera() async {
     final tracks = _localStream?.getVideoTracks() ?? const [];
     if (tracks.isEmpty) return false;

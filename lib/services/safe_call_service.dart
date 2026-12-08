@@ -506,7 +506,15 @@ class SafeCallService extends ChangeNotifier {
 
     if (WatchSyncManager.kIsTesting) return;
     if (_usingWebRtc) {
-      _webrtc.setVideoEnabled(_isVideoEnabled);
+      if (_isVideoEnabled && !_webrtc.hasLocalVideo && _callId != null) {
+        await _webrtc.enableVideoAndRenegotiate(
+          callId: _callId!,
+          frontCamera: _isFrontCamera,
+          emitSignal: (ev, data) => ChatService.instance.emitRaw(ev, data),
+        );
+      } else {
+        _webrtc.setVideoEnabled(_isVideoEnabled);
+      }
       return;
     }
     if (_isVideoEnabled && _phase == SafeCallPhase.connected) {

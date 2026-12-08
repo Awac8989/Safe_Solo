@@ -11,6 +11,7 @@ class QueuedRequest {
   final String method;
   final Map<String, dynamic> body;
   final int timestampMs;
+  final int priority; // 0 = CRITICAL (SOS/FALL/DURESS/WATCH), 1 = NORMAL
 
   QueuedRequest({
     required this.id,
@@ -18,6 +19,7 @@ class QueuedRequest {
     required this.method,
     required this.body,
     required this.timestampMs,
+    this.priority = 1,
   });
 
   Map<String, dynamic> toJson() => {
@@ -26,6 +28,7 @@ class QueuedRequest {
     'method': method,
     'body': body,
     'timestampMs': timestampMs,
+    'priority': priority,
   };
 
   factory QueuedRequest.fromJson(Map<String, dynamic> json) => QueuedRequest(
@@ -34,6 +37,7 @@ class QueuedRequest {
     method: json['method'] as String,
     body: Map<String, dynamic>.from(json['body'] as Map),
     timestampMs: json['timestampMs'] as int,
+    priority: (json['priority'] as num?)?.toInt() ?? 1,
   );
 }
 
@@ -99,12 +103,31 @@ class OfflineSyncEngine {
     pendingCount.value = _queue.length;
   }
 
+  static int inferPriority(String endpoint, Map<String, dynamic> body) {
+    final ep = endpoint.toLowerCase();
+    final p = (body['priority'] ?? body['severityLevel'] ?? '').toString().toUpperCase();
+    if (ep.contains('/sos') ||
+        ep.contains('/radar/broadcast') ||
+        ep.contains('/emergency') ||
+        ep.contains('/fall') ||
+        ep.contains('/duress') ||
+        ep.contains('/watch/packet') ||
+        p == 'CRITICAL' ||
+        p == 'P0_SILENT' ||
+        p == 'P1_CRITICAL') {
+      return 0;
+    }
+    return 1;
+  }
+
   Future<void> enqueueRequest({
     required String endpoint,
     String method = 'POST',
     required Map<String, dynamic> body,
+    int? priority,
   }) async {
     final normalized = endpoint.startsWith('/api/') ? endpoint.substring(4) : endpoint;
+    final resolvedPriority = priority ?? inferPriority(normalized, body);
     final req = QueuedRequest(
       id: '${DateTime.now().millisecondsSinceEpoch}_${_queue.length}',
       endpoint: normalized,
@@ -114,6 +137,7 @@ class OfflineSyncEngine {
         '_clientTimestamp': DateTime.now().toIso8601String(),
       },
       timestampMs: DateTime.now().millisecondsSinceEpoch,
+      priority: resolvedPriority,
     );
     _queue.add(req);
     await _saveQueue();
@@ -131,7 +155,11 @@ class OfflineSyncEngine {
     final total = _queue.length;
     int processed = 0;
 
-    final currentQueue = List<QueuedRequest>.from(_queue);
+    final currentQueue = List<QueuedRequest>.from(_queue)
+      ..sort((a, b) {
+        final byPriority = a.priority.compareTo(b.priority);
+        return byPriority != 0 ? byPriority : a.timestampMs.compareTo(b.timestampMs);
+      });
 
     for (final req in currentQueue) {
       try {
@@ -141,6 +169,10 @@ class OfflineSyncEngine {
           await ApiService.instance.postRaw(req.endpoint, req.body);
         } else if (req.method == 'PUT') {
           await ApiService.instance.putRaw(req.endpoint, req.body);
+        } else if (req.method == 'PATCH') {
+          await ApiService.instance.patchRaw(req.endpoint, req.body);
+        } else if (req.method == 'DELETE') {
+          await ApiService.instance.deleteRaw(req.endpoint, body: req.body);
         }
 
         _queue.removeWhere((e) => e.id == req.id);
@@ -149,14 +181,28 @@ class OfflineSyncEngine {
         processed++;
         syncProgress.value = processed / total;
       } catch (e) {
-        final msg = e.toString().toLowerCase();
-        final isPermanentClientError =
-            msg.contains('user not found') ||
-            msg.contains('not found') ||
-            msg.contains('400') ||
-            msg.contains('401') ||
-            msg.contains('403') ||
-            msg.contains('404');
+        bool isPermanentClientError = false;
+        if (e is ApiHttpException) {
+          // Nhóm 58 P1-4: 401 Unauthorized phải giữ lại trong hàng đợi (chờ refresh JWT), chỉ drop 400/403/404/422
+          if (e.statusCode == 401) {
+            isPermanentClientError = false;
+          } else {
+            isPermanentClientError =
+                e.statusCode == 400 ||
+                e.statusCode == 403 ||
+                e.statusCode == 404 ||
+                e.statusCode == 422;
+          }
+        } else {
+          final msg = e.toString().toLowerCase();
+          final isAuthExpired = msg.contains('401') || msg.contains('unauthorized');
+          isPermanentClientError = !isAuthExpired &&
+              (msg.contains('user not found') ||
+                  msg.contains('not found') ||
+                  msg.contains('400') ||
+                  msg.contains('403') ||
+                  msg.contains('404'));
+        }
         debugPrint('[OfflineSyncEngine] Failed sync req ${req.id}: $e');
         if (isPermanentClientError) {
           _queue.removeWhere((item) => item.id == req.id);

@@ -194,14 +194,21 @@ class GuardianService {
     const sensitive = userDoc ? decryptUserSensitivePayload(userDoc) : { emergencyContacts: [] };
     const contacts = (userDoc?.emergencyContacts?.length ? userDoc.emergencyContacts : sensitive.emergencyContacts) || [];
 
+    const telegramReady = Boolean(telegramBotService.isConfigured);
+    const zaloReady = Boolean(process.env.ZALO_OA_ACCESS_TOKEN);
+    const smsReady = Boolean(
+      process.env.SMS_WEBHOOK_URL || process.env.TWILIO_ACCOUNT_SID || process.env.ESMS_API_KEY,
+    );
+    const voiceReady = Boolean(process.env.STRINGEE_API_KEY || process.env.TWILIO_ACCOUNT_SID);
+
     const channels = [
       {
         id: 'telegram',
         name: 'Telegram Bot',
         channelType: 'BOT_MESSENGER',
         vendor: 'Telegram Bot API (@' + (telegramBotService.botUsername || 'SFESOLOBot') + ')',
-        status: telegramBotService.isConfigured ? 'ONLINE' : 'ONLINE_SIMULATED',
-        ok: true,
+        status: telegramReady ? 'ONLINE' : 'UNCONFIGURED',
+        ok: telegramReady,
         latencyMs: 145,
         quota: 'Không giới hạn (Unlimited)',
         successRate: '99.9%',
@@ -214,8 +221,8 @@ class GuardianService {
         name: 'Zalo ZNS',
         channelType: 'OFFICIAL_OA_ZNS',
         vendor: 'Zalo Cloud API (OA Verified)',
-        status: process.env.ZALO_OA_ACCESS_TOKEN ? 'ONLINE' : 'ONLINE_SIMULATED',
-        ok: true,
+        status: zaloReady ? 'ONLINE' : 'UNCONFIGURED',
+        ok: zaloReady,
         latencyMs: 180,
         quota: '9,840 / 10,000 lượt/ngày',
         successRate: '98.5%',
@@ -227,9 +234,9 @@ class GuardianService {
         id: 'sms_gateway',
         name: 'SMS Gateway',
         channelType: 'GSM_PDR_SMS',
-        vendor: process.env.SMS_PRIMARY_PROVIDER || 'Mock GSM Gateway / Webhook',
-        status: 'ONLINE',
-        ok: true,
+        vendor: process.env.SMS_PRIMARY_PROVIDER || 'GSM Gateway / Webhook',
+        status: smsReady ? 'ONLINE' : 'UNCONFIGURED',
+        ok: smsReady,
         latencyMs: 310,
         quota: 'Theo yêu cầu (On-demand)',
         successRate: '99.2%',
@@ -242,8 +249,8 @@ class GuardianService {
         name: 'Voice Auto-Call (Level 4)',
         channelType: 'TTS_VOICE_OUTBOUND',
         vendor: 'SafeSolo Emergency Voice Engine (Stringee/Twilio TTS)',
-        status: 'ONLINE',
-        ok: true,
+        status: voiceReady ? 'ONLINE' : 'UNCONFIGURED',
+        ok: voiceReady,
         latencyMs: 520,
         quota: 'Cấp cứu tối khẩn cấp (Level 4 Escalation)',
         successRate: '96.8%',

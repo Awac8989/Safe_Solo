@@ -208,7 +208,7 @@ class SocialService {
       }
 
       const recipientIds = new Set([authorId]);
-      const sourceSet = vis === 'FAMILY' && familyIds.size > 0 ? familyIds : friendIds;
+      const sourceSet = vis === 'FAMILY' ? familyIds : friendIds;
       for (const fid of sourceSet) {
         if (!blockedIds.has(fid)) {
           recipientIds.add(fid);
@@ -238,7 +238,7 @@ class SocialService {
     const { friendIds, familyIds, blockedIds } = await this.resolveSocialGraph(cleanViewer);
 
     const allowedFriends = [...friendIds];
-    const allowedFamily = familyIds.size > 0 ? [...familyIds] : allowedFriends;
+    const allowedFamily = [...familyIds];
     const blockedArray = [...blockedIds];
 
     const filter = { isHidden: { $ne: true } };
@@ -253,7 +253,10 @@ class SocialService {
         { visibility: 'COMMUNITY' },
         { authorId: cleanViewer },
         ...(allowedFriends.length > 0
-          ? [{ authorId: { $in: allowedFriends }, visibility: { $in: ['FRIENDS', 'FAMILY'] } }]
+          ? [{ authorId: { $in: allowedFriends }, visibility: 'FRIENDS' }]
+          : []),
+        ...(allowedFamily.length > 0
+          ? [{ authorId: { $in: allowedFamily }, visibility: 'FAMILY' }]
           : []),
       ];
       if (blockedArray.length > 0) {
@@ -263,9 +266,16 @@ class SocialService {
       const familyAuthors = [cleanViewer, ...allowedFamily];
       filter.authorId = { $in: familyAuthors };
     } else {
-      // Default FRIENDS scope: own posts + accepted friends' posts
-      const circleAuthors = [cleanViewer, ...allowedFriends];
-      filter.authorId = { $in: circleAuthors };
+      // Default FRIENDS scope: own posts + friends' non-FAMILY posts + family members' FAMILY posts
+      filter.$or = [
+        { authorId: cleanViewer },
+        ...(allowedFriends.length > 0
+          ? [{ authorId: { $in: allowedFriends }, visibility: { $in: ['FRIENDS', 'COMMUNITY'] } }]
+          : []),
+        ...(allowedFamily.length > 0
+          ? [{ authorId: { $in: allowedFamily }, visibility: 'FAMILY' }]
+          : []),
+      ];
     }
 
     if (cleanCategory && cleanCategory !== 'ALL' && VALID_CATEGORIES.has(cleanCategory)) {
@@ -767,6 +777,17 @@ class SocialService {
     const source = await SocialPost.findById(sourcePostId);
     await this.assertCanViewPost(cleanUserId, source);
 
+    // Nhóm 58 P1-5: Giới hạn quyền xem khi chia sẻ lại không bao giờ rộng hơn bài gốc (FAMILY <= FRIENDS <= COMMUNITY)
+    const VIS_RANK = { FAMILY: 1, FRIENDS: 2, COMMUNITY: 3 };
+    const srcVis = VALID_VISIBILITIES.has(String(source.visibility || '').toUpperCase())
+      ? String(source.visibility).toUpperCase()
+      : 'FRIENDS';
+    const reqVis = VALID_VISIBILITIES.has(String(visibility || '').toUpperCase())
+      ? String(visibility).toUpperCase()
+      : srcVis;
+    const effectiveVisibility =
+      (VIS_RANK[reqVis] || 2) <= (VIS_RANK[srcVis] || 2) ? reqVis : srcVis;
+
     source.repostCount = (Number(source.repostCount) || 0) + 1;
     await source.save();
 
@@ -778,7 +799,7 @@ class SocialService {
       cleanUserId,
       {
         category: source.category === 'NEWS' ? 'NEWS' : 'STATUS',
-        visibility,
+        visibility: effectiveVisibility,
         content: String(comment || '').trim() || `Chia sẻ lại từ ${source.authorName}`,
         repostOf: {
           postId: String(source._id),

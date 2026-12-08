@@ -31,6 +31,7 @@ function PublicTrackingPage() {
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [ackFeedback, setAckFeedback] = useState<string | null>(null);
+  const [copied115, setCopied115] = useState(false);
 
   const loadTracking = async () => {
     try {
@@ -198,6 +199,54 @@ function PublicTrackingPage() {
                     Mở Google Maps
                   </a>
                 )}
+              </div>
+
+              {/* 1-Tap 115 Emergency Handoff (Nhóm 58 P2-8) */}
+              <div
+                data-testid="one-tap-115-handoff"
+                className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-black text-rose-300 uppercase tracking-wide">
+                    BÀN GIAO KHẨN TỔNG ĐÀI 115 (1-CHẠM)
+                  </div>
+                  <span className="rounded bg-rose-500/20 px-2 py-0.5 text-xs font-mono font-bold text-rose-200">
+                    SBAR READY
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <a
+                    href="tel:115"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-black text-white hover:bg-rose-500"
+                  >
+                    <PhoneCall className="h-3.5 w-3.5" />
+                    Gọi Cấp cứu 115 ngay
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const coordsText =
+                        lat != null && lng != null
+                          ? `${lat.toFixed(5)}, ${lng.toFixed(5)} (https://www.google.com/maps?q=${lat},${lng})`
+                          : "Chưa có GPS";
+                      const sbar = [
+                        `[SAFESOLO 115 HANDOFF]`,
+                        `Nạn nhân: ${data?.victimName || "Không rõ"}`,
+                        `Sự cố: ${data?.incidentType || "SOS"} (${data?.severityLevel || data?.status || "P1"})`,
+                        `Địa điểm: ${data?.location?.approxAddress || "Đang cập nhật"}`,
+                        `Tọa độ: ${coordsText}`,
+                        `Sinh hiệu: HR=${data?.vitals?.heartRate ?? "--"} bpm | SpO2=${data?.vitals?.spO2 ?? "--"}% | Pin=${data?.vitals?.battery ?? "--"}%`,
+                      ].join("\n");
+                      void navigator.clipboard?.writeText(sbar);
+                      setCopied115(true);
+                      window.setTimeout(() => setCopied115(false), 2500);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-400/50 bg-slate-950/80 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-rose-900/40 cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {copied115 ? "Đã chép tóm tắt 115!" : "Chép tóm tắt SBAR cho 115"}
+                  </button>
+                </div>
               </div>
 
               {/* Assigned Hero */}

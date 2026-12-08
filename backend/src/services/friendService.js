@@ -1084,6 +1084,160 @@ class FriendService {
     }).lean();
     return list.map((c) => (c.requesterId === cleanId ? c.recipientId : c.requesterId));
   }
+
+  _getInviteSecret() {
+    return process.env.OTP_HMAC_SECRET || process.env.JWT_SECRET || QR_SECRET;
+  }
+
+  _signEmergencyInvitePayload(encodedPayload) {
+    return crypto
+      .createHmac('sha256', this._getInviteSecret())
+      .update(`emg_invite:${encodedPayload}`)
+      .digest('base64url')
+      .slice(0, 22);
+  }
+
+  _decodeEmergencyInviteCode(code) {
+    const clean = String(code || '').trim();
+    const parts = clean.split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      throw new AppError('Mã mời người thân khẩn cấp không hợp lệ.', 400);
+    }
+    const [encoded, sig] = parts;
+    const expected = this._signEmergencyInvitePayload(encoded);
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      throw new AppError('Chữ ký mã mời người thân không hợp lệ.', 403);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    } catch (_err) {
+      throw new AppError('Dữ liệu mã mời bị lỗi.', 400);
+    }
+    if (!parsed?.inviterId || !parsed?.exp || Date.now() > Number(parsed.exp)) {
+      throw new AppError('Liên kết mời người thân đã hết hạn.', 410);
+    }
+    return parsed;
+  }
+
+  async createEmergencyInvite(userId, { label = '', ttlDays = 7 } = {}) {
+    const cleanId = String(userId || '').trim();
+    const inviter = await User.findById(cleanId);
+    if (!inviter) {
+      throw new AppError('Không tìm thấy tài khoản người mời.', 404);
+    }
+    const safeId = await this.ensureSafeId(inviter);
+    const safeTtlDays = Math.min(30, Math.max(1, Number(ttlDays) || 7));
+    const exp = Date.now() + safeTtlDays * 24 * 60 * 60 * 1000;
+    const payloadObj = {
+      inviterId: cleanId,
+      rel: 'GUARDIAN_SOS',
+      label: String(label || '').trim().slice(0, 48),
+      exp,
+    };
+    const encoded = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+    const sig = this._signEmergencyInvitePayload(encoded);
+    const code = `${encoded}.${sig}`;
+    return {
+      code,
+      invitePath: `/invite/${code}`,
+      relationshipType: 'GUARDIAN_SOS',
+      inviterName: inviter.fullName || 'Người dùng SafeSolo',
+      inviterSafeId: safeId,
+      expiresAt: new Date(exp).toISOString(),
+    };
+  }
+
+  async resolveEmergencyInvite(code) {
+    const decoded = this._decodeEmergencyInviteCode(code);
+    const inviter = await User.findById(decoded.inviterId)
+      .select('_id fullName safeId avatar')
+      .lean();
+    if (!inviter) {
+      throw new AppError('Người gửi lời mời không còn tồn tại.', 404);
+    }
+    return {
+      inviterId: String(inviter._id),
+      inviterName: inviter.fullName || 'Người dùng SafeSolo',
+      inviterSafeId: inviter.safeId || '',
+      inviterAvatar: inviter.avatar || null,
+      relationshipType: 'GUARDIAN_SOS',
+      label: decoded.label || '',
+      expiresAt: new Date(decoded.exp).toISOString(),
+    };
+  }
+
+  async acceptEmergencyInvite(accepterId, code, io = null) {
+    const cleanAccepter = String(accepterId || '').trim();
+    const decoded = this._decodeEmergencyInviteCode(code);
+    const inviterId = String(decoded.inviterId || '').trim();
+    if (!cleanAccepter || !inviterId) {
+      throw new AppError('Thiếu thông tin xác nhận lời mời.', 400);
+    }
+    if (cleanAccepter === inviterId) {
+      throw new AppError('Không thể tự chấp nhận liên kết mời của chính mình.', 400);
+    }
+
+    const [inviterDoc, accepterDoc] = await Promise.all([
+      User.findById(inviterId),
+      User.findById(cleanAccepter),
+    ]);
+    if (!inviterDoc || !accepterDoc) {
+      throw new AppError('Không tìm thấy tài khoản người dùng.', 404);
+    }
+
+    const pairKey = buildPairKey(inviterId, cleanAccepter);
+    let conn = await FriendConnection.findOne({ pairKey });
+    if (conn && conn.status === 'BLOCKED') {
+      throw new AppError('Không thể chấp nhận lời mời vì kết nối đang bị chặn.', 403);
+    }
+    if (!conn) {
+      conn = await FriendConnection.create({
+        requesterId: inviterId,
+        recipientId: cleanAccepter,
+        pairKey,
+        status: 'ACCEPTED',
+        relationshipType: 'GUARDIAN_SOS',
+        connectedVia: 'QR_SCAN',
+        acceptedAt: new Date(),
+      });
+    } else {
+      conn.status = 'ACCEPTED';
+      conn.relationshipType = 'GUARDIAN_SOS';
+      conn.pendingRelationshipType = null;
+      conn.pendingUpgradeBy = null;
+      conn.pendingUpgradeAt = null;
+      conn.acceptedAt = conn.acceptedAt || new Date();
+      await conn.save();
+    }
+
+    await Promise.all([
+      chatService.syncFamilyRoomParticipants(inviterId, io).catch(() => null),
+      chatService.syncFamilyRoomParticipants(cleanAccepter, io).catch(() => null),
+    ]);
+
+    if (io) {
+      io.to(`user:${inviterId}`).emit('friend:invite_accepted', {
+        connectionId: String(conn._id),
+        accepterId: cleanAccepter,
+        accepterName: accepterDoc.fullName || 'Người thân SafeSolo',
+        relationshipType: 'GUARDIAN_SOS',
+      });
+    }
+
+    return {
+      accepted: true,
+      connection: conn.toObject ? conn.toObject() : conn,
+      inviter: {
+        id: inviterId,
+        fullName: inviterDoc.fullName || 'Người dùng SafeSolo',
+        safeId: inviterDoc.safeId || '',
+      },
+      relationshipType: 'GUARDIAN_SOS',
+    };
+  }
 }
 
 module.exports = new FriendService();

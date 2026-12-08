@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -46,11 +48,33 @@ import 'services/widget_service.dart';
 import 'services/tflite_ai_engine.dart';
 import 'services/edge_ml_suite_service.dart';
 import 'services/offline_sync_engine.dart';
+import 'services/watch_sync_manager.dart';
 import 'core/widgets/app_shell.dart';
 import 'core/widgets/main_navigation.dart';
 
+/// Nhóm 58 P0-3: Top-level FCM Background Handler khi ứng dụng bị tắt nền/khóa màn hình.
+/// An toàn tuyệt đối nếu chưa cấu hình google-services.json (không crash).
+@pragma('vm:entry-point')
+Future<void> safesoloFcmBackgroundHandler(RemoteMessage message) async {
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp();
+    }
+    debugPrint('[FCM Background] type=${message.data['type']} id=${message.messageId}');
+  } catch (e) {
+    debugPrint('[FCM Background] Skipped safely (Firebase unconfigured): $e');
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!WatchSyncManager.kIsTesting) {
+    try {
+      FirebaseMessaging.onBackgroundMessage(safesoloFcmBackgroundHandler);
+    } catch (e) {
+      debugPrint('FCM background handler registration skipped: $e');
+    }
+  }
   await AppConstants.loadPersistedBaseUrl();
   unawaited(TfLiteAiEngine.instance.initialize());
   unawaited(EdgeMlSuiteService.instance.initialize());

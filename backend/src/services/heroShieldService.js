@@ -90,8 +90,10 @@ class HeroShieldService {
       });
     } catch (_) {}
 
-    // Dữ liệu chuẩn mực mặc định nếu chưa có ca thực địa
-    if (policies.length === 0) {
+    // Dữ liệu chuẩn mực mặc định chỉ sinh ở dev/test hoặc khi bật rõ ENABLE_DEMO_SEEDS=true
+    const allowDemoSeeds =
+      process.env.ENABLE_DEMO_SEEDS === 'true' || process.env.NODE_ENV !== 'production';
+    if (policies.length === 0 && allowDemoSeeds) {
       const now = new Date();
       const hid = heroId === 'ALL' ? 'HERO_RESCUER_001' : heroId;
       policies = [

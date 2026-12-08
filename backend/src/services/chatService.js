@@ -318,10 +318,11 @@ class ChatService {
     }
 
     const familyMemberIds = await this._resolveFamilyMemberIds(cleanId);
+    // Nhóm 58 P1-5: Định danh phòng Gia đình chuẩn theo metadata.ownerId để tránh trộn nhầm 2 hộ gia đình dùng chung 1 người thân
     const existingRooms = await ChatRoom.find({
       roomType: 'GROUP',
       status: 'ACTIVE',
-      participantIds: { $in: familyMemberIds },
+      participantIds: { $in: [cleanId] },
       $or: [
         { 'metadata.isFamilyCircle': true },
         { title: 'Gia đình' },
@@ -329,10 +330,21 @@ class ChatService {
       ],
     }).sort({ updatedAt: -1 });
 
-    // Pick canonical room: prefer room with isFamilyCircle & most participants
+    // Chỉ chấp nhận phòng mà cleanId là thành viên VÀ ownerId thuộc chính gia đình cleanId (hoặc phòng legacy chưa gán ownerId),
+    // tránh trộn nhầm 2 hộ gia đình không trực tiếp là GUARDIAN_SOS của nhau dù có chung 1 người thân
+    const eligibleRooms = (existingRooms || []).filter(
+      (r) =>
+        !r.metadata?.ownerId ||
+        String(r.metadata.ownerId) === cleanId ||
+        familyMemberIds.includes(String(r.metadata.ownerId)),
+    );
+
     let room = null;
-    if (existingRooms.length > 0) {
-      existingRooms.sort((a, b) => {
+    if (eligibleRooms.length > 0) {
+      eligibleRooms.sort((a, b) => {
+        const aOwned = String(a.metadata?.ownerId || '') === cleanId ? 1 : 0;
+        const bOwned = String(b.metadata?.ownerId || '') === cleanId ? 1 : 0;
+        if (bOwned !== aOwned) return bOwned - aOwned;
         const aFlag = a.metadata?.isFamilyCircle ? 1 : 0;
         const bFlag = b.metadata?.isFamilyCircle ? 1 : 0;
         const aCount = (a.participantIds || []).length;
@@ -341,7 +353,7 @@ class ChatService {
         if (bFlag !== aFlag) return bFlag - aFlag;
         return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
       });
-      room = existingRooms[0];
+      room = eligibleRooms[0];
     }
 
     if (!room) {
@@ -373,7 +385,8 @@ class ChatService {
       const changed =
         nextParticipants.length !== prevSet.size ||
         nextParticipants.some((pid) => !prevSet.has(pid)) ||
-        !room.metadata?.isFamilyCircle;
+        !room.metadata?.isFamilyCircle ||
+        !room.metadata?.ownerId;
 
       room.participantIds = nextParticipants;
       if (!room.title || room.title === 'Gia đình') {
@@ -382,6 +395,7 @@ class ChatService {
       room.metadata = {
         ...(room.metadata && typeof room.metadata === 'object' ? room.metadata : {}),
         isFamilyCircle: true,
+        ownerId: room.metadata?.ownerId || cleanId,
         syncedAt: new Date().toISOString(),
       };
       if (typeof room.markModified === 'function') {

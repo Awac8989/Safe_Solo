@@ -96,6 +96,34 @@ class FriendController {
     }
   }
 
+  async createEmergencyInvite(req, res, next) {
+    try {
+      const data = await friendService.createEmergencyInvite(req.user.id, req.body || {});
+      res.status(201).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async resolveEmergencyInvite(req, res, next) {
+    try {
+      const data = await friendService.resolveEmergencyInvite(req.params.code);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async acceptEmergencyInvite(req, res, next) {
+    try {
+      const io = getIoFromReq(req);
+      const data = await friendService.acceptEmergencyInvite(req.user.id, req.params.code, io);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async unblockUser(req, res, next) {
     try {
       const targetUserId = String(req.body?.targetUserId || req.params?.targetUserId || '').trim();

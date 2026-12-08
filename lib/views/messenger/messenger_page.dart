@@ -156,6 +156,7 @@ class _MessengerPageState extends State<MessengerPage> {
   bool _isLoading = false;
   bool _familyActionBusy = false;
   bool _handledPendingNav = false;
+  Timer? _refreshDebounceTimer;
 
   @override
   void initState() {
@@ -173,26 +174,43 @@ class _MessengerPageState extends State<MessengerPage> {
       _refreshAll();
       ChatService.instance.addMessageListener(_onRealtimeMessage);
       ChatService.instance.addInboxListener(_onInboxEvent);
+      ChatService.instance.addChatEventListener(_onChatEvent);
     }
   }
 
   @override
   void dispose() {
+    _refreshDebounceTimer?.cancel();
+    _refreshDebounceTimer = null;
     if (!WatchSyncManager.kIsTesting && widget.initialRooms == null) {
       ChatService.instance.removeMessageListener(_onRealtimeMessage);
       ChatService.instance.removeInboxListener(_onInboxEvent);
+      ChatService.instance.removeChatEventListener(_onChatEvent);
     }
     super.dispose();
   }
 
-  void _onRealtimeMessage(Map<String, dynamic> _) {
+  void _scheduleSilentRefresh() {
     if (!mounted || WatchSyncManager.kIsTesting) return;
-    _refreshAll(silent: true);
+    _refreshDebounceTimer?.cancel();
+    _refreshDebounceTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || WatchSyncManager.kIsTesting) return;
+      _refreshAll(silent: true);
+    });
+  }
+
+  void _onRealtimeMessage(Map<String, dynamic> _) {
+    _scheduleSilentRefresh();
   }
 
   void _onInboxEvent(String _, Map<String, dynamic> __) {
-    if (!mounted || WatchSyncManager.kIsTesting) return;
-    _refreshAll(silent: true);
+    _scheduleSilentRefresh();
+  }
+
+  void _onChatEvent(String eventName, Map<String, dynamic> _) {
+    if (eventName == 'chat:pinned_updated' || eventName == 'chat:note_updated') {
+      _scheduleSilentRefresh();
+    }
   }
 
   Future<void> _refreshAll({bool silent = false}) async {
@@ -668,8 +686,20 @@ class _MessengerPageState extends State<MessengerPage> {
   }
 
   List<Map<String, dynamic>> get _filteredRooms {
-    if (_inboxFilter == 'ALL') return _rooms;
-    return _rooms.where((r) {
+    final activeBase = _rooms.where((r) {
+      final type = (r['roomType'] ?? 'DIRECT').toString().toUpperCase();
+      final status = (r['status'] ?? 'ACTIVE').toString().toUpperCase();
+      final hasLastMsg = (r['lastMessageType'] != null &&
+              r['lastMessageType'].toString().trim().isNotEmpty) ||
+          (r['lastMessagePreview']?.toString().trim().isNotEmpty ?? false);
+      final unread = (r['unreadCount'] as num?)?.toInt() ?? 0;
+      if (type == 'INCIDENT' && status == 'READ_ONLY' && !hasLastMsg && unread == 0) {
+        return false;
+      }
+      return true;
+    }).toList();
+    if (_inboxFilter == 'ALL') return activeBase;
+    return activeBase.where((r) {
       final type = (r['roomType'] ?? 'DIRECT').toString().toUpperCase();
       final peer = r['peer'] is Map ? r['peer'] as Map : null;
       final peerId = (peer?['id'] ?? '').toString();

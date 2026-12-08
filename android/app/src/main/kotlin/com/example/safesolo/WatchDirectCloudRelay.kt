@@ -50,6 +50,16 @@ object WatchDirectCloudRelay {
     }
 
     @Synchronized
+    private fun isEmergencyPacket(packetJson: String): Boolean {
+        return packetJson.contains("HARDWARE_SOS") ||
+            packetJson.contains("FALL_DETECTED") ||
+            packetJson.contains("CRITICAL_VITALS") ||
+            packetJson.contains("COVERT_SOS") ||
+            packetJson.contains("SILENT_SOS") ||
+            packetJson.contains("PANIC")
+    }
+
+    @Synchronized
     private fun enqueueInternal(context: Context, packetJson: String) {
         if (packetJson.isBlank()) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -65,7 +75,9 @@ object WatchDirectCloudRelay {
         }
         list.add(packetJson)
         while (list.size > MAX_QUEUE_SIZE) {
-            list.removeAt(0)
+            // Nhóm 58 P1-4: Không bao giờ đá gói SOS/Té ngã nếu còn gói telemetry thường trong hàng đợi
+            val dropIdx = list.indexOfFirst { !isEmergencyPacket(it) }
+            list.removeAt(if (dropIdx >= 0) dropIdx else 0)
         }
         val out = JSONArray()
         list.forEach { out.put(it) }
@@ -143,8 +155,9 @@ object WatchDirectCloudRelay {
 
         val (baseUrl, apiKey) = WatchNativeBridgeBus.getServerConfig(context)
         val watchToken = WatchNativeBridgeBus.getWatchAuthToken(context)
-        val endpoint = "$baseUrl/watch/commands/$deviceId?target=watch"
+        val endpoint = "$baseUrl/watch/commands/$deviceId?target=watch&mode=peek"
         var conn: HttpURLConnection? = null
+        val deliveredIds = mutableListOf<String>()
         try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -170,11 +183,34 @@ object WatchDirectCloudRelay {
                         "timestamp" to System.currentTimeMillis()
                     )
                 )
+                val cid = cmdObj.optString("commandId", "").ifBlank { cmdObj.optString("id", "") }
+                if (cid.isNotBlank()) deliveredIds.add(cid)
             }
         } catch (e: Exception) {
             Log.d(TAG, "Watch direct command poll deferred: ${e.message}")
         } finally {
             conn?.disconnect()
+        }
+
+        if (deliveredIds.isNotEmpty()) {
+            var ackConn: HttpURLConnection? = null
+            try {
+                val ackEndpoint = "$baseUrl/watch/commands/$deviceId?target=watch&mode=peek&ackIds=${deliveredIds.joinToString(",")}"
+                ackConn = (URL(ackEndpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3000
+                    readTimeout = 3500
+                    setRequestProperty("x-api-key", apiKey)
+                    if (watchToken.isNotEmpty()) {
+                        setRequestProperty("X-Watch-Token", watchToken)
+                    }
+                }
+                ackConn.responseCode
+            } catch (_: Exception) {
+                // ACK will be retried on next poll cycle
+            } finally {
+                ackConn?.disconnect()
+            }
         }
     }
 }
