@@ -49,6 +49,8 @@ function validateProductionSecrets(env = process.env) {
   const jwtSecret = String(env.JWT_SECRET || '').trim();
   const dataKey = extractPrimaryEncryptionKey(env);
   const otpSecret = String(env.OTP_HMAC_SECRET || '').trim();
+  const heroZeroTrustSecret = String(env.HERO_ZERO_TRUST_SECRET || '').trim();
+  const commsHmacSecret = String(env.COMMS_HMAC_SECRET || '').trim();
 
   if (!jwtSecret) {
     errors.push('JWT_SECRET is required in production.');
@@ -68,6 +70,14 @@ function validateProductionSecrets(env = process.env) {
 
   if (otpSecret && isWeakSecret(otpSecret)) {
     errors.push(`OTP_HMAC_SECRET (when set) must be at least ${MIN_PROD_SECRET_LENGTH} chars and not a dev/default value.`);
+  }
+
+  if (heroZeroTrustSecret && isWeakSecret(heroZeroTrustSecret)) {
+    errors.push(`HERO_ZERO_TRUST_SECRET (when set) must be at least ${MIN_PROD_SECRET_LENGTH} chars and not a dev/default value.`);
+  }
+
+  if (commsHmacSecret && isWeakSecret(commsHmacSecret)) {
+    errors.push(`COMMS_HMAC_SECRET (when set) must be at least ${MIN_PROD_SECRET_LENGTH} chars and not a dev/default value.`);
   }
 
   return { ok: errors.length === 0, errors };
@@ -122,6 +132,35 @@ function getMediaSignSecret(env = process.env) {
     .digest('hex');
 }
 
+let _warnedHeroSecretFallback = false;
+let _warnedCommsSecretFallback = false;
+
+function getHeroZeroTrustSecret(env = process.env) {
+  const configured = String(env.HERO_ZERO_TRUST_SECRET || env.SBAR_HMAC_SECRET || '').trim();
+  if (configured) return configured;
+  if (isProductionEnv(env) && !_warnedHeroSecretFallback) {
+    _warnedHeroSecretFallback = true;
+    console.warn('[SecurityEnv] HERO_ZERO_TRUST_SECRET not set; deriving domain-separated key from DATA_ENCRYPTION_KEY.');
+  }
+  return crypto
+    .createHmac('sha256', getDataEncryptionKey(env))
+    .update('safesolo:hero-zero-trust:v1')
+    .digest('hex');
+}
+
+function getCommsHmacSecret(env = process.env) {
+  const configured = String(env.COMMS_HMAC_SECRET || '').trim();
+  if (configured) return configured;
+  if (isProductionEnv(env) && !_warnedCommsSecretFallback) {
+    _warnedCommsSecretFallback = true;
+    console.warn('[SecurityEnv] COMMS_HMAC_SECRET not set; deriving domain-separated key from DATA_ENCRYPTION_KEY.');
+  }
+  return crypto
+    .createHmac('sha256', getDataEncryptionKey(env))
+    .update('safesolo:comms-hmac:v1')
+    .digest('hex');
+}
+
 function isDevHeaderAuthEnabled(env = process.env) {
   return !isProductionEnv(env) || String(env.ALLOW_DEV_USER_HEADER || '').trim() === 'true';
 }
@@ -136,5 +175,7 @@ module.exports = {
   getOtpHmacSecret,
   getDataEncryptionKey,
   getMediaSignSecret,
+  getHeroZeroTrustSecret,
+  getCommsHmacSecret,
   isDevHeaderAuthEnabled,
 };

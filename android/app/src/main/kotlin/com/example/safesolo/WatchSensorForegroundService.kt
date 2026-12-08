@@ -48,7 +48,10 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         private const val TAG = "WatchSensorFGS"
         private const val CHANNEL_ID = "safesolo_watch_shield_channel"
         private const val NOTIF_ID = 5509
-        private const val IDLE_BATCH_LATENCY_US = 3_000_000
+        // Nhóm 60 P0-A8: Lấy mẫu ~33 Hz (25-50 Hz) kết hợp hardware FIFO batch 2.5s để
+        // CPU ngủ tiết kiệm pin nhưng không bỏ sót đỉnh va đập té ngã 30-80ms!
+        private const val IDLE_MOTION_SAMPLING_US = 30_000
+        private const val IDLE_BATCH_LATENCY_US = 2_500_000
         const val ACTION_START = "com.example.safesolo.WATCH_SENSOR_START"
         const val ACTION_STOP = "com.example.safesolo.WATCH_SENSOR_STOP"
         @Volatile
@@ -221,7 +224,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 if (highRate) {
                     sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME, 0)
                 } else {
-                    sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US)
+                    sm.registerListener(this, accel, IDLE_MOTION_SAMPLING_US, IDLE_BATCH_LATENCY_US)
                 }
                 Log.i(TAG, "Watch accel sampling updated: highRate=$highRate (cpr=$cprHighRateMode, fusion=$highRateMotionActive)")
             } catch (e: Exception) {
@@ -306,10 +309,10 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             if (highRate) {
                 sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, 0)
             } else {
-                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US)
+                sm.registerListener(this, it, IDLE_MOTION_SAMPLING_US, IDLE_BATCH_LATENCY_US)
             }
         }
-        gyroSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
+        gyroSensor?.let { sm.registerListener(this, it, IDLE_MOTION_SAMPLING_US, IDLE_BATCH_LATENCY_US) }
         pressureSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
         rotationSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
         stepCounterSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, IDLE_BATCH_LATENCY_US) }
@@ -321,7 +324,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
         Log.i(
             TAG,
-            "WatchSensorFGS registered (batched 3s idle): accel=${accelSensor != null}, gyro=${gyroSensor != null}, " +
+            "WatchSensorFGS registered (~33Hz motion batched 2.5s idle): accel=${accelSensor != null}, gyro=${gyroSensor != null}, " +
                 "baro=${pressureSensor != null}, rot=${rotationSensor != null}, hr=${hrSensor != null}, " +
                 "hb=${heartBeatSensor != null}, spo2=${spo2Sensor != null}, offbody=${offbodySensor != null}, skinTemp=${skinTempSensor != null}"
         )
@@ -693,6 +696,11 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
         return recentAccelPeakTimesMs.size >= 3
     }
 
+    private fun shortestAngleDeltaDeg(a: Double, b: Double): Double {
+        val diff = abs(a - b) % 360.0
+        return if (diff > 180.0) 360.0 - diff else diff
+    }
+
     private fun evaluateNative4PhaseFusion(nowMs: Long, svm: Double, tiltDeg: Double) {
         if (isOffWrist) return
         val (impactG, gyroThreshold, stillnessMs) = getThresholdsForProfile()
@@ -707,8 +715,8 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
 
             val recentGyroPeak = if (nowMs - peakGyroAtMs <= 1800L) peakGyroWindowDegPerSec else latestGyroDegPerSec
             val deltaOrient = maxOf(
-                abs(latestPitchDeg - preImpactPitchDeg),
-                abs(latestRollDeg - preImpactRollDeg)
+                shortestAngleDeltaDeg(latestPitchDeg, preImpactPitchDeg),
+                shortestAngleDeltaDeg(latestRollDeg, preImpactRollDeg)
             )
             val hadFreeFall = (nowMs - freeFallSeenAtMs) in 50L..900L
             val hasBaroDrop = pressureSensor != null && latestBaroDeltaM <= -0.40

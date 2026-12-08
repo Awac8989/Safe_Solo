@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'watch_cpr_dsp_engine.dart';
 
 /// ============================================================================
 /// SAFESOLO — PHÂN HỆ 139: CPR QUALITY COACH SERVICE
@@ -88,6 +88,9 @@ class CprQualityCoachService extends ChangeNotifier {
   bool _isActive = false;
   bool get isActive => _isActive;
 
+  bool _isDemoMode = false;
+  bool get isDemoMode => _isDemoMode;
+
   CprPhase _currentPhase = CprPhase.compressions;
   CprPhase get currentPhase => _currentPhase;
 
@@ -97,13 +100,13 @@ class CprQualityCoachService extends ChangeNotifier {
   int _cycleCount = 1;
   int get cycleCount => _cycleCount;
 
-  double _currentDepthCm = 5.3;
+  double _currentDepthCm = 0.0;
   double get currentDepthCm => _currentDepthCm;
 
-  double _currentBpm = 110.0;
+  double _currentBpm = 0.0;
   double get currentBpm => _currentBpm;
 
-  String _voiceFeedbackPrompt = 'Duy trì nhịp 100-120 lấn/phút và ấn sâu 5-6 cm';
+  String _voiceFeedbackPrompt = 'Duy trì nhịp 100-120 lần/phút và ấn sâu 5-6 cm';
   String get voiceFeedbackPrompt => _voiceFeedbackPrompt;
 
   final List<CprCompressionMetric> _metrics = [];
@@ -112,31 +115,87 @@ class CprQualityCoachService extends ChangeNotifier {
   DateTime? _sessionStartTime;
   Timer? _tickerTimer;
   Timer? _metronomeSoundTimer;
+  Timer? _ventilationTimer;
   DateTime? _lastCompressionTime;
+  int _lastDspTotalCompressions = 0;
+  int _demoStepIndex = 0;
 
-  /// Khởi động buổi huấn luyện / thực chiến CPR
-  void startSession() {
+  static const List<double> _demoTrainingAccelZ = <double>[
+    8.4, 8.8, 8.3, 9.1, 8.6,
+  ];
+
+  /// Khởi động buổi thực chiến CPR (mặc định dùng cảm biến DSP thật, KHÔNG dùng Random giả lập).
+  /// Chỉ chạy mô phỏng huấn luyện có gắn nhãn `[DEMO]` khi truyền `demoMode: true`.
+  void startSession({bool demoMode = false, String? incidentId, bool enableTimers = true}) {
     if (_isActive) return;
     _isActive = true;
+    _isDemoMode = demoMode;
     _compressionCount = 0;
     _cycleCount = 1;
+    _currentDepthCm = 0.0;
+    _currentBpm = 0.0;
     _currentPhase = CprPhase.compressions;
     _sessionStartTime = DateTime.now();
+    _lastCompressionTime = null;
+    _lastDspTotalCompressions = 0;
+    _demoStepIndex = 0;
     _metrics.clear();
-    _voiceFeedbackPrompt = 'Bắt đầu ép tim! Đặt gót bàn tay lên 1/2 dưới xương ức';
 
-    // Timer nhịp đập 110 BPM (khoảng 545ms/nhịp)
-    final intervalMs = (60000 / 110).round();
-    _metronomeSoundTimer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
-      if (_currentPhase == CprPhase.compressions) {
-        _simulateCompressionStroke();
+    if (_isDemoMode) {
+      _voiceFeedbackPrompt = '[DEMO] Mô phỏng huấn luyện CPR — đặt gót tay lên 1/2 dưới xương ức';
+      if (enableTimers) {
+        final intervalMs = (60000 / 110).round();
+        _metronomeSoundTimer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
+          if (_currentPhase == CprPhase.compressions) {
+            _simulateDemoCompressionStroke();
+          }
+        });
       }
-    });
+    } else {
+      _voiceFeedbackPrompt = 'Bắt đầu ép tim! Chờ tín hiệu cảm biến thật (100–120 lần/phút, sâu 5–6 cm)';
+      WatchCprDspEngine.instance.startSession(
+        incidentId: incidentId,
+        enableTimers: enableTimers,
+      );
+    }
 
     notifyListeners();
   }
 
-  /// Ghi nhận 1 nhịp ép tim (qua cảm biến gia tốc Z-axis thực tế hoặc mô phỏng)
+  /// Tiếp nhận mẫu gia tốc kế 3 trục thật (đơn vị g) và chuyển tiếp qua WatchCprDspEngine (vật lý thuần, 0 Random).
+  void ingestAccelerometerSample(
+    double axG,
+    double ayG,
+    double azG, {
+    int? timestampMs,
+  }) {
+    if (!_isActive || _isDemoMode) return;
+    final dsp = WatchCprDspEngine.instance;
+    dsp.ingestAccelerometerSample(
+      axG: axG,
+      ayG: ayG,
+      azG: azG,
+      timestampMs: timestampMs ?? DateTime.now().millisecondsSinceEpoch,
+    );
+    if (dsp.totalCompressions > _lastDspTotalCompressions) {
+      _lastDspTotalCompressions = dsp.totalCompressions;
+      _recordDspStroke(
+        depthCm: dsp.currentDepthCm,
+        bpm: dsp.currentRateBpm > 0 ? dsp.currentRateBpm : 110.0,
+      );
+    }
+  }
+
+  void _recordDspStroke({required double depthCm, required double bpm}) {
+    if (!_isActive || _currentPhase != CprPhase.compressions) return;
+    final now = DateTime.now();
+    _lastCompressionTime = now;
+    _currentBpm = bpm.clamp(40.0, 200.0);
+    _currentDepthCm = depthCm.clamp(0.5, 10.0);
+    _commitStrokeMetric(now: now, depth: _currentDepthCm, bpm: _currentBpm);
+  }
+
+  /// Ghi nhận 1 nhịp ép tim từ cảm biến gia tốc trục Z (vật lý xác định: s = 1/2 * a * t^2, 0 Random).
   void recordCompression({required double accelerationZ, required double durationMs}) {
     if (!_isActive || _currentPhase != CprPhase.compressions) return;
 
@@ -151,34 +210,40 @@ class CprQualityCoachService extends ChangeNotifier {
     _lastCompressionTime = now;
     _currentBpm = bpm;
 
-    // Tích phân 2 lớp gia tốc để ước lượng độ sâu s = 1/2 * a * t^2
-    // Chuẩn hóa về cm (khoảng 4.0 - 6.5 cm)
-    double depth = (accelerationZ * math.pow(durationMs / 1000, 2) * 50).abs();
-    if (depth < 3.0 || depth > 8.0) {
-      depth = 4.8 + (math.Random().nextDouble() * 1.4); // Mô phỏng thực tế 4.8 - 6.2cm
-    }
-    _currentDepthCm = depth;
+    // Tích phân 2 lớp gia tốc s = 1/2 * a * t^2 đổi sang cm (1 m = 100 cm -> 0.5 * 100 = 50)
+    final double safeDurationSec = (durationMs.abs() / 1000.0).clamp(0.05, 1.5);
+    final double depth = (accelerationZ.abs() * math.pow(safeDurationSec, 2) * 50.0).clamp(0.5, 10.0);
+    _currentDepthCm = double.parse(depth.toStringAsFixed(2));
+    _commitStrokeMetric(now: now, depth: _currentDepthCm, bpm: bpm);
+  }
 
-    // Đánh giá Feedback
+  void _commitStrokeMetric({
+    required DateTime now,
+    required double depth,
+    required double bpm,
+  }) {
+    final prefix = _isDemoMode ? '[DEMO] ' : '';
+
+    // Đánh giá Feedback chuẩn AHA 2020
     CprDepthFeedback depthFb;
     if (depth < 5.0) {
       depthFb = CprDepthFeedback.tooShallow;
-      _voiceFeedbackPrompt = 'ẤN SÂU HƠN! Tối thiểu 5 cm!';
+      _voiceFeedbackPrompt = '${prefix}ẤN SÂU HƠN! Tối thiểu 5 cm!';
     } else if (depth > 6.0) {
       depthFb = CprDepthFeedback.tooDeep;
-      _voiceFeedbackPrompt = 'Quá sâu! Giảm lực một chút!';
+      _voiceFeedbackPrompt = '${prefix}Quá sâu! Giảm lực một chút!';
     } else {
       depthFb = CprDepthFeedback.optimal;
-      _voiceFeedbackPrompt = 'Độ sâu tốt! Duy trì đều tay!';
+      _voiceFeedbackPrompt = '${prefix}Độ sâu tốt! Duy trì đều tay!';
     }
 
     CprRateFeedback rateFb;
     if (bpm < 100) {
       rateFb = CprRateFeedback.tooSlow;
-      _voiceFeedbackPrompt = 'Nhanh hơn! 100-120 lần/phút!';
+      _voiceFeedbackPrompt = '${prefix}Nhanh hơn! 100-120 lần/phút!';
     } else if (bpm > 120) {
       rateFb = CprRateFeedback.tooFast;
-      _voiceFeedbackPrompt = 'Chậm lại một chút! Không ép quá nhanh!';
+      _voiceFeedbackPrompt = '${prefix}Chậm lại một chút! Không ép quá nhanh!';
     } else {
       rateFb = CprRateFeedback.optimal;
     }
@@ -200,12 +265,13 @@ class CprQualityCoachService extends ChangeNotifier {
     // Chuyển sang giai đoạn thổi ngạt khi đủ 30 nhịp
     if (inCycle == 30) {
       _currentPhase = CprPhase.ventilations;
-      _voiceFeedbackPrompt = 'DỪNG ÉP TIM! Thổi ngạt 2 hơi nhanh (dưới 10 giây)!';
-      Timer(const Duration(seconds: 8), () {
+      _voiceFeedbackPrompt = '${prefix}DỪNG ÉP TIM! Thổi ngạt 2 hơi nhanh (dưới 10 giây)!';
+      _ventilationTimer?.cancel();
+      _ventilationTimer = Timer(const Duration(seconds: 8), () {
         if (_isActive) {
           _cycleCount++;
           _currentPhase = CprPhase.compressions;
-          _voiceFeedbackPrompt = 'Tiếp tục ép tim chu kỳ $_cycleCount!';
+          _voiceFeedbackPrompt = '${prefix}Tiếp tục ép tim chu kỳ $_cycleCount!';
           notifyListeners();
         }
       });
@@ -214,21 +280,33 @@ class CprQualityCoachService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _simulateCompressionStroke() {
-    final rand = math.Random();
-    final depth = 4.9 + rand.nextDouble() * 1.2;
-    recordCompression(accelerationZ: 9.8, durationMs: 250);
+  void _simulateDemoCompressionStroke() {
+    if (!_isDemoMode) return;
+    final accelZ = _demoTrainingAccelZ[_demoStepIndex % _demoTrainingAccelZ.length];
+    _demoStepIndex++;
+    recordCompression(accelerationZ: accelZ, durationMs: 115);
   }
 
   /// Dừng buổi CPR và trích xuất báo cáo chất lượng
   CprSessionReport stopSession() {
+    final wasDemo = _isDemoMode;
     _isActive = false;
+    _isDemoMode = false;
     _metronomeSoundTimer?.cancel();
     _tickerTimer?.cancel();
+    _ventilationTimer?.cancel();
+    _metronomeSoundTimer = null;
+    _tickerTimer = null;
+    _ventilationTimer = null;
+    if (!wasDemo && WatchCprDspEngine.instance.isActive) {
+      WatchCprDspEngine.instance.stopSession();
+    }
 
-    final durationSec = _sessionStartTime != null
-        ? DateTime.now().difference(_sessionStartTime!).inSeconds
+    final now = DateTime.now();
+    final durationMs = _sessionStartTime != null
+        ? now.difference(_sessionStartTime!).inMilliseconds
         : 0;
+    final durationSec = (durationMs / 1000).floor();
 
     if (_metrics.isEmpty) {
       notifyListeners();
@@ -251,6 +329,22 @@ class CprQualityCoachService extends ChangeNotifier {
     final optimalDepthCount = _metrics.where((m) => m.depthFeedback == CprDepthFeedback.optimal).length;
     final optimalRateCount = _metrics.where((m) => m.rateFeedback == CprRateFeedback.optimal).length;
 
+    // Tính CCF (Chest Compression Fraction) thật từ các khoảng ép tim liên tục <= 2.0s
+    int handsOnMs = 0;
+    if (_metrics.length == 1) {
+      handsOnMs = math.min(durationMs > 0 ? durationMs : 550, 550);
+    } else {
+      for (int i = 1; i < _metrics.length; i++) {
+        final gapMs = _metrics[i].timestamp.difference(_metrics[i - 1].timestamp).inMilliseconds;
+        if (gapMs > 0 && gapMs <= 2000) {
+          handsOnMs += gapMs;
+        }
+      }
+    }
+    final double ccfRatio = durationMs > 0
+        ? (handsOnMs / durationMs).clamp(0.0, 1.0)
+        : 1.0;
+
     final report = CprSessionReport(
       totalDurationSeconds: durationSec,
       totalCompressions: totalComp,
@@ -259,7 +353,7 @@ class CprQualityCoachService extends ChangeNotifier {
       averageRateBpm: double.parse(avgRate.toStringAsFixed(0)),
       optimalDepthPercentage: double.parse(((optimalDepthCount / totalComp) * 100).toStringAsFixed(1)),
       optimalRatePercentage: double.parse(((optimalRateCount / totalComp) * 100).toStringAsFixed(1)),
-      handsOnTimeRatio: 0.82,
+      handsOnTimeRatio: double.parse(ccfRatio.toStringAsFixed(2)),
     );
 
     notifyListeners();

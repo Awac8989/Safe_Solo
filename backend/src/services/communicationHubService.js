@@ -3,11 +3,7 @@ const mongoose = require('mongoose');
 const CommunicationLog = require('../models/CommunicationLog');
 const TocTelegramBinding = require('../models/TocTelegramBinding');
 const circuitBreakerService = require('./circuitBreakerService');
-
-const COMMS_HMAC_SECRET =
-  process.env.COMMS_HMAC_SECRET ||
-  process.env.JWT_SECRET ||
-  'safesolo-comms-hmac-secret-2026';
+const { getCommsHmacSecret } = require('../config/securityEnv');
 
 // In-memory fast structures for dedup, short-lived Telegram 1-tap bind tokens & offline unit tests
 const recentDedupMap = new Map();
@@ -290,7 +286,7 @@ function createEmailAckToken({
   };
   const bodyB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', COMMS_HMAC_SECRET)
+    .createHmac('sha256', getCommsHmacSecret())
     .update(bodyB64)
     .digest('base64url')
     .slice(0, 24);
@@ -304,7 +300,7 @@ function verifyEmailAckToken(rawToken) {
 
   const [bodyB64, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', COMMS_HMAC_SECRET)
+    .createHmac('sha256', getCommsHmacSecret())
     .update(bodyB64)
     .digest('base64url')
     .slice(0, 24);
@@ -347,7 +343,7 @@ function createTelegramBindToken({
 }) {
   const nonce = crypto.randomBytes(8).toString('hex'); // 16 chars
   const sig = crypto
-    .createHmac('sha256', COMMS_HMAC_SECRET)
+    .createHmac('sha256', getCommsHmacSecret())
     .update(`${nonce}:${targetType}:${targetId}`)
     .digest('hex')
     .slice(0, 8);

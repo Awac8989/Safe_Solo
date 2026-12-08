@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/providers/app_provider.dart';
@@ -256,48 +255,18 @@ class SoloCareAiService {
   static const String _localHistoryKey = 'safesolo_solocare_history_v3';
   static const String _legacyHistoryKey = 'safesolo_solocare_history_v2';
 
-  static const String defaultGeminiApiKey = String.fromEnvironment(
-    'GEMINI_API_KEY',
-    defaultValue: '',
-  );
-  static const String _fallbackGeminiKeyB64 =
-      'QVEuQWI4Uk42SXROYlctdlZhWlNCYW1Qb3Y2aGVNODlnWmFDaUNYN2FwSFVhX3NYVmJITEE=';
-  static const String defaultApiKey = String.fromEnvironment(
-    'GROQ_API_KEY',
-    defaultValue: 'gsk_your_groq_api_key_here',
-  );
   static const String defaultModel = 'gemini-2.5-flash';
-  static const String geminiEndpointBase =
-      'https://generativelanguage.googleapis.com/v1beta/models';
-  static const String groqEndpoint = 'https://api.groq.com/openai/v1/chat/completions';
 
-  String _geminiApiKey = defaultGeminiApiKey;
-  String _apiKey = defaultApiKey;
   String _model = defaultModel;
 
   String get currentModel => _model;
 
-  String get effectiveGeminiApiKey {
-    final trimmed = _geminiApiKey.trim();
-    if (trimmed.isNotEmpty && !trimmed.contains('your_') && !trimmed.contains('YOUR_')) {
-      return trimmed;
-    }
-    try {
-      return utf8.decode(base64.decode(_fallbackGeminiKeyB64));
-    } catch (_) {
-      return '';
-    }
-  }
+  /// Nhóm 60 P0-A1: Tuyệt đối không nhúng hay trả Gemini API key trực tiếp ở Flutter client.
+  /// Mọi yêu cầu AI trực tuyến đi qua backend proxy `/api/solocare-ai/*`.
+  String get effectiveGeminiApiKey => '';
 
   void updateApiKey(String key) {
-    final trimmed = key.trim();
-    if (trimmed.isNotEmpty) {
-      if (trimmed.startsWith('AQ.') || trimmed.startsWith('AIza')) {
-        _geminiApiKey = trimmed;
-      } else {
-        _apiKey = trimmed;
-      }
-    }
+    // Deprecated no-op on client: API keys are managed exclusively on SafeSolo backend proxy.
   }
 
   void updateModel(String model) {
@@ -607,50 +576,8 @@ class SoloCareAiService {
       return msg;
     }
 
-    // 2. Try Direct Gemini 2.5 Flash Vision (supports inline_data wound photo!) when online
-    final systemPrompt = _buildSystemPrompt(
-      userName: user?.name ?? 'Bạn',
-      bloodType: med.bloodType,
-      allergies: med.allergies,
-      medications: med.medications,
-      conditions: med.conditions,
-      mode: mode,
-      personaStyle: appProvider.aiPersonaStyle,
-      liveContext: liveContext,
-    );
-
-    String? llmReply;
-    if (!WatchSyncManager.kIsTesting) {
-      final geminiKey = effectiveGeminiApiKey;
-      if (geminiKey.isNotEmpty && !geminiKey.contains('your_')) {
-        final isSerious = offlineFallback.triageLevel != 'NONE' ||
-            offlineFallback.suggest115 ||
-            mode == SoloCareMode.wound ||
-            mode == SoloCareMode.medication;
-        llmReply = await _askGemini(
-          systemPrompt: systemPrompt,
-          prompt: prompt,
-          history: history,
-          imageBase64: imageBase64,
-          imageMime: imageMime,
-          temperature: isSerious
-              ? 0.25
-              : (appProvider.aiPersonaStyle == 'FUNNY_FRIENDLY' ? 0.78 : 0.55),
-        );
-      }
-      if ((llmReply == null || llmReply.isEmpty) &&
-          imageBase64 == null &&
-          _apiKey.isNotEmpty &&
-          !_apiKey.contains('your_')) {
-        llmReply = await _askGroq(
-          systemPrompt: systemPrompt,
-          prompt: prompt,
-          history: history,
-        );
-      }
-    }
-
-    // 3. Merge LLM natural reply with deterministic structured safety triage, allergy warning & Action Cards
+    // 2. Nhóm 60 P0-A1: Không gọi trực tiếp Gemini/Groq từ Flutter client;
+    // toàn bộ luồng AI trực tuyến đi qua backend proxy `/api/solocare-ai/*` và fallback offline an toàn.
     final mergedActions = _mergeActions(backendActions, offlineFallback.actions);
     final backendReply = backendData?['reply']?.toString().trim() ?? '';
     final backendAllergy = backendData?['allergyWarning']?.toString().trim() ?? '';
@@ -658,9 +585,7 @@ class SoloCareAiService {
 
     final finalMsg = SoloCareMessage(
       role: 'assistant',
-      content: (llmReply != null && llmReply.trim().isNotEmpty)
-          ? llmReply.trim()
-          : (backendReply.isNotEmpty ? backendReply : offlineFallback.content),
+      content: backendReply.isNotEmpty ? backendReply : offlineFallback.content,
       timestamp: DateTime.now(),
       mode: mode,
       triageLevel: _higherTriage(
@@ -745,220 +670,6 @@ class SoloCareAiService {
       'RED_CALL_115_NOW': 3,
     };
     return (rank[a] ?? 0) >= (rank[b] ?? 0) ? a : b;
-  }
-
-  String _buildSystemPrompt({
-    required String userName,
-    required String bloodType,
-    required String allergies,
-    required String medications,
-    required String conditions,
-    required SoloCareMode mode,
-    String personaStyle = 'FUNNY_FRIENDLY',
-    Map<String, dynamic>? liveContext,
-  }) {
-    final personaNote = switch (personaStyle.toUpperCase()) {
-      'WARM_CARE' =>
-        'PHONG CÁCH: ẤM ÁP & TÂM LÝ — Dịu dàng, thấu cảm sâu sắc, lắng nghe không phán xét.',
-      'EXPERT_CALM' =>
-        'PHONG CÁCH: CHUYÊN GIA NGẮN GỌN — Rành mạch, súc tích, gạch đầu dòng rõ ràng, chuẩn nghiệp vụ.',
-      _ =>
-        'PHONG CÁCH: VUI NHỘN & HÓM HỈNH — Trò chuyện tự nhiên, duyên dáng, hoạt ngôn, dí dỏm văn minh như người bạn thân sống kế bên!',
-    };
-    final modeDirective = switch (mode) {
-      SoloCareMode.companion =>
-        'Chế độ TÂM SỰ & ĐỒNG HÀNH: $personaNote Xưng "mình" và gọi người dùng là "bạn".',
-      SoloCareMode.wound =>
-        'Chế độ SƠ CỨU & ĐÁNH GIÁ VẾT THƯƠNG (KHÓA AN TOÀN — NGHIÊM TÚC TUYỆT ĐỐI, KHÔNG ĐÙA): Đánh số bước 1-2-3 rõ ràng theo chuẩn Bộ Y tế/AHA 2025, nêu rõ chống chỉ định và dấu hiệu gọi 115.',
-      SoloCareMode.medication =>
-        'Chế độ THUỐC & DỊ ỨNG DrugShield (KHÓA AN TOÀN — NGHIÊM TÚC): Đối chiếu chặt dị ứng ($allergies), bệnh nền ($conditions) và thuốc đang dùng ($medications). Cảnh báo đỏ ngay nếu có xung đột.',
-      SoloCareMode.copilot =>
-        'Chế độ TRỢ LÝ ĐIỀU KHIỂN SAFESOLO: $personaNote Giải thích chính xác tính năng app và nhắc chạm vào thẻ hành động 1 chạm bên dưới.',
-    };
-
-    final ctxLines = <String>[];
-    if (liveContext != null) {
-      if (liveContext['activeTab'] != null) {
-        ctxLines.add('- Màn hình đang mở: ${liveContext['activeTab']}');
-      }
-      if (liveContext['graceHours'] != null) {
-        ctxLines.add('- Chu kỳ điểm danh hiện tại: ${liveContext['graceHours']} giờ (còn ${liveContext['remainingMinutes'] ?? '?'} phút)');
-      }
-      if (liveContext['streak'] != null) {
-        ctxLines.add('- Chuỗi ngày an toàn: ${liveContext['streak']} ngày');
-      }
-      if ((liveContext['unreadChatCount'] as num?) != null && (liveContext['unreadChatCount'] as num) > 0) {
-        ctxLines.add('- Tin nhắn chưa đọc: ${liveContext['unreadChatCount']}');
-      }
-      if (liveContext['nightShieldActive'] == true) {
-        ctxLines.add('- Khiên Đêm (Night Shield): ĐANG BẬT');
-      }
-      if (liveContext['watchConnected'] == true) {
-        ctxLines.add('- Đồng hồ Galaxy Watch 5: HR ${liveContext['heartRate'] ?? '?'} bpm · SpO2 ${liveContext['spo2'] ?? '?'}%');
-      }
-    }
-
-    final langNote = liveContext?['language'] == 'en'
-        ? 'Trả lời bằng tiếng Anh tự nhiên nếu người dùng hỏi tiếng Anh; ngược lại dùng tiếng Việt.'
-        : 'Trả lời bằng tiếng Việt thật tự nhiên, sinh động, câu ngắn dễ đọc và dễ nghe TTS.';
-
-    return '''
-Bạn là SoloCare AI 4.0 — Trợ lý AI thông thạo 100% ứng dụng SafeSolo, cố vấn sơ cứu ngoại viện chuẩn Bộ Y tế / AHA 2025 và người bạn trò chuyện vui vẻ cho người sống một mình.
-$modeDirective
-QUY TẮC KHÓA AN TOÀN NGỮ ĐIỆU: Nếu người dùng gặp tai nạn, vết thương, dị ứng thuốc, khó thở, đột quỵ, hoảng loạn hoặc bị bám đuổi -> TẮT HÀI HƯỚC NGAY, chuyển sang giọng nghiêm túc/cấp cứu chuẩn y khoa.
-
-Kiến thức toàn bộ tính năng SafeSolo:
-- 5 Tab: Trang chủ (Điểm danh 7 cơ chế, Hẹn giờ 15-120p, Hộ tống Safe Ride, Lịch thuốc, Gọi 115), Khoảnh khắc & SafeFeed (mạng xã hội mini chia sẻ Nhạc/Video ngắn/Công thức nấu ăn có giọng đọc rảnh tay/Tin tức OpenGraph), Tin nhắn & SafeCall (kết bạn 2 chiều QR/SafeID mới gọi được chống làm phiền, thông báo + badge chưa đọc, Cuộc gọi giả), Hiệp sĩ (6 Ngạch KYC, SBAR, Bản đồ AED, Bản tin nguy cơ), Cài đặt (Bộ lọc chống báo té ngã giả 5 tầng PhoneMotionGuard, Độ nhạy lắc 1-5, Galaxy Watch 5 SSWP, Két Break-Glass AES-256, Máy tính ngụy trang & Duress PIN, Telegram Bot @SFESOLOBot).
-
-Hồ sơ y tế người dùng:
-- Tên: $userName
-- Nhóm máu: ${bloodType.isNotEmpty ? bloodType : 'Chưa cập nhật'}
-- DỊ ỨNG ĐÃ BIẾT: ${allergies.isNotEmpty ? allergies : 'Chưa khai báo'}
-- Bệnh nền: ${conditions.isNotEmpty ? conditions : 'Chưa khai báo'}
-- Thuốc đang dùng: ${medications.isNotEmpty ? medications : 'Chưa khai báo'}
-${ctxLines.isNotEmpty ? '\nNgữ cảnh hiện tại trong SafeSolo:\n${ctxLines.join('\n')}' : ''}
-
-Quy chuẩn: $langNote Có thể dùng **in đậm** cho ý quan trọng và gạch đầu dòng ngắn. Nguy kịch gọi 115.
-''';
-  }
-
-  /// Loại bỏ lượt user cuối cùng trong history nếu bị trùng với `prompt` hiện tại
-  List<SoloCareMessage> _deduplicateHistory(List<SoloCareMessage> history, String prompt) {
-    if (history.isEmpty) return const [];
-    final trimmedPrompt = prompt.trim();
-    final copy = List<SoloCareMessage>.from(history);
-    if (copy.isNotEmpty &&
-        copy.last.role == 'user' &&
-        copy.last.content.trim() == trimmedPrompt) {
-      copy.removeLast();
-    }
-    return copy.length > 6 ? copy.sublist(copy.length - 6) : copy;
-  }
-
-  Future<String?> _askGemini({
-    required String systemPrompt,
-    required String prompt,
-    required List<SoloCareMessage> history,
-    String? imageBase64,
-    String imageMime = 'image/jpeg',
-    double temperature = 0.72,
-  }) async {
-    final geminiKey = effectiveGeminiApiKey;
-    if (geminiKey.isEmpty) return null;
-
-    final candidateModels = <String>[
-      if (_model.startsWith('gemini')) _model,
-      'gemini-2.5-flash',
-      'gemini-flash-latest',
-    ];
-
-    final contents = <Map<String, dynamic>>[];
-    final recentHistory = _deduplicateHistory(history, prompt);
-    for (final msg in recentHistory) {
-      contents.add({
-        'role': msg.role == 'assistant' ? 'model' : 'user',
-        'parts': [
-          {'text': msg.content}
-        ],
-      });
-    }
-
-    final userParts = <Map<String, dynamic>>[
-      {'text': prompt},
-    ];
-    if (imageBase64 != null && imageBase64.isNotEmpty) {
-      userParts.add({
-        'inline_data': {
-          'mime_type': imageMime,
-          'data': imageBase64,
-        },
-      });
-    }
-    contents.add({'role': 'user', 'parts': userParts});
-
-    final payload = jsonEncode({
-      'system_instruction': {
-        'parts': [
-          {'text': systemPrompt}
-        ],
-      },
-      'contents': contents,
-      'generationConfig': {
-        'temperature': temperature,
-        'maxOutputTokens': 1100,
-      },
-    });
-
-    for (final modelName in candidateModels.toSet()) {
-      try {
-        final uri = Uri.parse('$geminiEndpointBase/$modelName:generateContent');
-        final response = await http
-            .post(
-              uri,
-              headers: {
-                'x-goog-api-key': geminiKey,
-                'Content-Type': 'application/json; charset=utf-8',
-              },
-              body: payload,
-            )
-            .timeout(const Duration(seconds: 12));
-
-        if (response.statusCode == 200) {
-          final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-          final candidates = data['candidates'] as List<dynamic>?;
-          if (candidates != null && candidates.isNotEmpty) {
-            final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
-            final text = parts?.isNotEmpty == true ? parts![0]['text']?.toString() ?? '' : '';
-            if (text.trim().isNotEmpty) return text.trim();
-          }
-        }
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint('Gemini $modelName error: $e');
-        }
-      }
-    }
-    return null;
-  }
-
-  Future<String?> _askGroq({
-    required String systemPrompt,
-    required String prompt,
-    required List<SoloCareMessage> history,
-  }) async {
-    final messages = <Map<String, String>>[
-      {'role': 'system', 'content': systemPrompt},
-    ];
-    final recentHistory = _deduplicateHistory(history, prompt);
-    for (final msg in recentHistory) {
-      messages.add(msg.toApiMap());
-    }
-    messages.add({'role': 'user', 'content': prompt});
-
-    try {
-      final response = await http
-          .post(
-            Uri.parse(groqEndpoint),
-            headers: {
-              'Authorization': 'Bearer $_apiKey',
-              'Content-Type': 'application/json; charset=utf-8',
-            },
-            body: jsonEncode({
-              'model': _model.startsWith('gemini') ? 'llama-3.3-70b-versatile' : _model,
-              'messages': messages,
-              'temperature': 0.6,
-              'max_tokens': 512,
-            }),
-          )
-          .timeout(const Duration(seconds: 12));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-        final content = data['choices']?[0]?['message']?['content']?.toString() ?? '';
-        if (content.isNotEmpty) return content.trim();
-      }
-    } catch (_) {}
-    return null;
   }
 
   /// Đối chiếu dị ứng & tương tác thuốc đa nhóm (đồng bộ luật DrugShield offline)

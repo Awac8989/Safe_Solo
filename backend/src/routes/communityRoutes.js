@@ -75,6 +75,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const storageService = require('../services/storageService');
+const { signMediaPath } = require('../lib/mediaUrlSigner');
 const { validateUploadedFileMagic, removeFileQuietly } = require('../lib/fileMagicValidator');
 
 const accidentUploadDir = path.join(__dirname, '../../uploads/accidents');
@@ -160,19 +161,24 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
 
     const report = await hazardService.createHazard(req.user.id, payload);
 
+    const reportObj = report.toObject ? report.toObject() : { ...report };
+    if (reportObj.timemarkPhotoUrl) {
+      reportObj.timemarkPhotoUrl = signMediaPath(reportObj.timemarkPhotoUrl);
+    }
+
     // Bắn socket realtime đến WebAdmin
     const { getIo } = require('../sockets/socketServer');
     const io = getIo();
     if (io) {
       io.emit('admin:accident_reported', {
-        accident: report.toObject ? report.toObject() : report,
+        accident: reportObj,
       });
       io.emit('community:hazard_created', {
-        hazard: report.toObject ? report.toObject() : report,
+        hazard: reportObj,
       });
     }
 
-    res.status(201).json({ success: true, data: report });
+    res.status(201).json({ success: true, data: reportObj });
   } catch (err) {
     next(err);
   }

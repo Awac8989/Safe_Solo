@@ -10,6 +10,8 @@ const PRIVATE_UPLOAD_PREFIXES = [
   'chat-videos/',
   'evidence/',
   'blackbox/',
+  'wounds/',
+  'accidents/',
 ];
 
 const BLOCKED_ACTIVE_EXTENSIONS = new Set([

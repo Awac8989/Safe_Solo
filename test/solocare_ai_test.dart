@@ -17,10 +17,9 @@ void main() {
   group('SoloCareAiService Unit Tests', () {
     final service = SoloCareAiService.instance;
 
-    test('default configuration has valid API key and model', () {
+    test('default configuration uses backend proxy with zero embedded client secrets', () {
       expect(service.currentModel, contains('gemini'));
-      expect(service.effectiveGeminiApiKey.startsWith('AQ.'), isTrue);
-      expect(SoloCareAiService.defaultApiKey.startsWith('gsk_'), isTrue);
+      expect(service.effectiveGeminiApiKey, isEmpty);
     });
 
     test('updateApiKey and updateModel modify service configuration', () {

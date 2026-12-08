@@ -95,11 +95,17 @@ class FallFusionEngine extends ChangeNotifier {
     _clock = clock;
   }
 
-  static const double defaultImpactThresholdG = 2.5;
+  static const double defaultImpactThresholdG = 2.6;
   static const int defaultStillnessWindowMs = 4000;
   static const int defaultCountdownSeconds = 15;
   static const int defaultSoftSlumpStillnessMs = 12000;
   static const int recoveryWalkStepsThreshold = 5;
+
+  /// Khoảng cách góc ngắn nhất giữa 2 góc Euler (độ), tránh báo giả qua biên ±180°.
+  static double shortestAngleDeltaDeg(double a, double b) {
+    final diff = (a - b).abs() % 360.0;
+    return diff > 180.0 ? 360.0 - diff : diff;
+  }
 
   FallSensitivityProfile _sensitivityProfile = FallSensitivityProfile.standard;
   double impactThresholdG = defaultImpactThresholdG;
@@ -380,8 +386,8 @@ class FallFusionEngine extends ChangeNotifier {
 
     if (_phase == FallFusionPhase.stillnessOffBodyCheck) {
       final delta = math.max(
-        (_currentPitchDeg - _preImpactPitchDeg).abs(),
-        (_currentRollDeg - _preImpactRollDeg).abs(),
+        shortestAngleDeltaDeg(_currentPitchDeg, _preImpactPitchDeg),
+        shortestAngleDeltaDeg(_currentRollDeg, _preImpactRollDeg),
       );
       if (delta > _orientationDeltaDeg) {
         _orientationDeltaDeg = double.parse(delta.toStringAsFixed(1));
@@ -446,8 +452,8 @@ class FallFusionEngine extends ChangeNotifier {
           now.difference(_freeFallSeenAt!).inMilliseconds <= 950;
       final orientDelta = _hasOrientationSamples
           ? math.max(
-              (_currentPitchDeg - _preImpactPitchDeg).abs(),
-              (_currentRollDeg - _preImpactRollDeg).abs(),
+              shortestAngleDeltaDeg(_currentPitchDeg, _preImpactPitchDeg),
+              shortestAngleDeltaDeg(_currentRollDeg, _preImpactRollDeg),
             )
           : 0.0;
       final hasBaroDrop = _hasBarometerSamples && _baroAltitudeDeltaM <= -0.40;

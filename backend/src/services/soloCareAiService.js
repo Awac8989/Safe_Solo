@@ -10,6 +10,7 @@ const SoloCareChatLog = require('../models/SoloCareChatLog');
 const SoloCareMemory = require('../models/SoloCareMemory');
 const { decryptMedicalPayload } = require('../lib/medicalProfileCodec');
 const { haversineKm } = require('../lib/utils');
+const { signMediaPath } = require('../lib/mediaUrlSigner');
 const storageService = require('./storageService');
 const {
   retrieveKnowledge,
@@ -1952,7 +1953,7 @@ class SoloCareAiService {
       userMessage: userTurn,
       assistantMessage: assistantTurn,
       reply: finalReply,
-      imageUrl: savedImageUrl,
+      imageUrl: savedImageUrl ? signMediaPath(savedImageUrl) : null,
       usedLlm: Boolean(llmJson),
       triageLevel: finalTriage,
       triageTitle: finalTriageTitle,
@@ -1987,7 +1988,9 @@ class SoloCareAiService {
       .sort({ createdAt: -1 })
       .limit(safeLimit)
       .lean();
-    return rows.reverse();
+    return rows.reverse().map((row) =>
+      row && row.imageUrl ? { ...row, imageUrl: signMediaPath(row.imageUrl) } : row,
+    );
   }
 
   async clearHistory(userId) {

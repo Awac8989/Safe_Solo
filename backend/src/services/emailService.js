@@ -41,34 +41,43 @@ class EmailService {
   async sendMail({ to, subject, html, text, meta = {} }) {
     this.reloadConfig();
 
-    const recipientList = (Array.isArray(to) ? to : [to])
+    const rawRecipientList = (Array.isArray(to) ? to : [to])
       .map((x) => String(x || '').trim())
       .filter(Boolean);
-    const recipientStr = recipientList.join(',');
+    let recipientList = rawRecipientList;
 
-    // Cổng tường lửa Duress: chặn gửi về chính hộp thư nạn nhân khi bị khống chế
+    // Cổng tường lửa Duress (Nhóm 60 P0-A2): Lọc LOẠI BỎ mọi địa chỉ hộp thư nạn nhân đang bị khống chế
+    // kể cả khi mảng `to` chứa cả người bảo hộ lẫn nạn nhân!
     if (meta.covert && meta.victimEmail) {
-      const blockedCheck = recipientList.filter(
-        (addr) =>
-          !communicationHubService.enforceDuressPolicy({
-            covert: true,
-            channel: 'GMAIL',
-            recipientTarget: addr,
-            victimEmail: meta.victimEmail,
-          }).allowed,
-      );
-      if (blockedCheck.length > 0 && blockedCheck.length === recipientList.length) {
+      const blockedRecipients = [];
+      const allowedRecipients = [];
+      for (const addr of rawRecipientList) {
+        const check = communicationHubService.enforceDuressPolicy({
+          covert: true,
+          channel: 'GMAIL',
+          recipientTarget: addr,
+          victimEmail: meta.victimEmail,
+        });
+        if (check.allowed) {
+          allowedRecipients.push(addr);
+        } else {
+          blockedRecipients.push(addr);
+        }
+      }
+      if (blockedRecipients.length > 0) {
         await communicationHubService.recordCommunicationLog({
           channel: 'GMAIL',
           direction: 'OUTBOUND',
           templateType: meta.templateType || 'SOS_DURESS_COVERT',
           recipientRole: meta.recipientRole || 'GUARDIAN',
-          recipientTarget: recipientStr,
+          recipientTarget: blockedRecipients.join(','),
           incidentId: meta.incidentId || null,
           subjectOrPreview: subject,
           status: 'BLOCKED_BY_DURESS',
           errorMessage: 'Tường lửa Duress chặn gửi email vào hộp thư nạn nhân đang bị khống chế.',
         });
+      }
+      if (allowedRecipients.length === 0) {
         return {
           success: false,
           blockedByDuress: true,
@@ -76,11 +85,15 @@ class EmailService {
           recipient: to,
         };
       }
+      recipientList = allowedRecipients;
     }
+
+    const effectiveTo = Array.isArray(to) ? recipientList : recipientList.join(',');
+    const recipientStr = recipientList.join(',');
 
     const mailOptions = {
       from: this.from,
-      to,
+      to: effectiveTo,
       subject,
       text: text || String(html || '').replace(/<[^>]+>/g, ''),
       html,
@@ -88,7 +101,7 @@ class EmailService {
 
     // Ghi nhận vào outbox nội bộ (tương thích ngược)
     const outboxItem = {
-      to,
+      to: effectiveTo,
       subject,
       timestamp: new Date().toISOString(),
       preview: text || subject,
@@ -102,7 +115,7 @@ class EmailService {
         return {
           success: true,
           mode: 'test-sink',
-          recipient: to,
+          recipient: effectiveTo,
           message: 'Test sink email captured without external SMTP dispatch.',
           outboxItem,
         };
@@ -117,7 +130,7 @@ class EmailService {
             success: true,
             mode: 'gmail-live',
             messageId: info.messageId,
-            recipient: to,
+            recipient: effectiveTo,
           };
         } catch (error) {
           console.error(`[EmailService] Lỗi khi gửi qua Gmail SMTP: ${error.message}`);
@@ -125,7 +138,7 @@ class EmailService {
             success: false,
             mode: 'gmail-error-fallback',
             error: error.message,
-            recipient: to,
+            recipient: effectiveTo,
             outboxItem,
           };
         }
@@ -135,7 +148,7 @@ class EmailService {
       return {
         success: true,
         mode: 'sandbox-simulated',
-        recipient: to,
+        recipient: effectiveTo,
         message: 'Email đã được ghi nhận trong hệ thống SafeSolo Outbox.',
         outboxItem,
       };
@@ -156,7 +169,7 @@ class EmailService {
       dedupKey: meta.dedupKey || null,
       dedupWindowMs: meta.dedupWindowMs || 30000,
       maxRetries: meta.maxRetries ?? 2,
-      payloadSnapshot: { to, subject, html, text, meta: { ...meta, skipHubLogging: true } },
+      payloadSnapshot: { to: effectiveTo, subject, html, text, meta: { ...meta, skipHubLogging: true } },
       metadata: {
         covert: Boolean(meta.covert),
         hasAckButtons: Boolean(meta.hasAckButtons),

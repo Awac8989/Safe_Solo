@@ -5,17 +5,12 @@ const RescueIncident = require('../models/RescueIncident');
 const VolunteerResponse = require('../models/VolunteerResponse');
 const User = require('../models/User');
 const { haversineKm } = require('../lib/utils');
+const { getHeroZeroTrustSecret } = require('../config/securityEnv');
 const mlRuntime = require('../ml/mlRuntime');
 
 // ============================================================================
-// NHÓM 35 — ĐỘNG CƠ PHÒNG CHỐNG KẺ GIAN 2 CHIỀU & AN NINH ZERO-TRUST
+// NHÓM 35 + NHÓM 60 (P0-A9) — ĐỘNG CƠ PHÒNG CHỐNG KẺ GIAN 2 CHIỀU & ZERO-TRUST
 // ============================================================================
-
-const ZERO_TRUST_SECRET =
-  process.env.HERO_ZERO_TRUST_SECRET ||
-  process.env.SBAR_HMAC_SECRET ||
-  process.env.JWT_SECRET ||
-  'safesolo-zero-trust-v35';
 
 const PII_REDACTION_DELAY_MS = Number(process.env.HERO_PII_REDACT_MS || 15 * 60 * 1000);
 
@@ -23,7 +18,7 @@ function hashSensitiveIdentifier(value) {
   const clean = String(value || '').replace(/\s+/g, '').trim();
   if (!clean) return null;
   return crypto
-    .createHmac('sha256', ZERO_TRUST_SECRET)
+    .createHmac('sha256', getHeroZeroTrustSecret())
     .update(clean.toUpperCase())
     .digest('hex');
 }
@@ -124,25 +119,31 @@ async function screenKycSubmission({
     }
   }
 
-  // 4. Kiểm tra Live Challenge Selfie (nếu người dùng đã khởi tạo phiên challenge)
+  // 4. Kiểm tra Live Challenge Selfie (Nhóm 60 P0-A9: khóa bypass khi đã có active challenge nhưng bỏ trống mã)
   let challengeValid = false;
   const challengeFlags = [];
   const activeChallenge = existingDoc?.livenessChallenge;
-  if (submittedChallengeCode && activeChallenge?.code) {
-    const matches = String(submittedChallengeCode).trim().toUpperCase() === String(activeChallenge.code).toUpperCase();
-    const notExpired = !activeChallenge.expiresAt || new Date(activeChallenge.expiresAt).getTime() >= Date.now();
-    if (!matches) {
-      challengeFlags.push('CHALLENGE_CODE_MISMATCH');
-    } else if (!notExpired) {
-      const err = new Error('Mã Live Challenge Selfie đã hết hạn 15 phút. Vui lòng tạo mã mới và chụp lại ảnh.');
-      err.statusCode = 400;
-      err.code = 'CHALLENGE_EXPIRED';
-      throw err;
+  if (activeChallenge?.code) {
+    if (!submittedChallengeCode || !String(submittedChallengeCode).trim()) {
+      challengeValid = false;
+      challengeFlags.push('MISSING_CHALLENGE_CODE');
     } else {
-      challengeValid = true;
+      const matches = String(submittedChallengeCode).trim().toUpperCase() === String(activeChallenge.code).toUpperCase();
+      const notExpired = !activeChallenge.expiresAt || new Date(activeChallenge.expiresAt).getTime() >= Date.now();
+      if (!matches) {
+        challengeFlags.push('CHALLENGE_CODE_MISMATCH');
+      } else if (!notExpired) {
+        const err = new Error('Mã Live Challenge Selfie đã hết hạn 15 phút. Vui lòng tạo mã mới và chụp lại ảnh.');
+        err.statusCode = 400;
+        err.code = 'CHALLENGE_EXPIRED';
+        throw err;
+      } else {
+        challengeValid = true;
+      }
     }
   } else if (selfieHash) {
     challengeValid = true;
+    challengeFlags.push('NO_LIVENESS_CHALLENGE_ISSUED');
   } else {
     challengeFlags.push('MISSING_LIVE_SELFIE');
   }
@@ -367,7 +368,7 @@ function generateHandshakeQrToken({ incidentId, volunteerId, handshakeCode, ttlM
   const expTs = expiresAt.getTime();
   const payload = `${String(incidentId)}|${String(volunteerId)}|${String(handshakeCode)}|${expTs}`;
   const sig = crypto
-    .createHmac('sha256', ZERO_TRUST_SECRET)
+    .createHmac('sha256', getHeroZeroTrustSecret())
     .update(payload)
     .digest('hex')
     .slice(0, 24);
@@ -388,7 +389,7 @@ function verifyHandshakeQrToken({ qrToken, incidentId, volunteerId, handshakeCod
   }
   const payload = `${String(incidentId)}|${String(volunteerId)}|${String(handshakeCode)}|${expTs}`;
   const expectedSig = crypto
-    .createHmac('sha256', ZERO_TRUST_SECRET)
+    .createHmac('sha256', getHeroZeroTrustSecret())
     .update(payload)
     .digest('hex')
     .slice(0, 24);
