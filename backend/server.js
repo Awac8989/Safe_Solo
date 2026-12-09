@@ -7,8 +7,8 @@ const { execSync } = require('child_process');
 const { createServer } = require('http');
 const cors = require('cors');
 const path = require('path');
-const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
+const { createGlobalRateLimiter } = require('./src/middleware/globalRateLimiter');
 
 const mongoose = require('mongoose');
 const { initializeSocket } = require('./src/sockets/socketServer');
@@ -38,19 +38,7 @@ const io = initializeSocket(server);
 app.set('io', io);
 const port = process.env.PORT || 4000;
 
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: process.env.NODE_ENV === 'production' ? 300 : 5000,
-  skip: (req) =>
-    req.path.startsWith('/api/watch') ||
-    req.path.startsWith('/watch') ||
-    req.path.startsWith('/api/admin') ||
-    req.path.includes('/health'),
-  message: {
-    success: false,
-    error: 'Too many requests from this IP, please try again later.',
-  },
-});
+const limiter = createGlobalRateLimiter();
 
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
@@ -115,7 +103,7 @@ function resolveBuildSha() {
       .toString()
       .trim();
     if (gitSha) return gitSha;
-  } catch (_) {}
+  } catch (_) { }
   return 'unknown';
 }
 
@@ -188,11 +176,11 @@ app.use(errorHandler);
 async function shutdownGracefully(signal) {
   console.log(`${signal} received, shutting down gracefully`);
   server.close(async () => {
-    await database.$disconnect().catch(() => {});
+    await database.$disconnect().catch(() => { });
     process.exit(0);
   });
   setTimeout(async () => {
-    await database.$disconnect().catch(() => {});
+    await database.$disconnect().catch(() => { });
     process.exit(0);
   }, 8000).unref();
 }

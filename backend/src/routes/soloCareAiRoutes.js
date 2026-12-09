@@ -11,7 +11,9 @@ const ALLOWED_PERSONAS = new Set(['FUNNY_FRIENDLY', 'WARM_CARE', 'EXPERT_CALM'])
 
 const aiChatRateLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
-  max: process.env.NODE_ENV === 'production' ? 30 : 200,
+  max: process.env.NODE_ENV === 'production'
+    ? Number(process.env.SOLOCARE_AI_RATE_LIMIT_MAX || 120)
+    : 200,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => (req.user?.id ? `solocare:${req.user.id}` : ipKeyGenerator(req.ip || '127.0.0.1')),

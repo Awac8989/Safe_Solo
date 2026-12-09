@@ -1618,7 +1618,10 @@ class SoloCareAiService {
         signal: controller.signal,
       });
       clearTimeout(timer);
-      if (!resp.ok) return null;
+      if (!resp.ok) {
+        console.warn(`[SoloCareAI] Gemini API HTTP ${resp.status} (model=${model}) -> using local clinical/RAG fallback`);
+        return null;
+      }
       const data = await resp.json();
       const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
       if (!rawText) return null;
