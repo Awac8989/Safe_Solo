@@ -204,6 +204,7 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             override fun run() {
                 if (!isRunning) return
                 try {
+                    syncPeriodicBackgroundVitals()
                     WatchDirectCloudRelay.flushPending(applicationContext)
                     WatchDirectCloudRelay.pollPendingCommands(applicationContext)
                 } catch (_: Exception) {}
@@ -211,7 +212,88 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
             }
         }
         cloudPollRunnable = r
-        handler.postDelayed(r, 15_000L)
+        handler.postDelayed(r, 10_000L)
+    }
+
+    /**
+     * Đẩy nhịp sinh tồn nền (30s/lần) sang cả Bluetooth DataLayer lẫn Cloud Azure khi đã ghép / có X-Watch-Token.
+     * Hoạt động cả khi màn hình Watch tắt hoặc đang tháo sạc (không đánh thức thêm cảm biến PPG khi off-wrist).
+     */
+    private fun syncPeriodicBackgroundVitals() {
+        val snap = WatchNativeBridgeBus.readSnapshot(applicationContext)
+        val resolvedDev = snap.optString("deviceId", "").trim()
+        if (resolvedDev.isEmpty()) return
+
+        val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val bat = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 1..100 }
+            ?: snap.optInt("battery", 0).coerceAtLeast(0)
+        if (bat > 0) {
+            WatchNativeBridgeBus.saveVitalsSnapshot(context = applicationContext, battery = bat)
+        }
+        val hrVal = if (isOffWrist) 0 else (if (lastHr > 0) lastHr else snap.optInt("heartRate", 0))
+        val spo2Val = if (isOffWrist) 0 else snap.optInt("spO2", 0)
+        val stepsVal = maxOf(lastSteps, snap.optInt("steps", 0))
+        val hrvVal = snap.optDouble("hrvRmssdMs", 0.0)
+        val stressVal = snap.optInt("stressScore", 0)
+        val skinTempVal = if (latestSkinTempC > 20.0) latestSkinTempC else snap.optDouble("skinTempC", 0.0)
+        val hpaVal = if (latestPressureHpa > 0.0) latestPressureHpa else snap.optDouble("pressureHpa", 0.0)
+        val irregularVal = snap.optBoolean("irregularRhythm", false)
+        val pairedUid = snap.optString("pairedUserId", "").trim()
+
+        WearDataLayerHelper.syncVitalsDataItem(
+            context = applicationContext,
+            deviceId = resolvedDev,
+            heartRate = hrVal,
+            spO2 = spo2Val,
+            battery = bat,
+            steps = stepsVal,
+            isOffWrist = isOffWrist,
+            svmG = latestSvmG,
+            fusionPhase = fusionPhase,
+            hrvRmssdMs = hrvVal,
+            stressScore = stressVal,
+            skinTempC = skinTempVal,
+            pressureHpa = hpaVal,
+            irregularRhythm = irregularVal
+        )
+
+        val hasToken = WatchNativeBridgeBus.getWatchAuthToken(applicationContext).isNotEmpty()
+        val isPaired = snap.optBoolean("isPaired", false) || hasToken
+        if (!isPaired) return
+
+        val vitalsBody = JSONObject().apply {
+            put("deviceId", resolvedDev)
+            if (pairedUid.isNotEmpty()) put("userId", pairedUid)
+            put("heartRate", hrVal)
+            put("spO2", spo2Val)
+            put("battery", bat)
+            put("steps", stepsVal)
+            put("isOffWrist", isOffWrist)
+            put("svmG", (latestSvmG * 100).toInt() / 100.0)
+            put("fusionPhase", fusionPhase)
+            if (hrvVal > 0.0) put("hrvRmssdMs", hrvVal)
+            if (stressVal > 0) put("stressScore", stressVal)
+            if (skinTempVal > 20.0) put("skinTempC", (skinTempVal * 10).toInt() / 10.0)
+            if (hpaVal > 0.0) put("pressureHpa", (hpaVal * 10).toInt() / 10.0)
+            put("irregularRhythmSuspected", irregularVal)
+        }
+
+        val packet = JSONObject().apply {
+            put("protocol", "SAFESOLO_WATCH_V1")
+            put("messageId", "bg_vitals_${System.currentTimeMillis()}")
+            put("timestamp", java.time.Instant.now().toString())
+            put("sender", "watch")
+            put("type", "telemetry")
+            put("action", "VITALS_UPDATE")
+            put("payload", vitalsBody)
+        }
+
+        // Gửi tức thời qua Bluetooth DataLayer (nếu có Phone cạnh bên)
+        WearDataLayerHelper.sendPacket(applicationContext, WearDataLayerHelper.PATH_PACKET, packet.toString())
+        // Đồng thời đẩy trực tiếp /watch/vitals lên Azure nếu đã có X-Watch-Token (để mọi máy cùng tài khoản nhận live)
+        if (hasToken) {
+            WatchDirectCloudRelay.sendVitalsDirectIfTokenReady(applicationContext, vitalsBody.toString())
+        }
     }
 
     private fun applyAccelSamplingRate() {
@@ -987,7 +1069,12 @@ class WatchSensorForegroundService : Service(), SensorEventListener {
                 steps = lastSteps,
                 isOffWrist = isOffWrist,
                 svmG = latestSvmG,
-                fusionPhase = fusionPhase
+                fusionPhase = fusionPhase,
+                hrvRmssdMs = snap.optDouble("hrvRmssdMs", 0.0),
+                stressScore = snap.optInt("stressScore", 0),
+                skinTempC = if (latestSkinTempC > 20.0) latestSkinTempC else snap.optDouble("skinTempC", 0.0),
+                pressureHpa = if (latestPressureHpa > 0.0) latestPressureHpa else snap.optDouble("pressureHpa", 0.0),
+                irregularRhythm = snap.optBoolean("irregularRhythm", false)
             )
             WatchDirectCloudRelay.flushPending(applicationContext)
         }

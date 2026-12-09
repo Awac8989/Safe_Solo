@@ -8,6 +8,7 @@ import 'package:pedometer/pedometer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants.dart';
+import 'api_service.dart';
 
 class DailyStepRecord {
   final String date; // yyyy-MM-dd
@@ -563,6 +564,15 @@ class PedometerService extends ChangeNotifier {
     });
   }
 
+  Map<String, String> get _stepApiHeaders {
+    final token = ApiService.currentAuthToken;
+    return {
+      'Content-Type': 'application/json',
+      'x-api-key': 'android-app-key-abc',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
   Future<void> syncDailyStepsToCloud(String userId) async {
     if (userId.isEmpty) return;
     _activeUserId = userId;
@@ -571,7 +581,7 @@ class PedometerService extends ChangeNotifier {
       await http
           .put(
             uri,
-            headers: const {'Content-Type': 'application/json'},
+            headers: _stepApiHeaders,
             body: jsonEncode({
               'dayKey': _dayKey,
               'steps': steps,
@@ -595,7 +605,7 @@ class PedometerService extends ChangeNotifier {
     _activeUserId = userId;
     try {
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/daily-steps');
-      final res = await http.get(uri).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: _stepApiHeaders).timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final json = jsonDecode(res.body) as Map<String, dynamic>;
         final data = (json['data'] as Map?)?.cast<String, dynamic>() ?? json;

@@ -66,6 +66,7 @@ class WatchHardwareSensorService extends ChangeNotifier {
   bool _isOffWrist = false;
   DateTime? _lastReadingTime;
   bool _backgroundSensorServiceStarted = false;
+  bool _initialized = false;
   double _compassHeadingDeg = 0.0;
   final StreamController<double> _rotaryScrollController = StreamController<double>.broadcast();
   final StreamController<DateTime> _doubleTwistController = StreamController<DateTime>.broadcast();
@@ -102,6 +103,11 @@ class WatchHardwareSensorService extends ChangeNotifier {
       _sensorState = BioActiveSensorState.unavailable;
       return;
     }
+    if (_initialized) {
+      await WatchSyncManager.instance.refreshWearConnectedNodes();
+      return;
+    }
+    _initialized = true;
 
     try {
       // 1. Lấy thông tin phần cứng thiết bị
@@ -149,6 +155,9 @@ class WatchHardwareSensorService extends ChangeNotifier {
               isPaired: isPaired,
               nextDeadline: nextDeadline,
             ),
+        nativeTokenSaver: saveNativeWatchAuthToken,
+        nativeTokenReader: getNativeWatchAuthToken,
+        wearConfigSync: syncWearServerConfig,
       );
       WatchSyncManager.instance.setNativeSensitivityPersister((code) async {
         final profile = code == 'ELDERLY_HIGH'
@@ -178,11 +187,58 @@ class WatchHardwareSensorService extends ChangeNotifier {
       _startSensorStream();
       // Kiểm tra các Wear Node Bluetooth đã ghép sẵn
       await WatchSyncManager.instance.refreshWearConnectedNodes();
+      if (_isWatchDevice) {
+        final nativeToken = await getNativeWatchAuthToken();
+        if (nativeToken != null &&
+            nativeToken.isNotEmpty &&
+            (WatchSyncManager.instance.watchAuthToken == null ||
+                WatchSyncManager.instance.watchAuthToken!.isEmpty)) {
+          WatchSyncManager.instance.setWatchAuthToken(nativeToken);
+        }
+      }
     } catch (e) {
+      _initialized = false;
       debugPrint('[WatchHardwareSensorService] Thiết bị không hỗ trợ Native SensorChannel: $e');
       _isHardwareAvailable = false;
       _sensorState = BioActiveSensorState.unavailable;
     }
+  }
+
+  Future<void> saveNativeWatchAuthToken(String? token) async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('saveWatchAuthToken', {
+        'token': token ?? '',
+      });
+    } catch (_) {}
+  }
+
+  Future<String?> getNativeWatchAuthToken() async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return null;
+    try {
+      final raw = await _methodChannel.invokeMethod<String>('getWatchAuthToken');
+      final clean = raw?.trim();
+      return (clean != null && clean.isNotEmpty) ? clean : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> syncWearServerConfig({
+    required String backendBaseUrl,
+    String? watchAuthToken,
+    String? deviceId,
+    String? userId,
+  }) async {
+    if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('syncWearServerConfig', {
+        'backendBaseUrl': backendBaseUrl,
+        if (watchAuthToken != null && watchAuthToken.isNotEmpty) 'watchAuthToken': watchAuthToken,
+        if (deviceId != null && deviceId.isNotEmpty) 'deviceId': deviceId,
+        if (userId != null && userId.isNotEmpty) 'userId': userId,
+      });
+    } catch (_) {}
   }
 
   /// Quét danh sách cảm biến phần cứng thật trên máy Watch 5 (không giả lập)
@@ -316,6 +372,8 @@ class WatchHardwareSensorService extends ChangeNotifier {
   }) async {
     if (WatchSyncManager.kIsTesting || kIsWeb || !Platform.isAndroid) return;
     try {
+      final guardian = SoloHealthGuardianService.instance;
+      final stroke = StrokeDefenseService.instance;
       await _methodChannel.invokeMethod('syncWatchSnapshotToTile', {
         if (_heartRate != null) 'heartRate': _heartRate,
         if (_spO2 != null) 'spO2': _spO2,
@@ -324,6 +382,11 @@ class WatchHardwareSensorService extends ChangeNotifier {
         'isOffWrist': _isOffWrist,
         'svmG': FallFusionEngine.instance.currentSvmG,
         'fusionPhase': FallFusionEngine.instance.phaseApiCode,
+        if (stroke.rmssdMs > 0) 'hrvRmssdMs': stroke.rmssdMs,
+        if (stroke.stressScore > 0) 'stressScore': stroke.stressScore,
+        if (guardian.skinTempC != null) 'skinTempC': guardian.skinTempC,
+        if (guardian.pressureHpa > 0) 'pressureHpa': guardian.pressureHpa,
+        'irregularRhythm': stroke.isAfibDetected,
         if (deviceId != null) 'deviceId': deviceId,
         if (pairedUserId != null) 'pairedUserId': pairedUserId,
         if (userName != null) 'userName': userName,
@@ -569,6 +632,9 @@ class WatchHardwareSensorService extends ChangeNotifier {
       case 'WEAR_MESSAGE':
       case 'WEAR_TILE_ACTION':
       case 'WEAR_LAUNCH_ACTION':
+      case 'AUTO_HANDSHAKE_RECEIVED':
+      case 'WATCH_AUTH_REFRESH_REQUIRED':
+      case 'WATCH_AUTH_TOKEN_SYNCED':
         WatchSyncManager.instance.handleNativeWearBridgeEvent(map);
         break;
     }

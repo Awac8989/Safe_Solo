@@ -8,10 +8,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants.dart';
 import '../models/watch_protocol.dart';
+import 'api_service.dart';
 import 'fall_fusion_engine.dart';
 import 'blackbox_service.dart';
 import 'pedometer_service.dart';
 import 'solo_health_guardian_service.dart';
+import 'stroke_defense_service.dart';
 import 'watch_cpr_dsp_engine.dart';
 import 'wear_os_service.dart';
 
@@ -35,12 +37,35 @@ class WatchSyncManager extends ChangeNotifier {
   static const String _storagePairingCodeKey = 'safesolo_watch_pairing_code';
   static const String _storageUserIdKey = 'safesolo_watch_user_id';
   static const String _storageWatchAuthTokenKey = 'safesolo_watch_auth_token';
+  static const String _storageClaimSecretKey = 'safesolo_watch_claim_secret';
 
-  final _client = http.Client();
+  http.Client _client = http.Client();
+  bool _hasTestClient = false;
   String? _watchAuthToken;
   String? _authBearerToken;
+  String? _pairingClaimSecret;
+  DateTime? _lastTokenRotateAt;
+  DateTime? _lastAuthRefreshReqAt;
+
+  @visibleForTesting
+  void setHttpClientForTest(http.Client? client) {
+    if (client != null) {
+      _client = client;
+      _hasTestClient = true;
+    } else {
+      _client = http.Client();
+      _hasTestClient = false;
+    }
+  }
+
+  bool get _networkEnabled => !kIsTesting || _hasTestClient;
 
   String? get watchAuthToken => _watchAuthToken;
+  String? get _effectiveBearerToken =>
+      (_authBearerToken != null && _authBearerToken!.isNotEmpty)
+          ? _authBearerToken
+          : ApiService.currentAuthToken;
+  String? get authBearerToken => _effectiveBearerToken;
 
   void setAuthBearerToken(String? token) {
     final clean = token?.trim();
@@ -51,16 +76,243 @@ class WatchSyncManager extends ChangeNotifier {
     final clean = token?.trim();
     _watchAuthToken = (clean != null && clean.isNotEmpty) ? clean : null;
     _savePersistedState();
+    unawaited(_nativeTokenSaver?.call(_watchAuthToken));
   }
 
-  Map<String, String> get _watchApiHeaders => {
-    'Content-Type': 'application/json',
-    'x-api-key': 'android-app-key-abc',
-    if (_watchAuthToken != null && _watchAuthToken!.isNotEmpty)
-      'X-Watch-Token': _watchAuthToken!,
-    if (_authBearerToken != null && _authBearerToken!.isNotEmpty)
-      'Authorization': 'Bearer $_authBearerToken!',
-  };
+  Map<String, String> get _watchApiHeaders {
+    final bearer = _effectiveBearerToken;
+    return {
+      'Content-Type': 'application/json',
+      'x-api-key': 'android-app-key-abc',
+      if (_watchAuthToken != null && _watchAuthToken!.isNotEmpty)
+        'X-Watch-Token': _watchAuthToken!,
+      if (bearer != null && bearer.isNotEmpty)
+        'Authorization': 'Bearer $bearer',
+    };
+  }
+
+  Future<http.Response> _authedRequest(
+    Future<http.Response> Function() run,
+  ) async {
+    var res = await run();
+    if (res.statusCode == 401) {
+      if (!_isRunningOnWatch && ApiService.hasRefreshCapability) {
+        final refreshed = await ApiService.refreshTokenSingleFlight();
+        if (refreshed != null && refreshed.isNotEmpty) {
+          _authBearerToken = refreshed;
+          res = await run();
+        }
+      } else if (_isRunningOnWatch) {
+        unawaited(_requestWatchAuthRefreshFromPhone());
+      }
+    }
+    return res;
+  }
+
+  Future<void> _pushWatchAuthTokenToPeer() async {
+    if (_isRunningOnWatch) return;
+    final token = _watchAuthToken?.trim();
+    if (token == null || token.isEmpty) return;
+
+    try {
+      await _wearConfigSync?.call(
+        backendBaseUrl: AppConstants.backendBaseUrl,
+        watchAuthToken: token,
+        deviceId: _deviceId,
+        userId: isPlaceholderUserId(_pairedUserId) ? null : _pairedUserId,
+      );
+    } catch (_) {}
+
+    final sender = _wearDataLayerSender;
+    if (sender != null) {
+      try {
+        final pkt = WatchPacket.create(
+          sender: WatchSender.phone,
+          type: WatchPacketType.command,
+          action: WatchAction.watchAuthTokenSync,
+          payload: {
+            'deviceId': _deviceId,
+            if (!isPlaceholderUserId(_pairedUserId)) 'userId': _pairedUserId,
+            'watchAuthToken': token,
+          },
+        );
+        await sender('/safesolo/cmd', jsonEncode(pkt.toJson()));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _requestWatchAuthRefreshFromPhone() async {
+    if (!_isRunningOnWatch) return;
+    final now = DateTime.now();
+    if (_lastAuthRefreshReqAt != null &&
+        now.difference(_lastAuthRefreshReqAt!).inSeconds < 30) {
+      return;
+    }
+    _lastAuthRefreshReqAt = now;
+    final sender = _wearDataLayerSender;
+    if (sender == null) return;
+    try {
+      final pkt = WatchPacket.create(
+        sender: WatchSender.watch,
+        type: WatchPacketType.command,
+        action: WatchAction.watchAuthRefreshReq,
+        payload: {
+          'deviceId': _deviceId,
+          if (!isPlaceholderUserId(_pairedUserId)) 'userId': _pairedUserId,
+        },
+      );
+      await sender('/safesolo/cmd', jsonEncode(pkt.toJson()));
+    } catch (_) {}
+  }
+
+  /// Nhóm 65: Chủ sở hữu tự khôi phục thông tin đồng hồ đã ghép trên Azure Cloud (thay thế /watch/devices vốn chỉ dành cho Admin)
+  Future<bool> syncMyWatchFromCloud() async {
+    if (!_networkEnabled || _isRunningOnWatch) return false;
+    if (_effectiveBearerToken == null || _effectiveBearerToken!.isEmpty) return false;
+    try {
+      final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/my-watch');
+      final res = await _authedRequest(
+        () => _client.get(uri, headers: _watchApiHeaders).timeout(const Duration(seconds: 4)),
+      );
+      if (res.statusCode != 200) return false;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (data['paired'] != true || data['device'] is! Map) return false;
+      final dev = Map<String, dynamic>.from(data['device'] as Map);
+      final devId = dev['deviceId']?.toString().trim() ?? '';
+      if (devId.isEmpty) return false;
+      final devModel = dev['deviceModel']?.toString().trim();
+      final hasTokenHash = dev['hasTokenHash'] == true;
+      final isOnline = dev['isOnline'] == true;
+
+      _deviceId = devId;
+      if (devModel != null && devModel.isNotEmpty) {
+        _deviceModel = devModel;
+      }
+      _isPaired = true;
+      if (!_isWearDataLayerConnected) {
+        _connectionType = WatchConnectionType.cloudRelay;
+      }
+      if (isOnline) {
+        _lastHeartbeatAt = DateTime.now();
+      }
+      WearOsService.instance.setPaired(true);
+      PedometerService.instance.setPaired(true);
+
+      if (dev['vitals'] is Map) {
+        _applyVitalsMap(Map<String, dynamic>.from(dev['vitals'] as Map));
+      }
+
+      _savePersistedState();
+      notifyListeners();
+
+      // Tự nâng cấp các bản ghi WatchDeviceBinding cũ (hasTokenHash=false) hoặc đồng bộ token sang Watch qua Bluetooth
+      if (!hasTokenHash ||
+          ((_watchAuthToken == null || _watchAuthToken!.isEmpty) && _isWearDataLayerConnected)) {
+        unawaited(rotateAndPushWatchAuthToken());
+      } else if (_watchAuthToken != null && _watchAuthToken!.isNotEmpty && _isWearDataLayerConnected) {
+        unawaited(_pushWatchAuthTokenToPeer());
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Nhóm 65: Xoay/cấp mới X-Watch-Token bằng Owner JWT rồi đẩy thẳng sang Watch qua Bluetooth Wear DataLayer
+  Future<bool> rotateAndPushWatchAuthToken({bool force = false}) async {
+    if (!_networkEnabled || _isRunningOnWatch) return false;
+    if (_effectiveBearerToken == null || _effectiveBearerToken!.isEmpty) return false;
+    if (_deviceId.isEmpty || _deviceId == 'watch_r900_unpaired') return false;
+    final now = DateTime.now();
+    if (!force &&
+        _lastTokenRotateAt != null &&
+        now.difference(_lastTokenRotateAt!).inSeconds < 15) {
+      return false;
+    }
+    _lastTokenRotateAt = now;
+    try {
+      final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/rotate-token');
+      final res = await _authedRequest(
+        () => _client
+            .post(
+              uri,
+              headers: _watchApiHeaders,
+              body: jsonEncode({'deviceId': _deviceId}),
+            )
+            .timeout(const Duration(seconds: 4)),
+      );
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final newToken = data['watchAuthToken']?.toString().trim();
+        if (newToken != null && newToken.isNotEmpty) {
+          setWatchAuthToken(newToken);
+          await _pushWatchAuthTokenToPeer();
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  void _applyVitalsMap(Map<String, dynamic> p) {
+    final rawHr = (p['heartRate'] as num?)?.toInt();
+    final rawSpo2 = (p['spO2'] as num?)?.toInt();
+    final st = (p['steps'] as num?)?.toInt();
+    final bat = (p['battery'] as num?)?.toInt();
+    final off = p['isOffWrist'] as bool?;
+    final svmVal = (p['svmG'] as num?)?.toDouble();
+    final skinTemp = (p['skinTempC'] as num?)?.toDouble();
+    final pressureHpa = (p['pressureHpa'] as num?)?.toDouble();
+    final altitudeMeters = (p['altitudeMeters'] as num?)?.toDouble();
+    final sensorInv = p['sensorInventory'] is Map
+        ? Map<String, dynamic>.from(p['sensorInventory'] as Map)
+        : (p['inventory'] is Map ? Map<String, dynamic>.from(p['inventory'] as Map) : null);
+
+    // Giữ số đo HR/SpO2 thật gần nhất nếu gói heartbeat gửi 0 khi chưa đo xong, chỉ xóa về 0 khi off-wrist == true
+    final effectiveHr = (off == true) ? 0 : (rawHr != null && rawHr > 0 ? rawHr : null);
+    final effectiveSpo2 = (off == true) ? 0 : (rawSpo2 != null && rawSpo2 > 0 ? rawSpo2 : null);
+
+    if (svmVal != null || effectiveHr != null || effectiveSpo2 != null) {
+      BlackboxService.instance.recordSensorSnapshot(
+        svmG: svmVal,
+        heartRate: effectiveHr,
+        spO2: effectiveSpo2,
+        source: 'WATCH5',
+      );
+    }
+
+    WearOsService.instance.updateMetrics(
+      heartRate: effectiveHr,
+      spO2: effectiveSpo2,
+      steps: st,
+      battery: (bat != null && bat >= 0) ? bat : null,
+      isOffWrist: off,
+      broadcast: false,
+    );
+    PedometerService.instance.updateFromWatch(
+      steps: st,
+      heartRate: effectiveHr,
+      spO2: effectiveSpo2,
+      battery: (bat != null && bat >= 0) ? bat : null,
+      isOffWrist: off,
+    );
+    FallFusionEngine.instance.updateVitals(
+      heartRate: effectiveHr ?? WearOsService.instance.heartRate,
+      spO2: effectiveSpo2 ?? WearOsService.instance.spO2,
+      isOffWrist: off ?? WearOsService.instance.isOffWrist,
+    );
+    SoloHealthGuardianService.instance.updateTelemetrySnapshot(
+      skinTempC: skinTemp,
+      pressureHpa: pressureHpa,
+      altitudeMeters: altitudeMeters,
+      sensorInventory: sensorInv,
+    );
+    final hrvRmssd = (p['hrvRmssdMs'] as num?)?.toDouble() ?? 0.0;
+    final stress = (p['stressScore'] as num?)?.toInt() ?? 0;
+    if (hrvRmssd > 0 || stress > 0) {
+      SoloHealthGuardianService.instance.ingestRemoteCheckup(p);
+    }
+  }
   final StreamController<WatchPacket> _packetController =
       StreamController<WatchPacket>.broadcast();
 
@@ -302,6 +554,9 @@ class WatchSyncManager extends ChangeNotifier {
       _pairedUserId = userId;
       _savePersistedState();
       notifyListeners();
+      if (!_isRunningOnWatch && _networkEnabled) {
+        unawaited(syncMyWatchFromCloud());
+      }
     }
   }
 
@@ -333,6 +588,14 @@ class WatchSyncManager extends ChangeNotifier {
     bool? isPaired,
     DateTime? nextDeadline,
   })? _wearTileSync;
+  Future<void> Function(String? token)? _nativeTokenSaver;
+  Future<String?> Function()? _nativeTokenReader;
+  Future<void> Function({
+    required String backendBaseUrl,
+    String? watchAuthToken,
+    String? deviceId,
+    String? userId,
+  })? _wearConfigSync;
 
   bool _isWearDataLayerConnected = false;
   int _wearNodeCount = 0;
@@ -354,12 +617,29 @@ class WatchSyncManager extends ChangeNotifier {
       DateTime? nextDeadline,
     })? tileSync,
     Future<bool> Function()? autoHandshakeInvoker,
+    Future<void> Function(String? token)? nativeTokenSaver,
+    Future<String?> Function()? nativeTokenReader,
+    Future<void> Function({
+      required String backendBaseUrl,
+      String? watchAuthToken,
+      String? deviceId,
+      String? userId,
+    })? wearConfigSync,
   }) {
     _wearDataLayerSender = sender;
     _wearNodeFinder = nodeFinder;
     _wearTileSync = tileSync;
     if (autoHandshakeInvoker != null) {
       _autoHandshakeInvoker = autoHandshakeInvoker;
+    }
+    if (nativeTokenSaver != null) {
+      _nativeTokenSaver = nativeTokenSaver;
+    }
+    if (nativeTokenReader != null) {
+      _nativeTokenReader = nativeTokenReader;
+    }
+    if (wearConfigSync != null) {
+      _wearConfigSync = wearConfigSync;
     }
   }
 
@@ -409,6 +689,8 @@ class WatchSyncManager extends ChangeNotifier {
           payload: {
             if (!isPlaceholderUserId(_pairedUserId)) 'userId': _pairedUserId,
             'backendBaseUrl': AppConstants.backendBaseUrl,
+            if (_watchAuthToken != null && _watchAuthToken!.isNotEmpty)
+              'watchAuthToken': _watchAuthToken,
             'dailyStepGoal': dailyStepGoal ?? PedometerService.instance.dailyGoal,
             'medicalProfile': {
               'fullName': _medicalFullName,
@@ -458,12 +740,23 @@ class WatchSyncManager extends ChangeNotifier {
 
   void initialize() {
     _packetSub ??= _packetController.stream.listen(_handleIncomingPacket);
+    ApiService.onAuthTokenChanged = (t) {
+      setAuthBearerToken(t);
+    };
+    if ((_authBearerToken == null || _authBearerToken!.isEmpty) &&
+        ApiService.currentAuthToken != null &&
+        ApiService.currentAuthToken!.isNotEmpty) {
+      _authBearerToken = ApiService.currentAuthToken;
+    }
     PedometerService.instance.onDailyGoalChangedSync = (goal) {
       sendStepGoalSync(goal);
     };
     _ensureFusionWired();
-    loadPersistedState().then((_) {
+    loadPersistedState().then((_) async {
       if (!kIsTesting) {
+        if (!_isRunningOnWatch) {
+          await syncMyWatchFromCloud();
+        }
         _startPeriodicHealthCheck();
         _fetchLatestVitals();
         fetchMedicalProfileFromBackend();
@@ -529,13 +822,26 @@ class WatchSyncManager extends ChangeNotifier {
       final pCode = prefs.getString(_storagePairingCodeKey);
       final uId = prefs.getString(_storageUserIdKey);
       final wToken = prefs.getString(_storageWatchAuthTokenKey);
-      final jwt = prefs.getString('safesolo_jwt_token') ?? prefs.getString('auth_token');
+      final claimSecret = prefs.getString(_storageClaimSecretKey);
+      final jwt = ApiService.currentAuthToken ??
+          prefs.getString('safesolo_jwt_token') ??
+          prefs.getString('auth_token');
 
       if (devId != null && devId.isNotEmpty) _deviceId = devId;
       if (pCode != null && pCode.isNotEmpty) _pairingCode = pCode;
       if (uId != null && uId.isNotEmpty) _pairedUserId = uId;
       if (wToken != null && wToken.isNotEmpty) _watchAuthToken = wToken;
+      if (claimSecret != null && claimSecret.isNotEmpty) _pairingClaimSecret = claimSecret;
       if (jwt != null && jwt.isNotEmpty) _authBearerToken = jwt;
+
+      if (_isRunningOnWatch && (_watchAuthToken == null || _watchAuthToken!.isEmpty)) {
+        final nativeToken = await _nativeTokenReader?.call();
+        if (nativeToken != null && nativeToken.isNotEmpty) {
+          _watchAuthToken = nativeToken;
+        }
+      } else if (_watchAuthToken != null && _watchAuthToken!.isNotEmpty) {
+        unawaited(_nativeTokenSaver?.call(_watchAuthToken));
+      }
 
       if (paired) {
         _isPaired = true;
@@ -566,6 +872,11 @@ class WatchSyncManager extends ChangeNotifier {
         await prefs.setString(_storageWatchAuthTokenKey, _watchAuthToken!);
       } else {
         await prefs.remove(_storageWatchAuthTokenKey);
+      }
+      if (_pairingClaimSecret != null && _pairingClaimSecret!.isNotEmpty) {
+        await prefs.setString(_storageClaimSecretKey, _pairingClaimSecret!);
+      } else {
+        await prefs.remove(_storageClaimSecretKey);
       }
     } catch (e) {
       debugPrint('[WatchSyncManager] Error saving persisted state: $e');
@@ -652,12 +963,12 @@ class WatchSyncManager extends ChangeNotifier {
 
   /// Tải hồ sơ y tế từ Backend Cloud Relay
   Future<void> fetchMedicalProfileFromBackend() async {
-    if (kIsTesting) return;
+    if (!_networkEnabled) return;
     try {
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/medical-profile/$_deviceId');
-      final res = await _client
-          .get(uri, headers: _watchApiHeaders)
-          .timeout(const Duration(seconds: 3));
+      final res = await _authedRequest(
+        () => _client.get(uri, headers: _watchApiHeaders).timeout(const Duration(seconds: 3)),
+      );
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final med = data['medical'] as Map<String, dynamic>?;
@@ -704,14 +1015,18 @@ class WatchSyncManager extends ChangeNotifier {
       payload: payload,
     ));
 
-    if (!kIsTesting) {
+    if (_networkEnabled) {
       try {
         final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/medical-profile/$_deviceId');
-        await _client.post(
-          uri,
-          headers: _watchApiHeaders,
-          body: jsonEncode({'medical': payload}),
-        ).timeout(const Duration(seconds: 3));
+        await _authedRequest(
+          () => _client
+              .post(
+                uri,
+                headers: _watchApiHeaders,
+                body: jsonEncode({'medical': payload}),
+              )
+              .timeout(const Duration(seconds: 3)),
+        );
       } catch (_) {}
     }
   }
@@ -745,7 +1060,7 @@ class WatchSyncManager extends ChangeNotifier {
   }
 
   Future<void> _fetchLatestVitals() async {
-    if (kIsTesting) return;
+    if (!_networkEnabled) return;
     // Chặn lỗi ghép ngầm: Điện thoại chưa ghép nối 1-1 thì không tự ý poll & nhận nhầm đồng hồ khác
     if (!_isRunningOnWatch && !_isPaired) return;
     if (_isRunningOnWatch) {
@@ -754,9 +1069,9 @@ class WatchSyncManager extends ChangeNotifier {
     final start = DateTime.now().millisecondsSinceEpoch;
     try {
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/vitals/$_deviceId');
-      final res = await _client
-          .get(uri, headers: _watchApiHeaders)
-          .timeout(const Duration(seconds: 3));
+      final res = await _authedRequest(
+        () => _client.get(uri, headers: _watchApiHeaders).timeout(const Duration(seconds: 3)),
+      );
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final end = DateTime.now().millisecondsSinceEpoch;
@@ -766,27 +1081,7 @@ class WatchSyncManager extends ChangeNotifier {
         final serverPaired = data['paired'] == true;
         final isOnline = vitals?['isOnline'] == true;
         if (vitals != null && (serverPaired || _isRunningOnWatch)) {
-          final heartRate = (vitals['heartRate'] as num?)?.toInt();
-          final spO2 = (vitals['spO2'] as num?)?.toInt();
-          final steps = (vitals['steps'] as num?)?.toInt();
-          final battery = (vitals['battery'] as num?)?.toInt();
-          final isOffWrist = vitals['isOffWrist'] as bool?;
-
-          WearOsService.instance.updateMetrics(
-            heartRate: heartRate,
-            spO2: spO2,
-            steps: steps,
-            battery: battery,
-            isOffWrist: isOffWrist,
-            broadcast: false,
-          );
-          PedometerService.instance.updateFromWatch(
-            steps: steps,
-            heartRate: heartRate,
-            spO2: spO2,
-            battery: battery,
-            isOffWrist: isOffWrist,
-          );
+          _applyVitalsMap(vitals);
           if (_isPaired) {
             if (isOnline) {
               _lastHeartbeatAt = DateTime.now();
@@ -804,9 +1099,9 @@ class WatchSyncManager extends ChangeNotifier {
       // 2. Lấy các lệnh chờ điều phối hai chiều từ Backend (Command Queue Polling)
       final target = _isRunningOnWatch ? 'watch' : 'phone';
       final cmdUri = Uri.parse('${AppConstants.backendBaseUrl}/watch/commands/$_deviceId?target=$target');
-      final cmdRes = await _client
-          .get(cmdUri, headers: _watchApiHeaders)
-          .timeout(const Duration(seconds: 2));
+      final cmdRes = await _authedRequest(
+        () => _client.get(cmdUri, headers: _watchApiHeaders).timeout(const Duration(seconds: 2)),
+      );
       if (cmdRes.statusCode == 200) {
         final cmdData = jsonDecode(cmdRes.body) as Map<String, dynamic>;
         final commands = cmdData['commands'] as List<dynamic>? ?? [];
@@ -840,7 +1135,7 @@ class WatchSyncManager extends ChangeNotifier {
     _lastPairingError = null;
     notifyListeners();
 
-    if (kIsTesting) {
+    if (!_networkEnabled) {
       final rnd = (100000 + DateTime.now().microsecond % 900000).toString();
       _pairingCode = '${rnd.substring(0, 3)}-${rnd.substring(3)}';
       _qrPayload = 'safesolo://watch-pair?code=$rnd&deviceId=$_deviceId';
@@ -864,6 +1159,11 @@ class WatchSyncManager extends ChangeNotifier {
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final rawCode = data['code']?.toString() ?? '';
+        final claimSecret = data['claimSecret']?.toString().trim();
+        if (claimSecret != null && claimSecret.isNotEmpty) {
+          _pairingClaimSecret = claimSecret;
+          _savePersistedState();
+        }
         if (rawCode.length >= 6) {
           _pairingCode = '${rawCode.substring(0, 3)}-${rawCode.substring(3)}';
           _qrPayload = data['qrPayload']?.toString() ??
@@ -888,7 +1188,7 @@ class WatchSyncManager extends ChangeNotifier {
     _lastPairingError = null;
     notifyListeners();
 
-    if (kIsTesting) {
+    if (!_networkEnabled) {
       _isPaired = true;
       _pairedUserId = userId;
       _connectionType = WatchConnectionType.inMemory;
@@ -917,14 +1217,18 @@ class WatchSyncManager extends ChangeNotifier {
 
     try {
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/verify-code');
-      final res = await _client.post(
-        uri,
-        headers: _watchApiHeaders,
-        body: jsonEncode({
-          'code': cleanCode,
-          'userId': userId,
-        }),
-      ).timeout(const Duration(seconds: 5));
+      final res = await _authedRequest(
+        () => _client
+            .post(
+              uri,
+              headers: _watchApiHeaders,
+              body: jsonEncode({
+                'code': cleanCode,
+                'userId': userId,
+              }),
+            )
+            .timeout(const Duration(seconds: 5)),
+      );
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
@@ -935,7 +1239,8 @@ class WatchSyncManager extends ChangeNotifier {
         _deviceId = data['deviceId'] as String? ?? _deviceId;
         final issuedWatchToken = data['watchAuthToken'] as String?;
         if (issuedWatchToken != null && issuedWatchToken.isNotEmpty) {
-          _watchAuthToken = issuedWatchToken;
+          setWatchAuthToken(issuedWatchToken);
+          unawaited(_pushWatchAuthTokenToPeer());
         }
         _latencyMs = 32;
 
@@ -990,14 +1295,15 @@ class WatchSyncManager extends ChangeNotifier {
     } catch (_) {}
 
     try {
-      final listUri = Uri.parse('${AppConstants.backendBaseUrl}/watch/devices');
-      final lRes = await _client.get(listUri, headers: _watchApiHeaders).timeout(const Duration(seconds: 2));
-      if (lRes.statusCode == 200) {
-        final lJson = jsonDecode(lRes.body) as Map<String, dynamic>;
-        final devs = (lJson['data']?['devices'] as List<dynamic>? ?? []);
-        final freeOrMatched = devs.cast<Map>().where((d) => d['paired'] != true || d['userId'] == _pairedUserId).toList();
-        if (freeOrMatched.isNotEmpty) {
-          return freeOrMatched.first['deviceId']?.toString();
+      final myUri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/my-watch');
+      final mRes = await _authedRequest(
+        () => _client.get(myUri, headers: _watchApiHeaders).timeout(const Duration(seconds: 2)),
+      );
+      if (mRes.statusCode == 200) {
+        final mJson = jsonDecode(mRes.body) as Map<String, dynamic>;
+        final dev = mJson['device'];
+        if (mJson['paired'] == true && dev is Map && dev['deviceId'] != null) {
+          return dev['deviceId'].toString();
         }
       }
     } catch (_) {}
@@ -1014,7 +1320,7 @@ class WatchSyncManager extends ChangeNotifier {
     final uId = userId ?? _pairedUserId ?? 'user_default';
     _pairedUserId = uId;
 
-    if (kIsTesting) {
+    if (!_networkEnabled) {
       _isPaired = true;
       _connectionType = WatchConnectionType.inMemory;
       _lastHeartbeatAt = DateTime.now();
@@ -1046,22 +1352,27 @@ class WatchSyncManager extends ChangeNotifier {
 
     try {
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/auto-pair');
-      final res = await _client.post(
-        uri,
-        headers: _watchApiHeaders,
-        body: jsonEncode({
-          'deviceId': _deviceId,
-          'deviceModel': _deviceModel,
-          'userId': uId,
-        }),
-      ).timeout(const Duration(seconds: 5));
+      final res = await _authedRequest(
+        () => _client
+            .post(
+              uri,
+              headers: _watchApiHeaders,
+              body: jsonEncode({
+                'deviceId': _deviceId,
+                'deviceModel': _deviceModel,
+                'userId': uId,
+              }),
+            )
+            .timeout(const Duration(seconds: 5)),
+      );
 
       if (res.statusCode == 200) {
         try {
           final data = jsonDecode(res.body) as Map<String, dynamic>;
           final issuedWatchToken = data['watchAuthToken'] as String?;
           if (issuedWatchToken != null && issuedWatchToken.isNotEmpty) {
-            _watchAuthToken = issuedWatchToken;
+            setWatchAuthToken(issuedWatchToken);
+            unawaited(_pushWatchAuthTokenToPeer());
           }
         } catch (_) {}
         _isPaired = true;
@@ -1124,26 +1435,30 @@ class WatchSyncManager extends ChangeNotifier {
     WearOsService.instance.setPaired(false);
     PedometerService.instance.setPaired(false);
 
-    if (!kIsTesting) {
+    if (_networkEnabled) {
       try {
         final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/unpair');
-        await _client.post(
-          uri,
-          headers: {
-            ..._watchApiHeaders,
-            if (prevWatchToken != null && prevWatchToken.isNotEmpty)
-              'X-Watch-Token': prevWatchToken,
-          },
-          body: jsonEncode({
-            'deviceId': _deviceId,
-            if (!isPlaceholderUserId(prevOwnerId)) 'userId': prevOwnerId,
-          }),
-        ).timeout(const Duration(seconds: 2));
+        await _authedRequest(
+          () => _client
+              .post(
+                uri,
+                headers: {
+                  ..._watchApiHeaders,
+                  if (prevWatchToken != null && prevWatchToken.isNotEmpty)
+                    'X-Watch-Token': prevWatchToken,
+                },
+                body: jsonEncode({
+                  'deviceId': _deviceId,
+                  if (!isPlaceholderUserId(prevOwnerId)) 'userId': prevOwnerId,
+                }),
+              )
+              .timeout(const Duration(seconds: 2)),
+        );
       } catch (_) {}
     }
 
-    _watchAuthToken = null;
-    _savePersistedState();
+    _pairingClaimSecret = null;
+    setWatchAuthToken(null);
 
     _broadcastInternal(WatchPacket.create(
       sender: WatchSender.phone,
@@ -1155,21 +1470,32 @@ class WatchSyncManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 2d. ĐỒNG HỒ KIỂM TRA TRẠNG THÁI GHÉP NỐI TỪ BACKEND (TỰ ĐỒNG BỘ CHỦ SỞ HỮU 1-1)
+  /// 2d. ĐỒNG HỒ KIỂM TRA TRẠNG THÁI GHÉP NỐI TỪ BACKEND (TỰ ĐỒNG BỘ CHỦ SỞ HỮU 1-1 + CLAIM X-WATCH-TOKEN 1 LẦN)
   Future<bool> checkWatchPairingStatus() async {
-    if (kIsTesting) return _isPaired;
+    if (!_networkEnabled) return _isPaired;
     if (_isCheckingStatus) return _isPaired;
     _isCheckingStatus = true;
     try {
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/pair/status/$_deviceId');
+      final headers = <String, String>{
+        ..._watchApiHeaders,
+        if (_pairingClaimSecret != null && _pairingClaimSecret!.isNotEmpty)
+          'X-Watch-Claim-Secret': _pairingClaimSecret!,
+      };
       final res = await _client
-          .get(uri, headers: _watchApiHeaders)
+          .get(uri, headers: headers)
           .timeout(const Duration(seconds: 2));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final paired = data['paired'] as bool? ?? false;
         final serverUserId = data['userId']?.toString();
+        final claimedToken = data['watchAuthToken']?.toString().trim();
         bool changed = false;
+        if (claimedToken != null && claimedToken.isNotEmpty) {
+          _pairingClaimSecret = null;
+          setWatchAuthToken(claimedToken);
+          changed = true;
+        }
         if (!isPlaceholderUserId(serverUserId) && _pairedUserId != serverUserId) {
           _pairedUserId = serverUserId;
           changed = true;
@@ -1185,6 +1511,10 @@ class WatchSyncManager extends ChangeNotifier {
         if (changed) {
           _savePersistedState();
           notifyListeners();
+          if (claimedToken != null && claimedToken.isNotEmpty && _isRunningOnWatch) {
+            unawaited(fetchActiveWatchContext());
+            unawaited(fetchMedicalProfileFromBackend());
+          }
         }
         return _isPaired;
       }
@@ -1237,14 +1567,20 @@ class WatchSyncManager extends ChangeNotifier {
     }
 
     // Tầng 2: Đồng bộ lên Cloud Relay (nếu Watch đang mất Wi-Fi ngoài đường, Phone đã nhận qua BT sẽ tự relay bước dưới)
-    if (!kIsTesting) {
+    if (_networkEnabled &&
+        outgoing.action != WatchAction.watchAuthTokenSync &&
+        outgoing.action != WatchAction.watchAuthRefreshReq) {
       try {
         final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/packet');
-        await _client.post(
-          uri,
-          headers: _watchApiHeaders,
-          body: serialized,
-        ).timeout(const Duration(seconds: 3));
+        await _authedRequest(
+          () => _client
+              .post(
+                uri,
+                headers: _watchApiHeaders,
+                body: serialized,
+              )
+              .timeout(const Duration(seconds: 3)),
+        );
       } catch (e) {
         debugPrint('[WatchSyncManager] Error sending packet to backend: $e');
       }
@@ -1285,6 +1621,38 @@ class WatchSyncManager extends ChangeNotifier {
       return;
     }
 
+    if (sensorType == 'WATCH_AUTH_TOKEN_SYNCED') {
+      final token = event['watchAuthToken']?.toString().trim();
+      final uid = event['userId']?.toString().trim();
+      final watchDevId = event['deviceId']?.toString().trim();
+      if (watchDevId != null && watchDevId.isNotEmpty) _deviceId = watchDevId;
+      if (!isPlaceholderUserId(uid)) _pairedUserId = uid;
+      if (token != null && token.isNotEmpty) {
+        _pairingClaimSecret = null;
+        setWatchAuthToken(token);
+      }
+      _isPaired = true;
+      _isWearDataLayerConnected = true;
+      _connectionType = WatchConnectionType.localBle;
+      _lastHeartbeatAt = DateTime.now();
+      WearOsService.instance.setPaired(true);
+      PedometerService.instance.setPaired(true);
+      _savePersistedState();
+      notifyListeners();
+      if (_isRunningOnWatch) {
+        unawaited(fetchActiveWatchContext());
+        unawaited(fetchMedicalProfileFromBackend());
+      }
+      return;
+    }
+
+    if (sensorType == 'WATCH_AUTH_REFRESH_REQUIRED') {
+      if (_isRunningOnWatch) {
+        await _requestWatchAuthRefreshFromPhone();
+      }
+      return;
+    }
+
     if (sensorType == 'AUTO_HANDSHAKE_RECEIVED') {
       final watchDevId = event['deviceId']?.toString() ?? '';
       final uId = event['userId']?.toString();
@@ -1317,24 +1685,62 @@ class WatchSyncManager extends ChangeNotifier {
         _latencyMs = (DateTime.now().millisecondsSinceEpoch - rawTs).clamp(1, 200);
       }
 
+      // Xử lý nội bộ gói đồng bộ/xin lại X-Watch-Token (KHÔNG đẩy lên Cloud / KHÔNG lưu vào _recentPackets)
+      if (packet.action == WatchAction.watchAuthTokenSync) {
+        if (_isRunningOnWatch) {
+          final incomingTok = packet.payload['watchAuthToken']?.toString().trim();
+          final incomingUid = packet.payload['userId']?.toString().trim();
+          final incomingDev = packet.payload['deviceId']?.toString().trim();
+          if (incomingDev != null && incomingDev.isNotEmpty) _deviceId = incomingDev;
+          if (!isPlaceholderUserId(incomingUid)) _pairedUserId = incomingUid;
+          if (incomingTok != null && incomingTok.isNotEmpty) {
+            _pairingClaimSecret = null;
+            setWatchAuthToken(incomingTok);
+          }
+          _isPaired = true;
+          WearOsService.instance.setPaired(true);
+          PedometerService.instance.setPaired(true);
+          notifyListeners();
+        }
+        return;
+      }
+
+      if (packet.action == WatchAction.watchAuthRefreshReq) {
+        if (!_isRunningOnWatch) {
+          final reqDevId = packet.payload['deviceId']?.toString().trim();
+          if (reqDevId != null && reqDevId.isNotEmpty && _deviceId == 'watch_r900_unpaired') {
+            _deviceId = reqDevId;
+          }
+          final rotated = await rotateAndPushWatchAuthToken();
+          if (!rotated && _watchAuthToken != null && _watchAuthToken!.isNotEmpty) {
+            await _pushWatchAuthTokenToPeer();
+          }
+        }
+        return;
+      }
+
       // 1. Đẩy vào luồng xử lý sự kiện Watch <-> Phone ngay lập tức (< 100ms BT)
       _broadcastInternal(packet);
       _handleIncomingPacket(packet);
 
       // 2. Nếu đây là Điện thoại nhận gói tin từ Watch qua Bluetooth ngoài đường:
       //    Tự động chuyển tiếp (relay) lên Backend; nếu mất mạng hoàn toàn & là SOS -> kích hoạt SMS fallback!
-      if (!_isRunningOnWatch && packet.sender == WatchSender.watch && (!kIsTesting || cloudRelayOverrideForTest != null)) {
+      if (!_isRunningOnWatch && packet.sender == WatchSender.watch && (_networkEnabled || cloudRelayOverrideForTest != null)) {
         bool relayOk = false;
         try {
           if (cloudRelayOverrideForTest != null) {
             relayOk = await cloudRelayOverrideForTest!(packet);
           } else {
             final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/packet');
-            final resp = await _client.post(
-              uri,
-              headers: _watchApiHeaders,
-              body: jsonEncode(packet.toJson()),
-            ).timeout(const Duration(seconds: 3));
+            final resp = await _authedRequest(
+              () => _client
+                  .post(
+                    uri,
+                    headers: _watchApiHeaders,
+                    body: jsonEncode(packet.toJson()),
+                  )
+                  .timeout(const Duration(seconds: 3)),
+            );
             relayOk = resp.statusCode >= 200 && resp.statusCode < 300;
           }
         } catch (e) {
@@ -1563,6 +1969,10 @@ class WatchSyncManager extends ChangeNotifier {
 
       // Kết quả đo HRV/Stress 30s & BE-FAST từ Watch 5 -> Phone
       case WatchAction.hrvCheckupResult:
+        SoloHealthGuardianService.instance.ingestRemoteCheckup(packet.payload);
+        debugPrint('[WatchSyncManager] Received HRV_CHECKUP_RESULT');
+        notifyListeners();
+        break;
       case WatchAction.strokeBefastResult:
         debugPrint('[WatchSyncManager] Received ${packet.action}: ${packet.payload}');
         notifyListeners();
@@ -1628,38 +2038,9 @@ class WatchSyncManager extends ChangeNotifier {
         if (packet.sender == WatchSender.watch && _isRunningOnWatch) {
           break; // Bỏ qua gói tin do chính đồng hồ vừa phát ra nếu đang chạy trên đồng hồ
         }
-        final p = packet.payload;
-        final hr = (p['heartRate'] as num?)?.toInt();
-        final spo2 = (p['spO2'] as num?)?.toInt();
-        final st = (p['steps'] as num?)?.toInt();
-        final bat = (p['battery'] as num?)?.toInt();
-        final off = p['isOffWrist'] as bool?;
-        final svmVal = (p['svmG'] as num?)?.toDouble();
-
         _lastHeartbeatAt = DateTime.now();
-
-        BlackboxService.instance.recordSensorSnapshot(
-          svmG: svmVal,
-          heartRate: hr,
-          spO2: spo2,
-          source: 'WATCH5',
-        );
-
-        wearOs.updateMetrics(
-          heartRate: hr,
-          spO2: spo2,
-          steps: st,
-          battery: bat,
-          isOffWrist: off,
-          broadcast: false,
-        );
-        PedometerService.instance.updateFromWatch(
-          steps: st,
-          heartRate: hr,
-          spO2: spo2,
-          battery: bat,
-          isOffWrist: off,
-        );
+        _applyVitalsMap(packet.payload);
+        notifyListeners();
         break;
 
       // Đếm ngược té ngã 15s trên đồng hồ trước khi phát SOS thật
@@ -1681,6 +2062,11 @@ class WatchSyncManager extends ChangeNotifier {
       case WatchAction.autoHandshakeHello:
         if (_isRunningOnWatch) {
           final incomingUid = packet.payload['userId']?.toString();
+          final incomingWatchToken = packet.payload['watchAuthToken']?.toString().trim();
+          if (incomingWatchToken != null && incomingWatchToken.isNotEmpty) {
+            _pairingClaimSecret = null;
+            setWatchAuthToken(incomingWatchToken);
+          }
           if (!isPlaceholderUserId(incomingUid)) {
             _pairedUserId = incomingUid;
             _isPaired = true;
@@ -1699,6 +2085,8 @@ class WatchSyncManager extends ChangeNotifier {
             );
           }
           _savePersistedState();
+          final guardian = SoloHealthGuardianService.instance;
+          final stroke = StrokeDefenseService.instance;
           sendPacket(WatchPacket.create(
             sender: WatchSender.watch,
             type: WatchPacketType.pairing,
@@ -1712,6 +2100,10 @@ class WatchSyncManager extends ChangeNotifier {
               'spO2': WearOsService.instance.spO2,
               'battery': WearOsService.instance.battery,
               'isOffWrist': WearOsService.instance.isOffWrist,
+              if (guardian.skinTempC != null) 'skinTempC': guardian.skinTempC,
+              if (guardian.pressureHpa > 0) 'pressureHpa': guardian.pressureHpa,
+              if (stroke.rmssdMs > 0) 'hrvRmssdMs': stroke.rmssdMs,
+              if (stroke.stressScore > 0) 'stressScore': stroke.stressScore,
             },
           ));
         }
@@ -1723,11 +2115,6 @@ class WatchSyncManager extends ChangeNotifier {
           final p = packet.payload;
           final watchDevId = p['deviceId']?.toString();
           final watchModel = p['deviceModel']?.toString();
-          final watchSteps = (p['steps'] as num?)?.toInt();
-          final watchHr = (p['heartRate'] as num?)?.toInt();
-          final watchSpo2 = (p['spO2'] as num?)?.toInt();
-          final watchBat = (p['battery'] as num?)?.toInt();
-          final watchOff = p['isOffWrist'] as bool?;
 
           if (watchDevId != null && watchDevId.isNotEmpty) {
             _deviceId = watchDevId;
@@ -1741,15 +2128,9 @@ class WatchSyncManager extends ChangeNotifier {
           _lastHeartbeatAt = DateTime.now();
           WearOsService.instance.setPaired(true);
           PedometerService.instance.setPaired(true);
-          PedometerService.instance.updateFromWatch(
-            steps: watchSteps,
-            heartRate: watchHr,
-            spO2: watchSpo2,
-            battery: watchBat,
-            isOffWrist: watchOff,
-          );
+          _applyVitalsMap(p);
           _savePersistedState();
-          if (!kIsTesting && !isPlaceholderUserId(_pairedUserId) && _deviceId != 'watch_r900_unpaired') {
+          if (_networkEnabled && !isPlaceholderUserId(_pairedUserId) && _deviceId != 'watch_r900_unpaired') {
             quickPairDevice(userId: _pairedUserId, deviceId: _deviceId);
           }
           notifyListeners();
@@ -1936,11 +2317,34 @@ class WatchSyncManager extends ChangeNotifier {
       return; // Chặn điện thoại chưa ghép 1-1 phát nhầm telemetry Watch
     }
     final fusion = FallFusionEngine.instance;
+    final guardian = SoloHealthGuardianService.instance;
+    final stroke = StrokeDefenseService.instance;
     final effectiveGForce = gForceWaveform ?? fusion.gForceWaveform;
     final effectivePpg = ppgWaveform ?? fusion.ppgWaveform;
     final effectiveFusion = fusionMetadata ?? fusion.toFusionPayload();
+    final vitalsBody = <String, dynamic>{
+      'deviceId': _deviceId,
+      if (_pairedUserId != null) 'userId': _pairedUserId,
+      'heartRate': heartRate,
+      'spO2': spO2,
+      'steps': steps,
+      'battery': battery,
+      'isOffWrist': isOffWrist,
+      if (svmG != null) 'svmG': svmG,
+      if (tiltAngle != null) 'tiltAngle': tiltAngle,
+      if (guardian.skinTempC != null) 'skinTempC': guardian.skinTempC,
+      if (guardian.pressureHpa > 0) 'pressureHpa': guardian.pressureHpa,
+      if (guardian.altitudeMeters != 0.0) 'altitudeMeters': guardian.altitudeMeters,
+      if (stroke.rmssdMs > 0) 'hrvRmssdMs': stroke.rmssdMs,
+      if (stroke.sdnnMs > 0) 'hrvSdnnMs': stroke.sdnnMs,
+      if (stroke.stressScore > 0) 'stressScore': stroke.stressScore,
+      'irregularRhythmSuspected': stroke.isAfibDetected,
+      'gForceWaveform': effectiveGForce,
+      'ppgWaveform': effectivePpg,
+      'fusion': effectiveFusion,
+    };
 
-    if (!kIsTesting) {
+    if (_networkEnabled) {
       _wearTileSync?.call(
         deviceId: _deviceId,
         pairedUserId: _pairedUserId,
@@ -1949,24 +2353,17 @@ class WatchSyncManager extends ChangeNotifier {
       );
       try {
         final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/vitals');
-        _client.post(
-          uri,
-          headers: _watchApiHeaders,
-          body: jsonEncode({
-            'deviceId': _deviceId,
-            if (_pairedUserId != null) 'userId': _pairedUserId,
-            'heartRate': heartRate,
-            'spO2': spO2,
-            'steps': steps,
-            'battery': battery,
-            'isOffWrist': isOffWrist,
-            if (svmG != null) 'svmG': svmG,
-            if (tiltAngle != null) 'tiltAngle': tiltAngle,
-            'gForceWaveform': effectiveGForce,
-            'ppgWaveform': effectivePpg,
-            'fusion': effectiveFusion,
-          }),
-        ).timeout(const Duration(seconds: 2)).catchError((_) => http.Response('', 500));
+        unawaited(
+          _authedRequest(
+            () => _client
+                .post(
+                  uri,
+                  headers: _watchApiHeaders,
+                  body: jsonEncode(vitalsBody),
+                )
+                .timeout(const Duration(seconds: 2)),
+          ).catchError((_) => http.Response('', 500)),
+        );
       } catch (_) {}
     }
 
@@ -1975,20 +2372,7 @@ class WatchSyncManager extends ChangeNotifier {
       sender: WatchSender.watch,
       type: WatchPacketType.telemetry,
       action: WatchAction.vitalsUpdate,
-      payload: {
-        'deviceId': _deviceId,
-        if (_pairedUserId != null) 'userId': _pairedUserId,
-        'heartRate': heartRate,
-        'spO2': spO2,
-        'steps': steps,
-        'battery': battery,
-        'isOffWrist': isOffWrist,
-        if (svmG != null) 'svmG': svmG,
-        if (tiltAngle != null) 'tiltAngle': tiltAngle,
-        'gForceWaveform': effectiveGForce,
-        'ppgWaveform': effectivePpg,
-        'fusion': effectiveFusion,
-      },
+      payload: vitalsBody,
     ));
   }
 
@@ -2737,11 +3121,13 @@ class WatchSyncManager extends ChangeNotifier {
 
   /// Watch: Khôi phục tức thời toàn cảnh ngữ cảnh hoạt động từ Backend (/active-context/:deviceId)
   Future<void> fetchActiveWatchContext() async {
-    if (kIsTesting || !_isRunningOnWatch) return;
+    if (!_networkEnabled || !_isRunningOnWatch) return;
     try {
       final q = _pairedUserId != null ? '?userId=$_pairedUserId' : '';
       final uri = Uri.parse('${AppConstants.backendBaseUrl}/watch/active-context/$_deviceId$q');
-      final res = await _client.get(uri, headers: _watchApiHeaders).timeout(const Duration(seconds: 3));
+      final res = await _authedRequest(
+        () => _client.get(uri, headers: _watchApiHeaders).timeout(const Duration(seconds: 3)),
+      );
       if (res.statusCode != 200) return;
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       if (data['timer'] is Map) {

@@ -27,7 +27,11 @@ object WatchDirectCloudRelay {
     @Volatile
     private var lastAuthRefreshNoticeMs: Long = 0L
 
-    private fun emitAuthRefreshRequired(statusCode: Int, source: String) {
+    fun resetAuthRefreshThrottle() {
+        lastAuthRefreshNoticeMs = 0L
+    }
+
+    private fun emitAuthRefreshRequired(context: Context, statusCode: Int, source: String) {
         val now = System.currentTimeMillis()
         if (now - lastAuthRefreshNoticeMs < AUTH_REFRESH_THROTTLE_MS) return
         lastAuthRefreshNoticeMs = now
@@ -40,6 +44,65 @@ object WatchDirectCloudRelay {
                 "timestamp" to now
             )
         )
+        // Kể cả khi Flutter UI trên đồng hồ đang tắt nền, chủ động xin lại X-Watch-Token từ Phone qua Bluetooth
+        try {
+            val snap = WatchNativeBridgeBus.readSnapshot(context)
+            val devId = snap.optString("deviceId", "").trim()
+            val reqPacket = JSONObject().apply {
+                put("protocol", "SAFESOLO_WATCH_V1")
+                put("messageId", "auth_req_$now")
+                put("timestamp", java.time.Instant.now().toString())
+                put("sender", "watch")
+                put("type", "command")
+                put("action", "WATCH_AUTH_REFRESH_REQ")
+                put("payload", JSONObject().apply {
+                    if (devId.isNotEmpty()) put("deviceId", devId)
+                    put("statusCode", statusCode)
+                    put("source", source)
+                })
+            }
+            WearDataLayerHelper.sendPacket(context, WearDataLayerHelper.PATH_COMMAND, reqPacket.toString())
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Đẩy trực tiếp gói telemetry /watch/vitals khi đồng hồ đã có X-Watch-Token (không chiếm chỗ hàng đợi SOS).
+     */
+    fun sendVitalsDirectIfTokenReady(context: Context, vitalsPayloadJson: String) {
+        val appCtx = context.applicationContext
+        if (vitalsPayloadJson.isBlank()) return
+        executor.execute {
+            val watchToken = WatchNativeBridgeBus.getWatchAuthToken(appCtx)
+            if (watchToken.isEmpty()) return@execute
+            val (baseUrl, apiKey) = WatchNativeBridgeBus.getServerConfig(appCtx)
+            val endpoint = "$baseUrl/watch/vitals"
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 3500
+                    readTimeout = 4500
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("x-api-key", apiKey)
+                    setRequestProperty("X-Watch-Token", watchToken)
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(vitalsPayloadJson)
+                    writer.flush()
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    lastAuthRefreshNoticeMs = 0L
+                } else if (code == 401 || code == 403) {
+                    emitAuthRefreshRequired(appCtx, code, "direct_vitals")
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Direct vitals heartbeat deferred: ${e.message}")
+            } finally {
+                conn?.disconnect()
+            }
+        }
     }
 
     fun enqueueAndFlush(context: Context, packetJson: String) {
@@ -145,11 +208,14 @@ object WatchDirectCloudRelay {
                 }
                 val code = conn.responseCode
                 if (code in 200..299 || code == 400 || code == 404) {
+                    if (code in 200..299) {
+                        lastAuthRefreshNoticeMs = 0L
+                    }
                     // Remove delivered or permanently malformed/not-found packet
                     iterator.remove()
                     Log.i(TAG, "Watch direct HTTP packet result HTTP $code ($endpoint)")
                 } else if (code == 401 || code == 403) {
-                    emitAuthRefreshRequired(code, "flush_packet")
+                    emitAuthRefreshRequired(context, code, "flush_packet")
                     if (code == 403 && !isEmergencyPacket(pkt)) {
                         // Drop non-emergency telemetry on 403, but NEVER drop SOS/FALL/CRITICAL packets!
                         iterator.remove()
@@ -198,10 +264,11 @@ object WatchDirectCloudRelay {
             }
             val code = conn.responseCode
             if (code == 401 || code == 403) {
-                emitAuthRefreshRequired(code, "poll_commands")
+                emitAuthRefreshRequired(context, code, "poll_commands")
                 return
             }
             if (code !in 200..299) return
+            lastAuthRefreshNoticeMs = 0L
             val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             val json = JSONObject(body)
             val cmds = json.optJSONArray("commands") ?: return
@@ -216,7 +283,9 @@ object WatchDirectCloudRelay {
                         "timestamp" to System.currentTimeMillis()
                     )
                 )
-                val cid = cmdObj.optString("commandId", "").ifBlank { cmdObj.optString("id", "") }
+                val cid = cmdObj.optString("messageId", "")
+                    .ifBlank { cmdObj.optString("commandId", "") }
+                    .ifBlank { cmdObj.optString("id", "") }
                 if (cid.isNotBlank()) deliveredIds.add(cid)
             }
         } catch (e: Exception) {

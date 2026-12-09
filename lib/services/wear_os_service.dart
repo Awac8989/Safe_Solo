@@ -138,11 +138,14 @@ class WearOsService extends ChangeNotifier {
 
     WatchSyncManager.instance.initialize();
     if (!WatchSyncManager.kIsTesting) {
-      // Nhóm 46 Fix: Chỉ tự động bật luồng cảm biến cổ tay trên Wear OS Watch thật — KHÔNG đọc gia tốc điện thoại!
       if (WatchSyncManager.instance.isRunningOnWatch) {
         startMotionMonitoring();
         WatchHardwareSensorService.instance.addListener(_onHardwareSensorChanged);
-        WatchHardwareSensorService.instance.initialize();
+        unawaited(WatchHardwareSensorService.instance.initialize());
+      } else {
+        // Nhóm 65: Trên điện thoại Android, bật cầu nối Wear OS DataLayer Bluetooth (MethodChannel + EventChannel)
+        // mà KHÔNG đăng ký cảm biến cổ tay (MainActivity.kt & WatchHardwareSensorService đã chặn sensor trên Phone).
+        unawaited(WatchHardwareSensorService.instance.initialize());
       }
     }
   }

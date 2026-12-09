@@ -12,6 +12,7 @@ import '../../services/pedometer_service.dart';
 import '../../services/solo_health_guardian_service.dart';
 import '../../services/stroke_defense_service.dart';
 import '../../services/stroke_timelock_service.dart';
+import '../../services/watch_hardware_sensor_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../../services/wear_os_service.dart';
 import '../friends/universal_qr_scanner_screen.dart';
@@ -56,7 +57,10 @@ class _SmartwatchConnectionPageState extends State<SmartwatchConnectionPage>
     if (!WatchSyncManager.kIsTesting) {
       _sync.setIsRunningOnWatch(false);
       _sync.initialize();
-      unawaited(_sync.refreshWearConnectedNodes());
+      unawaited(WatchHardwareSensorService.instance.initialize().then((_) async {
+        await _sync.refreshWearConnectedNodes();
+        await _sync.syncMyWatchFromCloud();
+      }));
     }
   }
 

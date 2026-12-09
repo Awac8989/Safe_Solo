@@ -32,6 +32,38 @@ class SafeSoloWearableListenerService : WearableListenerService() {
             val action = obj.optString("action", "")
             val payload = obj.optJSONObject("payload")
 
+            // Đồng bộ X-Watch-Token nội bộ qua Bluetooth Wear DataLayer (tuyệt đối không log raw token)
+            if (action == "WATCH_AUTH_TOKEN_SYNC" && payload != null) {
+                val isWatch = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WATCH)
+                if (isWatch) {
+                    val token = payload.optString("watchAuthToken", "").trim()
+                    val uid = payload.optString("userId", "").trim()
+                    val devId = payload.optString("deviceId", "").trim()
+                    if (token.isNotEmpty()) {
+                        WatchNativeBridgeBus.saveWatchAuthToken(applicationContext, token)
+                        WatchDirectCloudRelay.resetAuthRefreshThrottle()
+                        WatchNativeBridgeBus.saveVitalsSnapshot(
+                            context = applicationContext,
+                            isPaired = true,
+                            pairedUserId = uid.takeIf { it.isNotEmpty() },
+                            deviceId = devId.takeIf { it.isNotEmpty() }
+                        )
+                        Log.i(TAG, "Received WATCH_AUTH_TOKEN_SYNC via Bluetooth DataLayer (paired=${uid.isNotEmpty()})")
+                        WatchNativeBridgeBus.emitToFlutter(
+                            mapOf(
+                                "sensorType" to "WATCH_AUTH_TOKEN_SYNCED",
+                                "watchAuthToken" to token,
+                                "userId" to uid,
+                                "deviceId" to devId,
+                                "timestamp" to System.currentTimeMillis()
+                            )
+                        )
+                        WatchDirectCloudRelay.flushPending(applicationContext)
+                    }
+                }
+                return
+            }
+
             // Zero-Touch Bluetooth Handshake between Phone and Watch
             if (path == WearDataLayerHelper.PATH_HANDSHAKE || action == "AUTO_HANDSHAKE_HELLO") {
                 val isWatch = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WATCH)
@@ -39,11 +71,20 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                     val userId = payload.optString("userId", "").trim()
                     val userName = payload.optString("userName", "").trim()
                     val backendUrl = payload.optString("backendBaseUrl", "").trim()
-                    val stepGoal = payload.optInt("stepGoal", 6000)
+                    val watchAuthToken = payload.optString("watchAuthToken", "").trim()
+                    val stepGoal = if (payload.has("dailyStepGoal")) {
+                        payload.optInt("dailyStepGoal", 6000)
+                    } else {
+                        payload.optInt("stepGoal", 6000)
+                    }
                     val nextDeadlineMs = payload.optLong("nextDeadlineMs", 0L)
                     val medsJson = payload.optString("medicationsJson", "")
                     if (backendUrl.isNotEmpty()) {
                         WatchNativeBridgeBus.saveServerConfig(applicationContext, backendUrl)
+                    }
+                    if (watchAuthToken.isNotEmpty()) {
+                        WatchNativeBridgeBus.saveWatchAuthToken(applicationContext, watchAuthToken)
+                        WatchDirectCloudRelay.resetAuthRefreshThrottle()
                     }
                     if (stepGoal >= 1000) {
                         WatchNativeBridgeBus.setDailyStepGoal(applicationContext, stepGoal)
@@ -78,13 +119,37 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                             put("deviceModel", model)
                             put("userId", userId)
                             put("heartRate", snap.optInt("heartRate", 0))
+                            put("spO2", snap.optInt("spO2", 0))
                             put("battery", snap.optInt("battery", -1))
                             put("steps", dailyState["steps"] ?: 0)
                             put("dailyGoal", dailyState["dailyGoal"] ?: 6000)
                             put("isOffWrist", snap.optBoolean("isOffWrist", false))
+                            put("svmG", snap.optDouble("svmG", 1.0))
+                            put("fusionPhase", snap.optString("fusionPhase", "IDLE_MONITORING"))
+                            val hrv = snap.optDouble("hrvRmssdMs", 0.0)
+                            if (hrv > 0.0) put("hrvRmssdMs", hrv)
+                            val stress = snap.optInt("stressScore", 0)
+                            if (stress > 0) put("stressScore", stress)
+                            val tempC = snap.optDouble("skinTempC", 0.0)
+                            if (tempC > 20.0) put("skinTempC", tempC)
+                            val hpa = snap.optDouble("pressureHpa", 0.0)
+                            if (hpa > 0.0) put("pressureHpa", hpa)
+                            put("irregularRhythmSuspected", snap.optBoolean("irregularRhythm", false))
                         })
                     }
                     WearDataLayerHelper.sendHandshake(applicationContext, ackPacket.toString())
+                    if (watchAuthToken.isNotEmpty()) {
+                        WatchNativeBridgeBus.emitToFlutter(
+                            mapOf(
+                                "sensorType" to "WATCH_AUTH_TOKEN_SYNCED",
+                                "watchAuthToken" to watchAuthToken,
+                                "userId" to userId,
+                                "deviceId" to deviceId,
+                                "timestamp" to System.currentTimeMillis()
+                            )
+                        )
+                        WatchDirectCloudRelay.flushPending(applicationContext)
+                    }
                     WatchNativeBridgeBus.emitToFlutter(
                         mapOf(
                             "sensorType" to "WEAR_MESSAGE",
@@ -185,6 +250,11 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                     val svm = dataMap.getDouble("svmG", 1.0)
                     val phase = dataMap.getString("fusionPhase", "IDLE_MONITORING")
                     val devId = dataMap.getString("deviceId", "")
+                    val hrvRmssd = dataMap.getDouble("hrvRmssdMs", 0.0)
+                    val stress = dataMap.getInt("stressScore", 0)
+                    val skinTemp = dataMap.getDouble("skinTempC", 0.0)
+                    val hpa = dataMap.getDouble("pressureHpa", 0.0)
+                    val irregular = dataMap.getBoolean("irregularRhythm", false)
                     WatchNativeBridgeBus.saveVitalsSnapshot(
                         context = applicationContext,
                         heartRate = hr.takeIf { it > 0 },
@@ -193,6 +263,11 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                         steps = steps.takeIf { it >= 0 },
                         isOffWrist = isOff,
                         svmG = svm,
+                        hrvRmssdMs = hrvRmssd.takeIf { it > 0.0 },
+                        stressScore = stress.takeIf { it > 0 },
+                        skinTempC = skinTemp.takeIf { it > 20.0 },
+                        pressureHpa = hpa.takeIf { it > 0.0 },
+                        irregularRhythm = irregular,
                         fusionPhase = phase,
                         deviceId = devId.takeIf { it.isNotBlank() }
                     )
@@ -212,6 +287,11 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                             put("isOffWrist", isOff)
                             put("svmG", svm)
                             put("fusionPhase", phase)
+                            if (hrvRmssd > 0.0) put("hrvRmssdMs", hrvRmssd)
+                            if (stress > 0) put("stressScore", stress)
+                            if (skinTemp > 20.0) put("skinTempC", skinTemp)
+                            if (hpa > 0.0) put("pressureHpa", hpa)
+                            put("irregularRhythmSuspected", irregular)
                         })
                     }
                     WatchNativeBridgeBus.emitToFlutter(
@@ -230,6 +310,33 @@ class SafeSoloWearableListenerService : WearableListenerService() {
                     val key = dataMap.getString("apiKey", "android-app-key-abc")
                     if (url.isNotBlank()) {
                         WatchNativeBridgeBus.saveServerConfig(applicationContext, url, key)
+                    }
+                    val isWatch = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WATCH)
+                    if (isWatch) {
+                        val token = dataMap.getString("watchAuthToken", "")?.trim() ?: ""
+                        val devId = dataMap.getString("deviceId", "")?.trim() ?: ""
+                        val uid = dataMap.getString("userId", "")?.trim() ?: ""
+                        if (token.isNotEmpty()) {
+                            WatchNativeBridgeBus.saveWatchAuthToken(applicationContext, token)
+                            WatchDirectCloudRelay.resetAuthRefreshThrottle()
+                            WatchNativeBridgeBus.saveVitalsSnapshot(
+                                context = applicationContext,
+                                isPaired = true,
+                                pairedUserId = uid.takeIf { it.isNotEmpty() },
+                                deviceId = devId.takeIf { it.isNotEmpty() }
+                            )
+                            Log.i(TAG, "Applied watchAuthToken from persistent PATH_SERVER_CONFIG DataItem")
+                            WatchNativeBridgeBus.emitToFlutter(
+                                mapOf(
+                                    "sensorType" to "WATCH_AUTH_TOKEN_SYNCED",
+                                    "watchAuthToken" to token,
+                                    "userId" to uid,
+                                    "deviceId" to devId,
+                                    "timestamp" to System.currentTimeMillis()
+                                )
+                            )
+                            WatchDirectCloudRelay.flushPending(applicationContext)
+                        }
                     }
                 } catch (_: Exception) {}
             }

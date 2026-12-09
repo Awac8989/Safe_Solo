@@ -38,6 +38,7 @@ import '../../services/widget_service.dart';
 import '../../services/offline_sync_engine.dart';
 import '../../services/tflite_ai_engine.dart';
 import '../../services/wear_os_service.dart';
+import '../../services/watch_hardware_sensor_service.dart';
 import '../../services/watch_sync_manager.dart';
 import '../../services/blackbox_service.dart';
 import '../../services/native_auth_bridge.dart';
@@ -2457,8 +2458,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         _refreshToken = await SecureCredentialStore.instance.readRefreshToken();
         ApiService.setAuthToken(_authToken);
         ApiService.setRefreshToken(_refreshToken);
+        WatchSyncManager.instance.setAuthBearerToken(_authToken);
         ApiService.onTokensRefreshed = (newToken, newRefresh) {
           _authToken = newToken;
+          WatchSyncManager.instance.setAuthBearerToken(newToken);
           if (newRefresh != null && newRefresh.isNotEmpty) {
             _refreshToken = newRefresh;
           }
@@ -2546,10 +2549,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (_user != null) {
       unawaited(PedometerService.instance.init(userId: _user!.id));
       if (!WatchSyncManager.instance.isRunningOnWatch && !WatchSyncManager.kIsTesting) {
-        unawaited(WatchSyncManager.instance.tryAutoHandshakeWithConnectedWatch(
-          userId: _user!.id,
-          dailyStepGoal: PedometerService.instance.dailyGoal,
-        ));
+        WatchSyncManager.instance.setAuthBearerToken(_authToken);
+        WatchSyncManager.instance.setActiveUserId(_user!.id);
+        unawaited(WatchHardwareSensorService.instance.initialize().then((_) async {
+          await WatchSyncManager.instance.syncMyWatchFromCloud();
+          await WatchSyncManager.instance.tryAutoHandshakeWithConnectedWatch(
+            userId: _user!.id,
+            dailyStepGoal: PedometerService.instance.dailyGoal,
+          );
+        }));
       }
       try {
         await refreshUser();
@@ -3119,6 +3127,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _currentSessionId = sessionId;
     ApiService.setAuthToken(_authToken);
     ApiService.setRefreshToken(_refreshToken);
+    WatchSyncManager.instance.setAuthBearerToken(_authToken);
+    if (!WatchSyncManager.instance.isRunningOnWatch && !WatchSyncManager.kIsTesting) {
+      WatchSyncManager.instance.setActiveUserId(_user!.id);
+      unawaited(WatchHardwareSensorService.instance.initialize().then((_) async {
+        await WatchSyncManager.instance.syncMyWatchFromCloud();
+      }));
+    }
     OfflineSyncEngine.instance.authExpired.value = false;
 
     if (resolvedEmail.contains('@')) {
@@ -3637,6 +3652,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _currentSessionId = null;
     ApiService.setAuthToken(null);
     ApiService.setRefreshToken(null);
+    WatchSyncManager.instance.setAuthBearerToken(null);
     OfflineSyncEngine.instance.authExpired.value = false;
     unawaited(SecureCredentialStore.instance.writeAuthToken(null));
     unawaited(SecureCredentialStore.instance.clearRefreshToken());

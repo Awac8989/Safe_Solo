@@ -144,7 +144,12 @@ object WearDataLayerHelper {
         steps: Int,
         isOffWrist: Boolean,
         svmG: Double,
-        fusionPhase: String
+        fusionPhase: String,
+        hrvRmssdMs: Double = 0.0,
+        stressScore: Int = 0,
+        skinTempC: Double = 0.0,
+        pressureHpa: Double = 0.0,
+        irregularRhythm: Boolean = false
     ) {
         try {
             val req = PutDataMapRequest.create(PATH_VITALS_DATA).apply {
@@ -156,6 +161,11 @@ object WearDataLayerHelper {
                 dataMap.putBoolean("isOffWrist", isOffWrist)
                 dataMap.putDouble("svmG", svmG)
                 dataMap.putString("fusionPhase", fusionPhase)
+                if (hrvRmssdMs > 0.0) dataMap.putDouble("hrvRmssdMs", hrvRmssdMs)
+                if (stressScore > 0) dataMap.putInt("stressScore", stressScore)
+                if (skinTempC > 20.0) dataMap.putDouble("skinTempC", skinTempC)
+                if (pressureHpa > 0.0) dataMap.putDouble("pressureHpa", pressureHpa)
+                dataMap.putBoolean("irregularRhythm", irregularRhythm)
                 dataMap.putLong("updatedAt", System.currentTimeMillis())
             }.asPutDataRequest().setUrgent()
 
@@ -166,13 +176,32 @@ object WearDataLayerHelper {
         } catch (_: Exception) {}
     }
 
-    fun syncServerConfigDataItem(context: Context, backendBaseUrl: String, apiKey: String = "android-app-key-abc") {
+    fun syncServerConfigDataItem(
+        context: Context,
+        backendBaseUrl: String,
+        apiKey: String = "android-app-key-abc",
+        watchAuthToken: String? = null,
+        deviceId: String? = null,
+        userId: String? = null
+    ) {
         try {
             val clean = backendBaseUrl.trim().trimEnd('/')
             if (clean.isEmpty()) return
             val req = PutDataMapRequest.create(PATH_SERVER_CONFIG).apply {
                 dataMap.putString("backendBaseUrl", clean)
                 dataMap.putString("apiKey", apiKey.trim())
+                val cleanToken = watchAuthToken?.trim() ?: ""
+                if (cleanToken.isNotEmpty()) {
+                    dataMap.putString("watchAuthToken", cleanToken)
+                }
+                val cleanDev = deviceId?.trim() ?: ""
+                if (cleanDev.isNotEmpty()) {
+                    dataMap.putString("deviceId", cleanDev)
+                }
+                val cleanUid = userId?.trim() ?: ""
+                if (cleanUid.isNotEmpty()) {
+                    dataMap.putString("userId", cleanUid)
+                }
                 dataMap.putLong("updatedAt", System.currentTimeMillis())
             }.asPutDataRequest().setUrgent()
             Wearable.getDataClient(context).putDataItem(req)

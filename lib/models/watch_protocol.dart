@@ -98,6 +98,8 @@ class WatchAction {
   static const String pairConfirmed = 'PAIR_CONFIRMED';
   static const String autoHandshakeHello = 'AUTO_HANDSHAKE_HELLO';
   static const String autoHandshakeAck = 'AUTO_HANDSHAKE_ACK';
+  static const String watchAuthTokenSync = 'WATCH_AUTH_TOKEN_SYNC';
+  static const String watchAuthRefreshReq = 'WATCH_AUTH_REFRESH_REQ';
   static const String ping = 'PING';
   static const String pong = 'PONG';
 }

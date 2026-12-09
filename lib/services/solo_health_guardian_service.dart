@@ -216,6 +216,88 @@ class SoloHealthGuardianService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Nhóm 65: Cập nhật snapshot cảm biến mở rộng từ Watch 5 (Bluetooth DataLayer / Azure Cloud)
+  void updateTelemetrySnapshot({
+    double? skinTempC,
+    double? pressureHpa,
+    double? altitudeMeters,
+    Map<String, dynamic>? sensorInventory,
+  }) {
+    bool changed = false;
+    if (skinTempC != null && skinTempC >= 24.0 && skinTempC <= 44.0) {
+      final rounded = double.parse(skinTempC.toStringAsFixed(1));
+      if (_skinTempC != rounded) {
+        _skinTempC = rounded;
+        changed = true;
+      }
+    }
+    if (pressureHpa != null && pressureHpa > 300.0 && pressureHpa < 1200.0) {
+      final rounded = double.parse(pressureHpa.toStringAsFixed(1));
+      if (_pressureHpa != rounded) {
+        _pressureHpa = rounded;
+        changed = true;
+      }
+    }
+    if (altitudeMeters != null && altitudeMeters.isFinite) {
+      final rounded = double.parse(altitudeMeters.toStringAsFixed(1));
+      if (_altitudeMeters != rounded) {
+        _altitudeMeters = rounded;
+        changed = true;
+      }
+    }
+    if (sensorInventory != null && sensorInventory.isNotEmpty) {
+      _sensorInventory = Map<String, dynamic>.from(sensorInventory);
+      changed = true;
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  /// Nhóm 65: Nạp kết quả đo BioActive 30s (HRV/Stress/AFib) nhận từ Watch 5 vào bảng sức khỏe Phone
+  void ingestRemoteCheckup(Map<String, dynamic> data) {
+    final hr = (data['heartRateBpm'] as num?)?.toInt() ??
+        (data['heartRate'] as num?)?.toInt() ??
+        0;
+    final rmssd = (data['hrvRmssdMs'] as num?)?.toDouble() ?? 0.0;
+    final sdnn = (data['hrvSdnnMs'] as num?)?.toDouble() ?? 0.0;
+    final stress = (data['stressScore'] as num?)?.toInt() ?? 0;
+    final irregular = data['irregularRhythmSuspected'] == true;
+    final source = data['rhythmSource']?.toString().trim();
+    final skinTemp = (data['skinTempC'] as num?)?.toDouble();
+    if (hr <= 0 && rmssd <= 0 && stress <= 0) return;
+
+    final ts = DateTime.tryParse(data['timestamp']?.toString() ?? '') ?? _clock();
+    if (_checkupHistory.isNotEmpty) {
+      final latest = _checkupHistory.first;
+      if ((latest.timestamp.difference(ts).inSeconds).abs() <= 2 &&
+          latest.heartRateBpm == hr &&
+          (latest.hrvRmssdMs - rmssd).abs() < 0.1) {
+        return;
+      }
+    }
+
+    if (skinTemp != null && skinTemp >= 24.0 && skinTemp <= 44.0) {
+      _skinTempC = double.parse(skinTemp.toStringAsFixed(1));
+    }
+
+    final record = BioActiveCheckupRecord(
+      timestamp: ts,
+      heartRateBpm: hr,
+      hrvRmssdMs: rmssd,
+      hrvSdnnMs: sdnn,
+      stressScore: stress,
+      irregularRhythmSuspected: irregular,
+      rhythmSource: (source != null && source.isNotEmpty) ? source : 'Galaxy Watch 5 BioActive',
+      skinTempC: skinTemp,
+    );
+    _checkupHistory.insert(0, record);
+    if (_checkupHistory.length > 20) {
+      _checkupHistory.removeLast();
+    }
+    notifyListeners();
+  }
+
   /// Đánh giá Nhịp tim nghỉ bất thường & Khiên Giấc Ngủ Đêm theo mẫu sinh tồn thật
   void evaluateVitalsSample({
     required int heartRate,

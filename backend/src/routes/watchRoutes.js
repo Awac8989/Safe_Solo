@@ -121,8 +121,18 @@ async function requireWatchOrUserAuth(req, res, next) {
 // Bộ nhớ cache thông số sinh tồn thời gian thực từ đồng hồ
 const latestVitals = new Map(); // deviceId -> { deviceId, userId, heartRate, spO2, battery, steps, isOffWrist, svmG, tiltAngle, updatedAt }
 const telemetryPersistTimestamps = new Map(); // deviceId -> last Mongo persist ms
+const pendingWatchTokenClaims = new Map(); // deviceId -> { claimSecretHash, watchAuthToken, userId, expiresAt }
 const recentWatchEvents = []; // Ring buffer of latest 40 telemetry/command/ACK events
 const sseClients = new Set(); // Connected Web Admin SSE responses
+
+function pruneExpiredTokenClaims() {
+  const now = Date.now();
+  for (const [devId, rec] of pendingWatchTokenClaims.entries()) {
+    if (!rec || Number(rec.expiresAt || 0) <= now) {
+      pendingWatchTokenClaims.delete(devId);
+    }
+  }
+}
 
 async function syncDeviceBindingToMongo(deviceId, updates = {}) {
   if (!deviceId || mongoose.connection.readyState !== 1) return;
@@ -320,16 +330,20 @@ router.post('/pair/request-code', (req, res) => {
   }
 
   const code = String(crypto.randomInt(100000, 1000000));
+  const claimSecret = crypto.randomBytes(24).toString('hex');
+  const claimSecretHash = hashWatchToken(claimSecret);
 
   pairingCodes.set(code, {
     deviceId: actualDeviceId,
     deviceModel: model,
+    claimSecretHash,
     createdAt: Date.now(),
   });
 
   return res.json({
     success: true,
     code,
+    claimSecret,
     deviceId: actualDeviceId,
     deviceModel: model,
     qrPayload: `safesolo://watch-pair?code=${encodeURIComponent(code)}&deviceId=${encodeURIComponent(actualDeviceId)}`,
@@ -402,6 +416,16 @@ router.post('/pair/verify-code', authOrAdmin, (req, res) => {
     watchAuthToken: null,
     watchAuthTokenHash,
   });
+
+  if (info?.claimSecretHash) {
+    pruneExpiredTokenClaims();
+    pendingWatchTokenClaims.set(targetDeviceId, {
+      claimSecretHash: info.claimSecretHash,
+      watchAuthToken,
+      userId: pairedMeta.userId,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+  }
 
   if (info) {
     pairingCodes.delete(cleanCode);
@@ -481,6 +505,23 @@ router.post('/pair/auto-pair', authOrAdmin, (req, res) => {
   };
   activePairedDevices.set(actualDeviceId, pairedMeta);
 
+  // Nếu đồng hồ đang có phiên request-code mở với claimSecret, cho phép nhận watchAuthToken 1 lần qua Cloud-only
+  const nowMs = Date.now();
+  for (const [pCode, pInfo] of pairingCodes.entries()) {
+    if (pInfo.deviceId === actualDeviceId && nowMs - Number(pInfo.createdAt || 0) <= 600000) {
+      if (pInfo.claimSecretHash) {
+        pruneExpiredTokenClaims();
+        pendingWatchTokenClaims.set(actualDeviceId, {
+          claimSecretHash: pInfo.claimSecretHash,
+          watchAuthToken,
+          userId: resolvedUserId,
+          expiresAt: nowMs + 5 * 60 * 1000,
+        });
+      }
+      pairingCodes.delete(pCode);
+    }
+  }
+
   void syncDeviceBindingToMongo(actualDeviceId, {
     deviceModel: model,
     paired: !isPlaceholderUserId(resolvedUserId),
@@ -546,6 +587,7 @@ router.post('/pair/unpair', authOrAdmin, (req, res) => {
 
   activePairedDevices.delete(actualDeviceId);
   latestVitals.delete(actualDeviceId);
+  pendingWatchTokenClaims.delete(actualDeviceId);
   void syncDeviceBindingToMongo(actualDeviceId, {
     paired: false,
     pairedUserId: null,
@@ -579,7 +621,170 @@ router.post('/pair/unpair', authOrAdmin, (req, res) => {
   });
 });
 
-// 3. Tra cứu trạng thái ghép nối của thiết bị (ẩn hoàn toàn watchAuthToken & chỉ trả PII khi đã xác thực chủ sở hữu/thiết bị)
+// 2d. Chủ sở hữu tra cứu đồng hồ đang ghép với tài khoản của chính mình (không lộ watchAuthToken/hash hay thiết bị người khác)
+router.get('/pair/my-watch', authOrAdmin, async (req, res) => {
+  const callerUserId = req.adminUser
+    ? String(req.query.userId || req.adminUser.id || '').trim()
+    : String(req.user?.id || '').trim();
+  if (!callerUserId || isPlaceholderUserId(callerUserId)) {
+    return res.json({ success: true, paired: false, device: null });
+  }
+
+  let matchedDeviceId = null;
+  let matchedMeta = null;
+  for (const [devId, meta] of activePairedDevices.entries()) {
+    if (meta && String(meta.userId) === callerUserId) {
+      matchedDeviceId = devId;
+      matchedMeta = meta;
+      break;
+    }
+  }
+
+  if (!matchedDeviceId && mongoose.connection.readyState === 1) {
+    try {
+      const doc = await WatchDeviceBinding.findOne({
+        paired: true,
+        pairedUserId: callerUserId,
+      })
+        .sort({ updatedAt: -1 })
+        .lean();
+      if (doc && doc.deviceId) {
+        matchedDeviceId = doc.deviceId;
+        matchedMeta = {
+          userId: String(doc.pairedUserId),
+          deviceModel: doc.deviceModel || 'Samsung Galaxy Watch 5 (SM-R900)',
+          pairedAt: doc.pairedAt ? new Date(doc.pairedAt) : new Date(),
+          lockMode: doc.lockMode || 'EXCLUSIVE_1_TO_1',
+          watchAuthTokenHash:
+            doc.watchAuthTokenHash || (doc.watchAuthToken ? hashWatchToken(doc.watchAuthToken) : null),
+        };
+        activePairedDevices.set(matchedDeviceId, matchedMeta);
+        if (doc.latestVitals && typeof doc.latestVitals === 'object' && !latestVitals.has(matchedDeviceId)) {
+          latestVitals.set(matchedDeviceId, doc.latestVitals);
+        }
+      }
+    } catch (_) { }
+  }
+
+  if (!matchedDeviceId || !matchedMeta) {
+    return res.json({ success: true, paired: false, device: null });
+  }
+
+  const vitals = latestVitals.get(matchedDeviceId) || null;
+  const isOnline = Boolean(vitals?.updatedAt && Date.now() - Number(vitals.updatedAt) < 45000);
+  return res.json({
+    success: true,
+    paired: true,
+    device: {
+      deviceId: matchedDeviceId,
+      deviceModel: matchedMeta.deviceModel,
+      pairedAt: matchedMeta.pairedAt,
+      lockMode: matchedMeta.lockMode || 'EXCLUSIVE_1_TO_1',
+      hasTokenHash: Boolean(matchedMeta.watchAuthTokenHash),
+      isOnline,
+      vitals: vitals ? { ...vitals, isOnline } : null,
+    },
+  });
+});
+
+// 2e. Chủ sở hữu xoay / cấp mới X-Watch-Token cho đồng hồ đã ghép (tự nâng cấp bản ghi cũ hasTokenHash=false)
+router.post('/pair/rotate-token', authOrAdmin, async (req, res) => {
+  const actualDeviceId = String(req.body?.deviceId || '').trim();
+  if (!actualDeviceId) {
+    return res.status(400).json({
+      success: false,
+      code: 'DEVICE_ID_REQUIRED',
+      message: 'Thiếu mã thiết bị đồng hồ (deviceId).',
+    });
+  }
+
+  let paired = activePairedDevices.get(actualDeviceId);
+  if (!paired && mongoose.connection.readyState === 1) {
+    try {
+      const doc = await WatchDeviceBinding.findOne({ deviceId: actualDeviceId, paired: true }).lean();
+      if (doc && doc.pairedUserId && !isPlaceholderUserId(doc.pairedUserId)) {
+        paired = {
+          userId: String(doc.pairedUserId),
+          deviceModel: doc.deviceModel || 'Samsung Galaxy Watch 5 (SM-R900)',
+          pairedAt: doc.pairedAt ? new Date(doc.pairedAt) : new Date(),
+          lockMode: doc.lockMode || 'EXCLUSIVE_1_TO_1',
+          watchAuthTokenHash:
+            doc.watchAuthTokenHash || (doc.watchAuthToken ? hashWatchToken(doc.watchAuthToken) : null),
+        };
+        activePairedDevices.set(actualDeviceId, paired);
+      }
+    } catch (_) { }
+  }
+
+  if (!paired) {
+    return res.status(404).json({
+      success: false,
+      code: 'WATCH_NOT_PAIRED',
+      message: 'Đồng hồ chưa được ghép nối với tài khoản nào.',
+    });
+  }
+
+  const callerUserId = req.adminUser ? String(req.body?.userId || paired.userId) : String(req.user?.id || '');
+  if (!req.adminUser && String(paired.userId) !== callerUserId) {
+    return res.status(403).json({
+      success: false,
+      code: 'WATCH_OWNERSHIP_MISMATCH',
+      ownerUserId: String(paired.userId),
+      message: 'Chỉ chủ sở hữu đồng hồ mới được phép cấp mới token xác thực.',
+    });
+  }
+
+  const watchAuthToken = crypto.randomBytes(24).toString('hex');
+  const watchAuthTokenHash = hashWatchToken(watchAuthToken);
+  paired.watchAuthTokenHash = watchAuthTokenHash;
+  activePairedDevices.set(actualDeviceId, paired);
+
+  await syncDeviceBindingToMongo(actualDeviceId, {
+    deviceModel: paired.deviceModel,
+    paired: true,
+    pairedUserId: String(paired.userId),
+    pairedAt: paired.pairedAt || new Date(),
+    lockMode: paired.lockMode || 'EXCLUSIVE_1_TO_1',
+    watchAuthToken: null,
+    watchAuthTokenHash,
+  });
+
+  const nowMs = Date.now();
+  for (const [, pInfo] of pairingCodes.entries()) {
+    if (pInfo.deviceId === actualDeviceId && pInfo.claimSecretHash && nowMs - Number(pInfo.createdAt || 0) <= 600000) {
+      pruneExpiredTokenClaims();
+      pendingWatchTokenClaims.set(actualDeviceId, {
+        claimSecretHash: pInfo.claimSecretHash,
+        watchAuthToken,
+        userId: String(paired.userId),
+        expiresAt: nowMs + 5 * 60 * 1000,
+      });
+      break;
+    }
+  }
+
+  try {
+    const io = getIo();
+    io.to(`watch_room_${actualDeviceId}`).emit('watch:pair_success', {
+      paired: true,
+      deviceId: actualDeviceId,
+      deviceModel: paired.deviceModel,
+      userId: String(paired.userId),
+      watchAuthToken,
+      rotated: true,
+    });
+  } catch (_) { }
+
+  return res.json({
+    success: true,
+    deviceId: actualDeviceId,
+    deviceModel: paired.deviceModel,
+    userId: String(paired.userId),
+    watchAuthToken,
+  });
+});
+
+// 3. Tra cứu trạng thái ghép nối của thiết bị (ẩn hoàn toàn watchAuthToken & chỉ trả PII khi đã xác thực chủ sở hữu/thiết bị hoặc claimSecret 1 lần)
 router.get('/pair/status/:deviceId', async (req, res) => {
   const { deviceId } = req.params;
   const paired = activePairedDevices.get(deviceId);
@@ -587,6 +792,21 @@ router.get('/pair/status/:deviceId', async (req, res) => {
     return res.json({ paired: false });
   }
   const caller = await resolveOptionalWatchCaller(req, deviceId);
+  const rawClaimSecret = String(req.headers?.['x-watch-claim-secret'] || '').trim();
+  let claimedWatchToken = null;
+  if (rawClaimSecret) {
+    pruneExpiredTokenClaims();
+    const pending = pendingWatchTokenClaims.get(deviceId);
+    if (
+      pending &&
+      Number(pending.expiresAt || 0) > Date.now() &&
+      verifyWatchTokenHash(rawClaimSecret, pending.claimSecretHash)
+    ) {
+      claimedWatchToken = pending.watchAuthToken;
+      pendingWatchTokenClaims.delete(deviceId); // Single-use delivery!
+    }
+  }
+
   const basePayload = {
     paired: true,
     deviceId,
@@ -594,7 +814,7 @@ router.get('/pair/status/:deviceId', async (req, res) => {
     pairedAt: paired.pairedAt,
     lockMode: paired.lockMode,
   };
-  if (!caller.ok) {
+  if (!caller.ok && !claimedWatchToken) {
     return res.json(basePayload);
   }
 
@@ -614,6 +834,7 @@ router.get('/pair/status/:deviceId', async (req, res) => {
     userId: paired.userId,
     userName,
     userPhone,
+    ...(claimedWatchToken ? { watchAuthToken: claimedWatchToken } : {}),
   });
 });
 
@@ -655,6 +876,17 @@ async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) 
     isOffWrist,
     svmG,
     tiltAngle,
+    gyroPeakDegPerSec,
+    baroAltitudeDeltaM,
+    pressureHpa,
+    altitudeMeters,
+    hrvRmssdMs,
+    hrvSdnnMs,
+    stressScore,
+    irregularRhythmSuspected,
+    skinTempC,
+    sensorInventory,
+    inventory,
     gForceWaveform,
     ppgWaveform,
     fusion,
@@ -685,9 +917,22 @@ async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) 
     spO2: numericSpO2,
     battery: numericBattery,
     steps: numericSteps,
-    isOffWrist: Boolean(isOffWrist),
+    isOffWrist: isOffWrist !== undefined ? Boolean(isOffWrist) : Boolean(prev.isOffWrist),
     svmG: numericSvm,
-    tiltAngle: tiltAngle !== undefined ? Number(tiltAngle) : 0.0,
+    tiltAngle: tiltAngle !== undefined ? Number(tiltAngle) : (prev.tiltAngle ?? 0.0),
+    gyroPeakDegPerSec: gyroPeakDegPerSec !== undefined && gyroPeakDegPerSec !== null ? Number(gyroPeakDegPerSec) : (prev.gyroPeakDegPerSec ?? 0.0),
+    baroAltitudeDeltaM: baroAltitudeDeltaM !== undefined && baroAltitudeDeltaM !== null ? Number(baroAltitudeDeltaM) : (prev.baroAltitudeDeltaM ?? 0.0),
+    pressureHpa: pressureHpa !== undefined && pressureHpa !== null ? Number(pressureHpa) : (prev.pressureHpa ?? 0.0),
+    altitudeMeters: altitudeMeters !== undefined && altitudeMeters !== null ? Number(altitudeMeters) : (prev.altitudeMeters ?? 0.0),
+    hrvRmssdMs: hrvRmssdMs !== undefined && hrvRmssdMs !== null ? Number(hrvRmssdMs) : (prev.hrvRmssdMs ?? 0.0),
+    hrvSdnnMs: hrvSdnnMs !== undefined && hrvSdnnMs !== null ? Number(hrvSdnnMs) : (prev.hrvSdnnMs ?? 0.0),
+    stressScore: stressScore !== undefined && stressScore !== null ? Number(stressScore) : (prev.stressScore ?? 0),
+    irregularRhythmSuspected:
+      irregularRhythmSuspected !== undefined
+        ? Boolean(irregularRhythmSuspected)
+        : Boolean(prev.irregularRhythmSuspected),
+    skinTempC: skinTempC !== undefined && skinTempC !== null ? Number(skinTempC) : (prev.skinTempC ?? null),
+    sensorInventory: sensorInventory || inventory || prev.sensorInventory || null,
     gForceWaveform: sanitizeWaveformArray(gForceWaveform, prev.gForceWaveform, numericSvm),
     ppgWaveform: Array.isArray(ppgWaveform) && ppgWaveform.length > 0 ? sanitizeWaveformArray(ppgWaveform, []) : [],
     fusion: fusion && typeof fusion === 'object' ? fusion : (prev.fusion || null),
@@ -696,6 +941,9 @@ async function ingestWatchVitals(body = {}, { skipConflictCheck = false } = {}) 
   };
 
   latestVitals.set(actualDeviceId, vitals);
+  void syncDeviceBindingToMongo(actualDeviceId, {
+    latestVitals: vitals,
+  });
 
   await persistWatchSignalToMongo({
     deviceId: actualDeviceId,
@@ -858,6 +1106,15 @@ router.post('/packet', requireWatchOrUserAuth, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Gói tin WatchPacket không hợp lệ' });
   }
 
+  // Tuyệt đối không lưu/chuyển tiếp gói tin chứa watchAuthToken qua HTTP /packet (chỉ đi qua Bluetooth Wear DataLayer nội bộ)
+  if (packet.action === 'WATCH_AUTH_TOKEN_SYNC' || packet.action === 'WATCH_AUTH_REFRESH_REQ') {
+    return res.status(400).json({
+      success: false,
+      code: 'LOCAL_BRIDGE_ACTION_ONLY',
+      message: 'Gói tin đồng bộ token chỉ được truyền nội bộ qua Bluetooth Wear DataLayer.',
+    });
+  }
+
   if (packet.sender === 'toc' && !req.adminUser) {
     return res.status(403).json({
       success: false,
@@ -925,6 +1182,8 @@ router.post('/packet', requireWatchOrUserAuth, async (req, res) => {
       tiltAngle: packet.payload.tiltAngle ?? prev.tiltAngle ?? 0.0,
       gyroPeakDegPerSec: packet.payload.gyroPeakDegPerSec ?? prev.gyroPeakDegPerSec ?? 0.0,
       baroAltitudeDeltaM: packet.payload.baroAltitudeDeltaM ?? prev.baroAltitudeDeltaM ?? 0.0,
+      pressureHpa: packet.payload.pressureHpa ?? prev.pressureHpa ?? 0.0,
+      altitudeMeters: packet.payload.altitudeMeters ?? prev.altitudeMeters ?? 0.0,
       fallType: packet.payload.fallType || prev.fallType || null,
       hrvRmssdMs: packet.payload.hrvRmssdMs ?? prev.hrvRmssdMs ?? 0.0,
       hrvSdnnMs: packet.payload.hrvSdnnMs ?? prev.hrvSdnnMs ?? 0.0,

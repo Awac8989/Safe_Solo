@@ -683,6 +683,11 @@ class MainActivity : FlutterActivity() {
                         val steps = call.argument<Int>("steps")
                         val isOff = call.argument<Boolean>("isOffWrist")
                         val svmG = call.argument<Double>("svmG")
+                        val hrvRmssdMs = call.argument<Double>("hrvRmssdMs")
+                        val stressScore = call.argument<Int>("stressScore")
+                        val skinTempC = call.argument<Double>("skinTempC")
+                        val pressureHpa = call.argument<Double>("pressureHpa")
+                        val irregularRhythm = call.argument<Boolean>("irregularRhythm")
                         val userName = call.argument<String>("userName")
                         val isPaired = call.argument<Boolean>("isPaired")
                         val nextDeadlineMs = (call.argument<Number>("nextDeadlineMs"))?.toLong()
@@ -698,6 +703,11 @@ class MainActivity : FlutterActivity() {
                             steps = steps,
                             isOffWrist = isOff,
                             svmG = svmG,
+                            hrvRmssdMs = hrvRmssdMs,
+                            stressScore = stressScore,
+                            skinTempC = skinTempC,
+                            pressureHpa = pressureHpa,
+                            irregularRhythm = irregularRhythm,
                             userName = userName,
                             isPaired = isPaired,
                             nextDeadlineMs = nextDeadlineMs,
@@ -715,7 +725,12 @@ class MainActivity : FlutterActivity() {
                                 steps = steps ?: 0,
                                 isOffWrist = isOff ?: false,
                                 svmG = svmG ?: 1.0,
-                                fusionPhase = fusionPhase ?: "IDLE_MONITORING"
+                                fusionPhase = fusionPhase ?: "IDLE_MONITORING",
+                                hrvRmssdMs = hrvRmssdMs ?: 0.0,
+                                stressScore = stressScore ?: 0,
+                                skinTempC = skinTempC ?: 0.0,
+                                pressureHpa = pressureHpa ?: 0.0,
+                                irregularRhythm = irregularRhythm ?: false
                             )
                         }
                         try {
@@ -860,13 +875,41 @@ class MainActivity : FlutterActivity() {
                     "syncWearServerConfig" -> {
                         val url = call.argument<String>("backendBaseUrl") ?: ""
                         val key = call.argument<String>("apiKey") ?: "android-app-key-abc"
+                        val watchAuthToken = call.argument<String>("watchAuthToken")
+                        val deviceId = call.argument<String>("deviceId")
+                        val userId = call.argument<String>("userId")
                         if (url.isNotBlank()) {
                             WatchNativeBridgeBus.saveServerConfig(applicationContext, url, key)
-                            WearDataLayerHelper.syncServerConfigDataItem(applicationContext, url, key)
+                            if (!watchAuthToken.isNullOrBlank()) {
+                                WatchNativeBridgeBus.saveWatchAuthToken(applicationContext, watchAuthToken)
+                                WatchDirectCloudRelay.resetAuthRefreshThrottle()
+                            }
+                            WearDataLayerHelper.syncServerConfigDataItem(
+                                context = applicationContext,
+                                backendBaseUrl = url,
+                                apiKey = key,
+                                watchAuthToken = watchAuthToken,
+                                deviceId = deviceId,
+                                userId = userId
+                            )
                             result.success(true)
                         } else {
                             result.success(false)
                         }
+                    }
+                    "saveWatchAuthToken" -> {
+                        val token = call.argument<String>("token")
+                        WatchNativeBridgeBus.saveWatchAuthToken(applicationContext, token)
+                        if (!token.isNullOrBlank()) {
+                            WatchDirectCloudRelay.resetAuthRefreshThrottle()
+                            if (packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)) {
+                                WatchDirectCloudRelay.flushPending(applicationContext)
+                            }
+                        }
+                        result.success(true)
+                    }
+                    "getWatchAuthToken" -> {
+                        result.success(WatchNativeBridgeBus.getWatchAuthToken(applicationContext))
                     }
                     "startBleMeshBroadcast" -> {
                         val victimId = call.argument<String>("victimId") ?: "safesolo_user"

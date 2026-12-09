@@ -94,6 +94,7 @@ class ApiService {
   static Completer<String?>? _refreshCompleter;
 
   static void Function(String newToken, String? newRefreshToken)? onTokensRefreshed;
+  static void Function(String? token)? onAuthTokenChanged;
   static void Function()? onSessionExpired;
 
   @visibleForTesting
@@ -107,6 +108,7 @@ class ApiService {
 
   static void setAuthToken(String? token) {
     _sessionJwtToken = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
+    onAuthTokenChanged?.call(_sessionJwtToken);
   }
 
   static void setRefreshToken(String? token) {
@@ -128,6 +130,7 @@ class ApiService {
           nextToken = await refreshHandlerOverrideForTest!();
           if (nextToken != null && nextToken.trim().isNotEmpty) {
             _sessionJwtToken = nextToken.trim();
+            onAuthTokenChanged?.call(_sessionJwtToken);
             OfflineSyncEngine.instance.authExpired.value = false;
             onTokensRefreshed?.call(_sessionJwtToken!, _sessionRefreshToken);
           } else {
@@ -179,6 +182,7 @@ class ApiService {
         final newRt = (payload['refreshToken'] as String?)?.trim();
         if (newTok != null && newTok.isNotEmpty) {
           _sessionJwtToken = newTok;
+          onAuthTokenChanged?.call(_sessionJwtToken);
           if (newRt != null && newRt.isNotEmpty) {
             _sessionRefreshToken = newRt;
           }

@@ -70,7 +70,7 @@ const RescueIncidentSchema = new mongoose.Schema(
     // Thông tin Hiệp sĩ được giao nhiệm vụ
     assignedVolunteerId: { type: String, default: null, index: true },
     backupVolunteerIds: [{ type: String }],
-    maxResponders: { type: Number, default: 1, min: 1, max: 4 },
+    maxResponders: { type: Number, default: 1, min: 0, max: 4 },
     dispatchRadiusKm: { type: Number, default: 1.5 },
     ring2StartedAt: { type: Date, default: null },
     duressEscalated: { type: Boolean, default: false },
