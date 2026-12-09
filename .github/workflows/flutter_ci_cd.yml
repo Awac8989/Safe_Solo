@@ -1,10 +1,14 @@
 name: SafeSolo Flutter CI/CD
 
+# Chạy thủ công (workflow_dispatch) theo yêu cầu để tránh gửi email Run failed về Gmail trên mỗi lần push.
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      run_build:
+        description: 'Build Split Release APKs & AAB after tests pass'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   test_and_lint:
@@ -38,7 +42,7 @@ jobs:
   build:
     name: Build Split APKs & AAB
     needs: test_and_lint
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: inputs.run_build == true
     runs-on: ubuntu-latest
 
     steps:

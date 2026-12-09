@@ -1,20 +1,14 @@
 name: SafeSolo Backend CI
 
+# Chạy thủ công (workflow_dispatch) theo yêu cầu để tránh chạy nền & gửi email mỗi lần push.
 on:
-  push:
-    branches: [ "main" ]
-    paths:
-      - 'backend/**'
-  pull_request:
-    branches: [ "main" ]
-    paths:
-      - 'backend/**'
+  workflow_dispatch:
 
 jobs:
   test_and_lint:
     name: Node.js Lint & Test
     runs-on: ubuntu-latest
-    
+
     defaults:
       run:
         working-directory: ./backend
