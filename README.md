@@ -28,8 +28,8 @@ Các gói cài đặt **Release APK** dưới đây đã được biên dịch t
 
 | Gói cài đặt (`releases/`) | Thiết bị tương thích | Dung lượng | Tải trực tiếp | Mã kiểm tra `SHA-256` (16 ký tự đầu) |
 | :--- | :--- | :---: | :---: | :--- |
-| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **42,27 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `49C939EC6364184B` |
-| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **36,31 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `5C09B7EEFF93F944` |
+| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **42,27 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `DE7051F691D09F75` |
+| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **36,36 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `E5C5E3147549344E` |
 
 > [!TIP]
 > **Hướng dẫn cài đặt nhanh trên điện thoại Android (3 bước):**
