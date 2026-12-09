@@ -1,5 +1,10 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
+const {
+  computeDefaultExpiresAt,
+  getCategoryPolicy,
+  isValidCoord,
+} = require('../services/hazardPolicy');
 
 const HazardReportSchema = new mongoose.Schema(
   {
@@ -32,6 +37,17 @@ const HazardReportSchema = new mongoose.Schema(
     isAdminBroadcast: { type: Boolean, default: false },
     lat: { type: Number, required: true },
     lng: { type: Number, required: true },
+    location: {
+      type: {
+        type: String,
+        enum: ['Point'],
+        default: 'Point',
+      },
+      coordinates: {
+        type: [Number],
+        default: undefined,
+      },
+    },
     address: { type: String, default: '' },
     status: {
       type: String,
@@ -43,6 +59,21 @@ const HazardReportSchema = new mongoose.Schema(
     confirmCount: { type: Number, default: 1 },
     resolvedCount: { type: Number, default: 0 },
     upvotedUserIds: [{ type: String }],
+    resolvedUserIds: [{ type: String }],
+    reporterLocation: {
+      type: {
+        lat: { type: Number },
+        lng: { type: Number },
+        accuracyMeters: { type: Number },
+        capturedAt: { type: Date },
+      },
+      default: null,
+      _id: false,
+    },
+    alertRadiusMeters: { type: Number, default: 500 },
+    dedupMergeCount: { type: Number, default: 0 },
+    expiresAt: { type: Date, index: true },
+    resolvedAt: { type: Date, default: null },
     timemarkPhotoUrl: { type: String, default: '' },
     timemarkMeta: { type: mongoose.Schema.Types.Mixed, default: null },
     severity: { type: String, default: 'P2_URGENT' },
@@ -55,6 +86,28 @@ const HazardReportSchema = new mongoose.Schema(
     versionKey: false,
   },
 );
+
+HazardReportSchema.pre('validate', function syncGeoAndTtl(next) {
+  if (isValidCoord(this.lat, this.lng)) {
+    this.location = {
+      type: 'Point',
+      coordinates: [Number(this.lng), Number(this.lat)],
+    };
+  }
+  if (!this.expiresAt) {
+    this.expiresAt = computeDefaultExpiresAt(this.category, this.createdAt || new Date());
+  }
+  if (!Number.isFinite(Number(this.alertRadiusMeters)) || Number(this.alertRadiusMeters) <= 0) {
+    this.alertRadiusMeters = getCategoryPolicy(this.category).alertRadiusMeters;
+  }
+  if (!Array.isArray(this.resolvedUserIds)) {
+    this.resolvedUserIds = [];
+  }
+  if (typeof next === 'function') next();
+});
+
+HazardReportSchema.index({ location: '2dsphere' }, { sparse: true });
+HazardReportSchema.index({ status: 1, expiresAt: 1, category: 1 });
 
 module.exports =
   mongoose.models.HazardReport || mongoose.model('HazardReport', HazardReportSchema);

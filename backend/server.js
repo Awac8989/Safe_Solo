@@ -238,6 +238,15 @@ server.listen(port, '0.0.0.0', async () => {
     console.warn('Certification watchdog init warning:', e.message);
   }
 
+  try {
+    const hazardService = require('./src/services/hazardService');
+    const { startHazardExpiryWorker } = require('./src/workers/hazardExpiryWorker');
+    void hazardService.backfillLegacyHazards();
+    startHazardExpiryWorker();
+  } catch (e) {
+    console.warn('Hazard expiry worker init warning:', e.message);
+  }
+
   console.log(`SafeSolo Backend running at http://localhost:${port}`);
   console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
 });

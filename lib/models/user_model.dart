@@ -98,6 +98,7 @@ class UserModel {
     this.checkinSoundUri,
     this.checkinVoicePrompt = false,
     this.checkinBypassSilentOnOverdue = true,
+    this.hazardAlertRadiusMeters = 500,
   });
 
   final String id;
@@ -143,6 +144,7 @@ class UserModel {
   final String? checkinSoundUri;
   final bool checkinVoicePrompt;
   final bool checkinBypassSilentOnOverdue;
+  final int hazardAlertRadiusMeters;
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     final rawContacts = json['emergencyContacts'] as List<dynamic>? ?? const [];
@@ -188,6 +190,8 @@ class UserModel {
       checkinVoicePrompt: json['checkinVoicePrompt'] as bool? ?? false,
       checkinBypassSilentOnOverdue:
           json['checkinBypassSilentOnOverdue'] as bool? ?? true,
+      hazardAlertRadiusMeters:
+          (json['hazardAlertRadiusMeters'] as num?)?.toInt() ?? 500,
       nextDeadline: json['nextDeadline'] != null
           ? DateTime.tryParse(json['nextDeadline'] as String)
           : null,

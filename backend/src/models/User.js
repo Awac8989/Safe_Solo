@@ -345,6 +345,16 @@ const UserSchema = new mongoose.Schema(
       default: 'SAFE',
     },
     lastKnownLocation: { type: LocationSchema, default: null },
+    lastKnownLocationGeo: {
+      type: {
+        type: String,
+        enum: ['Point'],
+      },
+      coordinates: {
+        type: [Number],
+      },
+    },
+    hazardAlertRadiusMeters: { type: Number, default: 500, min: 300, max: 2000 },
     lastReminderAt: { type: Date, default: null },
     lastWarningAt: { type: Date, default: null },
     lastSosAt: { type: Date, default: null },
@@ -535,7 +545,24 @@ const UserSchema = new mongoose.Schema(
   },
 );
 
+UserSchema.pre('validate', function syncLastKnownLocationGeo(next) {
+  const loc = this.lastKnownLocation;
+  if (
+    loc &&
+    Number.isFinite(Number(loc.lat)) &&
+    Number.isFinite(Number(loc.lng)) &&
+    !(Number(loc.lat) === 0 && Number(loc.lng) === 0)
+  ) {
+    this.lastKnownLocationGeo = {
+      type: 'Point',
+      coordinates: [Number(loc.lng), Number(loc.lat)],
+    };
+  }
+  if (typeof next === 'function') next();
+});
+
 UserSchema.index({ lastDutyLocation: '2dsphere' }, { sparse: true });
+UserSchema.index({ lastKnownLocationGeo: '2dsphere' }, { sparse: true });
 UserSchema.index({ blockedHeroIds: 1 });
 
 module.exports = mongoose.models.User || mongoose.model('User', UserSchema);

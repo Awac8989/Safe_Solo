@@ -49,7 +49,9 @@ import '../../services/secure_credential_store.dart';
 import '../../services/native_alarm_bridge.dart';
 import '../../services/phone_motion_guard.dart';
 import '../../services/survival_siren_service.dart';
+import '../../services/hazard_geofence_guard.dart';
 import '../../models/disaster_alert_model.dart';
+import '../../models/hazard_report_model.dart';
 import '../../models/circle_orbit_member.dart';
 import '../../models/rescue_incident_model.dart';
 import '../../views/emergency/watch_accident_alert_dialog.dart';
@@ -152,6 +154,7 @@ class User {
     this.checkinSoundUri,
     this.checkinVoicePrompt = false,
     this.checkinBypassSilentOnOverdue = true,
+    this.hazardAlertRadiusMeters = 500,
   });
 
   final String id;
@@ -193,6 +196,7 @@ class User {
   final String? checkinSoundUri;
   final bool checkinVoicePrompt;
   final bool checkinBypassSilentOnOverdue;
+  final int hazardAlertRadiusMeters;
 
   String get fullName => name;
   String get phone => phoneNumber;
@@ -244,6 +248,7 @@ class User {
     String? checkinSoundUri,
     bool? checkinVoicePrompt,
     bool? checkinBypassSilentOnOverdue,
+    int? hazardAlertRadiusMeters,
   }) {
     return User(
       id: id ?? this.id,
@@ -290,6 +295,8 @@ class User {
       checkinVoicePrompt: checkinVoicePrompt ?? this.checkinVoicePrompt,
       checkinBypassSilentOnOverdue:
           checkinBypassSilentOnOverdue ?? this.checkinBypassSilentOnOverdue,
+      hazardAlertRadiusMeters:
+          hazardAlertRadiusMeters ?? this.hazardAlertRadiusMeters,
     );
   }
 
@@ -333,6 +340,7 @@ class User {
     'checkinSoundUri': checkinSoundUri,
     'checkinVoicePrompt': checkinVoicePrompt,
     'checkinBypassSilentOnOverdue': checkinBypassSilentOnOverdue,
+    'hazardAlertRadiusMeters': hazardAlertRadiusMeters,
   };
 
   factory User.fromJson(Map<String, dynamic> json) {
@@ -395,6 +403,8 @@ class User {
       checkinVoicePrompt: json['checkinVoicePrompt'] as bool? ?? false,
       checkinBypassSilentOnOverdue:
           json['checkinBypassSilentOnOverdue'] as bool? ?? true,
+      hazardAlertRadiusMeters:
+          (json['hazardAlertRadiusMeters'] as num?)?.toInt() ?? 500,
     );
   }
 
@@ -447,6 +457,7 @@ class User {
       checkinSoundUri: model.checkinSoundUri,
       checkinVoicePrompt: model.checkinVoicePrompt,
       checkinBypassSilentOnOverdue: model.checkinBypassSilentOnOverdue,
+      hazardAlertRadiusMeters: model.hazardAlertRadiusMeters,
     );
   }
 }
@@ -2279,6 +2290,179 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   List<DisasterAlertModel> get activeDisasterAlerts => _activeDisasterAlerts;
   final Set<String> _notifiedAlertIds = {};
 
+  // Nhóm 72 (Lớp 3 — Mobile Guard cho Báo cáo Hiểm họa & Cảnh báo Lân cận)
+  int _hazardAlertRadiusMeters = HazardGeofenceGuard.defaultBannerRadiusMeters;
+  int get hazardAlertRadiusMeters => _hazardAlertRadiusMeters;
+  List<HazardReportModel> _nearbyHazards = [];
+  List<HazardReportModel> get nearbyHazards => List.unmodifiable(_nearbyHazards);
+  HazardReportModel? _activeNearbyHazardBanner;
+  HazardReportModel? get activeNearbyHazardBanner => _activeNearbyHazardBanner;
+  final Set<String> _notifiedHazardIds = {};
+  static const String _hazardRadiusPrefsKey = 'safesolo_hazard_alert_radius_m';
+
+  Future<void> setHazardAlertRadiusMeters(int meters) async {
+    final normalized = HazardGeofenceGuard.normalizeAlertRadius(meters);
+    _hazardAlertRadiusMeters = normalized;
+    if (_user != null) {
+      _user = _user!.copyWith(hazardAlertRadiusMeters: normalized);
+    }
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_hazardRadiusPrefsKey, normalized);
+    } catch (_) {}
+    final current = _user;
+    if (current != null && !WatchSyncManager.kIsTesting) {
+      unawaited(
+        _api
+            .updatePreferences(
+              userId: current.id,
+              hazardAlertRadiusMeters: normalized,
+            )
+            .then((updated) {
+              _user = User.fromUserModel(updated, email: current.email);
+              notifyListeners();
+            })
+            .catchError((_) {}),
+      );
+    }
+    // Re-evaluate active banner against new radius immediately
+    if (_activeNearbyHazardBanner != null) {
+      final check = HazardGeofenceGuard.evaluateBanner(
+        hazard: _activeNearbyHazardBanner!,
+        userLocation: _user?.lastKnownLocation,
+        userAlertRadiusMeters: _hazardAlertRadiusMeters,
+        activeJourney: _activeJourney,
+      );
+      if (!check.allowed) {
+        _activeNearbyHazardBanner = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  void dismissNearbyHazardBanner() {
+    if (_activeNearbyHazardBanner == null) return;
+    _activeNearbyHazardBanner = null;
+    notifyListeners();
+  }
+
+  Future<void> refreshNearbyHazards({int radiusMeters = 2000}) async {
+    final loc = _user?.lastKnownLocation;
+    if (loc == null || !HazardGeofenceGuard.isValidCoord(loc.lat, loc.lng)) {
+      return;
+    }
+    try {
+      final raw = await _api.fetchCommunityHazards(
+        lat: loc.lat,
+        lng: loc.lng,
+        radiusMeters: radiusMeters.clamp(100, 5000),
+      );
+      final parsed = raw.map((e) => HazardReportModel.fromJson(e)).toList();
+      _nearbyHazards = HazardGeofenceGuard.filterMapFeed(
+        raw: parsed,
+        userLocation: loc,
+        feedRadiusMeters: radiusMeters.clamp(100, 5000),
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Lớp 3 — Xử lý sự kiện Socket `hazard:created` / `hazard:updated` / `hazard:resolved`
+  /// Tự tính lại khoảng cách Haversine + `expiresAt` ở phía client trước khi hiển thị banner hoặc thêm vào feed.
+  void handleIncomingHazardEvent(
+    String eventName,
+    Map<String, dynamic> data, {
+    DateTime? nowOverride,
+  }) {
+    final rawHazard = data['hazard'] is Map
+        ? Map<String, dynamic>.from(data['hazard'] as Map)
+        : Map<String, dynamic>.from(data);
+    final hazardId = '${rawHazard['id'] ?? rawHazard['_id'] ?? data['hazardId'] ?? ''}'.trim();
+    if (hazardId.isEmpty) return;
+
+    if (eventName == 'hazard:resolved') {
+      _nearbyHazards = _nearbyHazards.where((h) => h.id != hazardId).toList();
+      if (_activeNearbyHazardBanner?.id == hazardId) {
+        _activeNearbyHazardBanner = null;
+      }
+      notifyListeners();
+      return;
+    }
+
+    final parsed = HazardReportModel.fromJson(rawHazard);
+    final userLoc = _user?.lastKnownLocation;
+    final now = nowOverride ?? DateTime.now();
+
+    if (!parsed.isActiveStatus || parsed.isExpiredAt(now)) {
+      _nearbyHazards = _nearbyHazards.where((h) => h.id != parsed.id).toList();
+      if (_activeNearbyHazardBanner?.id == parsed.id) {
+        _activeNearbyHazardBanner = null;
+      }
+      notifyListeners();
+      return;
+    }
+
+    // 1. Kiểm lọc danh sách bản đồ (mặc định 2000m)
+    final feedList = HazardGeofenceGuard.filterMapFeed(
+      raw: [parsed],
+      userLocation: userLoc,
+      feedRadiusMeters: math.max(
+        HazardGeofenceGuard.defaultMapFeedRadiusMeters,
+        _hazardAlertRadiusMeters,
+      ),
+      now: now,
+    );
+    if (feedList.isNotEmpty) {
+      final guardedItem = feedList.first;
+      final existingIdx = _nearbyHazards.indexWhere((h) => h.id == guardedItem.id);
+      if (existingIdx >= 0) {
+        final next = List<HazardReportModel>.from(_nearbyHazards);
+        next[existingIdx] = guardedItem;
+        _nearbyHazards = next;
+      } else {
+        _nearbyHazards = [guardedItem, ..._nearbyHazards];
+      }
+      _nearbyHazards.sort((a, b) => a.effectiveDistanceMeters.compareTo(b.effectiveDistanceMeters));
+    } else {
+      // Nếu nằm ngoài bán kính hợp lệ -> bỏ qua hoàn toàn!
+      return;
+    }
+
+    // 2. Kiểm lọc banner/popup/âm thanh khẩn cấp (mặc định 500m hoặc hành lang LiveJourney)
+    final bannerDecision = HazardGeofenceGuard.evaluateBanner(
+      hazard: parsed,
+      userLocation: userLoc,
+      userAlertRadiusMeters: _hazardAlertRadiusMeters,
+      activeJourney: _activeJourney,
+      now: now,
+    );
+    if (bannerDecision.allowed) {
+      final actualMeters = bannerDecision.actualDistanceMeters ?? parsed.effectiveDistanceMeters;
+      final updatedBanner = parsed.copyWith(
+        distanceMeters: actualMeters,
+        distanceKm: double.parse((actualMeters / 1000.0).toStringAsFixed(2)),
+      );
+      _activeNearbyHazardBanner = updatedBanner;
+
+      if (eventName == 'hazard:created' && !_notifiedHazardIds.contains(parsed.id)) {
+        _notifiedHazardIds.add(parsed.id);
+        final prefix = bannerDecision.reason == 'JOURNEY_CORRIDOR'
+            ? '⚠️ Hiểm họa phía trước tuyến đường'
+            : '⚠️ Hiểm họa cách bạn ${actualMeters}m';
+        unawaited(
+          _notifications.showAlert(
+            id: parsed.id.hashCode,
+            title: prefix,
+            body: parsed.title,
+          ),
+        );
+      }
+    }
+
+    notifyListeners();
+  }
+
   void setDisasterAlertsForTest(List<DisasterAlertModel> alerts) {
     _activeDisasterAlerts = alerts;
     notifyListeners();
@@ -2286,6 +2470,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   void setUserForTest(User? user) {
     _user = user;
+    if (user != null) {
+      _hazardAlertRadiusMeters =
+          HazardGeofenceGuard.normalizeAlertRadius(user.hazardAlertRadiusMeters);
+    }
     notifyListeners();
   }
 
@@ -2301,13 +2489,35 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> refreshDisasterAlerts() async {
     try {
-      final alerts = await _api.getActiveDisasterAlerts(
-        lat: _user?.lastKnownLocation?.lat,
-        lng: _user?.lastKnownLocation?.lng,
+      final userLoc = _user?.lastKnownLocation;
+      if (userLoc == null || !HazardGeofenceGuard.isValidCoord(userLoc.lat, userLoc.lng)) {
+        _activeDisasterAlerts = [];
+        notifyListeners();
+        return;
+      }
+      final rawAlerts = await _api.getActiveDisasterAlerts(
+        lat: userLoc.lat,
+        lng: userLoc.lng,
       );
-      _activeDisasterAlerts = alerts;
+      // Lớp 3 Mobile Guard: tự tính lại Haversine ở client, chỉ giữ alert nằm trong radiusMeters
+      final filtered = <DisasterAlertModel>[];
+      for (final alert in rawAlerts) {
+        if (!alert.isActive) continue;
+        if (!HazardGeofenceGuard.isValidCoord(alert.lat, alert.lng)) continue;
+        final distM = HazardGeofenceGuard.haversineMeters(
+          userLoc.lat,
+          userLoc.lng,
+          alert.lat,
+          alert.lng,
+        );
+        final allowedRadius = alert.radiusMeters > 0 ? alert.radiusMeters.toDouble() : 5000.0;
+        if (distM <= allowedRadius) {
+          filtered.add(alert);
+        }
+      }
+      _activeDisasterAlerts = filtered;
 
-      for (final alert in alerts) {
+      for (final alert in filtered) {
         if (alert.isCritical && alert.isActive && !_notifiedAlertIds.contains(alert.id)) {
           _notifiedAlertIds.add(alert.id);
           unawaited(
@@ -2679,6 +2889,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       _lastRawStepCount = restoredSteps.lastRawStepCount ?? _lastRawStepCount;
       _lastNotifiedSteps = _stepsToday;
       _lastPersistedSteps = _stepsToday;
+    }
+
+    final savedHazardRadius = prefs.getInt(_hazardRadiusPrefsKey);
+    if (savedHazardRadius != null) {
+      _hazardAlertRadiusMeters =
+          HazardGeofenceGuard.normalizeAlertRadius(savedHazardRadius);
+    } else if (_user != null) {
+      _hazardAlertRadiusMeters =
+          HazardGeofenceGuard.normalizeAlertRadius(_user!.hazardAlertRadiusMeters);
     }
 
     await _loadAuthPortalPrefs();
@@ -6581,6 +6800,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     if (eventName == 'DISASTER_ALERT_CREATED' || eventName == 'DISASTER_ALERT_RESOLVED') {
       unawaited(refreshDisasterAlerts());
+      return;
+    }
+
+    if (eventName == 'hazard:created' ||
+        eventName == 'hazard:updated' ||
+        eventName == 'hazard:resolved') {
+      handleIncomingHazardEvent(eventName, data);
       return;
     }
 

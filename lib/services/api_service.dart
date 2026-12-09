@@ -409,20 +409,25 @@ class ApiService {
 
   Future<UserModel> updatePreferences({
     required String userId,
-    required String quietHoursStart,
-    required String quietHoursEnd,
-    required int falseAlertGraceMinutes,
+    String? quietHoursStart,
+    String? quietHoursEnd,
+    int? falseAlertGraceMinutes,
+    int? hazardAlertRadiusMeters,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/users/$userId/preferences');
+    final payload = <String, dynamic>{
+      if (quietHoursStart != null) 'quietHoursStart': quietHoursStart,
+      if (quietHoursEnd != null) 'quietHoursEnd': quietHoursEnd,
+      if (falseAlertGraceMinutes != null)
+        'falseAlertGraceMinutes': falseAlertGraceMinutes,
+      if (hazardAlertRadiusMeters != null)
+        'hazardAlertRadiusMeters': hazardAlertRadiusMeters,
+    };
     final response = await _safeRequest(
       _client.patch(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
-        body: jsonEncode({
-          'quietHoursStart': quietHoursStart,
-          'quietHoursEnd': quietHoursEnd,
-          'falseAlertGraceMinutes': falseAlertGraceMinutes,
-        }),
+        headers: _userHeaders(userId),
+        body: jsonEncode(payload),
       ),
     );
     _throwIfFailed(response);
@@ -1060,21 +1065,29 @@ class ApiService {
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
-  /// Lấy danh sách cảnh báo nguy cơ từ cộng đồng radar
+  /// Lấy danh sách cảnh báo nguy cơ từ cộng đồng radar (Lớp 2: bắt buộc lat/lng, radiusMeters mặc định 2000m, trần 5000m)
   Future<List<Map<String, dynamic>>> fetchCommunityHazards({
     double? lat,
     double? lng,
+    int? radiusMeters,
     double? radiusKm,
     String? category,
   }) async {
-    final queryParams = <String, String>{};
-    if (lat != null) queryParams['lat'] = lat.toString();
-    if (lng != null) queryParams['lng'] = lng.toString();
-    if (radiusKm != null) queryParams['radiusKm'] = radiusKm.toString();
+    if (lat == null || lng == null || (lat == 0 && lng == 0)) {
+      return const [];
+    }
+    final resolvedMeters = (radiusMeters ??
+            (radiusKm != null ? (radiusKm * 1000).round() : 2000))
+        .clamp(100, 5000);
+    final queryParams = <String, String>{
+      'lat': lat.toString(),
+      'lng': lng.toString(),
+      'radiusMeters': resolvedMeters.toString(),
+    };
     if (category != null && category != 'ALL') queryParams['category'] = category;
 
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/hazards')
-        .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+        .replace(queryParameters: queryParams);
     final response = await _safeRequest(_client.get(uri));
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
@@ -1082,13 +1095,14 @@ class ApiService {
     return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
-  /// Đăng cảnh báo nguy cơ lên cộng đồng radar
+  /// Đăng cảnh báo nguy cơ lên cộng đồng radar (Lớp 1: kèm reporterLocation GPS thật)
   Future<Map<String, dynamic>> createCommunityHazard({
     required String title,
     String description = '',
     required String category,
     required double lat,
     required double lng,
+    Map<String, dynamic>? reporterLocation,
     String address = '',
     bool isAnonymous = false,
     String? userId,
@@ -1097,16 +1111,14 @@ class ApiService {
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {
-          'Content-Type': 'application/json',
-          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
-        },
+        headers: _userHeaders(userId ?? ''),
         body: jsonEncode({
           'title': title,
           'description': description,
           'category': category,
           'lat': lat,
           'lng': lng,
+          if (reporterLocation != null) 'reporterLocation': reporterLocation,
           'address': address,
           'isAnonymous': isAnonymous,
           if (userId != null) 'userId': userId,
@@ -1115,23 +1127,25 @@ class ApiService {
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    final data = Map<String, dynamic>.from(json['data'] as Map? ?? const {});
+    if (json['deduplicated'] == true) {
+      data['deduplicated'] = true;
+      data['mergedIntoId'] = json['mergedIntoId'];
+    }
+    return data;
   }
 
   /// Xác thực / giải tỏa cảnh báo nguy cơ (upvote hoặc resolve)
   Future<Map<String, dynamic>> verifyCommunityHazard(
     String hazardId, {
-    required String action, // 'VERIFY' or 'RESOLVE'
+    required String action, // 'VERIFY' / 'STILL_ACTIVE' or 'RESOLVE'
     String? userId,
   }) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/hazards/$hazardId/verify');
     final response = await _safeRequest(
       _client.post(
         uri,
-        headers: {
-          'Content-Type': 'application/json',
-          if (userId != null && userId.isNotEmpty) 'x-user-id': userId,
-        },
+        headers: _userHeaders(userId ?? ''),
         body: jsonEncode({
           'action': action,
           if (userId != null) 'userId': userId,
@@ -1140,7 +1154,43 @@ class ApiService {
     );
     _throwIfFailed(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
-    return json['data'] as Map<String, dynamic>? ?? {};
+    return Map<String, dynamic>.from(json['data'] as Map? ?? const {});
+  }
+
+  /// Lớp 4: Xác nhận "Vẫn còn nguy hiểm" (tăng độ tin cậy + gia hạn TTL)
+  Future<Map<String, dynamic>> confirmCommunityHazard(
+    String hazardId, {
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/hazards/$hazardId/confirm');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId ?? ''),
+        body: jsonEncode({'action': 'STILL_ACTIVE'}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return Map<String, dynamic>.from(json['data'] as Map? ?? const {});
+  }
+
+  /// Lớp 4: Xác nhận "Đã an toàn / Đã xử lý" (đủ ngưỡng chuyển RESOLVED & gỡ bản đồ realtime)
+  Future<Map<String, dynamic>> resolveCommunityHazard(
+    String hazardId, {
+    String? userId,
+  }) async {
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/community/hazards/$hazardId/resolve');
+    final response = await _safeRequest(
+      _client.post(
+        uri,
+        headers: _userHeaders(userId ?? ''),
+        body: jsonEncode({'action': 'RESOLVE'}),
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return Map<String, dynamic>.from(json['data'] as Map? ?? const {});
   }
 
   Future<LiveJourneyModel> startJourney({

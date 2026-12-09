@@ -308,6 +308,93 @@ class _SettingsPageState extends State<SettingsPage> {
               : strings.text('Đang tắt', 'Off'),
           onTap: () => _showVacationDialog(context),
         ),
+      if (_matchesQuery('ban kinh canh bao hiem hoa radar nguy hiem hazard radius'))
+        Padding(
+          key: const Key('settings_hazard_radius_tile'),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const SettingsLeadingBadge(
+                    icon: Icons.radar_rounded,
+                    accentColor: Color(0xFFEF4444),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          strings.text(
+                            'Bán kính cảnh báo hiểm họa',
+                            'Nearby hazard alert radius',
+                          ),
+                          style: AppTextStyles.title.copyWith(
+                            fontSize: 14.5,
+                            color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          strings.text(
+                            'Chỉ nhận thông báo khi điểm nguy hiểm nằm trong phạm vi đã chọn',
+                            'Only receive alerts for hazards within this distance',
+                          ),
+                          style: AppTextStyles.caption.copyWith(
+                            fontSize: 12,
+                            color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: const [
+                  (300, '300m'),
+                  (500, '500m'),
+                  (1000, '1 km'),
+                  (2000, '2 km'),
+                ].map((opt) {
+                  final selected = provider.hazardAlertRadiusMeters == opt.$1;
+                  return ChoiceChip(
+                    key: Key('hazard_radius_chip_${opt.$1}'),
+                    label: Text(
+                      opt.$2,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: selected
+                            ? Colors.white
+                            : (isDark ? AppDarkColors.textPrimary : AppColors.textPrimary),
+                      ),
+                    ),
+                    selected: selected,
+                    selectedColor: const Color(0xFFEF4444),
+                    onSelected: (_) async {
+                      await _runGuarded(() => provider.setHazardAlertRadiusMeters(opt.$1));
+                      if (!mounted) return;
+                      TopToast.show(
+                        this.context,
+                        message: strings.text(
+                          'Đã đặt bán kính cảnh báo hiểm họa: ${opt.$2}',
+                          'Hazard alert radius set to ${opt.$2}',
+                        ),
+                        icon: Icons.radar_rounded,
+                      );
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
     ];
 
     // --- Group 2: Sức khỏe, Người thân & An toàn tự động ---

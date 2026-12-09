@@ -100,6 +100,7 @@ function mapUserDoc(doc) {
     lastSosAt: toIso(row.lastSosAt),
     quietHoursStart: row.quietHoursStart || '23:00',
     quietHoursEnd: row.quietHoursEnd || '06:00',
+    hazardAlertRadiusMeters: Number(row.hazardAlertRadiusMeters || 500),
     sleepModeUntil: toIso(row.sleepModeUntil),
     falseAlertGraceMinutes: row.falseAlertGraceMinutes ?? 3,
     personaType: row.personaType || 'GENERAL_SOLO',

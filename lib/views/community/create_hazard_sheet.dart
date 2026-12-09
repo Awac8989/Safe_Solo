@@ -40,8 +40,12 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
   HazardCategory _category = HazardCategory.flooding;
   bool _isAnonymous = false;
   bool _isSubmitting = false;
+  bool _isLocatingGps = false;
   double? _realLat;
   double? _realLng;
+  double? _gpsAccuracyMeters;
+  DateTime? _gpsCapturedAt;
+  String? _gpsError;
 
   static const Map<HazardCategory, List<String>> _quickSuggestions = {
     HazardCategory.flooding: [
@@ -96,20 +100,72 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
         setState(() {
           _realLat = userLoc.lat;
           _realLng = userLoc.lng;
+          _gpsAccuracyMeters ??= 25.0;
+          _gpsCapturedAt ??= userLoc.updatedAt ?? DateTime.now();
         });
       }
-      return;
     }
     if (WatchSyncManager.kIsTesting) return;
+
+    if (mounted) {
+      setState(() {
+        _isLocatingGps = true;
+        _gpsError = null;
+      });
+    }
     try {
-      final pos = await Geolocator.getLastKnownPosition();
-      if (pos != null && (pos.latitude != 0 || pos.longitude != 0) && mounted) {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() {
+            _isLocatingGps = false;
+            _gpsError = 'Vui lòng bật GPS để xác thực vị trí báo cáo.';
+          });
+        }
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() {
+            _isLocatingGps = false;
+            _gpsError = 'Ứng dụng cần quyền GPS thật để gửi báo cáo hiểm họa.';
+          });
+        }
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
+      if (mounted && (pos.latitude != 0 || pos.longitude != 0)) {
         setState(() {
           _realLat = pos.latitude;
           _realLng = pos.longitude;
+          _gpsAccuracyMeters = pos.accuracy;
+          _gpsCapturedAt = DateTime.now();
+          _isLocatingGps = false;
+          _gpsError = pos.accuracy > 100
+              ? 'Sai số GPS hiện tại ±${pos.accuracy.round()}m (> 100m). Vui lòng thử lấy lại GPS.'
+              : null;
         });
       }
-    } catch (_) {}
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isLocatingGps = false;
+          if (_realLat == null || _realLng == null) {
+            _gpsError = 'Không thể lấy tọa độ GPS thật lúc này. Vui lòng thử lại.';
+          }
+        });
+      }
+    }
   }
 
   @override
@@ -141,16 +197,48 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
   Future<void> _submit() async {
     final title = _titleController.text.trim();
     if (title.isEmpty) {
-      TopToast.show(context, message: 'Vui lòng nhập hoặc chọn nhanh tiêu đề cảnh báo', icon: Icons.error_outline_rounded);
+      TopToast.show(
+        context,
+        message: 'Vui lòng nhập hoặc chọn nhanh tiêu đề cảnh báo',
+        icon: Icons.error_outline_rounded,
+      );
+      return;
+    }
+
+    // Lớp 1 (Client Guard): tuyệt đối không fallback tọa độ giả Q1; bắt buộc GPS thật & accuracy <= 100m
+    if (_realLat == null || _realLng == null || (_realLat == 0 && _realLng == 0)) {
+      TopToast.show(
+        context,
+        message: 'Chưa có tọa độ GPS thật. Hãy bấm lấy lại vị trí trước khi gửi.',
+        icon: Icons.gps_off_rounded,
+      );
+      return;
+    }
+    final acc = _gpsAccuracyMeters ?? 25.0;
+    if (acc > 100) {
+      TopToast.show(
+        context,
+        message: 'Sai số GPS hiện tại (±${acc.round()}m) vượt 100m. Vui lòng ra nơi thoáng và lấy lại GPS.',
+        icon: Icons.gps_not_fixed_rounded,
+      );
+      return;
+    }
+    final capturedAt = _gpsCapturedAt ?? DateTime.now();
+    if (!WatchSyncManager.kIsTesting &&
+        DateTime.now().difference(capturedAt).inSeconds > 120) {
+      TopToast.show(
+        context,
+        message: 'Tọa độ GPS đã cũ quá 2 phút. Đang cập nhật lại GPS...',
+        icon: Icons.refresh_rounded,
+      );
+      await _hydrateRealGps();
       return;
     }
 
     setState(() => _isSubmitting = true);
-    final lat = _realLat ?? 10.7769;
-    final lng = _realLng ?? 106.7009;
-    final addrLabel = _realLat != null
-        ? 'Vị trí GPS (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})'
-        : 'Vị trí hiện tại của bạn';
+    final lat = _realLat!;
+    final lng = _realLng!;
+    final addrLabel = 'Vị trí GPS (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})';
 
     try {
       final app = context.read<AppProvider>();
@@ -162,6 +250,12 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
         category: _categoryToApi(_category),
         lat: lat,
         lng: lng,
+        reporterLocation: {
+          'lat': lat,
+          'lng': lng,
+          'accuracyMeters': acc,
+          'capturedAt': capturedAt.toIso8601String(),
+        },
         address: addrLabel,
         isAnonymous: _isAnonymous,
         userId: userId,
@@ -172,26 +266,20 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
 
       if (!mounted) return;
       Navigator.pop(context);
-      TopToast.show(context, message: 'Đã gửi cảnh báo nguy cơ lên Radar cộng đồng!');
-    } catch (_) {
-      final fallbackReport = HazardReportModel(
-        id: 'hazard_${DateTime.now().millisecondsSinceEpoch}',
-        authorName: _isAnonymous ? 'Hiệp sĩ ẩn danh' : 'Bạn',
-        title: title,
-        description: _descController.text.trim(),
-        category: _category,
-        lat: lat,
-        lng: lng,
-        address: addrLabel,
-        distanceKm: 0.1,
-        confirmCount: 1,
-        createdAt: DateTime.now(),
-        isAnonymous: _isAnonymous,
+      TopToast.show(
+        context,
+        message: report.isDeduplicated
+            ? 'Đã gộp xác nhận vào cảnh báo cùng khu vực (x${report.confirmCount})!'
+            : 'Đã gửi cảnh báo nguy cơ lên Radar cộng đồng!',
+        icon: report.isDeduplicated ? Icons.merge_type_rounded : Icons.campaign_rounded,
       );
-      widget.onCreated?.call(fallbackReport);
+    } catch (e) {
       if (!mounted) return;
-      Navigator.pop(context);
-      TopToast.show(context, message: 'Đã lưu cảnh báo nguy cơ cục bộ.');
+      setState(() => _isSubmitting = false);
+      final msg = e is ApiHttpException
+          ? e.message
+          : 'Không thể gửi báo cáo lúc này. Vui lòng kiểm tra kết nối và thử lại.';
+      TopToast.show(context, message: msg, icon: Icons.error_outline_rounded);
     }
   }
 
@@ -273,32 +361,54 @@ class _CreateHazardSheetState extends State<CreateHazardSheet> {
                 key: const Key('create_hazard_gps_pill'),
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: (isDark ? AppDarkColors.primary : AppColors.primary).withValues(alpha: 0.12),
+                  color: (_gpsError != null
+                          ? AppColors.destructive
+                          : (isDark ? AppDarkColors.primary : AppColors.primary))
+                      .withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      Icons.my_location_rounded,
+                      _gpsError != null ? Icons.gps_off_rounded : Icons.my_location_rounded,
                       size: 14,
-                      color: isDark ? AppDarkColors.primaryGlow : AppColors.primary,
+                      color: _gpsError != null
+                          ? AppColors.destructive
+                          : (isDark ? AppDarkColors.primaryGlow : AppColors.primary),
                     ),
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        _realLat != null
-                            ? 'Đã khóa GPS thật: ${_realLat!.toStringAsFixed(4)}, ${_realLng!.toStringAsFixed(4)}'
-                            : 'Đang dùng vị trí hiện tại của thiết bị',
+                        _gpsError != null
+                            ? _gpsError!
+                            : _realLat != null
+                                ? 'Đã khóa GPS thật: ${_realLat!.toStringAsFixed(4)}, ${_realLng!.toStringAsFixed(4)}${_gpsAccuracyMeters != null ? ' (±${_gpsAccuracyMeters!.round()}m)' : ''}'
+                                : (_isLocatingGps
+                                    ? 'Đang lấy tọa độ GPS chính xác...'
+                                    : 'Chưa khóa được GPS thật'),
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: isDark ? AppDarkColors.primaryGlow : AppColors.primary,
+                          color: _gpsError != null
+                              ? AppColors.destructive
+                              : (isDark ? AppDarkColors.primaryGlow : AppColors.primary),
                         ),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
+                    if (!_isLocatingGps && !WatchSyncManager.kIsTesting) ...[
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: _hydrateRealGps,
+                        child: Icon(
+                          Icons.refresh_rounded,
+                          size: 16,
+                          color: isDark ? AppDarkColors.primaryGlow : AppColors.primary,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

@@ -2662,19 +2662,25 @@ class AdminPortalService {
   }
 
   async createHazard(payload) {
-    const doc = await HazardReport.create({
-      userId: payload.userId || 'admin-dispatcher',
-      authorName: payload.authorName || 'Trung tâm Điều phối SafeSolo',
-      title: payload.title || 'Khu vực cảnh báo nguy hiểm',
-      description: payload.description || '',
-      category: payload.category || 'ROAD_HAZARD',
-      lat: Number(payload.lat),
-      lng: Number(payload.lng),
-      address: payload.address || '',
-      status: 'ACTIVE',
-      confirmCount: 5,
-    });
-    return { success: true, hazard: doc.toObject() };
+    const hazardService = require('./hazardService');
+    const report = await hazardService.createHazard(
+      payload.userId || 'admin-dispatcher',
+      {
+        authorName: payload.authorName || 'Trung tâm Điều phối SafeSolo',
+        title: payload.title || 'Khu vực cảnh báo nguy hiểm',
+        description: payload.description || '',
+        category: payload.category || 'ROAD_HAZARD',
+        lat: Number(payload.lat),
+        lng: Number(payload.lng),
+        address: payload.address || '',
+        severity: payload.severity || 'P1_CRITICAL',
+        alertRadiusMeters: Number(payload.alertRadiusMeters || payload.radiusMeters || 1500),
+        confirmCount: 5,
+        isAdminBroadcast: true,
+      },
+      { isAdminBroadcast: true },
+    );
+    return { success: true, hazard: report };
   }
 
   async getMultiVictimVitals() {
@@ -4193,33 +4199,53 @@ class AdminPortalService {
       broadcastCount: Number(payload.broadcastCount || 1),
     });
 
-    // Also auto create/sync a hazard report so community feed shows it
+    // Also auto create/sync a hazard report so community feed shows it (với location + expiresAt + targeted dispatch)
     try {
-      await HazardReport.create({
-        userId: 'admin-dispatcher',
-        authorName: 'BAN ĐIỀU PHỐI SAFESOLO (ADMIN)',
-        title: alert.title,
-        description: `${alert.description}\n\n[Khuyến cáo an toàn]: ${alert.safetyAdvice}`,
-        category: alert.category,
-        lat: alert.lat,
-        lng: alert.lng,
-        address: alert.address,
-        status: 'ACTIVE',
-        confirmCount: 50,
-        isAdminBroadcast: true,
-        severity: alert.severity === 'CRITICAL' ? 'P1_CRITICAL' : 'P2_URGENT',
-      });
+      const hazardService = require('./hazardService');
+      await hazardService.createHazard(
+        'admin-dispatcher',
+        {
+          authorName: 'BAN ĐIỀU PHỐI SAFESOLO (ADMIN)',
+          title: alert.title,
+          description: `${alert.description}\n\n[Khuyến cáo an toàn]: ${alert.safetyAdvice}`,
+          category: alert.category,
+          lat: alert.lat,
+          lng: alert.lng,
+          address: alert.address,
+          confirmCount: 50,
+          isAdminBroadcast: true,
+          alertRadiusMeters: alert.radiusMeters || 2000,
+          severity: alert.severity === 'CRITICAL' ? 'P1_CRITICAL' : 'P2_URGENT',
+        },
+        { isAdminBroadcast: true },
+      );
     } catch (_) { }
 
-    // Nhóm 34: Đẩy cảnh báo thiên tai/nguy cơ trực tiếp tới đồng hồ Galaxy Watch 5 trong vùng ảnh hưởng
+    // Nhóm 72: CHỈ đẩy cảnh báo thiên tai/nguy cơ tới đồng hồ Galaxy Watch 5 có chủ sở hữu nằm TRONG alert.radiusMeters
     try {
       const WatchDeviceBinding = require('../models/WatchDeviceBinding');
       const watchRoutes = require('../routes/watchRoutes');
+      const { haversineMeters, isValidCoord } = require('./hazardPolicy');
       const boundWatches = await WatchDeviceBinding.find({ paired: true, pairedUserId: { $ne: null } })
         .select('deviceId pairedUserId')
         .lean()
         .catch(() => []);
+      const userIds = [...new Set(boundWatches.map((w) => String(w.pairedUserId)).filter(Boolean))];
+      const users = userIds.length
+        ? await User.find({ _id: { $in: userIds } }).select('_id lastKnownLocation').lean().catch(() => [])
+        : [];
+      const userLocMap = new Map(users.map((u) => [String(u._id), u.lastKnownLocation]));
+      const alertRadiusMeters = Number(alert.radiusMeters || 2000);
+
       for (const w of boundWatches) {
+        const uLoc = userLocMap.get(String(w.pairedUserId));
+        if (!uLoc || !isValidCoord(uLoc.lat, uLoc.lng) || !isValidCoord(alert.lat, alert.lng)) {
+          continue;
+        }
+        const distM = haversineMeters(uLoc.lat, uLoc.lng, alert.lat, alert.lng);
+        if (distM > alertRadiusMeters) {
+          continue;
+        }
         void watchRoutes.enqueueWatchCommand({
           deviceId: w.deviceId,
           userId: String(w.pairedUserId),
@@ -4233,7 +4259,8 @@ class AdminPortalService {
             safetyAdvice: alert.safetyAdvice || '',
             lat: alert.lat,
             lng: alert.lng,
-            radiusMeters: alert.radiusMeters || 2000,
+            radiusMeters: alertRadiusMeters,
+            distanceMeters: Math.round(distM),
           },
           issuedBy: alert.issuedBy || 'Admin 115/114',
           sender: 'toc',

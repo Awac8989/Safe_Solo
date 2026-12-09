@@ -611,6 +611,89 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             DisasterAlertCard(alerts: appProvider.activeDisasterAlerts),
             const SizedBox(height: 10),
           ],
+          if (appProvider.activeNearbyHazardBanner != null) ...[
+            Builder(
+              builder: (ctx) {
+                final h = appProvider.activeNearbyHazardBanner!;
+                final distM = h.effectiveDistanceMeters;
+                final distText = distM < 1000
+                    ? '${distM}m'
+                    : '${(distM / 1000.0).toStringAsFixed(1)} km';
+                return Container(
+                  key: const Key('home_nearby_hazard_banner'),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.fromLTRB(14, 11, 8, 11),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF2B1416) : const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: AppColors.destructive.withValues(alpha: isDark ? 0.65 : 0.4),
+                      width: 1.3,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: h.categoryColor.withValues(alpha: 0.16),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(h.categoryIcon, color: h.categoryColor, size: 20),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              strings.text(
+                                'CẢNH BÁO HIỂM HỌA CÁCH $distText',
+                                'NEARBY HAZARD · $distText AWAY',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.destructive,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              h.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark ? AppDarkColors.textPrimary : AppColors.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pushNamed(context, '/hazards'),
+                        child: Text(
+                          strings.text('Xem', 'View'),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: strings.text('Đóng', 'Dismiss'),
+                        onPressed: () => appProvider.dismissNearbyHazardBanner(),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 18,
+                          color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
           if (appProvider.shouldShowMedicalOnboardingNudge) ...[
             Container(
               key: const Key('home_medical_onboarding_nudge'),

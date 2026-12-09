@@ -1,31 +1,221 @@
 const HazardReport = require('../models/HazardReport');
 const DisasterAlert = require('../models/DisasterAlert');
 const SafeMoment = require('../models/SafeMoment');
+const LiveJourney = require('../models/LiveJourney');
 const User = require('../models/User');
 const { ensure } = require('../lib/errors');
-const { haversineKm } = require('../lib/utils');
-const { getIo } = require('../sockets/socketServer');
+const socketServer = require('../sockets/socketServer');
+const fcmService = require('./fcmService');
+
+function safeGetIo() {
+  try {
+    return typeof socketServer.getIo === 'function' ? socketServer.getIo() : null;
+  } catch (_) {
+    return null;
+  }
+}
+const {
+  EARTH_RADIUS_METERS,
+  DEDUP_RADIUS_METERS,
+  DEDUP_WINDOW_MS,
+  DEFAULT_LIST_RADIUS_METERS,
+  MIN_LIST_RADIUS_METERS,
+  MAX_LIST_RADIUS_METERS,
+  ONLINE_LOCATION_MAX_AGE_MS,
+  MAX_REPORTS_PER_WINDOW,
+  RATE_LIMIT_WINDOW_MS,
+  ACTIVE_HAZARD_STATUSES,
+  getCategoryPolicy,
+  isValidCoord,
+  haversineMeters,
+  validateCreationGeofence,
+  computeDefaultExpiresAt,
+  computeExtendedExpiresAt,
+  resolveTriggerRadiusMeters,
+  isPointInForwardJourneyCorridor,
+} = require('./hazardPolicy');
+
+function createCodedError(statusCode, message, code) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  return err;
+}
+
+function serializeHazard(doc, extra = {}) {
+  const obj = doc && typeof doc.toObject === 'function' ? doc.toObject() : { ...(doc || {}) };
+  if (obj._id && !obj.id) obj.id = String(obj._id);
+  return { ...obj, ...extra };
+}
 
 class HazardService {
-  async createHazard(userId, payload) {
-    ensure(payload.title, 'Tiêu đề cảnh báo không được để trống', 400);
-    ensure(payload.lat != null && payload.lng != null, 'Tọa độ GPS là bắt buộc', 400);
+  async findNearbyDuplicateHazard(lat, lng, category, now = new Date()) {
+    const windowStart = new Date(now.getTime() - DEDUP_WINDOW_MS);
+    const baseQuery = {
+      category,
+      status: { $in: ACTIVE_HAZARD_STATUSES },
+      expiresAt: { $gt: now },
+      createdAt: { $gte: windowStart },
+    };
 
-    const user = await User.findById(userId);
-    const authorName = payload.isAnonymous ? 'Hiệp sĩ ẩn danh' : (user?.name || user?.fullName || 'Người dùng SafeSolo');
+    let candidates = [];
+    try {
+      const geoQuery = {
+        ...baseQuery,
+        location: {
+          $geoWithin: {
+            $centerSphere: [[Number(lng), Number(lat)], DEDUP_RADIUS_METERS / EARTH_RADIUS_METERS],
+          },
+        },
+      };
+      const found = HazardReport.find(geoQuery);
+      candidates = typeof found?.sort === 'function'
+        ? await found.sort({ createdAt: -1 }).limit(10)
+        : await found;
+    } catch (_geoErr) {
+      const found = HazardReport.find(baseQuery);
+      candidates = typeof found?.sort === 'function'
+        ? await found.sort({ createdAt: -1 }).limit(30)
+        : await found;
+    }
+
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+
+    let closest = null;
+    let closestDist = Infinity;
+    for (const item of candidates) {
+      if (!isValidCoord(item.lat, item.lng)) continue;
+      const dist = haversineMeters(lat, lng, item.lat, item.lng);
+      if (dist <= DEDUP_RADIUS_METERS && dist < closestDist) {
+        closest = item;
+        closestDist = dist;
+      }
+    }
+    return closest;
+  }
+
+  async createHazard(userId, payload = {}, options = {}) {
+    ensure(payload.title && String(payload.title).trim().length > 0, 'Tiêu đề cảnh báo không được để trống', 400);
+
+    const now = options.now instanceof Date ? options.now : new Date();
+    const isAdminBroadcast = Boolean(payload.isAdminBroadcast || options.isAdminBroadcast);
+    const category = String(payload.category || 'ACCIDENT').trim().toUpperCase();
+    const pinLat = Number(payload.lat);
+    const pinLng = Number(payload.lng);
+
+    // Lớp 1A: Kiểm soát đầu vào Creation Geofence (accuracy <= 100m, age <= 2p, pin <= 500m/1000m)
+    const geoCheck = validateCreationGeofence({
+      pinLat,
+      pinLng,
+      category,
+      reporterLocation: payload.reporterLocation,
+      isAdminBroadcast,
+      now,
+    });
+    if (!geoCheck.ok) {
+      throw createCodedError(geoCheck.statusCode, geoCheck.message, geoCheck.code);
+    }
+
+    // Lớp 1B: Anti-spam theo user (tối đa 3 báo cáo mới / 10 phút)
+    if (!isAdminBroadcast && userId && typeof HazardReport.countDocuments === 'function') {
+      const windowStart = new Date(now.getTime() - RATE_LIMIT_WINDOW_MS);
+      const recentCount = await HazardReport.countDocuments({
+        userId: String(userId),
+        createdAt: { $gte: windowStart },
+      }).catch(() => 0);
+      if (recentCount >= MAX_REPORTS_PER_WINDOW) {
+        throw createCodedError(
+          429,
+          'Bạn đã gửi quá nhiều báo cáo trong thời gian ngắn. Vui lòng đợi vài phút rồi thử lại.',
+          'RATE_LIMIT_HAZARD_CREATE',
+        );
+      }
+    }
+
+    // Lớp 1C: Deduplication / Clustering (100m & 30 phút, cùng category đang ACTIVE)
+    if (!isAdminBroadcast) {
+      const existingDup = await this.findNearbyDuplicateHazard(pinLat, pinLng, category, now);
+      if (existingDup) {
+        if (!Array.isArray(existingDup.upvotedUserIds)) existingDup.upvotedUserIds = [];
+        if (userId && !existingDup.upvotedUserIds.includes(String(userId))) {
+          existingDup.confirmCount = Number(existingDup.confirmCount || 1) + 1;
+          existingDup.upvotedUserIds.push(String(userId));
+        }
+        existingDup.dedupMergeCount = Number(existingDup.dedupMergeCount || 0) + 1;
+        existingDup.expiresAt = computeExtendedExpiresAt(
+          existingDup.expiresAt,
+          existingDup.createdAt,
+          existingDup.category || category,
+          { fractionOfDefault: 0.25, now },
+        );
+        if (!existingDup.description && payload.description) {
+          existingDup.description = String(payload.description).trim();
+        }
+        if (!existingDup.timemarkPhotoUrl && (payload.timemarkPhotoUrl || payload.imageUrl)) {
+          existingDup.timemarkPhotoUrl = payload.timemarkPhotoUrl || payload.imageUrl;
+        }
+        if (existingDup.confirmCount >= 3 && existingDup.status === 'ACTIVE') {
+          existingDup.status = 'VERIFIED_HIGH_RISK_BLACKSPOT';
+        }
+        await existingDup.save();
+
+        await this.dispatchHazardRealtime(existingDup, 'hazard:updated', {
+          excludeUserId: userId ? String(userId) : null,
+          now,
+        });
+
+        return serializeHazard(existingDup, {
+          deduplicated: true,
+          mergedIntoId: String(existingDup._id),
+        });
+      }
+    }
+
+    const user = userId ? await Promise.resolve(User.findById(userId)).catch(() => null) : null;
+    const authorName = payload.isAnonymous
+      ? 'Hiệp sĩ ẩn danh'
+      : (payload.authorName || user?.name || user?.fullName || 'Người dùng SafeSolo');
+
+    const policy = getCategoryPolicy(category);
+    const expiresAt = payload.expiresAt
+      ? new Date(payload.expiresAt)
+      : computeDefaultExpiresAt(category, now);
+    const alertRadiusMeters =
+      isAdminBroadcast && Number.isFinite(Number(payload.alertRadiusMeters)) && Number(payload.alertRadiusMeters) > 0
+        ? Math.round(Number(payload.alertRadiusMeters))
+        : policy.alertRadiusMeters;
 
     const report = await HazardReport.create({
-      userId,
+      userId: String(userId || 'admin-dispatcher'),
       authorName,
-      title: payload.title,
-      description: payload.description || '',
-      category: payload.category || 'ACCIDENT',
-      lat: Number(payload.lat),
-      lng: Number(payload.lng),
+      title: String(payload.title).trim(),
+      description: String(payload.description || '').trim(),
+      category,
+      isAdminBroadcast,
+      lat: pinLat,
+      lng: pinLng,
+      location: {
+        type: 'Point',
+        coordinates: [pinLng, pinLat],
+      },
       address: payload.address || '',
+      status: 'ACTIVE',
       isAnonymous: Boolean(payload.isAnonymous),
-      confirmCount: 1,
-      upvotedUserIds: [userId],
+      confirmCount: isAdminBroadcast ? Number(payload.confirmCount || 5) : 1,
+      resolvedCount: 0,
+      upvotedUserIds: userId ? [String(userId)] : [],
+      resolvedUserIds: [],
+      reporterLocation: payload.reporterLocation
+        ? {
+            lat: Number(payload.reporterLocation.lat),
+            lng: Number(payload.reporterLocation.lng),
+            accuracyMeters: Number(payload.reporterLocation.accuracyMeters),
+            capturedAt: new Date(payload.reporterLocation.capturedAt),
+          }
+        : null,
+      alertRadiusMeters,
+      dedupMergeCount: 0,
+      expiresAt,
       timemarkPhotoUrl: payload.timemarkPhotoUrl || payload.imageUrl || '',
       timemarkMeta: payload.timemarkMeta || null,
       severity: payload.severity || 'P2_URGENT',
@@ -34,61 +224,362 @@ class HazardService {
       reportedByPhone: payload.reportedByPhone || user?.phoneNumber || '',
     });
 
-    const io = getIo();
+    // Lớp 2: Targeted Realtime Dispatch (KHÔNG broadcast toàn server!)
+    await this.dispatchHazardRealtime(report, 'hazard:created', {
+      excludeUserId: !isAdminBroadcast && userId ? String(userId) : null,
+      now,
+    });
+
+    return serializeHazard(report, { deduplicated: false });
+  }
+
+  /**
+   * Lớp 2: Truy vấn 2dsphere bắt buộc (lat, lng), mặc định 2000m, trần tối đa 5000m,
+   * lọc status ACTIVE/VERIFIED_HIGH_RISK_BLACKSPOT và expiresAt > now, trả kèm distanceMeters chuẩn.
+   */
+  async listHazards({ lat, lng, radiusMeters, radiusKm, category } = {}) {
+    const originLat = lat !== undefined && lat !== null && lat !== '' ? Number(lat) : NaN;
+    const originLng = lng !== undefined && lng !== null && lng !== '' ? Number(lng) : NaN;
+
+    if (!isValidCoord(originLat, originLng)) {
+      throw createCodedError(
+        400,
+        'Vui lòng cung cấp tọa độ GPS hợp lệ (lat, lng) để tìm hiểm họa lân cận.',
+        'LOCATION_REQUIRED',
+      );
+    }
+
+    let rawRadiusMeters = DEFAULT_LIST_RADIUS_METERS;
+    if (radiusMeters !== undefined && radiusMeters !== null && radiusMeters !== '') {
+      const parsedM = Number(radiusMeters);
+      if (Number.isFinite(parsedM)) rawRadiusMeters = parsedM;
+    } else if (radiusKm !== undefined && radiusKm !== null && radiusKm !== '') {
+      const parsedKm = Number(radiusKm);
+      if (Number.isFinite(parsedKm)) rawRadiusMeters = parsedKm * 1000;
+    }
+    const effectiveRadiusMeters = Math.round(
+      Math.max(MIN_LIST_RADIUS_METERS, Math.min(MAX_LIST_RADIUS_METERS, rawRadiusMeters)),
+    );
+
+    const now = new Date();
+    const baseQuery = {
+      status: { $in: ACTIVE_HAZARD_STATUSES },
+      $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
+    };
+    if (category && category !== 'ALL') {
+      baseQuery.category = String(category).trim().toUpperCase();
+    }
+
+    let docs = [];
+    try {
+      const geoQuery = {
+        ...baseQuery,
+        location: {
+          $geoWithin: {
+            $centerSphere: [[originLng, originLat], effectiveRadiusMeters / EARTH_RADIUS_METERS],
+          },
+        },
+      };
+      const found = HazardReport.find(geoQuery);
+      docs = typeof found?.sort === 'function'
+        ? await found.sort({ createdAt: -1 }).limit(100)
+        : await found;
+    } catch (_geoErr) {
+      const found = HazardReport.find(baseQuery);
+      docs = typeof found?.sort === 'function'
+        ? await found.sort({ createdAt: -1 }).limit(100)
+        : await found;
+    }
+
+    return (docs || [])
+      .map((doc) => {
+        const item = serializeHazard(doc);
+        if (!isValidCoord(item.lat, item.lng)) return null;
+        if (item.expiresAt && new Date(item.expiresAt).getTime() <= now.getTime()) return null;
+        const distMeters = Math.round(haversineMeters(originLat, originLng, item.lat, item.lng));
+        return {
+          ...item,
+          distanceMeters: distMeters,
+          distanceKm: Number((distMeters / 1000).toFixed(2)),
+        };
+      })
+      .filter((item) => item && item.distanceMeters <= effectiveRadiusMeters)
+      .sort((a, b) => a.distanceMeters - b.distanceMeters);
+  }
+
+  /**
+   * Lớp 2: Phát cảnh báo đích danh qua Socket.IO (room `user:<id>`) & FCM Push.
+   * TUYỆT ĐỐI KHÔNG broadcast toàn server (`io.emit`).
+   * - Tập 1 (Proximity): User có GPS cập nhật <= 15 phút & nằm trong `min(triggerRadiusMeters, user.hazardAlertRadiusMeters)`.
+   * - Tập 2 (LiveJourney Forward Corridor): User đang IN_TRANSIT (ping <= 15 phút) mà hiểm họa nằm PHÍA TRƯỚC hành lang tuyến đường (<= 300m lệch ngang, <= 3000m phía trước).
+   */
+  async dispatchHazardRealtime(hazardDoc, eventName = 'hazard:created', { excludeUserId = null, now = new Date() } = {}) {
+    const serialized = serializeHazard(hazardDoc);
+    const triggerRadiusMeters = resolveTriggerRadiusMeters(serialized);
+    const freshCutoff = new Date(now.getTime() - ONLINE_LOCATION_MAX_AGE_MS);
+    const deliveredMap = new Map(); // userId -> { distanceMeters, deliveryReason }
+    const journeyCorridorUserIds = [];
+
+    if (isValidCoord(serialized.lat, serialized.lng)) {
+      // Tập 1: User gần điểm hiểm họa
+      let nearbyUsers = [];
+      try {
+        const q = User.find({
+          isActive: { $ne: false },
+          'lastKnownLocation.updatedAt': { $gte: freshCutoff },
+          lastKnownLocationGeo: {
+            $geoWithin: {
+              $centerSphere: [[Number(serialized.lng), Number(serialized.lat)], triggerRadiusMeters / EARTH_RADIUS_METERS],
+            },
+          },
+        });
+        nearbyUsers = typeof q?.select === 'function'
+          ? await q.select('_id lastKnownLocation hazardAlertRadiusMeters').lean()
+          : await q;
+      } catch (_geoErr) {
+        const q = User.find({
+          isActive: { $ne: false },
+          'lastKnownLocation.updatedAt': { $gte: freshCutoff },
+        });
+        nearbyUsers = typeof q?.select === 'function'
+          ? await q.select('_id lastKnownLocation hazardAlertRadiusMeters').lean()
+          : await q;
+      }
+
+      for (const u of nearbyUsers || []) {
+        const uid = String(u._id || u.id || '');
+        if (!uid || (excludeUserId && uid === String(excludeUserId))) continue;
+        const loc = u.lastKnownLocation;
+        if (!loc || !isValidCoord(loc.lat, loc.lng)) continue;
+        const updatedMs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
+        if (!updatedMs || now.getTime() - updatedMs > ONLINE_LOCATION_MAX_AGE_MS) continue;
+
+        const distM = Math.round(haversineMeters(loc.lat, loc.lng, serialized.lat, serialized.lng));
+        const userCap = Number.isFinite(Number(u.hazardAlertRadiusMeters)) && Number(u.hazardAlertRadiusMeters) > 0
+          ? Number(u.hazardAlertRadiusMeters)
+          : 2000;
+        const effectiveRadius = Math.min(triggerRadiusMeters, userCap);
+        if (distM <= effectiveRadius) {
+          deliveredMap.set(uid, { distanceMeters: distM, deliveryReason: 'PROXIMITY' });
+        }
+      }
+
+      // Tập 2: User đang bật LiveJourney (chỉ cảnh báo nằm phía trước hành lang tuyến đường)
+      let activeJourneys = [];
+      try {
+        const jq = LiveJourney.find({
+          status: 'IN_TRANSIT',
+          lastPingAt: { $gte: freshCutoff },
+          currentLat: { $ne: null },
+          currentLng: { $ne: null },
+          destinationLat: { $ne: null },
+          destinationLng: { $ne: null },
+        });
+        activeJourneys = typeof jq?.select === 'function'
+          ? await jq.select('userId currentLat currentLng destinationLat destinationLng lastPingAt').lean()
+          : await jq;
+      } catch (_) {
+        activeJourneys = [];
+      }
+
+      for (const j of activeJourneys || []) {
+        const uid = String(j.userId || '');
+        if (!uid || (excludeUserId && uid === String(excludeUserId))) continue;
+        if (j.lastPingAt && now.getTime() - new Date(j.lastPingAt).getTime() > ONLINE_LOCATION_MAX_AGE_MS) {
+          continue;
+        }
+        const corridor = isPointInForwardJourneyCorridor({
+          currentLat: j.currentLat,
+          currentLng: j.currentLng,
+          destLat: j.destinationLat,
+          destLng: j.destinationLng,
+          hazardLat: serialized.lat,
+          hazardLng: serialized.lng,
+        });
+        if (corridor.inCorridor) {
+          journeyCorridorUserIds.push(uid);
+          if (!deliveredMap.has(uid)) {
+            deliveredMap.set(uid, {
+              distanceMeters: corridor.distanceMeters,
+              deliveryReason: 'JOURNEY_CORRIDOR',
+              alongTrackMeters: corridor.alongTrackMeters,
+            });
+          }
+        }
+      }
+    }
+
+    const io = safeGetIo();
     if (io) {
-      io.emit('community:hazard_created', {
-        hazard: report.toObject(),
+      for (const [uid, meta] of deliveredMap.entries()) {
+        io.to(`user:${uid}`).emit(eventName, {
+          hazard: {
+            ...serialized,
+            distanceMeters: meta.distanceMeters,
+            distanceKm: Number((meta.distanceMeters / 1000).toFixed(2)),
+          },
+          distanceMeters: meta.distanceMeters,
+          deliveryReason: meta.deliveryReason,
+          triggerRadiusMeters,
+        });
+      }
+      // Kênh giám sát riêng cho Web Admin TOC (không rò ra user mobile)
+      io.to('admin_toc').emit('admin:hazard_updated', {
+        event: eventName,
+        hazard: serialized,
+        deliveredCount: deliveredMap.size,
       });
     }
 
-    return report;
-  }
-
-  async listHazards({ lat, lng, radiusKm = 10, category }) {
-    const query = { status: 'ACTIVE' };
-    if (category && category !== 'ALL') {
-      query.category = category;
+    const deliveredUserIds = [...deliveredMap.keys()];
+    if (eventName === 'hazard:created' && deliveredUserIds.length > 0 && typeof fcmService.sendHazardNearbyPush === 'function') {
+      const distByUser = new Map();
+      for (const [uid, meta] of deliveredMap.entries()) {
+        distByUser.set(uid, meta.distanceMeters);
+      }
+      void Promise.resolve(
+        fcmService.sendHazardNearbyPush(deliveredUserIds, serialized, distByUser),
+      ).catch(() => {});
     }
 
-    const list = await HazardReport.find(query).sort({ createdAt: -1 }).limit(50);
-
-    if (lat != null && lng != null) {
-      const originLat = Number(lat);
-      const originLng = Number(lng);
-      return list
-        .map((doc) => {
-          const item = doc.toObject();
-          item.distanceKm = haversineKm(originLat, originLng, item.lat, item.lng);
-          return item;
-        })
-        .filter((item) => item.distanceKm <= Number(radiusKm))
-        .sort((a, b) => a.distanceKm - b.distanceKm);
-    }
-
-    return list.map((doc) => ({
-      ...doc.toObject(),
-      distanceKm: 0.5,
-    }));
+    return {
+      deliveredUserIds,
+      journeyCorridorUserIds,
+      triggerRadiusMeters,
+    };
   }
 
-  async verifyHazard(hazardId, userId, action) {
+  /**
+   * Lớp 4: Xác thực cộng đồng chống vote trùng:
+   * - VERIFY / STILL_ACTIVE / CONFIRM ("Vẫn còn nguy hiểm"): tăng confirmCount + gia hạn TTL + phát hazard:updated
+   * - RESOLVE / RESOLVED ("Đã an toàn / Đã xử lý"): chống trùng qua resolvedUserIds; đủ ngưỡng chuyển RESOLVED + phát hazard:resolved
+   */
+  async verifyHazard(hazardId, userId, action = 'STILL_ACTIVE', options = {}) {
     const report = await HazardReport.findById(hazardId);
     ensure(report, 'Báo cáo cảnh báo không tồn tại', 404);
 
-    if (action === 'RESOLVE') {
-      report.resolvedCount += 1;
-      if (report.resolvedCount >= 3) {
+    const uid = String(userId || '').trim();
+    const normalizedAction = String(action || 'STILL_ACTIVE').trim().toUpperCase();
+    const now = options.now instanceof Date ? options.now : new Date();
+
+    if (!Array.isArray(report.upvotedUserIds)) report.upvotedUserIds = [];
+    if (!Array.isArray(report.resolvedUserIds)) report.resolvedUserIds = [];
+
+    let eventToEmit = 'hazard:updated';
+
+    if (normalizedAction === 'RESOLVE' || normalizedAction === 'RESOLVED') {
+      if (uid && !report.resolvedUserIds.includes(uid)) {
+        report.resolvedUserIds.push(uid);
+        // Nếu user từng vote "còn nguy hiểm" trước đó rồi đổi sang "đã an toàn", giữ số liệu nhất quán
+        const upIdx = report.upvotedUserIds.indexOf(uid);
+        if (upIdx >= 0 && report.upvotedUserIds.length > 1) {
+          report.upvotedUserIds.splice(upIdx, 1);
+          report.confirmCount = Math.max(1, Number(report.confirmCount || 1) - 1);
+        }
+      }
+      report.resolvedCount = report.resolvedUserIds.length;
+
+      const resolveThreshold = Math.max(3, Math.ceil(Number(report.confirmCount || 1) * 0.6));
+      if (options.isAdmin === true || report.resolvedCount >= resolveThreshold) {
         report.status = 'RESOLVED';
+        report.resolvedAt = now;
+        eventToEmit = 'hazard:resolved';
       }
     } else {
-      if (!report.upvotedUserIds.includes(userId)) {
-        report.confirmCount += 1;
-        report.upvotedUserIds.push(userId);
+      if (uid && !report.upvotedUserIds.includes(uid)) {
+        report.upvotedUserIds.push(uid);
+        report.confirmCount = Number(report.confirmCount || 1) + 1;
+        const resIdx = report.resolvedUserIds.indexOf(uid);
+        if (resIdx >= 0) {
+          report.resolvedUserIds.splice(resIdx, 1);
+          report.resolvedCount = report.resolvedUserIds.length;
+        }
+        report.expiresAt = computeExtendedExpiresAt(
+          report.expiresAt,
+          report.createdAt,
+          report.category,
+          { now },
+        );
+      }
+      if (report.confirmCount >= 3 && report.status === 'ACTIVE') {
+        report.status = 'VERIFIED_HIGH_RISK_BLACKSPOT';
       }
     }
 
     await report.save();
-    return report;
+    await this.dispatchHazardRealtime(report, eventToEmit, { now });
+    return serializeHazard(report);
+  }
+
+  /**
+   * Lớp 4: Tự động hết hạn các HazardReport đã quá expiresAt (chạy từ hazardExpiryWorker mỗi 5 phút).
+   */
+  async expireStaleHazards(now = new Date()) {
+    const query = {
+      status: { $in: ACTIVE_HAZARD_STATUSES },
+      expiresAt: { $lte: now },
+    };
+    const staleList = await Promise.resolve(HazardReport.find(query)).catch(() => []);
+    if (!Array.isArray(staleList) || staleList.length === 0) {
+      return { expiredCount: 0, expiredIds: [] };
+    }
+
+    const expiredIds = [];
+    for (const doc of staleList) {
+      doc.status = 'EXPIRED';
+      if (typeof doc.save === 'function') {
+        await doc.save();
+      }
+      expiredIds.push(String(doc._id || doc.id));
+      await this.dispatchHazardRealtime(doc, 'hazard:resolved', { now }).catch(() => {});
+    }
+
+    return { expiredCount: expiredIds.length, expiredIds };
+  }
+
+  /**
+   * Backfill an toàn một lần cho dữ liệu cũ chưa có GeoJSON `location` / `expiresAt` / `lastKnownLocationGeo`.
+   */
+  async backfillLegacyHazards() {
+    try {
+      const legacyHazards = await HazardReport.find({
+        $or: [
+          { 'location.coordinates': { $exists: false } },
+          { expiresAt: { $exists: false } },
+          { expiresAt: null },
+        ],
+      }).limit(500);
+
+      for (const h of legacyHazards) {
+        if (isValidCoord(h.lat, h.lng)) {
+          h.location = { type: 'Point', coordinates: [Number(h.lng), Number(h.lat)] };
+        }
+        if (!h.expiresAt) {
+          h.expiresAt = computeDefaultExpiresAt(h.category, h.createdAt || new Date());
+        }
+        if (!Array.isArray(h.resolvedUserIds)) h.resolvedUserIds = [];
+        await h.save().catch(() => {});
+      }
+
+      const legacyUsers = await User.find({
+        'lastKnownLocation.lat': { $exists: true },
+        'lastKnownLocationGeo.coordinates': { $exists: false },
+      }).limit(1000);
+      for (const u of legacyUsers) {
+        const loc = u.lastKnownLocation;
+        if (loc && isValidCoord(loc.lat, loc.lng)) {
+          await User.updateOne(
+            { _id: u._id },
+            { $set: { lastKnownLocationGeo: { type: 'Point', coordinates: [Number(loc.lng), Number(loc.lat)] } } },
+          ).catch(() => {});
+        }
+      }
+
+      await HazardReport.syncIndexes().catch(() => {});
+      await User.syncIndexes().catch(() => {});
+    } catch (err) {
+      console.warn('[HazardService.backfillLegacyHazards] Warning:', err.message);
+    }
   }
 
   async createSafeMoment(userId, payload) {
@@ -112,81 +603,41 @@ class HazardService {
     return SafeMoment.find({ expiresAt: { $gt: now } }).sort({ createdAt: -1 }).limit(20);
   }
 
-  async listActiveDisasterAlerts({ lat, lng }) {
-    let alerts = await DisasterAlert.find({ status: 'ACTIVE' }).sort({ createdAt: -1 });
-    if (!alerts || alerts.length === 0) {
-      // Auto seed if empty
-      try {
-        const seedAlerts = [
-          {
-            title: 'CẢNH BÁO SẠT LỞ ĐẤT ĐÈO BẢO LỘC - NGUY HIỂM',
-            description: 'Mưa lớn kéo dài gây sạt trượt taluy dương tại Km 104+200, đất đá tràn mặt đường, nguy cơ sạt lở thứ cấp cao.',
-            category: 'LANDSLIDE',
-            severity: 'CRITICAL',
-            lat: 11.4720,
-            lng: 107.7260,
-            radiusMeters: 5000,
-            address: 'Đèo Bảo Lộc, Quốc lộ 20, Tỉnh Lâm Đồng',
-            safetyAdvice: 'Tuyệt đối không lưu thông qua đèo trong lúc mưa lớn. Tìm nơi dừng đỗ an toàn tại chân đèo hoặc đi vòng theo hướng Tỉnh lộ 725.',
-            evacuationRouteTip: 'Đường tránh Tỉnh lộ 725 qua Huyện Đạ Tẻh ➔ Bảo Lâm.',
-            imageUrl: 'https://images.unsplash.com/photo-1578885136359-16c8bd4d3a8e?auto=format&fit=crop&w=800&q=80',
-            status: 'ACTIVE',
-            issuedBy: 'Ban Chỉ Huy PCTT & TKCN / Trực ban SafeSolo',
-            broadcastCount: 142,
-          },
-          {
-            title: 'NGẬP NƯỚC SÂU 0.7M ĐƯỜNG TRẦN XUÂN SOẠN TRIỀU CƯỜNG ĐỈNH ĐIỂM',
-            description: 'Triều cường sông Sài Gòn vượt mức báo động 3, nước tràn ngập đường sâu trên 60-70cm, nhiều xe chết máy, nguy cơ rò rỉ điện.',
-            category: 'FLOODING',
-            severity: 'CRITICAL',
-            lat: 10.7420,
-            lng: 106.6840,
-            radiusMeters: 1500,
-            address: 'Đường Trần Xuân Soạn (từ Cầu Rạch Ông đến Cầu Tân Thuận), Quận 7, TP.HCM',
-            safetyAdvice: 'Không cố đi xe qua vùng nước ngập quá bánh xe. Tránh xa các trạm biến áp, tủ điện ven đường.',
-            evacuationRouteTip: 'Di chuyển theo trục Đường Nguyễn Thị Thập hoặc Cầu Kênh Tẻ.',
-            imageUrl: 'https://images.unsplash.com/photo-1547683905-f686c993aae5?auto=format&fit=crop&w=800&q=80',
-            status: 'ACTIVE',
-            issuedBy: 'Trung tâm Điều phối Cứu hộ SafeSolo Q7',
-            broadcastCount: 385,
-          },
-          {
-            title: 'BÃO SỐ 4 GIẬT CẤP 12 GÂY LŨ QUÉT VÀ NGẬP SÂU',
-            description: 'Tâm bão tiếp cận vùng ven biển, mưa đặc biệt to gây ngập úng diện rộng và nguy cơ lũ quét cục bộ vùng trũng thấp.',
-            category: 'STORM_SURGE',
-            severity: 'CRITICAL',
-            lat: 16.0544,
-            lng: 108.2022,
-            radiusMeters: 8000,
-            address: 'Vùng hạ du sông Thu Bồn & Ven biển Đà Nẵng - Quảng Nam',
-            safetyAdvice: 'Sơ tán khẩn cấp khỏi khu vực trũng thấp, chằng chống nhà cửa và ngắt nguồn điện chính.',
-            evacuationRouteTip: 'Di chuyển về các điểm trường học kiên cố hoặc nhà văn hóa xã trên cao.',
-            imageUrl: 'https://images.unsplash.com/photo-1527482797697-8795b05a13fe?auto=format&fit=crop&w=800&q=80',
-            status: 'ACTIVE',
-            issuedBy: 'Ban Chỉ Đạo Quốc Gia PCTT / Admin SafeSolo 115',
-            broadcastCount: 620,
-          },
-        ];
-        alerts = await DisasterAlert.insertMany(seedAlerts);
-      } catch (_) {}
+  /**
+   * Nhóm 72: KHÔNG tự seed 3 cảnh báo mẫu (Đèo Bảo Lộc / Q7 / Đà Nẵng) khi DB trống,
+   * và CHỈ trả về cảnh báo thiên tai mà vị trí người dùng nằm trong `alert.radiusMeters`.
+   */
+  async listActiveDisasterAlerts({ lat, lng } = {}) {
+    const originLat = lat !== undefined && lat !== null && lat !== '' ? Number(lat) : NaN;
+    const originLng = lng !== undefined && lng !== null && lng !== '' ? Number(lng) : NaN;
+
+    if (!isValidCoord(originLat, originLng)) {
+      return [];
     }
 
-    const originLat = lat != null ? Number(lat) : null;
-    const originLng = lng != null ? Number(lng) : null;
+    const found = DisasterAlert.find({ status: 'ACTIVE' });
+    const alerts = typeof found?.sort === 'function'
+      ? await found.sort({ createdAt: -1 })
+      : await found;
 
-    return (alerts || []).map((doc) => {
-      const item = doc.toObject ? doc.toObject() : doc;
-      if (originLat != null && originLng != null) {
-        item.distanceKm = Number(haversineKm(originLat, originLng, item.lat, item.lng).toFixed(2));
-        item.isNearby = (item.radiusMeters != null && item.radiusMeters > 0)
-          ? item.distanceKm <= (item.radiusMeters / 1000)
-          : true;
-      } else {
-        item.distanceKm = 0;
-        item.isNearby = true;
-      }
-      return item;
-    });
+    return (alerts || [])
+      .map((doc) => {
+        const item = doc && typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+        if (!isValidCoord(item.lat, item.lng)) return null;
+        const distMeters = Math.round(haversineMeters(originLat, originLng, item.lat, item.lng));
+        const alertRadius = Number.isFinite(Number(item.radiusMeters)) && Number(item.radiusMeters) > 0
+          ? Number(item.radiusMeters)
+          : 5000;
+        const isNearby = distMeters <= alertRadius;
+        return {
+          ...item,
+          distanceMeters: distMeters,
+          distanceKm: Number((distMeters / 1000).toFixed(2)),
+          isNearby,
+        };
+      })
+      .filter((item) => item && item.isNearby)
+      .sort((a, b) => a.distanceMeters - b.distanceMeters);
   }
 
   /**

@@ -1119,6 +1119,12 @@ async function updateLocation(req, res) {
   }
 
   userDoc.lastKnownLocation = { lat: location.lat, lng: location.lng, updatedAt: new Date() };
+  if (!(location.lat === 0 && location.lng === 0)) {
+    userDoc.lastKnownLocationGeo = {
+      type: 'Point',
+      coordinates: [Number(location.lng), Number(location.lat)],
+    };
+  }
   await userDoc.save();
 
   return res.json({ message: 'Location updated', user: mapUserDoc(userDoc) });
@@ -1126,15 +1132,29 @@ async function updateLocation(req, res) {
 
 async function updatePreferences(req, res) {
   const { id } = req.params;
-  const { quietHoursStart, quietHoursEnd, falseAlertGraceMinutes } = req.body;
+  const {
+    quietHoursStart,
+    quietHoursEnd,
+    falseAlertGraceMinutes,
+    hazardAlertRadiusMeters,
+  } = req.body || {};
 
-  if (!isValidHourMinute(quietHoursStart) || !isValidHourMinute(quietHoursEnd)) {
+  const hasQuietFields =
+    quietHoursStart !== undefined ||
+    quietHoursEnd !== undefined ||
+    falseAlertGraceMinutes !== undefined;
+
+  if (hasQuietFields) {
+    if (!isValidHourMinute(quietHoursStart) || !isValidHourMinute(quietHoursEnd)) {
+      return res.status(400).json({ message: 'quietHoursStart/quietHoursEnd must be HH:mm' });
+    }
+
+    const grace = Number(falseAlertGraceMinutes);
+    if (Number.isNaN(grace) || grace < 0 || grace > 30) {
+      return res.status(400).json({ message: 'falseAlertGraceMinutes must be between 0 and 30' });
+    }
+  } else if (hazardAlertRadiusMeters === undefined) {
     return res.status(400).json({ message: 'quietHoursStart/quietHoursEnd must be HH:mm' });
-  }
-
-  const grace = Number(falseAlertGraceMinutes);
-  if (Number.isNaN(grace) || grace < 0 || grace > 30) {
-    return res.status(400).json({ message: 'falseAlertGraceMinutes must be between 0 and 30' });
   }
 
   const userDoc = await ensureUserById(id);
@@ -1142,9 +1162,15 @@ async function updatePreferences(req, res) {
     return res.status(404).json({ message: 'User not found' });
   }
 
-  userDoc.quietHoursStart = quietHoursStart;
-  userDoc.quietHoursEnd = quietHoursEnd;
-  userDoc.falseAlertGraceMinutes = grace;
+  if (hasQuietFields) {
+    userDoc.quietHoursStart = quietHoursStart;
+    userDoc.quietHoursEnd = quietHoursEnd;
+    userDoc.falseAlertGraceMinutes = Number(falseAlertGraceMinutes);
+  }
+  if (hazardAlertRadiusMeters !== undefined) {
+    const { normalizeUserAlertRadius } = require('../services/hazardPolicy');
+    userDoc.hazardAlertRadiusMeters = normalizeUserAlertRadius(hazardAlertRadiusMeters);
+  }
   await userDoc.save();
 
   await createAlertEvent({
@@ -1152,9 +1178,14 @@ async function updatePreferences(req, res) {
     level: 'INFO',
     status: 'PREFERENCES_UPDATED',
     source: 'USER',
-    title: 'Cap nhat quiet hours',
-    message: `Quiet hours ${quietHoursStart} - ${quietHoursEnd}, grace ${grace} phut`,
-    metadata: { quietHoursStart, quietHoursEnd, falseAlertGraceMinutes: grace },
+    title: 'Cap nhat tuy chon an toan',
+    message: `Quiet hours ${userDoc.quietHoursStart} - ${userDoc.quietHoursEnd}, grace ${userDoc.falseAlertGraceMinutes} phut, ban kinh hiem hoa ${userDoc.hazardAlertRadiusMeters || 500}m`,
+    metadata: {
+      quietHoursStart: userDoc.quietHoursStart,
+      quietHoursEnd: userDoc.quietHoursEnd,
+      falseAlertGraceMinutes: userDoc.falseAlertGraceMinutes,
+      hazardAlertRadiusMeters: userDoc.hazardAlertRadiusMeters || 500,
+    },
   });
 
   return res.json({ message: 'Preferences updated', user: mapUserDoc(userDoc) });

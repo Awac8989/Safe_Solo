@@ -818,6 +818,82 @@ async function sendIncomingCallPush(
   }
 }
 
+/**
+ * Nhóm 72: Đẩy FCM cảnh báo hiểm họa ĐÍCH DANH cho danh sách userId nằm trong bán kính nguy hiểm
+ * (kèm dữ liệu tọa độ + expiresAt để Flutter client kiểm tra lại Haversine ở Lớp 3).
+ */
+async function sendHazardNearbyPush(userIds = [], hazard = {}, distanceByUserId = new Map()) {
+  const uniqueIds = [...new Set((userIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
+  if (!uniqueIds.length) {
+    return { skipped: true, reason: 'NO_TARGET_USERS', successCount: 0, failureCount: 0 };
+  }
+  if (!ensureInitialized()) {
+    return { skipped: true, reason: 'FIREBASE_NOT_CONFIGURED', targetUsers: uniqueIds.length, successCount: 0, failureCount: 0 };
+  }
+  try {
+    const users = await User.find({ _id: { $in: uniqueIds } })
+      .select('_id fcmTokens pushTokens')
+      .lean();
+    const tokenList = [];
+    for (const u of users) {
+      const raw = [
+        ...(Array.isArray(u.fcmTokens) ? u.fcmTokens : []),
+        ...(Array.isArray(u.pushTokens) ? u.pushTokens : []),
+      ];
+      for (const entry of raw) {
+        const tok = typeof entry === 'string' ? entry : entry?.token;
+        if (tok && String(tok).trim()) {
+          tokenList.push({ userId: String(u._id), token: String(tok).trim() });
+        }
+      }
+    }
+    const dedupTokens = normalizeTokens(tokenList.map((t) => t.token));
+    if (!dedupTokens.length) {
+      return { skipped: true, reason: 'NO_FCM_TOKENS', targetUsers: uniqueIds.length, successCount: 0, failureCount: 0 };
+    }
+
+    const firstDist = distanceByUserId instanceof Map && uniqueIds.length === 1
+      ? distanceByUserId.get(uniqueIds[0])
+      : null;
+    const distLabel = Number.isFinite(Number(firstDist)) ? ` (cách ${Math.round(Number(firstDist))}m)` : '';
+    const title = `⚠️ Cảnh báo hiểm họa lân cận${distLabel}`;
+    const body = String(hazard.title || 'Khu vực phía trước có cảnh báo nguy hiểm mới').slice(0, 180);
+
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens: dedupTokens,
+      notification: { title, body },
+      data: {
+        type: 'HAZARD_NEARBY',
+        hazardId: String(hazard._id || hazard.id || ''),
+        category: String(hazard.category || 'OTHER'),
+        severity: String(hazard.severity || 'P2_URGENT'),
+        lat: String(hazard.lat ?? ''),
+        lng: String(hazard.lng ?? ''),
+        expiresAt: hazard.expiresAt ? new Date(hazard.expiresAt).toISOString() : '',
+        alertRadiusMeters: String(hazard.alertRadiusMeters ?? 500),
+      },
+      android: {
+        priority: 'high',
+        ttl: 15 * 60 * 1000,
+        notification: {
+          channelId: 'safesolo_emergency',
+          priority: 'high',
+          sound: 'default',
+        },
+      },
+    });
+
+    return {
+      skipped: false,
+      targetUsers: uniqueIds.length,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+    };
+  } catch (err) {
+    return { skipped: true, reason: err.message, successCount: 0, failureCount: 0 };
+  }
+}
+
 module.exports = {
   ensureInitialized,
   isConfigured,
@@ -831,4 +907,5 @@ module.exports = {
   sendHeroDispatchPush,
   sendChatMessagePush,
   sendIncomingCallPush,
+  sendHazardNearbyPush,
 };

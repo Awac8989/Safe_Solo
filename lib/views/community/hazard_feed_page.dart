@@ -8,6 +8,7 @@ import '../../core/widgets/top_toast.dart';
 import '../../models/disaster_alert_model.dart';
 import '../../models/hazard_report_model.dart';
 import '../../services/api_service.dart';
+import '../../services/hazard_geofence_guard.dart';
 import '../../services/watch_sync_manager.dart';
 import '../home/widgets/disaster_alert_detail_sheet.dart';
 import 'create_hazard_sheet.dart';
@@ -28,7 +29,7 @@ class HazardFeedPage extends StatefulWidget {
 class _HazardFeedPageState extends State<HazardFeedPage> {
   _HazardSourceTab _sourceTab = _HazardSourceTab.all;
   HazardCategory? _selectedCategory;
-  double _radiusKm = 5.0;
+  int _radiusMeters = 2000; // Mặc định 2 km, trần tối đa 5 km (Lớp 2 & 3)
   bool _isLoading = false;
   List<HazardReportModel> _hazards = [];
 
@@ -46,15 +47,29 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
     try {
       final app = context.read<AppProvider>();
       final loc = app.user?.lastKnownLocation;
+      if (loc == null || !HazardGeofenceGuard.isValidCoord(loc.lat, loc.lng)) {
+        if (mounted) {
+          setState(() {
+            _hazards = [];
+            _isLoading = false;
+          });
+        }
+        return;
+      }
       final list = await ApiService.instance.fetchCommunityHazards(
-        lat: loc?.lat,
-        lng: loc?.lng,
-        radiusKm: _radiusKm,
+        lat: loc.lat,
+        lng: loc.lng,
+        radiusMeters: _radiusMeters,
       );
       if (mounted) {
         final models = list.map((e) => HazardReportModel.fromJson(e)).toList();
+        final guarded = HazardGeofenceGuard.filterMapFeed(
+          raw: models,
+          userLocation: loc,
+          feedRadiusMeters: _radiusMeters,
+        );
         setState(() {
-          _hazards = models;
+          _hazards = guarded;
           _isLoading = false;
         });
       }
@@ -65,37 +80,69 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
 
   Future<void> _refreshAll() async {
     if (WatchSyncManager.kIsTesting) return;
+    final app = context.read<AppProvider>();
     await Future.wait([
       _loadHazards(),
-      context.read<AppProvider>().refreshDisasterAlerts().catchError((_) {}),
+      app.refreshNearbyHazards(radiusMeters: _radiusMeters).catchError((_) {}),
+      app.refreshDisasterAlerts().catchError((_) {}),
     ]);
   }
 
   Future<void> _verifyHazard(HazardReportModel report, bool isResolved) async {
     final app = context.read<AppProvider>();
     final userId = app.user?.id;
+    HazardReportModel? serverUpdated;
     try {
       if (!WatchSyncManager.kIsTesting) {
-        await ApiService.instance.verifyCommunityHazard(
-          report.id,
-          action: isResolved ? 'RESOLVE' : 'VERIFY',
-          userId: userId,
-        );
+        final raw = isResolved
+            ? await ApiService.instance.resolveCommunityHazard(report.id, userId: userId)
+            : await ApiService.instance.confirmCommunityHazard(report.id, userId: userId);
+        if (raw.isNotEmpty) {
+          serverUpdated = HazardReportModel.fromJson(raw);
+        }
       }
     } catch (_) {}
     if (!mounted) return;
     setState(() {
       final index = _hazards.indexWhere((h) => h.id == report.id);
       if (index != -1) {
-        if (isResolved) {
+        if (serverUpdated != null) {
+          if (!serverUpdated.isActiveStatus) {
+            _hazards.removeAt(index);
+          } else {
+            _hazards[index] = serverUpdated.copyWith(
+              distanceMeters: report.distanceMeters,
+              distanceKm: report.distanceKm,
+            );
+          }
+        } else if (isResolved) {
           _hazards[index] = report.copyWith(resolvedCount: report.resolvedCount + 1);
-          TopToast.show(context, message: 'Đã ghi nhận điểm này đã an toàn / được khắc phục.');
         } else {
           _hazards[index] = report.copyWith(confirmCount: report.confirmCount + 1);
-          TopToast.show(context, message: 'Đã xác thực nguy cơ vẫn còn tồn tại.');
         }
       }
     });
+    if (isResolved) {
+      TopToast.show(
+        context,
+        message: serverUpdated != null && !serverUpdated.isActiveStatus
+            ? 'Điểm hiểm họa đã đủ xác nhận an toàn và được gỡ khỏi bản đồ!'
+            : 'Đã ghi nhận điểm này đã an toàn / được khắc phục.',
+      );
+    } else {
+      TopToast.show(context, message: 'Đã xác thực nguy cơ vẫn còn tồn tại & gia hạn cảnh báo.');
+    }
+  }
+
+  String _formatTtlRemaining(DateTime? expiresAt) {
+    if (expiresAt == null) return '';
+    final diff = expiresAt.difference(DateTime.now());
+    if (diff.isNegative || diff.inMinutes <= 0) return 'Sắp hết hạn';
+    if (diff.inHours >= 1) {
+      final m = diff.inMinutes % 60;
+      return m > 0 ? 'Còn ${diff.inHours}h ${m}p' : 'Còn ${diff.inHours}h';
+    }
+    return 'Còn ${diff.inMinutes}p';
   }
 
   Future<void> _openPointOnMaps(double lat, double lng) async {
@@ -130,20 +177,35 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final app = context.watch<AppProvider>();
     final disasterAlerts = app.activeDisasterAlerts;
+    final userLoc = app.user?.lastKnownLocation;
+
+    // Hợp nhất danh sách cục bộ với danh sách realtime từ AppProvider (Socket hazard:created/updated/resolved)
+    final mergedById = <String, HazardReportModel>{};
+    for (final h in _hazards) {
+      mergedById[h.id] = h;
+    }
+    for (final h in app.nearbyHazards) {
+      mergedById[h.id] = h;
+    }
+    final activeCommunityPool = HazardGeofenceGuard.filterMapFeed(
+      raw: mergedById.values.toList(),
+      userLocation: userLoc,
+      feedRadiusMeters: _radiusMeters,
+    );
 
     final filteredDisasters = _sourceTab == _HazardSourceTab.community
         ? const <DisasterAlertModel>[]
         : disasterAlerts.where(_matchesCategoryForDisaster).toList();
 
-    final filteredCommunity = _hazards.where((h) {
+    final filteredCommunity = activeCommunityPool.where((h) {
       if (_sourceTab == _HazardSourceTab.admin && !h.isAdminBroadcast) return false;
       if (_sourceTab == _HazardSourceTab.community && h.isAdminBroadcast) return false;
       if (_selectedCategory != null && h.category != _selectedCategory) return false;
-      return h.isAdminBroadcast || h.distanceKm <= _radiusKm;
+      return h.effectiveDistanceMeters <= _radiusMeters;
     }).toList()
       ..sort((a, b) {
         if (a.isAdminBroadcast != b.isAdminBroadcast) return a.isAdminBroadcast ? -1 : 1;
-        return b.createdAt.compareTo(a.createdAt);
+        return a.effectiveDistanceMeters.compareTo(b.effectiveDistanceMeters);
       });
 
     final totalCount = filteredDisasters.length + filteredCommunity.length;
@@ -221,7 +283,7 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
                       _buildSourceTabButton(
                         key: const Key('hazard_tab_all'),
                         label: 'Tất cả',
-                        count: disasterAlerts.length + _hazards.length,
+                        count: disasterAlerts.length + activeCommunityPool.length,
                         selected: _sourceTab == _HazardSourceTab.all,
                         isDark: isDark,
                         onTap: () => setState(() => _sourceTab = _HazardSourceTab.all),
@@ -229,7 +291,7 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
                       _buildSourceTabButton(
                         key: const Key('hazard_tab_admin'),
                         label: 'Admin 115/114',
-                        count: disasterAlerts.length + _hazards.where((h) => h.isAdminBroadcast).length,
+                        count: disasterAlerts.length + activeCommunityPool.where((h) => h.isAdminBroadcast).length,
                         selected: _sourceTab == _HazardSourceTab.admin,
                         isDark: isDark,
                         onTap: () => setState(() => _sourceTab = _HazardSourceTab.admin),
@@ -237,7 +299,7 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
                       _buildSourceTabButton(
                         key: const Key('hazard_tab_community'),
                         label: 'Cộng đồng',
-                        count: _hazards.where((h) => !h.isAdminBroadcast).length,
+                        count: activeCommunityPool.where((h) => !h.isAdminBroadcast).length,
                         selected: _sourceTab == _HazardSourceTab.community,
                         isDark: isDark,
                         onTap: () => setState(() => _sourceTab = _HazardSourceTab.community),
@@ -285,28 +347,34 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
                 ),
                 const SizedBox(height: 10),
 
-                // 3. Hàng chọn bán kính 1 - 10 km gọn gàng
+                // 3. Hàng chọn bán kính 500m - 5 km (trần tối đa 5000m theo Lớp 2)
                 Row(
                   children: [
                     Icon(Icons.radar_rounded, size: 15, color: isDark ? AppDarkColors.primaryGlow : AppColors.primary),
                     const SizedBox(width: 5),
                     Text(
                       'Bán kính',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: textSecondary),
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: textSecondary),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: Row(
-                          children: [1.0, 3.0, 5.0, 10.0].map((r) {
-                            final isSelected = _radiusKm == r;
+                          children: const [
+                            (500, '500m'),
+                            (1000, '1 km'),
+                            (2000, '2 km'),
+                            (5000, '5 km'),
+                          ].map((opt) {
+                            final isSelected = _radiusMeters == opt.$1;
                             return Padding(
                               padding: const EdgeInsets.only(right: 6),
                               child: InkWell(
+                                key: Key('hazard_feed_radius_${opt.$1}'),
                                 borderRadius: BorderRadius.circular(99),
                                 onTap: () {
-                                  setState(() => _radiusKm = r);
+                                  setState(() => _radiusMeters = opt.$1);
                                   if (!WatchSyncManager.kIsTesting) {
                                     _loadHazards();
                                   }
@@ -320,9 +388,9 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
                                     borderRadius: BorderRadius.circular(99),
                                   ),
                                   child: Text(
-                                    '${r.toInt()} km',
+                                    opt.$2,
                                     style: TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w700,
                                       color: isSelected ? Colors.white : textSecondary,
                                     ),
@@ -381,7 +449,7 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      'Không có cảnh báo nguy cơ nào trong bán kính ${_radiusKm.toInt()} km.',
+                                      'Không có cảnh báo nguy cơ nào trong bán kính ${_radiusMeters < 1000 ? '${_radiusMeters}m' : '${(_radiusMeters / 1000).round()} km'}.',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(fontSize: 12.5, color: textSecondary),
                                     ),
@@ -763,30 +831,30 @@ class _HazardFeedPageState extends State<HazardFeedPage> {
                       runSpacing: 6,
                       children: [
                         Text(
-                          'Bởi ${h.authorName}',
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: subColor),
+                          'Bởi ${h.authorName}${h.expiresAt != null ? ' · ${_formatTtlRemaining(h.expiresAt)}' : ''}',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: subColor),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             _miniVoteChip(
                               icon: Icons.warning_amber_rounded,
-                              label: 'Vẫn còn (${h.confirmCount})',
+                              label: 'Vẫn còn nguy hiểm (${h.confirmCount})',
                               color: AppColors.destructive,
                               isDark: isDark,
                               onTap: () => _verifyHazard(h, false),
                             ),
-                            const SizedBox(width: 6),
                             _miniVoteChip(
                               icon: Icons.check_circle_outline_rounded,
-                              label: 'An toàn (${h.resolvedCount})',
+                              label: 'Đã an toàn (${h.resolvedCount})',
                               color: AppColors.success,
                               isDark: isDark,
                               onTap: () => _verifyHazard(h, true),
                             ),
-                            const SizedBox(width: 6),
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () => _openPointOnMaps(h.lat, h.lng),

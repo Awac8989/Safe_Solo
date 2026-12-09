@@ -22,9 +22,15 @@ class HazardReportModel {
     required this.lng,
     this.address = '',
     this.distanceKm = 0.5,
+    this.distanceMeters,
     this.confirmCount = 1,
     this.resolvedCount = 0,
     required this.createdAt,
+    this.expiresAt,
+    this.status = 'ACTIVE',
+    this.alertRadiusMeters = 500,
+    this.dedupMergeCount = 0,
+    this.isDeduplicated = false,
     this.isAnonymous = false,
     this.isAdminBroadcast = false,
     this.severity = 'P2_URGENT',
@@ -39,12 +45,33 @@ class HazardReportModel {
   final double lng;
   final String address;
   final double distanceKm;
+  final int? distanceMeters;
   final int confirmCount;
   final int resolvedCount;
   final DateTime createdAt;
+  final DateTime? expiresAt;
+  final String status;
+  final int alertRadiusMeters;
+  final int dedupMergeCount;
+  final bool isDeduplicated;
   final bool isAnonymous;
   final bool isAdminBroadcast;
   final String severity;
+
+  int get effectiveDistanceMeters =>
+      distanceMeters ?? (distanceKm * 1000).round();
+
+  bool get isActiveStatus =>
+      status.toUpperCase() == 'ACTIVE' ||
+      status.toUpperCase() == 'VERIFIED_HIGH_RISK_BLACKSPOT';
+
+  bool isExpiredAt([DateTime? now]) {
+    final exp = expiresAt;
+    if (exp == null) return false;
+    return !exp.isAfter(now ?? DateTime.now());
+  }
+
+  bool get isExpired => isExpiredAt();
 
   String get categoryLabel {
     switch (category) {
@@ -113,9 +140,15 @@ class HazardReportModel {
     'lng': lng,
     'address': address,
     'distanceKm': distanceKm,
+    if (distanceMeters != null) 'distanceMeters': distanceMeters,
     'confirmCount': confirmCount,
     'resolvedCount': resolvedCount,
     'createdAt': createdAt.toIso8601String(),
+    if (expiresAt != null) 'expiresAt': expiresAt!.toIso8601String(),
+    'status': status,
+    'alertRadiusMeters': alertRadiusMeters,
+    'dedupMergeCount': dedupMergeCount,
+    'deduplicated': isDeduplicated,
     'isAnonymous': isAnonymous,
     'isAdminBroadcast': isAdminBroadcast,
     'severity': severity,
@@ -138,19 +171,32 @@ class HazardReportModel {
       cat = HazardCategory.accident;
     }
 
+    final rawDistMeters = (json['distanceMeters'] as num?)?.round();
+    final rawDistKm = (json['distanceKm'] as num?)?.toDouble();
+    final resolvedDistKm = rawDistKm ??
+        (rawDistMeters != null ? double.parse((rawDistMeters / 1000.0).toStringAsFixed(2)) : 0.5);
+
     return HazardReportModel(
       id: json['id'] as String? ?? json['_id'] as String? ?? '',
       authorName: json['authorName'] as String? ?? 'Hiệp sĩ SafeSolo',
       title: json['title'] as String? ?? 'Cảnh báo nguy cơ',
       description: json['description'] as String? ?? '',
       category: cat,
-      lat: (json['lat'] as num?)?.toDouble() ?? 10.7769,
-      lng: (json['lng'] as num?)?.toDouble() ?? 106.7009,
+      lat: (json['lat'] as num?)?.toDouble() ?? 0.0,
+      lng: (json['lng'] as num?)?.toDouble() ?? 0.0,
       address: json['address'] as String? ?? '',
-      distanceKm: (json['distanceKm'] as num?)?.toDouble() ?? 0.5,
-      confirmCount: json['confirmCount'] as int? ?? 1,
-      resolvedCount: json['resolvedCount'] as int? ?? 0,
+      distanceKm: resolvedDistKm,
+      distanceMeters: rawDistMeters,
+      confirmCount: (json['confirmCount'] as num?)?.toInt() ?? 1,
+      resolvedCount: (json['resolvedCount'] as num?)?.toInt() ?? 0,
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ?? DateTime.now(),
+      expiresAt: json['expiresAt'] != null
+          ? DateTime.tryParse(json['expiresAt'].toString())
+          : null,
+      status: (json['status'] as String? ?? 'ACTIVE').toUpperCase(),
+      alertRadiusMeters: (json['alertRadiusMeters'] as num?)?.toInt() ?? 500,
+      dedupMergeCount: (json['dedupMergeCount'] as num?)?.toInt() ?? 0,
+      isDeduplicated: json['deduplicated'] == true,
       isAnonymous: json['isAnonymous'] as bool? ?? false,
       isAdminBroadcast: json['isAdminBroadcast'] as bool? ?? false,
       severity: json['severity'] as String? ?? 'P2_URGENT',
@@ -167,9 +213,15 @@ class HazardReportModel {
     double? lng,
     String? address,
     double? distanceKm,
+    int? distanceMeters,
     int? confirmCount,
     int? resolvedCount,
     DateTime? createdAt,
+    DateTime? expiresAt,
+    String? status,
+    int? alertRadiusMeters,
+    int? dedupMergeCount,
+    bool? isDeduplicated,
     bool? isAnonymous,
     bool? isAdminBroadcast,
     String? severity,
@@ -184,9 +236,15 @@ class HazardReportModel {
       lng: lng ?? this.lng,
       address: address ?? this.address,
       distanceKm: distanceKm ?? this.distanceKm,
+      distanceMeters: distanceMeters ?? this.distanceMeters,
       confirmCount: confirmCount ?? this.confirmCount,
       resolvedCount: resolvedCount ?? this.resolvedCount,
       createdAt: createdAt ?? this.createdAt,
+      expiresAt: expiresAt ?? this.expiresAt,
+      status: status ?? this.status,
+      alertRadiusMeters: alertRadiusMeters ?? this.alertRadiusMeters,
+      dedupMergeCount: dedupMergeCount ?? this.dedupMergeCount,
+      isDeduplicated: isDeduplicated ?? this.isDeduplicated,
       isAnonymous: isAnonymous ?? this.isAnonymous,
       isAdminBroadcast: isAdminBroadcast ?? this.isAdminBroadcast,
       severity: severity ?? this.severity,

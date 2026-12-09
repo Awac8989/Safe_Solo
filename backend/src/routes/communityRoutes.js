@@ -64,7 +64,15 @@ router.post('/hazards', async (req, res, next) => {
       return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để báo cáo điểm nguy hiểm.' });
     }
     const report = await hazardService.createHazard(userId, req.body);
-    res.status(201).json({ success: true, data: report });
+    if (report?.deduplicated) {
+      return res.status(200).json({
+        success: true,
+        deduplicated: true,
+        mergedIntoId: report.mergedIntoId || report.id || report._id,
+        data: report,
+      });
+    }
+    res.status(201).json({ success: true, deduplicated: false, data: report });
   } catch (err) {
     next(err);
   }
@@ -138,12 +146,29 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
       ? await storageService.persistUploadedFile(file, 'accidents')
       : (body.imageUrl || '');
 
+    let reporterLocation = null;
+    if (body.reporterLocation) {
+      try {
+        reporterLocation = typeof body.reporterLocation === 'string'
+          ? JSON.parse(body.reporterLocation)
+          : body.reporterLocation;
+      } catch (_) {}
+    } else if (latVal !== 0 || lngVal !== 0) {
+      reporterLocation = {
+        lat: latVal,
+        lng: lngVal,
+        accuracyMeters: Number(body.accuracyMeters ?? 25),
+        capturedAt: body.capturedAt || new Date().toISOString(),
+      };
+    }
+
     const payload = {
       title: body.title || 'Báo cáo tai nạn / cấp cứu hiện trường',
       description: body.description || body.notes || 'Có ca tai nạn / người cần cấp cứu khẩn cấp.',
       category: body.category || 'ACCIDENT',
       lat: latVal,
       lng: lngVal,
+      reporterLocation,
       address: body.address || 'Hiện trường tai nạn',
       isAnonymous: body.isAnonymous === 'true' || body.isAnonymous === true,
       severity: body.severity || 'P1_CRITICAL',
@@ -166,19 +191,20 @@ router.post('/hazards/accident-report', accidentUpload.single('timemark_photo'),
       reportObj.timemarkPhotoUrl = signMediaPath(reportObj.timemarkPhotoUrl);
     }
 
-    // Bắn socket realtime đến WebAdmin
+    // Nhóm 72: Chỉ gửi thông báo giám sát đến room admin_toc (KHÔNG broadcast community:hazard_created toàn server!)
     const { getIo } = require('../sockets/socketServer');
     const io = getIo();
     if (io) {
-      io.emit('admin:accident_reported', {
+      io.to('admin_toc').emit('admin:accident_reported', {
         accident: reportObj,
-      });
-      io.emit('community:hazard_created', {
-        hazard: reportObj,
       });
     }
 
-    res.status(201).json({ success: true, data: reportObj });
+    res.status(reportObj.deduplicated ? 200 : 201).json({
+      success: true,
+      deduplicated: Boolean(reportObj.deduplicated),
+      data: reportObj,
+    });
   } catch (err) {
     next(err);
   }
@@ -190,7 +216,39 @@ router.post('/hazards/:id/verify', async (req, res, next) => {
     if (!userId) {
       return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để xác nhận báo cáo.' });
     }
-    const report = await hazardService.verifyHazard(req.params.id, userId, req.body.action);
+    const report = await hazardService.verifyHazard(req.params.id, userId, req.body?.action, {
+      isAdmin: req.user?.role === 'admin',
+    });
+    res.json({ success: true, data: report });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/hazards/:id/confirm', async (req, res, next) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để xác nhận báo cáo.' });
+    }
+    const report = await hazardService.verifyHazard(req.params.id, userId, 'STILL_ACTIVE', {
+      isAdmin: req.user?.role === 'admin',
+    });
+    res.json({ success: true, data: report });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/hazards/:id/resolve', async (req, res, next) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, code: 'USER_JWT_REQUIRED', error: 'Vui lòng đăng nhập để xác nhận an toàn.' });
+    }
+    const report = await hazardService.verifyHazard(req.params.id, userId, 'RESOLVE', {
+      isAdmin: req.user?.role === 'admin',
+    });
     res.json({ success: true, data: report });
   } catch (err) {
     next(err);
