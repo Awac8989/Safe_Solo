@@ -157,6 +157,43 @@ const TOC_EVENTS: Array<{
     severity: "warning",
     invalidateKeys: [["hero-claims"], ["hero-policies"]],
   },
+  // Nhóm 66: Đồng bộ đa kênh SOS, Xác nhận Người thân & Leo thang 60s
+  {
+    name: "OMNICHANNEL_DISPATCH_UPDATE",
+    label: "Đã cập nhật trạng thái phát SOS đa kênh (App / Chat / FCM / Telegram / Gmail / SMS)",
+    severity: "info",
+    invalidateKeys: [["admin-overview"]],
+  },
+  {
+    name: "GUARDIAN_ACK_UPDATE",
+    label: "Người thân vừa xác nhận phản hồi SOS 1-chạm",
+    severity: "success",
+    invalidateKeys: [["admin-overview"]],
+  },
+  {
+    name: "sos:guardian_ack",
+    label: "Người thân vừa xác nhận phản hồi SOS 1-chạm",
+    severity: "success",
+    invalidateKeys: [["admin-overview"]],
+  },
+  {
+    name: "GUARDIAN_SOS_ESCALATION",
+    label: "⚠️ CHƯA CÓ NGƯỜI THÂN XÁC NHẬN SOS — Hệ thống vừa tự động nhắc lặp leo thang đa kênh!",
+    severity: "critical",
+    invalidateKeys: [["admin-overview"], ["audit-logs"]],
+  },
+  {
+    name: "DISASTER_ALERT_CREATED",
+    label: "Cảnh báo thiên tai / khu vực nguy hiểm mới vừa được kích hoạt",
+    severity: "warning",
+    invalidateKeys: [["admin-overview"], ["disaster-alerts"]],
+  },
+  {
+    name: "DISASTER_ALERT_RESOLVED",
+    label: "Cảnh báo thiên tai / khu vực đã được dỡ bỏ",
+    severity: "info",
+    invalidateKeys: [["admin-overview"], ["disaster-alerts"]],
+  },
 ];
 
 export function useTocRescueSocket(options?: {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:provider/provider.dart';
@@ -930,7 +931,12 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
           // THÔNG TIN HIỆP SĨ TIẾP CẬN (HERO STATUS CARD + HANDSHAKE 4 SỐ + TỔ 2 HIỆP SĨ)
           _buildHeroDispatchCard(incident),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
+
+          // Nhóm 66: HUD Đa kênh phát SOS, Xác nhận Người thân & Bản tin SBAR 115
+          _buildOmnichannelAndGuardianHud(incident),
+
+          const SizedBox(height: 12),
 
           // NÚT LỚN "TÔI ĐÃ AN TOÀN" (SAFE RESOLUTION BUTTON)
           _buildSafeResolveButton(sheetContext),
@@ -1222,6 +1228,267 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     );
   }
 
+  /// Nhóm 66: Thẻ HUD Đa kênh phát SOS + Xác nhận Người thân + Nút Bản tin SBAR 115
+  Widget _buildOmnichannelAndGuardianHud(RescueIncidentModel? incident) {
+    final provider = context.watch<AppProvider>();
+    final channels = provider.activeSosChannels;
+    final ackStatus = provider.activeSosGuardianAckStatus.toUpperCase();
+    final step = provider.activeSosEscalationStep;
+    final responses = provider.activeSosGuardianResponses;
+    final latestName = responses.isNotEmpty
+        ? (responses.last['guardianName']?.toString().trim() ?? '')
+        : '';
+
+    IconData ackIcon = Icons.schedule_rounded;
+    Color ackColor = const Color(0xFFF59E0B);
+    String ackText = 'Đang chờ người thân xác nhận · Bước $step/3';
+    if (ackStatus == 'ACK_CALLING') {
+      ackIcon = Icons.phone_in_talk_rounded;
+      ackColor = const Color(0xFF38BDF8);
+      ackText = latestName.isNotEmpty ? '$latestName đang gọi cho bạn' : 'Người thân đang gọi cho bạn';
+    } else if (ackStatus == 'ACK_EN_ROUTE') {
+      ackIcon = Icons.directions_run_rounded;
+      ackColor = const Color(0xFF10B981);
+      ackText = latestName.isNotEmpty ? '$latestName đang tới hỗ trợ' : 'Người thân đang tới hỗ trợ';
+    } else if (ackStatus == 'ACK_NEED_115') {
+      ackIcon = Icons.local_hospital_rounded;
+      ackColor = const Color(0xFFF43F5E);
+      ackText = latestName.isNotEmpty ? '$latestName đã báo Cấp cứu 115' : 'Người thân đã báo Cấp cứu 115';
+    } else if (ackStatus == 'ACK_SAFE') {
+      ackIcon = Icons.verified_rounded;
+      ackColor = const Color(0xFF10B981);
+      ackText = 'Người thân đã xác nhận nhận tin';
+    }
+
+    String shortChannelName(String raw) {
+      final lower = raw.toLowerCase();
+      if (lower.contains('realtime')) return 'App';
+      if (lower.contains('chat')) return 'Chat 1-1';
+      if (lower.contains('fcm')) return 'FCM';
+      if (lower.contains('telegram')) return 'Telegram';
+      if (lower.contains('gmail') || lower.contains('email')) return 'Gmail';
+      if (lower.contains('sms')) return 'SMS';
+      return raw;
+    }
+
+    final displayChannels = channels.where((c) {
+      final n = (c['name'] ?? '').toString().toLowerCase();
+      return !n.contains('zalo') && !n.contains('voice auto');
+    }).toList();
+
+    return Container(
+      key: const Key('sos_omnichannel_hud'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F172A).withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: ackColor.withValues(alpha: 0.55)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(ackIcon, size: 17, color: ackColor),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  ackText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: ackColor,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                height: 36,
+                child: OutlinedButton.icon(
+                  key: const Key('sos_open_sbar_btn'),
+                  onPressed: () => _openSbar115Sheet(incident),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFDE68A),
+                    side: const BorderSide(color: Color(0xFFFBBF24)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.assignment_rounded, size: 15),
+                  label: const Text(
+                    'SBAR 115',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (displayChannels.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: displayChannels.map((ch) {
+                final st = (ch['status'] ?? '').toString().toUpperCase();
+                final ok = st == 'DELIVERED' || st == 'SENT' || st == 'QUEUED';
+                final fallback = st.contains('FALLBACK') || st == 'UNCONFIGURED' || st == 'NO_TOKEN';
+                final chipColor = ok
+                    ? const Color(0xFF10B981)
+                    : (fallback ? const Color(0xFFF59E0B) : const Color(0xFF94A3B8));
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: chipColor.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: chipColor.withValues(alpha: 0.55)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        ok
+                            ? Icons.check_circle_rounded
+                            : (fallback ? Icons.schedule_rounded : Icons.info_outline_rounded),
+                        size: 13,
+                        color: chipColor,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        shortChannelName((ch['name'] ?? '').toString()),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openSbar115Sheet(RescueIncidentModel? incident) async {
+    final provider = context.read<AppProvider>();
+    final sbar = await provider.fetchActiveIncidentSbarBrief(
+      incidentId: incident?.id,
+      audience: '115',
+    );
+    if (!mounted) return;
+    final radioScript = (sbar?['radioScript30s'] ?? '').toString().trim();
+    final fallbackText =
+        'Nạn nhân: ${widget.victimName ?? provider.user?.name ?? 'Người dùng SafeSolo'} · '
+        'Nhóm máu: ${incident?.bloodType ?? 'Chưa rõ'} · '
+        'Dị ứng: ${(incident?.allergies.isNotEmpty ?? false) ? incident!.allergies.join(', ') : 'Chưa ghi nhận'} · '
+        'Sinh hiệu Watch 5: ${WearOsService.instance.heartRate > 0 ? '${WearOsService.instance.heartRate} BPM' : 'Đang đo'}';
+    final displayBody = radioScript.isNotEmpty ? radioScript : fallbackText;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.medical_information_rounded, color: Color(0xFFFBBF24)),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'BẢN TIN BÀN GIAO SBAR 115',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: SelectableText(
+                  displayBody,
+                  style: const TextStyle(color: Colors.white, fontSize: 13.5, height: 1.5),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: displayBody));
+                          TopToast.show(
+                            context,
+                            message: 'Đã sao chép bản tin SBAR 115',
+                            icon: Icons.copy_rounded,
+                          );
+                        },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white38),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.copy_rounded, size: 18),
+                        label: const Text('Sao chép', style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        onPressed: () => launchUrl(
+                          Uri(scheme: 'tel', path: '115'),
+                          mode: LaunchMode.externalApplication,
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFDC2626),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.call_rounded, size: 18),
+                        label: const Text('Gọi 115 ngay', style: TextStyle(fontWeight: FontWeight.w900)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Thẻ thông tin Hiệp sĩ thật minh bạch + Hỗ trợ Tổ 2 Hiệp sĩ + Mã Xác Thực Tiếp Xúc 4 số
   Widget _buildHeroDispatchCard(RescueIncidentModel? incident) {
     final team = incident?.teamResponders ?? const <RescueTeamHeroCard>[];
@@ -1261,39 +1528,47 @@ class _SosMapPageState extends State<SosMapPage> with TickerProviderStateMixin {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Nhóm 31: Trạng thái niêm phong Hộp đen Bằng chứng
+        // Nhóm 31 + 66: Trạng thái niêm phong & ghi liên tục Hộp đen Bằng chứng
         ValueListenableBuilder<Map<String, dynamic>?>(
           valueListenable: BlackboxService.instance.lastEvidenceStatusNotifier,
           builder: (context, bbStatus, _) {
             final sealed = bbStatus?['sealed'] == true;
             final queued = bbStatus?['queuedOffline'] == true;
+            final loopActive = bbStatus?['loopActive'] == true;
+            final cycleCount = (bbStatus?['cycleCount'] as num?)?.toInt() ?? 0;
+            final maxCycles = (bbStatus?['maxCycles'] as num?)?.toInt() ?? 10;
+            final badgeText = loopActive
+                ? '● Hộp đen ghi liên tục · Chu kỳ $cycleCount/$maxCycles (HMAC-SHA256)'
+                : (sealed
+                    ? (queued
+                        ? '● Hộp đen đã niêm phong cục bộ (sẽ đồng bộ ngay khi có mạng)'
+                        : '● Hộp đen đã niêm phong HMAC-SHA256 lên Trung tâm TOC')
+                    : '● Hộp đen đang sẵn sàng ghi nhận & bảo vệ bằng chứng');
             return Container(
               key: const Key('sos_blackbox_badge'),
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              margin: const EdgeInsets.only(bottom: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
-                color: (sealed ? const Color(0xFF064E3B) : const Color(0xFF1E293B)).withValues(alpha: 0.7),
+                color: (sealed || loopActive ? const Color(0xFF064E3B) : const Color(0xFF1E293B))
+                    .withValues(alpha: 0.78),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: (sealed ? const Color(0xFF10B981) : const Color(0xFF475569)).withValues(alpha: 0.6),
+                  color: (sealed || loopActive ? const Color(0xFF10B981) : const Color(0xFF475569))
+                      .withValues(alpha: 0.65),
                 ),
               ),
               child: Row(
                 children: [
                   Icon(
                     sealed ? Icons.verified_user_rounded : Icons.fiber_manual_record_rounded,
-                    size: 14,
+                    size: 15,
                     color: sealed ? const Color(0xFF34D399) : const Color(0xFFF87171),
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      sealed
-                          ? (queued
-                              ? '● Hộp đen đã niêm phong cục bộ (sẽ đồng bộ ngay khi có mạng)'
-                              : '● Hộp đen đã niêm phong HMAC-SHA256 lên Trung tâm TOC')
-                          : '● Hộp đen đang sẵn sàng ghi nhận & bảo vệ bằng chứng',
-                      style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700),
+                      badgeText,
+                      style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),

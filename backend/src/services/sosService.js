@@ -13,6 +13,7 @@ const {
 } = require('./guardianResolverService');
 const emailService = require('./emailService');
 const telegramBotService = require('./telegramBotService');
+const fcmService = require('./fcmService');
 
 function mapEmergencyDoc(doc) {
   if (!doc) {
@@ -321,6 +322,37 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
   const webBase = getPublicWebBaseUrl();
   const trackingUrl = `${webBase}/track/${activeShareToken}`;
 
+  let sbarPreview = null;
+  try {
+    const aiIncidentCommanderService = require('./aiIncidentCommanderService');
+    if (typeof aiIncidentCommanderService?.synthesizeSbarHandoffBrief === 'function') {
+      sbarPreview = aiIncidentCommanderService.synthesizeSbarHandoffBrief({
+        incident: {
+          _id: activeIncidentId,
+          incidentType,
+          severityLevel: options.severityLevel || (covert ? 'P0_SILENT' : 'P1_CRITICAL'),
+          covert,
+          location: resolvedLocation,
+          approxAddress: options.approxAddress || user.approxAddress || '',
+        },
+        user,
+        medical: medicalSnapshot,
+        vitals: {
+          heartRate: options.heartRate ?? user.lastVitals?.heartRate ?? null,
+          spO2: options.spo2 ?? options.spO2 ?? user.lastVitals?.spO2 ?? null,
+          battery: options.battery ?? user.batteryLevel ?? null,
+        },
+        audience: covert ? 'TOC' : 'FAMILY',
+      });
+    }
+  } catch (_) {
+    sbarPreview = null;
+  }
+
+  const resolvedHeartRate = options.heartRate ?? user.lastVitals?.heartRate ?? null;
+  const resolvedSpO2 = options.spo2 ?? options.spO2 ?? user.lastVitals?.spO2 ?? null;
+  const resolvedBattery = options.battery ?? user.batteryLevel ?? null;
+
   const guardianAlertPayload = {
     type: 'GUARDIAN_SOS_ALERT',
     incidentId: activeIncidentId,
@@ -332,12 +364,26 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
     victimPhone: user.phoneNumber || '',
     incidentType,
     severityLevel: options.severityLevel || 'P1_CRITICAL',
+    escalationStep: 1,
     covert,
     location: resolvedLocation,
     gpsUnavailable: !resolvedLocation,
     medicalSnapshot,
-    heartRate: options.heartRate || null,
-    battery: options.battery ?? null,
+    heartRate: resolvedHeartRate,
+    spO2: resolvedSpO2,
+    battery: resolvedBattery,
+    vitals: {
+      heartRate: resolvedHeartRate,
+      spO2: resolvedSpO2,
+      battery: resolvedBattery,
+    },
+    sbarPreview: sbarPreview
+      ? {
+          familySummaryVi: sbarPreview.familySummaryVi,
+          radioScript30s: sbarPreview.radioScript30s,
+          tocSummaryVi: sbarPreview.tocSummaryVi,
+        }
+      : null,
     extraMetadata: options.extraMetadata || null,
     triggeredAt: toIso(emergencyLog.triggeredAt),
   };
@@ -419,8 +465,8 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
     });
   }
 
-  // 3. ĐIỀU PHỐI ĐỒNG THỜI CÁC KÊNH THẬT (Chat 1-1 SOS Card, Gmail SMTP, Telegram cá nhân, SMS Gateway)
-  const [chatSettled, smsSettled, teleSettled, emailSettled, zaloSettled, voiceSettled] =
+  // 3. ĐIỀU PHỐI ĐỒNG THỜI CÁC KÊNH THẬT (Chat 1-1 SOS Card, FCM Tắt App, Gmail SMTP, Telegram cá nhân, SMS Gateway)
+  const [chatSettled, fcmSettled, smsSettled, teleSettled, emailSettled, zaloSettled, voiceSettled] =
     await Promise.allSettled([
       postSosCardsToGuardianDirectChats(io, {
         victim: user,
@@ -431,6 +477,24 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
         trackingUrl,
         medicalSnapshot,
         covert,
+      }),
+      fcmService.sendGuardianSosPush(user._id, {
+        incidentId: activeIncidentId,
+        shareToken: activeShareToken,
+        trackingUrl,
+        victimName: user.fullName || 'Người thân SafeSolo',
+        victimPhone: user.phoneNumber || '',
+        incidentType,
+        severityLevel: options.severityLevel || (covert ? 'P0_SILENT' : 'P1_CRITICAL'),
+        escalationStep: 1,
+        covert,
+        lat: resolvedLocation?.lat ?? null,
+        lng: resolvedLocation?.lng ?? null,
+        heartRate: resolvedHeartRate,
+        spO2: resolvedSpO2,
+        battery: resolvedBattery,
+        sbarOneLiner: sbarPreview?.familySummaryVi || '',
+        triggeredAt: toIso(emergencyLog.triggeredAt),
       }),
       sendEmergencySms({
         emergencyLogId: emergencyLog._id,
@@ -472,6 +536,10 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
     ]);
 
   const directChatCardsSent = chatSettled.status === 'fulfilled' ? chatSettled.value : 0;
+  const fcmResult =
+    fcmSettled.status === 'fulfilled'
+      ? fcmSettled.value
+      : { skipped: true, reason: fcmSettled.reason?.message || 'FAILED', tokens: 0, successCount: 0, failureCount: 0 };
   const smsResults = smsSettled.status === 'fulfilled' ? smsSettled.value : [];
   const realSmsDeliveredCount = Array.isArray(smsResults)
     ? smsResults.filter((item) => item.success && !item.mocked).length
@@ -541,6 +609,13 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
       sentCount: directChatCardsSent,
     },
     {
+      name: 'FCM Push (Tắt App)',
+      status: !fcmResult.skipped
+        ? (fcmResult.successCount > 0 ? 'DELIVERED' : 'FAILED')
+        : (fcmResult.tokens > 0 ? 'UNCONFIGURED' : 'NO_TOKEN'),
+      sentCount: fcmResult.successCount || 0,
+    },
+    {
       name: 'Gmail SafeTag',
       status: emailResult.status || (emailResult.success ? 'DELIVERED' : 'FAILED'),
       recipients: emailResult.recipients || [],
@@ -575,6 +650,18 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
     phoneNumber: user.phoneNumber,
     medicalNotes: medicalSnapshot.summary,
     medicalSnapshot,
+    vitals: {
+      heartRate: resolvedHeartRate,
+      spO2: resolvedSpO2,
+      battery: resolvedBattery,
+    },
+    sbarPreview: sbarPreview
+      ? {
+          familySummaryVi: sbarPreview.familySummaryVi,
+          radioScript30s: sbarPreview.radioScript30s,
+          tocSummaryVi: sbarPreview.tocSummaryVi,
+        }
+      : null,
     emergencyContacts: guardians,
     location: resolvedLocation,
     gpsUnavailable: !resolvedLocation,
@@ -585,6 +672,7 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
     omnichannel: {
       guardianSocketsNotified,
       directChatCardsSent,
+      fcmPushSent: fcmResult.successCount || 0,
       smsSent: realSmsDeliveredCount,
       smsDeviceFallbackRequired: realSmsDeliveredCount === 0,
       telegramDispatched: Boolean(telegramResult.success),
@@ -595,6 +683,16 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
       channels: channelsReport,
     },
   };
+
+  // Nhóm 66: Lưu omnichannelReport lên RescueIncident (non-blocking) để Mobile & TOC Web Admin tải lại vẫn đủ dữ liệu
+  if (existingIncident?._id) {
+    Promise.resolve(
+      RescueIncident.updateOne(
+        { _id: existingIncident._id },
+        { $set: { omnichannelReport: channelsReport } },
+      ),
+    ).catch(() => {});
+  }
 
   if (io) {
     io.to(`user:${user._id}`).emit('OMNICHANNEL_DISPATCH_UPDATE', {
@@ -629,6 +727,7 @@ async function triggerSosForMongoUser(ioArg, userDoc, options = {}) {
       guardianCount: guardians.length,
       channels: channelsReport,
       location: resolvedLocation,
+      skipGuardianFcmFanout: true,
     },
   });
   if (io) {

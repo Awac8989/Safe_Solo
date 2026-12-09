@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -24,22 +25,43 @@ class GuardianIncomingSosPage extends StatefulWidget {
 
 class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
   bool _isMuted = false;
-  bool _ackSent = false;
+  String? _selectedAckStatus;
   bool _isSendingAck = false;
   String? _ackStatusText;
+  Timer? _elapsedTimer;
+  late DateTime _sosStartedAt;
+  Duration _elapsed = Duration.zero;
 
   @override
   void initState() {
     super.initState();
+    final parsedStart = DateTime.tryParse('${widget.alertPayload['triggeredAt'] ?? ''}');
+    _sosStartedAt = parsedStart ?? DateTime.now();
+    _elapsed = DateTime.now().difference(_sosStartedAt);
+    if (_elapsed.isNegative) _elapsed = Duration.zero;
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final diff = DateTime.now().difference(_sosStartedAt);
+      setState(() {
+        _elapsed = diff.isNegative ? Duration.zero : diff;
+      });
+    });
     NativeAlarmBridge.instance.setEmergencyLockScreenMode(true);
     SurvivalSirenService.instance.startSiren();
   }
 
   @override
   void dispose() {
+    _elapsedTimer?.cancel();
     SurvivalSirenService.instance.stopSiren();
     NativeAlarmBridge.instance.setEmergencyLockScreenMode(false);
     super.dispose();
+  }
+
+  String _formatElapsed(Duration d) {
+    final mins = d.inMinutes.toString().padLeft(2, '0');
+    final secs = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return 'T+$mins:$secs';
   }
 
   String _incidentLabel(String raw) {
@@ -77,41 +99,151 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
     }
   }
 
-  Future<void> _sendGuardianAck() async {
+  Future<void> _sendGuardianAck({
+    required String status,
+    required String labelVi,
+  }) async {
     if (_isSendingAck) return;
     setState(() => _isSendingAck = true);
     await SurvivalSirenService.instance.stopSiren();
     _isMuted = true;
 
     final shareToken = '${widget.alertPayload['shareToken'] ?? ''}'.trim();
+    final incidentId = '${widget.alertPayload['incidentId'] ?? ''}'.trim();
+    final ackKey = shareToken.isNotEmpty ? shareToken : incidentId;
     final provider = context.read<AppProvider>();
     final guardianName = provider.user?.name ?? 'Người bảo hộ SafeSolo';
     final guardianPhone = provider.user?.phoneNumber ?? '';
 
     try {
-      if (shareToken.isNotEmpty) {
+      if (ackKey.isNotEmpty) {
         await ApiService.instance.postPublicGuardianAck(
-          shareToken: shareToken,
+          shareToken: ackKey,
           guardianName: guardianName,
           guardianPhone: guardianPhone,
-          status: 'ACK_EN_ROUTE',
-          note: '$guardianName đã nhận cảnh báo trên SafeSolo và đang hỗ trợ ngay.',
+          status: status,
+          note: '$guardianName: $labelVi',
         );
       }
       if (!mounted) return;
       setState(() {
-        _ackSent = true;
+        _selectedAckStatus = status;
         _isSendingAck = false;
-        _ackStatusText = 'Đã gửi xác nhận hỗ trợ tới nạn nhân & Trung tâm điều phối!';
+        _ackStatusText = '✓ Đã báo "$labelVi" tới nạn nhân & Trung tâm điều phối!';
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _ackSent = true;
+        _selectedAckStatus = status;
         _isSendingAck = false;
-        _ackStatusText = 'Đã ghi nhận hỗ trợ cục bộ (hãy gọi ngay cho nạn nhân).';
+        _ackStatusText = 'Đã ghi nhận "$labelVi" cục bộ (hãy gọi ngay cho nạn nhân).';
       });
     }
+  }
+
+  Future<void> _openGuardianSbarSheet(String incidentId, String victimName) async {
+    Map<String, dynamic>? sbar;
+    if (incidentId.isNotEmpty) {
+      try {
+        sbar = await ApiService.instance.fetchIncidentSbarBrief(incidentId, audience: '115');
+      } catch (_) {
+        sbar = null;
+      }
+    }
+    if (!mounted) return;
+    final preview = widget.alertPayload['sbarPreview'] is Map
+        ? Map<String, dynamic>.from(widget.alertPayload['sbarPreview'] as Map)
+        : const <String, dynamic>{};
+    final body = (sbar?['radioScript30s'] ??
+            preview['radioScript30s'] ??
+            preview['familySummaryVi'] ??
+            widget.alertPayload['sbarOneLiner'] ??
+            'Nạn nhân $victimName đang cần Cấp cứu 115 khẩn cấp. Hãy đọc ngay vị trí GPS & nhóm máu trên màn hình cho tổng đài viên 115.')
+        .toString();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.assignment_rounded, color: Color(0xFFFBBF24)),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'BẢN TIN BÀN GIAO SBAR 115',
+                      style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: SelectableText(
+                  body,
+                  style: const TextStyle(color: Colors.white, fontSize: 13.5, height: 1.5),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 46,
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: body));
+                          Navigator.of(ctx).pop();
+                        },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white54),
+                        ),
+                        icon: const Icon(Icons.copy_rounded, size: 18),
+                        label: const Text('Sao chép SBAR'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SizedBox(
+                      height: 46,
+                      child: ElevatedButton.icon(
+                        onPressed: () => _callVictim('115'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFDC2626),
+                          foregroundColor: Colors.white,
+                        ),
+                        icon: const Icon(Icons.call_rounded, size: 18),
+                        label: const Text('Gọi 115'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _callVictim(String phone) async {
@@ -171,6 +303,18 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
     final bloodType = '${med['bloodType'] ?? 'Chưa cập nhật'}';
     final allergies = '${med['allergies'] ?? 'Chưa ghi nhận'}';
     final conditions = '${med['conditions'] ?? 'Chưa ghi nhận'}';
+
+    final vitalsMap = widget.alertPayload['vitals'] is Map
+        ? Map<String, dynamic>.from(widget.alertPayload['vitals'] as Map)
+        : const <String, dynamic>{};
+    final hrVal = int.tryParse('${widget.alertPayload['heartRate'] ?? vitalsMap['heartRate'] ?? ''}');
+    final spo2Val = int.tryParse('${widget.alertPayload['spO2'] ?? widget.alertPayload['spo2'] ?? vitalsMap['spO2'] ?? vitalsMap['spo2'] ?? ''}');
+    final batteryVal = int.tryParse('${widget.alertPayload['battery'] ?? vitalsMap['battery'] ?? ''}');
+    final escalationStep =
+        int.tryParse('${widget.alertPayload['guardianEscalationStep'] ?? widget.alertPayload['escalationStep'] ?? 1}') ?? 1;
+    final hasAnyVitals = (hrVal != null && hrVal > 0) ||
+        (spo2Val != null && spo2Val > 0) ||
+        (batteryVal != null && batteryVal >= 0);
 
     final bgTop = isCancelled ? const Color(0xFF065F46) : const Color(0xFF991B1B);
     final bgBottom = isCancelled ? const Color(0xFF022C22) : const Color(0xFF450A0A);
@@ -232,12 +376,35 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
                     ),
                     const SizedBox(width: 6),
                     if (!isCancelled)
+                      Container(
+                        key: const Key('guardian_sos_elapsed_timer'),
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: Colors.white30),
+                        ),
+                        child: Text(
+                          _formatElapsed(_elapsed),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w900,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    if (!isCancelled)
                       IconButton(
                         onPressed: _toggleMute,
                         tooltip: _isMuted ? 'Bật lại còi báo' : 'Tắt còi báo',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                        padding: const EdgeInsets.all(6),
                         icon: Icon(
                           _isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                           color: Colors.white,
+                          size: 21,
                         ),
                       ),
                     IconButton(
@@ -246,7 +413,10 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
                         provider.clearIncomingGuardianSos();
                         Navigator.of(context).maybePop();
                       },
-                      icon: const Icon(Icons.close_rounded, color: Colors.white),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                      padding: const EdgeInsets.all(6),
+                      icon: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
                     ),
                   ],
                 ),
@@ -294,6 +464,59 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
+                if (escalationStep >= 2 && !isCancelled) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    key: const Key('guardian_escalation_banner'),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFB45309),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFDE68A), width: 1.4),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.notifications_active_rounded, color: Color(0xFFFDE68A), size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'LEO THANG BƯỚC $escalationStep/3 — CHƯA CÓ NGƯỜI THÂN XÁC NHẬN!',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (hasAnyVitals && !isCancelled) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const Key('guardian_watch_vitals_strip'),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.32),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.white24),
+                    ),
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceAround,
+                      spacing: 12,
+                      runSpacing: 8,
+                      children: [
+                        if (hrVal != null && hrVal > 0)
+                          _vitalChip(Icons.favorite_rounded, '$hrVal BPM', 'Nhịp tim', const Color(0xFFFB7185)),
+                        if (spo2Val != null && spo2Val > 0)
+                          _vitalChip(Icons.air_rounded, '$spo2Val%', 'SpO₂', const Color(0xFF38BDF8)),
+                        if (batteryVal != null && batteryVal >= 0)
+                          _vitalChip(Icons.battery_std_rounded, '$batteryVal%', 'Pin máy', const Color(0xFF34D399)),
+                      ],
+                    ),
+                  ),
+                ],
                 if (covert && !isCancelled) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -363,23 +586,55 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
                 ],
                 const SizedBox(height: 20),
                 if (!isCancelled) ...[
+                  const Text(
+                    'Xác nhận đã thấy · Phản hồi 1-chạm (dừng nhắc lặp 60s)',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _buildAckActionButton(
+                    key: const Key('guardian_ack_calling_btn'),
+                    ackStatus: 'ACK_CALLING',
+                    label: 'Đang gọi nạn nhân',
+                    icon: Icons.phone_in_talk_rounded,
+                    activeColor: const Color(0xFF0284C7),
+                  ),
+                  const SizedBox(height: 8),
+                  _buildAckActionButton(
+                    key: const Key('guardian_ack_enroute_btn'),
+                    ackStatus: 'ACK_EN_ROUTE',
+                    label: 'Đang tới hỗ trợ',
+                    icon: Icons.directions_run_rounded,
+                    activeColor: const Color(0xFF059669),
+                  ),
+                  const SizedBox(height: 8),
+                  _buildAckActionButton(
+                    key: const Key('guardian_ack_115_btn'),
+                    ackStatus: 'ACK_NEED_115',
+                    label: 'Đã báo Cấp cứu 115',
+                    icon: Icons.local_hospital_rounded,
+                    activeColor: const Color(0xFFEA580C),
+                  ),
+                  const SizedBox(height: 12),
                   SizedBox(
-                    height: 54,
-                    child: ElevatedButton.icon(
-                      onPressed: _ackSent ? null : _sendGuardianAck,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _ackSent ? const Color(0xFF059669) : Colors.white,
-                        foregroundColor: _ackSent ? Colors.white : const Color(0xFF991B1B),
-                        disabledBackgroundColor: const Color(0xFF059669),
-                        disabledForegroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    height: 48,
+                    child: OutlinedButton.icon(
+                      key: const Key('guardian_open_sbar_btn'),
+                      onPressed: () => _openGuardianSbarSheet(incidentId, victimName),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFFDE68A),
+                        backgroundColor: Colors.black.withValues(alpha: 0.25),
+                        side: const BorderSide(color: Color(0xFFFBBF24), width: 1.4),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
-                      icon: Icon(_ackSent ? Icons.check_circle_rounded : Icons.volunteer_activism_rounded),
-                      label: Text(
-                        _isSendingAck
-                            ? 'Đang gửi xác nhận...'
-                            : (_ackSent ? 'Đã xác nhận hỗ trợ' : '✅ Xác nhận đã thấy & Đang hỗ trợ'),
-                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+                      icon: const Icon(Icons.assignment_rounded, size: 18),
+                      label: const Text(
+                        'Xem Bản tin SBAR 115 (Đọc cho Tổng đài)',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
                       ),
                     ),
                   ),
@@ -480,6 +735,68 @@ class _GuardianIncomingSosPageState extends State<GuardianIncomingSosPage> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _vitalChip(IconData icon, String value, String label, Color color) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, color: color, size: 18),
+        const SizedBox(width: 5),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              value,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w900,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            Text(
+              label,
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAckActionButton({
+    required Key key,
+    required String ackStatus,
+    required String label,
+    required IconData icon,
+    required Color activeColor,
+  }) {
+    final isSelected = _selectedAckStatus == ackStatus;
+    return SizedBox(
+      height: 50,
+      child: ElevatedButton.icon(
+        key: key,
+        onPressed: _isSendingAck
+            ? null
+            : () => _sendGuardianAck(status: ackStatus, labelVi: label),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: isSelected ? activeColor : Colors.white,
+          foregroundColor: isSelected ? Colors.white : const Color(0xFF0F172A),
+          disabledBackgroundColor: activeColor.withValues(alpha: 0.7),
+          disabledForegroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          elevation: 0,
+        ),
+        icon: Icon(isSelected ? Icons.check_circle_rounded : icon),
+        label: Text(
+          _isSendingAck && isSelected
+              ? 'Đang gửi...'
+              : (isSelected ? '✓ Đã xác nhận: $label' : label),
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5),
         ),
       ),
     );

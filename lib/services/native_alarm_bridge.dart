@@ -13,6 +13,7 @@ class NativeAlarmBridge {
   void Function(Map<String, dynamic> payload)? _checkinAlarmCallback;
   void Function(Map<String, dynamic> payload)? _emergencyLaunchCallback;
   final List<void Function(Map<String, dynamic> event)> _aiTtsListeners = [];
+  final List<void Function(Map<String, dynamic> event)> _hardwareSosListeners = [];
   bool _handlerBound = false;
 
   void addAiTtsListener(void Function(Map<String, dynamic> event) listener) {
@@ -24,6 +25,18 @@ class NativeAlarmBridge {
 
   void removeAiTtsListener(void Function(Map<String, dynamic> event) listener) {
     _aiTtsListeners.remove(listener);
+  }
+
+  /// Nhóm 66: Lắng nghe sự kiện phím cứng Giảm âm lượng 5 lần mở bảng đếm ngược SOS 3s.
+  void addHardwareSosListener(void Function(Map<String, dynamic> event) listener) {
+    _ensureMethodCallHandler();
+    if (!_hardwareSosListeners.contains(listener)) {
+      _hardwareSosListeners.add(listener);
+    }
+  }
+
+  void removeHardwareSosListener(void Function(Map<String, dynamic> event) listener) {
+    _hardwareSosListeners.remove(listener);
   }
 
   void _ensureMethodCallHandler() {
@@ -39,6 +52,11 @@ class NativeAlarmBridge {
       } else if (call.method == 'onAiTtsEvent') {
         final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
         for (final listener in List.of(_aiTtsListeners)) {
+          listener(raw);
+        }
+      } else if (call.method == 'onHardwareSosKeyTriggered') {
+        final raw = Map<String, dynamic>.from(call.arguments as Map? ?? const {});
+        for (final listener in List.of(_hardwareSosListeners)) {
           listener(raw);
         }
       }
@@ -514,6 +532,43 @@ class NativeAlarmBridge {
       return Map<String, dynamic>.from(res ?? const {'authenticated': false, 'code': 'EMPTY'});
     } catch (_) {
       return {'authenticated': false, 'code': 'UNAVAILABLE'};
+    }
+  }
+
+  /// Nhóm 66: Kiểm tra và mở cài đặt quyền bỏ qua Không Làm Phiền (DND) + công tắc phím cứng SOS.
+  Future<bool> canBypassDnd() async {
+    if (kIsWeb) return false;
+    try {
+      return await _channel.invokeMethod<bool>('canBypassDnd') == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openDndSettings() async {
+    if (kIsWeb) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openDndSettings') == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> getHardwareKeySosEnabled() async {
+    if (kIsWeb) return true;
+    try {
+      return await _channel.invokeMethod<bool>('getHardwareKeySosEnabled') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> setHardwareKeySosEnabled(bool enabled) async {
+    if (kIsWeb) return false;
+    try {
+      return await _channel.invokeMethod<bool>('setHardwareKeySosEnabled', {'enabled': enabled}) == true;
+    } catch (_) {
+      return false;
     }
   }
 }

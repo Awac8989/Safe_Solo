@@ -68,6 +68,8 @@ import {
   dispatchHeroesToIncidentApi,
   reassignHeroApi,
   escalateIncident115Api,
+  fetchIncidentSbarBrief,
+  type LiveSbarBriefData,
   type OfficialDocumentItem,
 } from "@/lib/api";
 import type { BreakGlassVaultResult, HitlActionPayload } from "@/lib/api";
@@ -212,6 +214,26 @@ function DispatchCenter() {
   const initialSeconds = selected?.hitl?.countdownSeconds ?? 30;
   const [timeLeft, setTimeLeft] = useState<number>(initialSeconds);
   const [isPaused, setIsPaused] = useState<boolean>(selected?.hitl?.state === "PAUSED");
+  const [showSbarModal, setShowSbarModal] = useState(false);
+  const [sbarData, setSbarData] = useState<LiveSbarBriefData | null>(null);
+  const [sbarLoading, setSbarLoading] = useState(false);
+  const [sbarError, setSbarError] = useState<string | null>(null);
+  const [copiedSbar, setCopiedSbar] = useState(false);
+
+  const handleOpenSbarModal = async (incidentId: string) => {
+    setShowSbarModal(true);
+    setSbarLoading(true);
+    setSbarError(null);
+    setCopiedSbar(false);
+    try {
+      const res = await fetchIncidentSbarBrief(incidentId, "115");
+      setSbarData(res.data);
+    } catch (err: any) {
+      setSbarError(err?.message || "Không thể tải bản tin SBAR 115.");
+    } finally {
+      setSbarLoading(false);
+    }
+  };
 
   useEffect(() => {
     setTimeLeft(initialSeconds);
@@ -1052,22 +1074,31 @@ function DispatchCenter() {
                       <div className="text-[10px] text-emerald-400 font-semibold">
                         Khuyến nghị: {selected.hitl?.recommendedAction || "Phái cử 2 Hiệp sĩ Vòng 1 và thông báo sẵn sàng cho kíp xe 115 lân cận."}
                       </div>
-                      <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="grid grid-cols-3 gap-2 pt-1">
                         <button
                           type="button"
                           onClick={() => setShowNews2Modal(true)}
-                          className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20 flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          <Stethoscope className="h-3.5 w-3.5" />
-                          <span>Phân loại NEWS2</span>
+                          <Stethoscope className="h-3.5 w-3.5 shrink-0" />
+                          <span>NEWS2</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowAiCopilotDrawer(true)}
-                          className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20 flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          <Brain className="h-3.5 w-3.5" />
-                          <span>Trợ lý AI Copilot</span>
+                          <Brain className="h-3.5 w-3.5 shrink-0" />
+                          <span>Copilot</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="drawer-open-sbar-btn"
+                          onClick={() => void handleOpenSbarModal(String(selected.id))}
+                          className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <FileText className="h-3.5 w-3.5 shrink-0" />
+                          <span>SBAR 115</span>
                         </button>
                       </div>
                     </div>
@@ -1079,11 +1110,29 @@ function DispatchCenter() {
                       const ackBadge =
                         ack === "ACK_EN_ROUTE"
                           ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/35"
-                          : ack === "ACK_NEED_115"
-                            ? "bg-rose-500/20 text-rose-300 border-rose-500/35"
-                            : ack === "ACK_SAFE"
-                              ? "bg-sky-500/20 text-sky-300 border-sky-500/35"
-                              : "bg-amber-500/20 text-amber-300 border-amber-500/35";
+                          : ack === "ACK_CALLING"
+                            ? "bg-cyan-500/20 text-cyan-200 border-cyan-500/40"
+                            : ack === "ACK_NEED_115"
+                              ? "bg-rose-500/20 text-rose-300 border-rose-500/35"
+                              : ack === "ACK_SAFE"
+                                ? "bg-sky-500/20 text-sky-300 border-sky-500/35"
+                                : "bg-amber-500/20 text-amber-300 border-amber-500/35";
+                      const ackDisplay =
+                        ack === "ACK_CALLING"
+                          ? "ĐANG GỌI"
+                          : ack === "ACK_EN_ROUTE"
+                            ? "ĐANG TỚI"
+                            : ack === "ACK_NEED_115"
+                              ? "ĐÃ BÁO 115"
+                              : ack === "ACK_SAFE"
+                                ? "ĐÃ XÁC NHẬN"
+                                : `CHỜ ACK · B${selected.guardianEscalationStep ?? 1}/3`;
+                      const omnichannel = Array.isArray(selected.omnichannelReport)
+                        ? selected.omnichannelReport.filter((c) => {
+                            const n = String(c?.name || "").toLowerCase();
+                            return !n.includes("zalo") && !n.includes("voice auto");
+                          })
+                        : [];
 
                       return (
                         <div
@@ -1095,10 +1144,31 @@ function DispatchCenter() {
                               <QrCode className="h-3.5 w-3.5 text-rose-400" />
                               CỔNG CÔNG KHAI &amp; NGƯỜI THÂN
                             </span>
-                            <span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold ${ackBadge}`}>
-                              {ack} · B{selected.guardianEscalationStep ?? 1}
+                            <span className={`rounded border px-2 py-0.5 font-mono text-xs font-bold ${ackBadge}`}>
+                              {ackDisplay}
                             </span>
                           </div>
+                          {omnichannel.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {omnichannel.map((ch, idx) => {
+                                const st = String(ch.status || "").toUpperCase();
+                                const ok = st === "DELIVERED" || st === "SENT" || st === "QUEUED";
+                                return (
+                                  <span
+                                    key={`${ch.name}-${idx}`}
+                                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold ${
+                                      ok
+                                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                                        : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+                                    }`}
+                                  >
+                                    {ok ? <CheckCircle2 className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
+                                    {ch.name.replace("Guardian ", "").replace(" (Tắt App)", "")}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                           <div className="font-mono text-[10px] text-slate-300 truncate">
                             /track/{selected.shareToken}
                           </div>
@@ -1861,6 +1931,77 @@ function DispatchCenter() {
             });
           }}
         />
+      )}
+      {/* Nhóm 66: Modal Bản tin Bàn giao SBAR 115 chuẩn ARIA */}
+      {showSbarModal && selected && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="toc-sbar-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-xl rounded-2xl border border-amber-500/40 bg-slate-900 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                id="toc-sbar-modal-title"
+                className="flex items-center gap-2 text-base font-bold text-amber-300"
+              >
+                <FileText className="h-4 w-4" />
+                Bản tin Bàn giao Cấp cứu SBAR 115 · {selected.name}
+              </h2>
+              <button
+                type="button"
+                aria-label="Đóng bản tin SBAR 115"
+                onClick={() => setShowSbarModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {sbarLoading ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 text-sm text-slate-300">
+                Đang tổng hợp sinh hiệu Watch 5, hồ sơ y tế &amp; tọa độ GPS...
+              </div>
+            ) : sbarError ? (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-4 text-sm text-rose-200">
+                {sbarError}
+              </div>
+            ) : sbarData ? (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-slate-700 bg-slate-950 p-4 text-sm leading-relaxed text-slate-100 whitespace-pre-wrap">
+                  {sbarData.radioScript30s}
+                </div>
+                {sbarData.tocSummaryVi && (
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-950/30 px-3 py-2 text-xs text-sky-200">
+                    <span className="font-bold">TOC: </span>
+                    {sbarData.tocSummaryVi}
+                  </div>
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(sbarData.radioScript30s);
+                      setCopiedSbar(true);
+                      setTimeout(() => setCopiedSbar(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                  >
+                    {copiedSbar ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedSbar ? "Đã sao chép SBAR" : "Sao chép đọc cho 115"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSbarModal(false)}
+                    className="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
       )}
       {/* Nhóm 38: Bản in A4 Văn bản Ký số */}
       {issuedDispatchDoc && (

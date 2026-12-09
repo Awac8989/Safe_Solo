@@ -39,6 +39,32 @@ class WatchVictimRescueHudOverlay extends StatelessWidget {
     final etaMin = (rescueHud?['etaMinutes'] as num?)?.round();
     final handshake = rescueHud?['handshakeCode']?.toString();
     final hospital = rescueHud?['recommendedHospital']?.toString();
+    final guardianAckStatus = (rescueHud?['guardianAckStatus'] ?? '').toString().toUpperCase();
+    final latestGuardianName = (rescueHud?['latestGuardianName'] ?? '').toString().trim();
+    final escalationStep = (rescueHud?['guardianEscalationStep'] as num?)?.toInt() ?? 1;
+
+    String? guardianHudPill;
+    Color guardianPillBg = const Color(0xFF065F46);
+    if (guardianAckStatus == 'ACK_CALLING') {
+      guardianHudPill = latestGuardianName.isNotEmpty
+          ? '✓ $latestGuardianName đang gọi'
+          : '✓ Người thân đang gọi';
+      guardianPillBg = const Color(0xFF0369A1);
+    } else if (guardianAckStatus == 'ACK_EN_ROUTE') {
+      guardianHudPill = latestGuardianName.isNotEmpty
+          ? '✓ $latestGuardianName đang tới'
+          : '✓ Người thân đang tới';
+      guardianPillBg = const Color(0xFF065F46);
+    } else if (guardianAckStatus == 'ACK_NEED_115') {
+      guardianHudPill = '🚑 Người thân đã báo 115';
+      guardianPillBg = const Color(0xFF9A3412);
+    } else if (guardianAckStatus == 'ACK_SAFE') {
+      guardianHudPill = '✓ Người thân đã xác nhận';
+      guardianPillBg = const Color(0xFF065F46);
+    } else if (escalationStep > 1) {
+      guardianHudPill = 'Đang nhắc người thân (L$escalationStep/3)';
+      guardianPillBg = const Color(0xFF92400E);
+    }
 
     String headline = 'ĐÃ PHÁT TÍN HIỆU SOS';
     String subline = tocAckMessage ??
@@ -116,6 +142,29 @@ class WatchVictimRescueHudOverlay extends StatelessWidget {
                       fontSize: isCompact ? 10.5 : 12,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.2,
+                    ),
+                  ),
+                ),
+              ],
+              if (guardianHudPill != null) ...[
+                const SizedBox(height: 5),
+                Container(
+                  key: const Key('watch_rescue_guardian_ack_pill'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: guardianPillBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.white38),
+                  ),
+                  child: Text(
+                    guardianHudPill,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: isCompact ? 10.5 : 11.5,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                 ),

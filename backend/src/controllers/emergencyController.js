@@ -75,6 +75,20 @@ class EmergencyController {
     }
   }
 
+  async getIncidentSbarBrief(req, res, next) {
+    try {
+      const aiIncidentCommanderService = require('../services/aiIncidentCommanderService');
+      const audience = String(req.query?.audience || '115').toUpperCase();
+      const data = await aiIncidentCommanderService.generateLiveSbarBrief(req.params.id, {
+        audience,
+        userId: req.user?.id || null,
+      });
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async applyNews2Triage(req, res, next) {
     try {
       const { id } = req.params;

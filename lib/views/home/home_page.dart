@@ -29,6 +29,7 @@ import '../emergency/first_aid_guide_page.dart';
 import '../emergency/offline_emergency_sheet.dart';
 import '../emergency/safety_timer_sheet.dart';
 import '../emergency/solocare_ai_sheet.dart';
+import '../emergency/sos_countdown_sheet.dart';
 import '../emergency/sos_dry_run_drill_sheet.dart';
 import '../heroes/hero_workspace_page.dart';
 import '../../services/survival_siren_service.dart';
@@ -58,12 +59,80 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   bool _isHoldingSos = false;
   DateTime _now = DateTime.now();
   List<Map<String, dynamic>> _dailyMedications = const [];
+  bool _isSosCountdownOpen = false;
+
+  void _handleHardwareSosKeyTriggered(Map<String, dynamic> event) {
+    if (!mounted || _isSosCountdownOpen) return;
+    _openSosCountdownSheet(
+      initialScenarioCode: 'MANUAL_SOS_P1',
+      triggerLabel: 'PHÍM CỨNG 5× GIẢM ÂM LƯỢNG',
+    );
+  }
+
+  Future<void> _openSosCountdownSheet({
+    String initialScenarioCode = 'MANUAL_SOS_P1',
+    String triggerLabel = 'Kích hoạt SOS Khẩn cấp',
+  }) async {
+    if (!mounted || _isSosCountdownOpen) return;
+    _isSosCountdownOpen = true;
+    try {
+      await SosCountdownSheet.show(
+        context,
+        initialScenarioCode: initialScenarioCode,
+        triggerLabel: triggerLabel,
+        countdownSeconds: 3,
+        onConfirmSos: (scenario) {
+          unawaited(_executeScenarioSos(scenario));
+        },
+      );
+    } finally {
+      _isSosCountdownOpen = false;
+    }
+  }
+
+  Future<void> _executeScenarioSos(SosScenarioOption scenario) async {
+    if (!mounted) return;
+    final appProvider = context.read<AppProvider>();
+    final victimName = appProvider.user?.fullName ?? appProvider.user?.name ?? 'Bạn';
+    if (scenario.covert) {
+      await appProvider.triggerSilentSos();
+      if (!mounted) return;
+      TopToast.show(
+        context,
+        message: 'Đã bật chế độ bảo vệ kín đáo',
+        icon: Icons.shield_outlined,
+      );
+      return;
+    }
+    final incident = await appProvider.triggerEmergencyIncident(
+      incidentType: scenario.code,
+      details: scenario.reason,
+      severity: 1,
+      severityLevel: 'P1_CRITICAL',
+    );
+    if (!mounted) return;
+    TopToast.show(
+      context,
+      message: '🚨 ĐÃ PHÁT SOS: ${scenario.label.toUpperCase()}!',
+      icon: Icons.emergency_rounded,
+    );
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => SosMapPage(
+          victimName: victimName,
+          incident: incident,
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     PedometerService.instance.initialize();
     WearOsService.instance.initialize();
+    NativeAlarmBridge.instance.addHardwareSosListener(_handleHardwareSosKeyTriggered);
     if (!WatchSyncManager.kIsTesting) {
       _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
         if (mounted) {
@@ -116,6 +185,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   @override
   void dispose() {
+    NativeAlarmBridge.instance.removeHardwareSosListener(_handleHardwareSosKeyTriggered);
     _pulseController.dispose();
     _ticker?.cancel();
     _holdTimer?.cancel();
@@ -1741,7 +1811,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      strings.text('⚡ CỨU NGƯỜI GẤP · BYPASS 0-GIÂY', '⚡ CRITICAL RESCUE · 0-SEC BYPASS'),
+                      strings.text('CỨU NGƯỜI GẤP · 4 KỊCH BẢN', 'CRITICAL RESCUE · 4 SCENARIOS'),
                       style: AppTextStyles.bodyStrong.copyWith(
                         color: const Color(0xFFE11D48),
                         fontWeight: FontWeight.w800,
@@ -1751,15 +1821,73 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     ),
                     Text(
                       strings.text(
-                        'Chạm 1 lần kích hoạt P0 + Loa quần chúng + Chỉ đường AED ngay',
-                        '1-tap trigger P0 + Vocal siren + Instant AED guidance',
+                        'Chạm nhanh SOS hoặc bấm 5× Giảm âm lượng mở đếm ngược 3s',
+                        '1-tap SOS or press Volume Down 5× for 3s countdown',
                       ),
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         color: isDark ? Colors.white70 : Colors.black87,
                       ),
                     ),
                   ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Semantics(
+                button: true,
+                toggled: provider.hardwareKeySosEnabled,
+                label: 'Bật hoặc tắt phím cứng 5 lần giảm âm lượng kích hoạt SOS',
+                child: InkWell(
+                  key: const Key('home_hardware_sos_toggle'),
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () {
+                    final next = !provider.hardwareKeySosEnabled;
+                    unawaited(provider.setHardwareKeySosEnabled(next));
+                    TopToast.show(
+                      context,
+                      message: next
+                          ? 'Đã bật phím cứng 5× Giảm âm lượng → SOS (3s)'
+                          : 'Đã tắt phím cứng 5× Giảm âm lượng',
+                      icon: Icons.volume_down_rounded,
+                    );
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: provider.hardwareKeySosEnabled
+                          ? const Color(0xFF10B981).withValues(alpha: isDark ? 0.25 : 0.14)
+                          : (isDark ? Colors.white10 : Colors.black12),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: provider.hardwareKeySosEnabled
+                            ? const Color(0xFF10B981)
+                            : (isDark ? Colors.white24 : Colors.black26),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.volume_down_rounded,
+                          size: 14,
+                          color: provider.hardwareKeySosEnabled
+                              ? const Color(0xFF10B981)
+                              : (isDark ? Colors.white60 : Colors.black54),
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '5×',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: provider.hardwareKeySosEnabled
+                                ? (isDark ? const Color(0xFF34D399) : const Color(0xFF047857))
+                                : (isDark ? Colors.white60 : Colors.black54),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -1771,7 +1899,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               Expanded(
                 child: _buildCriticalActionTile(
                   title: '🫀 Ngừng tim',
-                  sub: 'CPR & AED',
+                  sub: 'CPR & AED 0s',
                   color: const Color(0xFFE11D48),
                   isDark: isDark,
                   onTap: () => _triggerInstantCriticalSos(
@@ -1786,7 +1914,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               Expanded(
                 child: _buildCriticalActionTile(
                   title: '🩸 Chấn thương',
-                  sub: 'Máu & 115',
+                  sub: 'Tai nạn & 115',
                   color: const Color(0xFFEA580C),
                   isDark: isDark,
                   onTap: () => _triggerInstantCriticalSos(
@@ -1795,7 +1923,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
               // 3. Đột quỵ / Bất tỉnh
               Expanded(
                 child: _buildCriticalActionTile(
@@ -1806,6 +1938,20 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   onTap: () => _triggerInstantCriticalSos(
                     reason: 'Đột quỵ não cấp FAST / Bất tỉnh không phản ứng',
                     code: 'COMA_STROKE',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // 4. Bị đe dọa / SOS Kín đáo (đếm ngược 3s chống bấm nhầm)
+              Expanded(
+                child: _buildCriticalActionTile(
+                  title: '🛡️ Bị đe dọa',
+                  sub: 'Kín đáo · 3s hủy',
+                  color: const Color(0xFF0284C7),
+                  isDark: isDark,
+                  onTap: () => _openSosCountdownSheet(
+                    initialScenarioCode: 'THREAT_COVERT',
+                    triggerLabel: 'BẢO VỆ KÍN ĐÁO · KHÔNG CÒI',
                   ),
                 ),
               ),

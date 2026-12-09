@@ -289,7 +289,14 @@ export type AdminOverviewResponse = {
       shareToken?: string | null;
       guardianAckStatus?: string;
       guardianEscalationStep?: number;
+      lastGuardianEscalationAt?: string | null;
       guardianResponsesCount?: number;
+      omnichannelReport?: Array<{
+        name: string;
+        status: string;
+        sentCount?: number;
+        recipients?: string[] | number;
+      }>;
       victimFalseAlarmStrikes?: number;
       victimPrankWatchlisted?: boolean;
       rescueStatus?: string;
@@ -664,29 +671,29 @@ export const updateKycStatus = async (
   options?:
     | string
     | {
-        tier?: string;
-        reason?: string;
-        enforceTierSChecklist?: boolean;
-        autoIssueDocument?: boolean;
-        adminVerificationChecklist?: {
-          idAndSelfieMatched: boolean;
-          credentialVerified: boolean;
-          unitConfirmed: boolean;
-          aiFlagsReviewed: boolean;
-        };
-      },
+      tier?: string;
+      reason?: string;
+      enforceTierSChecklist?: boolean;
+      autoIssueDocument?: boolean;
+      adminVerificationChecklist?: {
+        idAndSelfieMatched: boolean;
+        credentialVerified: boolean;
+        unitConfirmed: boolean;
+        aiFlagsReviewed: boolean;
+      };
+    },
 ) => {
   const payload =
     typeof options === "string"
       ? { action, tier: options }
       : {
-          action,
-          tier: options?.tier,
-          reason: options?.reason,
-          enforceTierSChecklist: options?.enforceTierSChecklist,
-          autoIssueDocument: options?.autoIssueDocument,
-          adminVerificationChecklist: options?.adminVerificationChecklist,
-        };
+        action,
+        tier: options?.tier,
+        reason: options?.reason,
+        enforceTierSChecklist: options?.enforceTierSChecklist,
+        autoIssueDocument: options?.autoIssueDocument,
+        adminVerificationChecklist: options?.adminVerificationChecklist,
+      };
   return request<{ success: true; data: unknown }>(`/admin/kyc/${documentId}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -4781,13 +4788,13 @@ export type MlPipelineHealthResponse = {
 export type DecisionQueueItem = {
   queueId: string;
   caseType:
-    | "SOS_DISPATCH"
-    | "AMBUSH_FRAUD_REVIEW"
-    | "KYC_APPROVAL"
-    | "ESCROW_COLLUSION"
-    | "WELFARE_INTERVENTION"
-    | "SAFETY_REPORT"
-    | string;
+  | "SOS_DISPATCH"
+  | "AMBUSH_FRAUD_REVIEW"
+  | "KYC_APPROVAL"
+  | "ESCROW_COLLUSION"
+  | "WELFARE_INTERVENTION"
+  | "SAFETY_REPORT"
+  | string;
   refEntityType: string;
   refEntityId: string;
   subjectUserId?: string | null;
@@ -4822,13 +4829,13 @@ export type OfficialDocumentItem = {
   id: string;
   docNumber: string;
   docType:
-    | "BIEN_BAN_BAN_GIAO_115"
-    | "QUYET_DINH_PHE_DUYET_KYC"
-    | "GIAY_CHUNG_NHAN_NGHIA_HIEP"
-    | "BIEN_BAN_XU_LY_GIAN_LAN_SOS"
-    | "PHIEU_CANH_BAO_Y_TE_CONG_DONG"
-    | "BAO_CAO_TONG_HOP_CA_TRUC_TOC"
-    | string;
+  | "BIEN_BAN_BAN_GIAO_115"
+  | "QUYET_DINH_PHE_DUYET_KYC"
+  | "GIAY_CHUNG_NHAN_NGHIA_HIEP"
+  | "BIEN_BAN_XU_LY_GIAN_LAN_SOS"
+  | "PHIEU_CANH_BAO_Y_TE_CONG_DONG"
+  | "BAO_CAO_TONG_HOP_CA_TRUC_TOC"
+  | string;
   title: string;
   legalBasis: string;
   status: "DRAFT" | "ISSUED_SIGNED" | "DISPATCHED_TO_APP" | "ARCHIVED" | "REVOKED" | string;
@@ -5776,6 +5783,25 @@ export type TelegramBotStatsData = {
 
 export const fetchTelegramBotStats = async () => {
   return request<{ success: true; data: TelegramBotStatsData }>("/admin/comms/telegram/stats");
+};
+
+export type LiveSbarBriefData = {
+  audience: string;
+  radioScript30s: string;
+  familySummaryVi: string;
+  tocSummaryVi: string;
+  contraindications?: string[];
+  generatedAt?: string;
+  hashSha256?: string;
+};
+
+export const fetchIncidentSbarBrief = async (
+  incidentId: string,
+  audience: "115" | "FAMILY" | "TOC" = "115",
+) => {
+  return request<{ success: true; data: LiveSbarBriefData }>(
+    `/admin-portal/incidents/${encodeURIComponent(incidentId)}/sbar-brief?audience=${encodeURIComponent(audience)}`,
+  );
 };
 
 export const broadcastTelegramAnnouncementApi = async (payload: {

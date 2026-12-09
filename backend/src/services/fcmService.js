@@ -96,7 +96,13 @@ function shouldBroadcastEvent(event) {
     'VAULT_RELEASED',
     'VAULT_UNLOCKED_SENT_TO_GUARDIANS',
     'SOS_BROADCASTED',
+    'SOS_DISPATCHED',
+    'LEVEL_3_SOS',
     'GUARDIAN_SOS',
+    'GUARDIAN_SOS_ESCALATION',
+    'GUARDIAN_UNACK_ESCALATED',
+    'DISASTER_ALERT_CREATED',
+    'DISASTER_ALERT_RESOLVED',
     'HERO_DISPATCH_REQUEST',
     'INCIDENT_CREATED',
     'INCOMING_CALL',
@@ -466,8 +472,14 @@ async function sendAlertFanout(event) {
     return { skipped: true, reason: 'Event not eligible for push' };
   }
 
-  const victimTokens = (await getVictimTokens(event.userId)).tokens;
-  const guardianTokens = await getGuardianTokens(event.userId);
+  const isCovert =
+    event?.metadata?.covert === true ||
+    String(event?.status || '').toUpperCase() === 'SILENT_DURESS';
+  const skipGuardianFcmFanout = event?.metadata?.skipGuardianFcmFanout === true;
+
+  // Nhóm 66 (Duress Firewall): Tuyệt đối KHÔNG gửi push báo động về thiết bị nạn nhân khi covert/Duress PIN!
+  const victimTokens = isCovert ? [] : (await getVictimTokens(event.userId)).tokens;
+  const guardianTokens = skipGuardianFcmFanout ? [] : await getGuardianTokens(event.userId);
   if (!victimTokens.length && !guardianTokens.length) {
     return { skipped: true, reason: 'No push tokens registered' };
   }
@@ -481,6 +493,98 @@ async function sendAlertFanout(event) {
   }
 
   return results;
+}
+
+/**
+ * Nhóm 66: Đẩy cảnh báo SOS ưu tiên cao (Data-Only High Priority + DND Bypass channel)
+ * CHỈ gửi tới thiết bị Người bảo hộ (KHÔNG bao giờ gửi về thiết bị nạn nhân — bảo toàn tường lửa Duress).
+ */
+async function sendGuardianSosPush(victimId, payload = {}) {
+  try {
+    const guardianTokens = normalizeTokens(await getGuardianTokens(victimId));
+    if (!guardianTokens.length || !isConfigured() || !ensureInitialized()) {
+      return {
+        skipped: true,
+        reason: guardianTokens.length ? 'FCM not configured' : 'No guardian push tokens',
+        tokens: guardianTokens.length,
+        successCount: 0,
+        failureCount: 0,
+      };
+    }
+
+    const escalationStep = Number(payload.escalationStep || 1);
+    const isEscalation = Boolean(payload.isEscalation || escalationStep > 1);
+    const victimName = String(payload.victimName || 'Người thân SafeSolo');
+    const incidentType = String(payload.incidentType || 'MANUAL_SOS_P1');
+    const covert = Boolean(payload.covert);
+
+    const dataPayload = {
+      type: isEscalation ? 'GUARDIAN_SOS_ESCALATION' : 'GUARDIAN_SOS_ALERT',
+      channelId: 'safesolo_emergency_fullscreen_v66',
+      incidentId: String(payload.incidentId || ''),
+      shareToken: String(payload.shareToken || ''),
+      trackingUrl: String(payload.trackingUrl || ''),
+      victimId: String(victimId || ''),
+      victimName,
+      victimPhone: String(payload.victimPhone || ''),
+      incidentType,
+      severityLevel: String(payload.severityLevel || (covert ? 'P0_SILENT' : 'P1_CRITICAL')),
+      escalationStep: String(escalationStep),
+      covert: String(covert),
+      lat: payload.lat != null ? String(payload.lat) : '',
+      lng: payload.lng != null ? String(payload.lng) : '',
+      heartRate: payload.heartRate != null ? String(payload.heartRate) : '',
+      spO2: payload.spO2 != null ? String(payload.spO2) : '',
+      battery: payload.battery != null ? String(payload.battery) : '',
+      sbarOneLiner: String(payload.sbarOneLiner || '').slice(0, 320),
+      triggeredAt: String(payload.triggeredAt || new Date().toISOString()),
+    };
+
+    const title = isEscalation
+      ? `🚨 NHẮC LẶP BƯỚC ${escalationStep}/3: ${victimName} CẦN CỨU GẤP!`
+      : covert
+        ? `🆘 CẢNH BÁO KÍN ĐÁO: ${victimName} GẶP NGUY HIỂM`
+        : `🆘 KHẨN CẤP SOS: ${victimName} ĐANG GẶP NẠN!`;
+    const body =
+      dataPayload.sbarOneLiner ||
+      `${incidentType} · Chạm ngay để xem vị trí trực tiếp, sinh hiệu và xác nhận hỗ trợ.`;
+
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens: guardianTokens,
+      data: dataPayload,
+      android: {
+        priority: 'high',
+        ttl: 120 * 1000,
+      },
+      apns: {
+        headers: {
+          'apns-priority': '10',
+        },
+        payload: {
+          aps: {
+            alert: { title, body },
+            sound: 'default',
+            'content-available': 1,
+          },
+        },
+      },
+    });
+
+    return {
+      skipped: false,
+      tokens: guardianTokens.length,
+      successCount: response.successCount,
+      failureCount: response.failureCount,
+    };
+  } catch (err) {
+    return {
+      skipped: true,
+      reason: err.message,
+      tokens: 0,
+      successCount: 0,
+      failureCount: 0,
+    };
+  }
 }
 
 async function sendDirectToUser(userId, event) {
@@ -507,7 +611,7 @@ async function sendHeroDispatchPush(volunteerId, fuzzedPayload = {}) {
 
     const dataPayload = {
       type: 'HERO_DISPATCH_REQUEST',
-      channelId: 'safesolo_hero_dispatch_alarm_v29',
+      channelId: 'safesolo_hero_dispatch_alarm_v66',
       incidentId: String(fuzzedPayload.incidentId || fuzzedPayload.id || ''),
       incidentType: String(fuzzedPayload.incidentType || 'MANUAL_SOS_P1'),
       severityLevel: String(fuzzedPayload.severityLevel || 'P1_CRITICAL'),
@@ -723,6 +827,7 @@ module.exports = {
   removePushToken,
   sendAlertFanout,
   sendDirectToUser,
+  sendGuardianSosPush,
   sendHeroDispatchPush,
   sendChatMessagePush,
   sendIncomingCallPush,

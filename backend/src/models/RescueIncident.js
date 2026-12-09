@@ -250,11 +250,13 @@ const RescueIncidentSchema = new mongoose.Schema(
     },
     guardianAckStatus: {
       type: String,
-      enum: ['PENDING', 'ACK_SAFE', 'ACK_EN_ROUTE', 'ACK_NEED_115'],
+      enum: ['PENDING', 'ACK_SAFE', 'ACK_CALLING', 'ACK_EN_ROUTE', 'ACK_NEED_115'],
       default: 'PENDING',
       index: true,
     },
     guardianEscalationStep: { type: Number, default: 1 },
+    lastGuardianEscalationAt: { type: Date, default: null },
+    omnichannelReport: { type: Array, default: [] },
     guardianResponses: [
       {
         guardianName: { type: String, default: 'Người thân' },
@@ -262,7 +264,7 @@ const RescueIncidentSchema = new mongoose.Schema(
         channel: { type: String, default: 'PUBLIC_TRACK' },
         ackStatus: {
           type: String,
-          enum: ['ACK_SAFE', 'ACK_EN_ROUTE', 'ACK_NEED_115'],
+          enum: ['ACK_SAFE', 'ACK_CALLING', 'ACK_EN_ROUTE', 'ACK_NEED_115'],
           default: 'ACK_EN_ROUTE',
         },
         note: { type: String, default: '' },

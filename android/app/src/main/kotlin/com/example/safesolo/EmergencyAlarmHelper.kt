@@ -22,6 +22,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -43,8 +44,8 @@ import kotlin.math.sin
  */
 object EmergencyAlarmHelper {
     private const val TAG = "EmergencyAlarmHelper"
-    private const val FULLSCREEN_CHANNEL_ID = "safesolo_emergency_fullscreen_v22"
-    private const val HERO_DISPATCH_CHANNEL_ID = "safesolo_hero_dispatch_alarm_v29"
+    private const val FULLSCREEN_CHANNEL_ID = "safesolo_emergency_fullscreen_v66"
+    private const val HERO_DISPATCH_CHANNEL_ID = "safesolo_hero_dispatch_alarm_v66"
     private const val CHECKIN_GENTLE_CHANNEL_ID = "safesolo_checkin_gentle_v27"
     private const val CHECKIN_ALARM_CHANNEL_ID = "safesolo_checkin_alarm_v27"
     const val NOTIF_ID_CHECKIN = 9270
@@ -435,15 +436,25 @@ object EmergencyAlarmHelper {
         val appCtx = context.applicationContext
         val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val alarmAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             val channel = NotificationChannel(
                 FULLSCREEN_CHANNEL_ID,
                 "SafeSolo Báo Động Khẩn Cấp Toàn Màn Hình",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Đánh thức màn hình và báo động ngay khi phát hiện SOS, Té ngã hoặc Đột quỵ"
+                description = "Đánh thức màn hình, xuyên Không Làm Phiền (DND) và báo động ngay khi có SOS"
                 enableVibration(true)
-                vibrationPattern = longArrayOf(0, 600, 250, 600, 250, 800)
+                vibrationPattern = longArrayOf(0, 450, 180, 450, 180, 700)
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+                if (alarmUri != null) {
+                    setSound(alarmUri, alarmAudioAttrs)
+                }
             }
             nm.createNotificationChannel(channel)
         }
@@ -477,6 +488,32 @@ object EmergencyAlarmHelper {
     }
 
     /**
+     * Nhóm 66: Kiểm tra quyền bỏ qua chế độ Không Làm Phiền (DND) và mở trang cấp quyền Android.
+     */
+    fun canBypassDnd(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.isNotificationPolicyAccessGranted == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openDndSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Nhóm 29: Báo động đánh thức toàn màn hình dành riêng cho Hiệp sĩ khi nhận lệnh HERO_DISPATCH_REQUEST.
      * Phát chuông điều phối 2 tông (C6-E6-G6) qua kênh USAGE_ALARM vượt chế độ im lặng + Full-Screen Intent.
      */
@@ -489,15 +526,25 @@ object EmergencyAlarmHelper {
         val appCtx = context.applicationContext
         val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val alarmAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             val channel = NotificationChannel(
                 HERO_DISPATCH_CHANNEL_ID,
                 "SafeSolo Điều Phối Hiệp Sĩ Khẩn Cấp",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Đánh thức màn hình khóa và đổ chuông khi có người gặp nạn gần Hiệp sĩ"
+                description = "Đánh thức màn hình khóa, xuyên Không Làm Phiền và đổ chuông khi có người gặp nạn gần Hiệp sĩ"
                 enableVibration(true)
-                vibrationPattern = longArrayOf(0, 400, 150, 400, 150, 600)
+                vibrationPattern = longArrayOf(0, 450, 180, 450, 180, 700)
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+                if (alarmUri != null) {
+                    setSound(alarmUri, alarmAudioAttrs)
+                }
             }
             nm.createNotificationChannel(channel)
         }

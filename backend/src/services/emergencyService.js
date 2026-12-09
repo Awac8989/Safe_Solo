@@ -386,7 +386,12 @@ class EmergencyService {
     });
 
     // Nhóm 31 P0: Scope sự kiện bằng chứng về đúng phòng (KHÔNG io.emit toàn mạng!)
-    const io = getIo();
+    let io = null;
+    try {
+      io = getIo();
+    } catch (_) {
+      io = null;
+    }
     if (io) {
       const evPayload = {
         evidenceId: evidence._id,
@@ -8040,7 +8045,7 @@ class EmergencyService {
   /**
    * Guardian 1-Tap Closed-Loop ACK (Public /track/:token & Telegram Inline Callback)
    */
-  async recordGuardianAck(shareTokenOrId, payload = {}) {
+  async recordGuardianAck(shareTokenOrId, payload = {}, options = {}) {
     const key = String(shareTokenOrId || '').trim();
     ensure(key, 'Tracking token or incidentId is required', 400);
 
@@ -8049,7 +8054,7 @@ class EmergencyService {
     });
     ensure(incident, 'Không tìm thấy sự cố SOS tương ứng để xác nhận', 404);
 
-    const allowedStatuses = ['ACK_SAFE', 'ACK_EN_ROUTE', 'ACK_NEED_115'];
+    const allowedStatuses = ['ACK_SAFE', 'ACK_CALLING', 'ACK_EN_ROUTE', 'ACK_NEED_115'];
     const ackStatus = allowedStatuses.includes(payload.ackStatus)
       ? payload.ackStatus
       : 'ACK_EN_ROUTE';
@@ -8079,6 +8084,15 @@ class EmergencyService {
     });
     await incident.save();
 
+    const ackLabelVi =
+      ackStatus === 'ACK_CALLING'
+        ? 'đang gọi cho nạn nhân'
+        : ackStatus === 'ACK_EN_ROUTE'
+          ? 'đang di chuyển tới hỗ trợ'
+          : ackStatus === 'ACK_NEED_115'
+            ? 'đã gọi Cấp cứu 115 ứng cứu gấp!'
+            : 'đã xác nhận an toàn';
+
     const alertEvent = await createAlertEvent({
       userId: incident.victimId,
       level: ackStatus === 'ACK_NEED_115' ? 'CRITICAL' : 'INFO',
@@ -8086,23 +8100,66 @@ class EmergencyService {
       source: channel,
       title: ackStatus === 'ACK_NEED_115'
         ? 'Người thân yêu cầu 115 ứng cứu gấp!'
-        : `Người thân xác nhận (${ackStatus})`,
-      message: `${guardianName}: ${note || ackStatus}`,
-      metadata: { incidentId: incident._id, shareToken: incident.shareToken, ackStatus },
-    }).catch(() => null);
-
-    const io = getIo();
-    if (io) {
-      io.emit('sos:guardian_ack', {
+        : `Người thân ${ackLabelVi}`,
+      message: `${guardianName}: ${note || ackLabelVi}`,
+      metadata: {
         incidentId: incident._id,
         shareToken: incident.shareToken,
-        guardianAckStatus: incident.guardianAckStatus,
-        guardianResponses: incident.guardianResponses,
-        latestResponse: incident.guardianResponses[incident.guardianResponses.length - 1],
-      });
+        ackStatus,
+        covert: incident.severityLevel === 'P0_SILENT',
+      },
+    }).catch(() => null);
+
+    const latestResponse = incident.guardianResponses[incident.guardianResponses.length - 1];
+    const ackPayload = {
+      incidentId: incident._id,
+      shareToken: incident.shareToken,
+      guardianAckStatus: incident.guardianAckStatus,
+      guardianEscalationStep: incident.guardianEscalationStep || 1,
+      guardianResponses: incident.guardianResponses,
+      latestResponse,
+      latestGuardianName: guardianName,
+      guardianAckLabel: `${guardianName} ${ackLabelVi}`,
+    };
+
+    let io = options?.io || null;
+    if (!io) {
+      try {
+        io = getIo();
+      } catch (_) {
+        io = null;
+      }
+    }
+    if (io) {
+      io.emit('sos:guardian_ack', ackPayload);
+      io.to(`incident:${incident._id}`).emit('GUARDIAN_ACK_UPDATE', ackPayload);
+      io.to('admin_toc').emit('GUARDIAN_ACK_UPDATE', ackPayload);
+      if (incident.severityLevel !== 'P0_SILENT') {
+        io.to(`user:${incident.victimId}`).emit('GUARDIAN_ACK_UPDATE', ackPayload);
+      }
       if (alertEvent) {
         io.emit('ALERT_EVENT', alertEvent);
       }
+    }
+
+    // Nhóm 66: Đồng bộ trạng thái người thân đã xác nhận sang Galaxy Watch 5 (chỉ khi không covert)
+    if (incident.severityLevel !== 'P0_SILENT' && incident.victimId) {
+      try {
+        const watchRoutes = require('../routes/watchRoutes');
+        void watchRoutes.enqueueCommandForUser(
+          String(incident.victimId),
+          'RESCUE_HUD_SYNC',
+          {
+            incidentId: String(incident._id),
+            status: incident.status,
+            guardianAckStatus: incident.guardianAckStatus,
+            latestGuardianName: guardianName,
+            guardianAckLabel: `${guardianName} ${ackLabelVi}`,
+            guardianEscalationStep: incident.guardianEscalationStep || 1,
+          },
+          { issuedBy: 'GuardianAck', replaceKey: 'RESCUE_HUD' },
+        );
+      } catch (_) {}
     }
 
     return {

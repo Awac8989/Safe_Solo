@@ -26,9 +26,16 @@ class BlackboxService {
   final ApiService _api = ApiService.instance;
   final List<Map<String, dynamic>> _sensorRingBuffer = [];
   bool _isRecording = false;
+  Timer? _continuousLoopTimer;
+  bool _isContinuousLoopActive = false;
+  bool _cycleInFlight = false;
+  int _continuousCycleCount = 0;
+  int _continuousMaxCycles = 10;
   final ValueNotifier<Map<String, dynamic>?> lastEvidenceStatusNotifier = ValueNotifier(null);
 
   bool get isRecording => _isRecording;
+  bool get isContinuousLoopActive => _isContinuousLoopActive;
+  int get continuousCycleCount => _continuousCycleCount;
   List<Map<String, dynamic>> get sensorPreBuffer => List.unmodifiable(_sensorRingBuffer);
 
   @visibleForTesting
@@ -239,8 +246,94 @@ class BlackboxService {
     }
   }
 
+  /// Nhóm 66: Bắt đầu vòng lặp ghi bằng chứng Hộp đen liên tục trong suốt ca SOS
+  /// (mặc định mỗi 45 giây, tối đa 10 chu kỳ, tự queue offline khi mất mạng, dừng sạch khi kết thúc SOS).
+  Future<void> startContinuousCaptureLoop({
+    required String userId,
+    String? incidentId,
+    String triggerSource = 'SOS',
+    Duration interval = const Duration(seconds: 45),
+    int maxCycles = 10,
+    Position? Function()? positionProvider,
+    Position? initialPosition,
+    int audioDurationSeconds = 5,
+    bool allowNativeCamera = true,
+  }) async {
+    stopContinuousCaptureLoop();
+    _isContinuousLoopActive = true;
+    _continuousCycleCount = 0;
+    _continuousMaxCycles = maxCycles.clamp(1, 30);
+
+    Future<void> runOneCycle() async {
+      if (!_isContinuousLoopActive || _cycleInFlight) return;
+      if (_continuousCycleCount >= _continuousMaxCycles) {
+        stopContinuousCaptureLoop();
+        return;
+      }
+      _cycleInFlight = true;
+      _continuousCycleCount += 1;
+      final currentCycle = _continuousCycleCount;
+      lastEvidenceStatusNotifier.value = {
+        ...(lastEvidenceStatusNotifier.value ?? const <String, dynamic>{}),
+        'loopActive': true,
+        'cycleCount': currentCycle,
+        'maxCycles': _continuousMaxCycles,
+        'incidentId': incidentId,
+        'updatedAt': DateTime.now().toIso8601String(),
+      };
+      try {
+        final pos = positionProvider?.call() ?? initialPosition;
+        final res = await captureAndUploadEvidence(
+          userId: userId,
+          incidentId: incidentId,
+          triggerSource: '${triggerSource}_CYCLE_$currentCycle',
+          position: pos,
+          audioDurationSeconds: audioDurationSeconds,
+          captureCamera: allowNativeCamera,
+        );
+        final prev = lastEvidenceStatusNotifier.value ?? res;
+        lastEvidenceStatusNotifier.value = {
+          ...prev,
+          'loopActive': _isContinuousLoopActive && currentCycle < _continuousMaxCycles,
+          'cycleCount': currentCycle,
+          'maxCycles': _continuousMaxCycles,
+          'updatedAt': DateTime.now().toIso8601String(),
+        };
+      } finally {
+        _cycleInFlight = false;
+        if (_continuousCycleCount >= _continuousMaxCycles) {
+          stopContinuousCaptureLoop();
+        }
+      }
+    }
+
+    unawaited(runOneCycle());
+    _continuousLoopTimer = Timer.periodic(interval, (_) {
+      unawaited(runOneCycle());
+    });
+  }
+
+  /// Dừng vòng lặp ghi Hộp đen liên tục khi sự cố SOS được hủy hoặc bàn giao an toàn.
+  void stopContinuousCaptureLoop() {
+    _continuousLoopTimer?.cancel();
+    _continuousLoopTimer = null;
+    _isContinuousLoopActive = false;
+    _cycleInFlight = false;
+    final prev = lastEvidenceStatusNotifier.value;
+    if (prev != null && prev['loopActive'] == true) {
+      lastEvidenceStatusNotifier.value = {
+        ...prev,
+        'loopActive': false,
+        'updatedAt': DateTime.now().toIso8601String(),
+      };
+    }
+  }
+
   @visibleForTesting
   void resetForTesting() {
+    stopContinuousCaptureLoop();
+    _continuousCycleCount = 0;
+    _continuousMaxCycles = 10;
     _sensorRingBuffer.clear();
     cameraCaptureOverrideForTest = null;
     audioCaptureOverrideForTest = null;

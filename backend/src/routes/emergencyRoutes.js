@@ -59,6 +59,7 @@ router.param('id', async (req, res, next, id) => {
   }
 });
 
+router.get('/:id/sbar-brief', emergencyController.getIncidentSbarBrief);
 router.post('/:id/news2-triage', emergencyController.applyNews2Triage);
 router.post('/:id/mci-declare', emergencyController.declareMci);
 router.post('/:id/start-triage', emergencyController.applyStartTriage);

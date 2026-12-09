@@ -40,11 +40,18 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         body: '$incidentType cách ~${dist}m · $area. Mở ngay để nhận ca!',
         payload: Map<String, dynamic>.from(data),
       );
-    } else if (type == 'GUARDIAN_SOS_ALERT' || type == 'SOS_ALERT') {
+    } else if (type == 'GUARDIAN_SOS_ALERT' || type == 'GUARDIAN_SOS_ESCALATION' || type == 'SOS_ALERT') {
       final victimName = data['victimName']?.toString() ?? 'Người thân SafeSolo';
+      final step = int.tryParse('${data['escalationStep'] ?? 1}') ?? 1;
+      final isEsc = type == 'GUARDIAN_SOS_ESCALATION' || step > 1;
+      final sbarHint = (data['sbarOneLiner'] ?? '').toString().trim();
       await NativeAlarmBridge.instance.showEmergencyFullScreenNotification(
-        title: '🚨 CẢNH BÁO SOS KHẨN CẤP',
-        body: '$victimName vừa kích hoạt tín hiệu cứu nạn khẩn cấp!',
+        title: isEsc
+            ? '🚨 NHẮC LẶP BƯỚC $step/3: $victimName CẦN CỨU GẤP!'
+            : '🚨 CẢNH BÁO SOS KHẨN CẤP',
+        body: sbarHint.isNotEmpty
+            ? sbarHint
+            : '$victimName vừa kích hoạt tín hiệu cứu nạn khẩn cấp!',
         action: 'GUARDIAN_SOS_ALERT',
         payload: Map<String, dynamic>.from(data),
       );
@@ -108,7 +115,10 @@ class PushNotificationService {
       unawaited(NotificationService.instance.showRemoteMessage(message));
       return;
     }
-    if (type == 'HERO_DISPATCH_REQUEST' || type == 'GUARDIAN_SOS_ALERT' || type == 'SOS_ALERT') {
+    if (type == 'HERO_DISPATCH_REQUEST' ||
+        type == 'GUARDIAN_SOS_ALERT' ||
+        type == 'GUARDIAN_SOS_ESCALATION' ||
+        type == 'SOS_ALERT') {
       _rescuePushHandler?.call(type, data);
       if (!fromUserTap && type == 'HERO_DISPATCH_REQUEST') {
         final dist = data['distanceMeters']?.toString() ?? '500';
@@ -117,6 +127,20 @@ class PushNotificationService {
         unawaited(NativeAlarmBridge.instance.showHeroDispatchFullScreenAlarm(
           title: '🆘 ĐIỀU PHỐI HIỆP SĨ KHẨN CẤP',
           body: '$incidentType cách ~${dist}m · $area',
+          payload: data,
+        ));
+      } else if (!fromUserTap && (type == 'GUARDIAN_SOS_ALERT' || type == 'GUARDIAN_SOS_ESCALATION')) {
+        final victimName = data['victimName']?.toString() ?? 'Người thân SafeSolo';
+        final step = int.tryParse('${data['escalationStep'] ?? 1}') ?? 1;
+        final isEsc = type == 'GUARDIAN_SOS_ESCALATION' || step > 1;
+        unawaited(NativeAlarmBridge.instance.showEmergencyFullScreenNotification(
+          title: isEsc
+              ? '🚨 NHẮC LẶP BƯỚC $step/3: $victimName CẦN CỨU GẤP!'
+              : '🚨 CẢNH BÁO SOS KHẨN CẤP',
+          body: (data['sbarOneLiner']?.toString().trim().isNotEmpty == true)
+              ? data['sbarOneLiner'].toString().trim()
+              : '$victimName đang cần hỗ trợ khẩn cấp!',
+          action: 'GUARDIAN_SOS_ALERT',
           payload: data,
         ));
       }

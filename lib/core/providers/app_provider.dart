@@ -2024,6 +2024,49 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   List<RadarIncident> _radarIncidents = const [];
   RescueIncidentModel? _activeRescueIncident;
   RescueIncidentModel? get activeRescueIncident => _activeRescueIncident;
+
+  // Nhóm 66: Trạng thái đa kênh SOS & Xác nhận Người thân thời gian thực + công tắc phím cứng SOS
+  List<Map<String, dynamic>> _activeSosChannels = const [];
+  List<Map<String, dynamic>> get activeSosChannels => List.unmodifiable(_activeSosChannels);
+  String _activeSosGuardianAckStatus = 'PENDING';
+  String get activeSosGuardianAckStatus => _activeSosGuardianAckStatus;
+  List<Map<String, dynamic>> _activeSosGuardianResponses = const [];
+  List<Map<String, dynamic>> get activeSosGuardianResponses =>
+      List.unmodifiable(_activeSosGuardianResponses);
+  int _activeSosEscalationStep = 1;
+  int get activeSosEscalationStep => _activeSosEscalationStep;
+  bool _hardwareKeySosEnabled = true;
+  bool get hardwareKeySosEnabled => _hardwareKeySosEnabled;
+
+  Future<void> setHardwareKeySosEnabled(bool enabled) async {
+    _hardwareKeySosEnabled = enabled;
+    notifyListeners();
+    await NativeAlarmBridge.instance.setHardwareKeySosEnabled(enabled);
+  }
+
+  Future<Map<String, dynamic>?> fetchActiveIncidentSbarBrief({
+    String? incidentId,
+    String audience = '115',
+  }) async {
+    final targetId = (incidentId ?? _activeRescueIncident?.id ?? '').trim();
+    if (targetId.isEmpty || targetId.startsWith('INC-') || targetId.startsWith('OFFLINE-')) {
+      return null;
+    }
+    try {
+      return await _api.fetchIncidentSbarBrief(targetId, audience: audience);
+    } catch (e) {
+      debugPrint('[AppProvider] fetchActiveIncidentSbarBrief error: $e');
+      return null;
+    }
+  }
+
+  void _resetActiveSosLiveHud() {
+    _activeSosChannels = const [];
+    _activeSosGuardianAckStatus = 'PENDING';
+    _activeSosGuardianResponses = const [];
+    _activeSosEscalationStep = 1;
+    BlackboxService.instance.stopContinuousCaptureLoop();
+  }
   AlertPolicyModel? _alertPolicy;
   List<InteractionEventModel> _interactionEvents = const [];
   LiveJourneyModel? _activeJourney;
@@ -5201,12 +5244,29 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           );
         }
 
+        // Nhóm 66: Khởi tạo trạng thái HUD đa kênh & Người thân cho ca SOS mới
+        _activeSosGuardianAckStatus = 'PENDING';
+        _activeSosGuardianResponses = const [];
+        _activeSosEscalationStep = 1;
+        final rawOmni = (res['data'] is Map && res['data']['omnichannel'] is Map)
+            ? res['data']['omnichannel'] as Map
+            : (res['omnichannel'] is Map ? res['omnichannel'] as Map : null);
+        if (rawOmni != null && rawOmni['channels'] is List) {
+          _activeSosChannels = (rawOmni['channels'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+        } else {
+          _activeSosChannels = const [];
+        }
+
+        // Nhóm 66: Bật vòng lặp Hộp đen ghi liên tục trong suốt ca SOS (mỗi 45s, tối đa 10 chu kỳ)
         unawaited(
-          BlackboxService.instance.captureAndUploadEvidence(
+          BlackboxService.instance.startContinuousCaptureLoop(
             userId: current.id,
             incidentId: createdIncident?.id,
             triggerSource: incidentType,
-            position: Position(
+            initialPosition: Position(
               latitude: position.lat,
               longitude: position.lng,
               timestamp: DateTime.now(),
@@ -5218,6 +5278,22 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
               altitudeAccuracy: 0,
               headingAccuracy: 0,
             ),
+            positionProvider: () {
+              final loc = _user?.lastKnownLocation;
+              if (loc == null) return null;
+              return Position(
+                latitude: loc.lat,
+                longitude: loc.lng,
+                timestamp: DateTime.now(),
+                accuracy: 10,
+                altitude: 0,
+                heading: 0,
+                speed: 0,
+                speedAccuracy: 0,
+                altitudeAccuracy: 0,
+                headingAccuracy: 0,
+              );
+            },
           ),
         );
       }
@@ -5366,6 +5442,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
 
     _activeRescueIncident = null;
+    _resetActiveSosLiveHud();
     if (_user != null) {
       _user = _user!.copyWith(currentStatus: 'SAFE');
       unawaited(_saveToStorage());
@@ -5399,6 +5476,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
 
     _activeRescueIncident = null;
+    _resetActiveSosLiveHud();
     _liveHeroLat = null;
     _liveHeroLng = null;
     if (_user != null) {
@@ -5418,6 +5496,24 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       final res = await _api.getIncidentDetails(incidentId, _user!.id);
       if (res.isNotEmpty) {
         _activeRescueIncident = RescueIncidentModel.fromJson(res);
+        if (res['omnichannelReport'] is List) {
+          _activeSosChannels = (res['omnichannelReport'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+        }
+        if (res['guardianAckStatus'] is String) {
+          _activeSosGuardianAckStatus = res['guardianAckStatus'].toString();
+        }
+        if (res['guardianEscalationStep'] is num) {
+          _activeSosEscalationStep = (res['guardianEscalationStep'] as num).toInt();
+        }
+        if (res['guardianResponses'] is List) {
+          _activeSosGuardianResponses = (res['guardianResponses'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+        }
         notifyListeners();
       }
     } catch (err) {
@@ -6316,7 +6412,82 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         }
       }
       unawaited(SurvivalSirenService.instance.stopAll());
+      _resetActiveSosLiveHud();
       notifyListeners();
+      return;
+    }
+
+    if (eventName == 'OMNICHANNEL_DISPATCH_UPDATE') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (data['channels'] is List &&
+          (_activeRescueIncident == null ||
+              incId.isEmpty ||
+              _activeRescueIncident!.id == incId)) {
+        _activeSosChannels = (data['channels'] as List)
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (eventName == 'GUARDIAN_ACK_UPDATE' || eventName == 'sos:guardian_ack') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeRescueIncident == null ||
+          incId.isEmpty ||
+          _activeRescueIncident!.id == incId) {
+        final nextAck = '${data['guardianAckStatus'] ?? _activeSosGuardianAckStatus}';
+        _activeSosGuardianAckStatus = nextAck;
+        if (data['guardianEscalationStep'] is num) {
+          _activeSosEscalationStep = (data['guardianEscalationStep'] as num).toInt();
+        }
+        if (data['guardianResponses'] is List) {
+          _activeSosGuardianResponses = (data['guardianResponses'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+        }
+        final label = (data['guardianAckLabel'] ?? '').toString().trim();
+        if (label.isNotEmpty) {
+          unawaited(
+            _notifications.showNotification(
+              title: '✓ Người thân đã phản hồi SOS',
+              body: label,
+            ),
+          );
+        }
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (eventName == 'GUARDIAN_SOS_ESCALATION') {
+      final incId = '${data['incidentId'] ?? ''}';
+      final step = (data['guardianEscalationStep'] as num?)?.toInt() ?? 2;
+      final victimId = '${data['victimId'] ?? ''}';
+      final isSelfVictim = _user != null && victimId.isNotEmpty && _user!.id == victimId;
+      if (_activeRescueIncident != null &&
+          (incId.isEmpty || _activeRescueIncident!.id == incId)) {
+        _activeSosEscalationStep = step;
+        notifyListeners();
+      }
+      if (!isSelfVictim) {
+        final victimName = (data['victimName'] ?? 'Người thân SafeSolo').toString();
+        unawaited(
+          NativeAlarmBridge.instance.showEmergencyFullScreenNotification(
+            title: '🚨 NHẮC LẶP BƯỚC $step/3: $victimName CẦN CỨU GẤP!',
+            body: (data['message'] ?? 'Chưa có người thân xác nhận SOS — Mở ngay để hỗ trợ!').toString(),
+            action: 'GUARDIAN_SOS_ALERT',
+            payload: Map<String, dynamic>.from(data),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (eventName == 'DISASTER_ALERT_CREATED' || eventName == 'DISASTER_ALERT_RESOLVED') {
+      unawaited(refreshDisasterAlerts());
       return;
     }
 

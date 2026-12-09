@@ -30,6 +30,7 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Log
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
@@ -107,6 +108,76 @@ class MainActivity : FlutterActivity() {
     private var pendingCameraFacing: String = "back"
     private var pendingCameraQuality: String? = null
     private var pendingCameraIncludeB64: Boolean = true
+
+    // Nhóm 66: Phím cứng Giảm âm lượng 5 lần liên tiếp trong 2.5s mở màn hình đếm ngược SOS 3s (chống bấm nhầm)
+    private val volumeSosTapTimes = ArrayDeque<Long>()
+    private var lastHardwareSosEmitMs = 0L
+
+    private fun isHardwareKeySosEnabled(): Boolean {
+        return try {
+            getSharedPreferences("safesolo_prefs", Context.MODE_PRIVATE)
+                .getBoolean("hardware_key_sos_enabled", true)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun setHardwareKeySosEnabledPref(enabled: Boolean) {
+        try {
+            getSharedPreferences("safesolo_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("hardware_key_sos_enabled", enabled)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        try {
+            if (
+                event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
+                event.action == KeyEvent.ACTION_DOWN &&
+                event.repeatCount == 0 &&
+                isHardwareKeySosEnabled()
+            ) {
+                val now = System.currentTimeMillis()
+                if (now - lastHardwareSosEmitMs >= 8000L) {
+                    volumeSosTapTimes.addLast(now)
+                    while (volumeSosTapTimes.isNotEmpty() && now - volumeSosTapTimes.first() > 2500L) {
+                        volumeSosTapTimes.removeFirst()
+                    }
+                    if (volumeSosTapTimes.size >= 5) {
+                        volumeSosTapTimes.clear()
+                        lastHardwareSosEmitMs = now
+                        try {
+                            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+                            } else {
+                                @Suppress("DEPRECATION")
+                                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                vibrator?.vibrate(VibrationEffect.createOneShot(80L, VibrationEffect.DEFAULT_AMPLITUDE))
+                            } else {
+                                @Suppress("DEPRECATION")
+                                vibrator?.vibrate(80L)
+                            }
+                        } catch (_: Exception) {}
+                        val payload = mapOf<String, Any?>(
+                            "trigger" to "VOLUME_DOWN_5X",
+                            "tapCount" to 5,
+                            "timestamp" to now
+                        )
+                        mainHandler.post {
+                            try {
+                                alarmMethodChannel?.invokeMethod("onHardwareSosKeyTriggered", payload)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1142,6 +1213,20 @@ class MainActivity : FlutterActivity() {
                     }
                     "stopHeroDispatchChime" -> {
                         EmergencyAlarmHelper.stopHeroDispatchChime(this)
+                        result.success(true)
+                    }
+                    "canBypassDnd" -> {
+                        result.success(EmergencyAlarmHelper.canBypassDnd(this))
+                    }
+                    "openDndSettings" -> {
+                        result.success(EmergencyAlarmHelper.openDndSettings(this))
+                    }
+                    "getHardwareKeySosEnabled" -> {
+                        result.success(isHardwareKeySosEnabled())
+                    }
+                    "setHardwareKeySosEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        setHardwareKeySosEnabledPref(enabled)
                         result.success(true)
                     }
                     "hasCallPermission" -> {

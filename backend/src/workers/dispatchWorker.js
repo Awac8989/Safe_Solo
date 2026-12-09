@@ -27,6 +27,10 @@ const P1_RING_1_TIMEOUT_MS = 15 * 1000; // 15 giây dãn vòng nếu ca khẩn c
 const P1_RING_2_TIMEOUT_MS = 35 * 1000; // 35 giây kết nối 115 nếu ca khẩn cấp không tìm thấy hiệp sĩ
 const P1_WATCHDOG_TIMEOUT_MS = 45 * 1000; // 45 giây phát hiện đứng im cho ca khẩn cấp
 
+// Nhóm 66: Vòng lặp leo thang 60s khi Người thân chưa xác nhận SOS (Bước 1 -> 2 -> 3)
+const GUARDIAN_ESCALATION_INTERVAL_MS = Number(process.env.GUARDIAN_ESCALATION_INTERVAL_MS || 60 * 1000);
+const MAX_GUARDIAN_ESCALATION_STEP = 3;
+
 async function acquireLock(lockKey, ttlMs = 12000, redisClient = redis) {
   return acquireDistributedLock(lockKey, ttlMs, redisClient);
 }
@@ -727,75 +731,239 @@ function stopDispatchWorker() {
 }
 
 async function escalateIncidentGuardianNow(incidentDoc, io, now = new Date()) {
-  if (!incidentDoc || incidentDoc.guardianAckStatus !== 'PENDING' || (incidentDoc.guardianEscalationStep || 1) >= 2) {
+  if (!incidentDoc) return false;
+  const currentStep = Number(incidentDoc.guardianEscalationStep || 1);
+  if (incidentDoc.guardianAckStatus !== 'PENDING' || currentStep >= MAX_GUARDIAN_ESCALATION_STEP) {
     return false;
   }
-  const victim = await User.findById(incidentDoc.victimId).lean();
+
+  const nextStep = currentStep + 1;
+  const elapsedSeconds = Math.round(
+    (now.getTime() - new Date(incidentDoc.lastGuardianEscalationAt || incidentDoc.createdAt || now).getTime()) / 1000,
+  );
+
+  // Nhóm 66: Atomic CAS chống race condition khi nhiều worker chạy hoặc Người thân vừa ACK đúng lúc
+  const claimed = await RescueIncident.findOneAndUpdate(
+    {
+      _id: incidentDoc._id,
+      guardianAckStatus: 'PENDING',
+      guardianEscalationStep: currentStep,
+    },
+    {
+      $set: {
+        guardianEscalationStep: nextStep,
+        lastGuardianEscalationAt: now,
+      },
+      $push: {
+        auditTrail: {
+          action: 'GUARDIAN_ACK_ESCALATED',
+          actorId: 'SYSTEM_DISPATCH_WORKER',
+          timestamp: now,
+          metadata: {
+            fromStep: currentStep,
+            toStep: nextStep,
+            elapsedSeconds,
+          },
+        },
+      },
+    },
+    { new: true },
+  );
+
+  if (!claimed) {
+    return false;
+  }
+
+  const victim = await User.findById(claimed.victimId).lean().catch(() => null);
+  const covert =
+    String(claimed.severityLevel || '').toUpperCase() === 'P0_SILENT' ||
+    String(claimed.incidentType || '').toUpperCase().includes('DURESS');
+
+  let guardians = [];
+  try {
+    const { resolveGuardiansForUser } = require('../services/guardianResolverService');
+    guardians = (await resolveGuardiansForUser(claimed.victimId)) || [];
+  } catch (_) {
+    guardians = [];
+  }
+
   const contacts = Array.isArray(victim?.emergencyContacts) ? victim.emergencyContacts : [];
   const backupContacts = contacts.length > 1 ? contacts.slice(1) : contacts;
+  const { getPublicWebBaseUrl } = require('../services/guardianResolverService');
+  const webBase = getPublicWebBaseUrl();
+  const trackUrl = claimed.shareToken ? `${webBase}/track/${claimed.shareToken}` : '';
+  const victimName = victim?.fullName || 'Người thân SafeSolo';
 
-  incidentDoc.guardianEscalationStep = 2;
-  incidentDoc.auditTrail.push({
-    action: 'GUARDIAN_UNACK_ESCALATED',
-    timestamp: now,
-    metadata: {
-      elapsedSeconds: Math.round((now.getTime() - new Date(incidentDoc.createdAt).getTime()) / 1000),
-      escalatedContactsCount: backupContacts.length,
-    },
-  });
-  await incidentDoc.save();
+  // 1. FCM Push ưu tiên cao (CHỈ gửi tới Người bảo hộ, tôn trọng tường lửa Duress)
+  try {
+    const fcmService = require('../services/fcmService');
+    await fcmService.sendGuardianSosPush(claimed.victimId, {
+      incidentId: claimed._id,
+      shareToken: claimed.shareToken,
+      trackingUrl: trackUrl,
+      victimName,
+      victimPhone: victim?.phoneNumber || '',
+      incidentType: claimed.incidentType || 'MANUAL_SOS_P1',
+      severityLevel: claimed.severityLevel || (covert ? 'P0_SILENT' : 'P1_CRITICAL'),
+      escalationStep: nextStep,
+      isEscalation: true,
+      covert,
+      lat: claimed.exactLat,
+      lng: claimed.exactLng,
+      heartRate: victim?.lastVitals?.heartRate ?? null,
+      spO2: victim?.lastVitals?.spO2 ?? null,
+      battery: claimed.batteryLevel ?? victim?.batteryLevel ?? null,
+      sbarOneLiner: `Bước ${nextStep}/${MAX_GUARDIAN_ESCALATION_STEP}: Chưa có người thân xác nhận SOS cho ${victimName}!`,
+      triggeredAt: claimed.createdAt ? new Date(claimed.createdAt).toISOString() : now.toISOString(),
+    });
+  } catch (_) {}
 
+  // 2. Failover đa kênh sang Telegram + Gmail (tuyệt đối truyền covert + victimEmail để bật Duress Firewall)
+  try {
+    const telegramBotService = require('../services/telegramBotService');
+    if (typeof telegramBotService.sendEmergencySosAlert === 'function' && guardians.length > 0) {
+      await telegramBotService.sendEmergencySosAlert({
+        victim: victim || { _id: claimed.victimId, fullName: victimName },
+        guardians,
+        location: claimed.exactLat != null && claimed.exactLng != null
+          ? { lat: claimed.exactLat, lng: claimed.exactLng }
+          : null,
+        trackingUrl: trackUrl,
+        incidentId: claimed._id,
+        shareToken: claimed.shareToken,
+        incidentType: claimed.incidentType || 'MANUAL_SOS_P1',
+        severityLevel: claimed.severityLevel || 'P1_CRITICAL',
+        covert,
+        customHeadline: `🚨 NHẮC LẶP BƯỚC ${nextStep}/${MAX_GUARDIAN_ESCALATION_STEP}: Chưa có người thân xác nhận SOS!`,
+      }).catch(() => {});
+    }
+  } catch (_) {}
+
+  try {
+    const emailService = require('../services/emailService');
+    const guardianEmails = guardians
+      .map((g) => String(g?.email || '').trim())
+      .filter(Boolean);
+    if (guardianEmails.length > 0 && typeof emailService.sendEmergencySosEmail === 'function') {
+      await emailService.sendEmergencySosEmail({
+        to: guardianEmails,
+        victimName,
+        victimPhone: victim?.phoneNumber || '',
+        victimEmail: victim?.email || '',
+        location: claimed.exactLat != null && claimed.exactLng != null
+          ? { lat: claimed.exactLat, lng: claimed.exactLng }
+          : null,
+        trackingUrl: trackUrl,
+        incidentId: claimed._id,
+        shareToken: claimed.shareToken,
+        triggerSource: `GUARDIAN_ESCALATION_STEP_${nextStep}`,
+        covert,
+      }).catch(() => {});
+    }
+  } catch (_) {}
+
+  // 3. SMS dự phòng xoay vòng tới danh bạ khẩn cấp
   if (backupContacts.length > 0 && victim) {
     const { sendEmergencySms } = require('../services/smsService');
-    const webBase = (process.env.WEB_ADMIN_PUBLIC_URL || 'http://localhost:5173').replace(/\/+$/, '');
-    const trackUrl = incidentDoc.shareToken ? `${webBase}/track/${incidentDoc.shareToken}` : '';
     await sendEmergencySms({
       user: victim,
       contacts: backupContacts,
-      location: { lat: incidentDoc.exactLat, lng: incidentDoc.exactLng },
+      location: { lat: claimed.exactLat, lng: claimed.exactLng },
       trackingUrl: trackUrl,
-      customMessage: `[KHAN CAP CAP 2] Chua thay nguoi than chinh xac nhan SOS cho ${victim.fullName}. Bam ngay de xac nhan/theo doi: ${trackUrl}`,
-    }).catch(() => { });
+      customMessage: `[KHAN CAP BUOC ${nextStep}/${MAX_GUARDIAN_ESCALATION_STEP}] Chua co nguoi than xac nhan SOS cho ${victimName}. Bam ngay de xac nhan/theo doi: ${trackUrl}`,
+    }).catch(() => {});
   }
 
   const event = await createAlertEvent({
-    userId: incidentDoc.victimId,
+    userId: claimed.victimId,
     level: 'CRITICAL',
-    status: 'GUARDIAN_UNACK_ESCALATED',
-    source: 'SYSTEM',
-    title: '60s chưa có Người thân xác nhận SOS',
-    message: `Hệ thống đã xoay vòng gọi/SMS tới ${backupContacts.length} liên hệ dự phòng và bật ưu tiên trên TOC.`,
-    metadata: { incidentId: incidentDoc._id, shareToken: incidentDoc.shareToken },
+    status: 'GUARDIAN_SOS_ESCALATION',
+    source: 'DISPATCH_WORKER',
+    title: `Bước ${nextStep}/${MAX_GUARDIAN_ESCALATION_STEP}: Chưa có Người thân xác nhận SOS`,
+    message: `Hệ thống đã tự động phát lại cảnh báo đa kênh (FCM / Telegram / Gmail / SMS) tới ${guardians.length || backupContacts.length} liên hệ bảo hộ.`,
+    metadata: {
+      incidentId: claimed._id,
+      shareToken: claimed.shareToken,
+      escalationStep: nextStep,
+      covert,
+      skipGuardianFcmFanout: true,
+    },
   }).catch(() => null);
 
   if (io) {
     const escPayload = {
-      incidentId: incidentDoc._id,
-      guardianEscalationStep: 2,
+      incidentId: claimed._id,
+      shareToken: claimed.shareToken,
+      victimId: claimed.victimId,
+      victimName,
+      guardianEscalationStep: nextStep,
+      maxStep: MAX_GUARDIAN_ESCALATION_STEP,
+      guardianAckStatus: 'PENDING',
+      covert,
+      trackingUrl: trackUrl,
+      message: `Bước ${nextStep}/${MAX_GUARDIAN_ESCALATION_STEP}: Chưa có người thân xác nhận SOS cho ${victimName}!`,
+      escalatedAt: now.toISOString(),
     };
-    io.to('admin_toc').emit('sos:guardian_escalated', { ...escPayload, shareToken: incidentDoc.shareToken });
-    io.to(`incident:${incidentDoc._id}`).emit('sos:guardian_escalated', escPayload);
-    io.to(`user:${incidentDoc.victimId}`).emit('sos:guardian_escalated', escPayload);
+    for (const g of guardians) {
+      if (g?.userId && String(g.userId) !== String(claimed.victimId)) {
+        io.to(`user:${g.userId}`).emit('GUARDIAN_SOS_ESCALATION', escPayload);
+      }
+    }
+    io.to('admin_toc').emit('GUARDIAN_SOS_ESCALATION', escPayload);
+    io.to('admin_toc').emit('sos:guardian_escalated', escPayload);
+    io.to(`incident:${claimed._id}`).emit('GUARDIAN_SOS_ESCALATION', escPayload);
+    io.to(`incident:${claimed._id}`).emit('sos:guardian_escalated', escPayload);
+    // Tường lửa Duress: CHỈ báo về thiết bị nạn nhân khi KHÔNG phải covert/P0_SILENT
+    if (!covert) {
+      io.to(`user:${claimed.victimId}`).emit('GUARDIAN_SOS_ESCALATION', escPayload);
+      io.to(`user:${claimed.victimId}`).emit('sos:guardian_escalated', escPayload);
+    }
     if (event) {
       io.to('admin_toc').emit('ALERT_EVENT', event);
-      io.to(`user:${incidentDoc.victimId}`).emit('ALERT_EVENT', event);
+      if (!covert) {
+        io.to(`user:${claimed.victimId}`).emit('ALERT_EVENT', event);
+      }
     }
   }
+
+  // 4. Đồng bộ trạng thái nhắc lặp người thân sang Galaxy Watch 5 (chỉ khi !covert)
+  if (!covert && claimed.victimId) {
+    try {
+      const watchRoutes = require('../routes/watchRoutes');
+      void watchRoutes.enqueueCommandForUser(
+        String(claimed.victimId),
+        'RESCUE_HUD_SYNC',
+        {
+          incidentId: String(claimed._id),
+          status: claimed.status,
+          guardianAckStatus: 'PENDING',
+          guardianEscalationStep: nextStep,
+          message: `Đang nhắc người thân lần ${nextStep}/${MAX_GUARDIAN_ESCALATION_STEP}`,
+        },
+        { issuedBy: 'DispatchWorker', replaceKey: 'RESCUE_HUD' },
+      );
+    } catch (_) {}
+  }
+
   return true;
 }
 
 async function processGuardianEscalations(now = new Date(), io = null) {
-  const cutoff = new Date(now.getTime() - 60 * 1000);
   const candidates = await RescueIncident.find({
-    status: { $in: ['ACTIVE', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE'] },
+    status: { $in: ['ACTIVE', 'DISPATCHING_R1', 'DISPATCHING_R2', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'ESCALATED_115'] },
     guardianAckStatus: 'PENDING',
-    guardianEscalationStep: { $lt: 2 },
-    createdAt: { $lte: cutoff },
-  }).limit(20);
+    guardianEscalationStep: { $lt: MAX_GUARDIAN_ESCALATION_STEP },
+  }).limit(30);
 
+  let escalatedCount = 0;
   for (const incident of candidates) {
     try {
-      await escalateIncidentGuardianNow(incident, io, now);
+      const referenceTime = incident.lastGuardianEscalationAt || incident.createdAt;
+      if (!referenceTime) continue;
+      const elapsedMs = now.getTime() - new Date(referenceTime).getTime();
+      if (elapsedMs < GUARDIAN_ESCALATION_INTERVAL_MS) continue;
+      const didEscalate = await escalateIncidentGuardianNow(incident, io, now);
+      if (didEscalate) escalatedCount += 1;
     } catch (escErr) {
       console.error(`[DispatchWorker] Guardian cascade error for ${incident._id}:`, escErr.message);
     }
@@ -808,6 +976,8 @@ async function processGuardianEscalations(now = new Date(), io = null) {
   } catch (timerErr) {
     console.error('[DispatchWorker] SafetyTimer overdue sweep error:', timerErr.message);
   }
+
+  return escalatedCount;
 }
 
 module.exports = {
@@ -815,7 +985,10 @@ module.exports = {
   stopDispatchWorker,
   processDispatchLifecycle,
   processGuardianEscalations,
+  processGuardianAckEscalation: processGuardianEscalations,
   escalateIncidentGuardianNow,
+  GUARDIAN_ESCALATION_INTERVAL_MS,
+  MAX_GUARDIAN_ESCALATION_STEP,
   acquireLock,
   releaseLock,
 };

@@ -3453,6 +3453,29 @@ class ApiService {
     return json['data'] as Map<String, dynamic>? ?? json;
   }
 
+  /// Nhóm 66: Lấy Phiếu bàn giao SBAR 115 thời gian thực (đã bảo vệ chống IDOR trên backend)
+  Future<Map<String, dynamic>> fetchIncidentSbarBrief(
+    String incidentId, {
+    String audience = '115',
+  }) async {
+    final safeId = Uri.encodeComponent(incidentId.trim());
+    final safeAudience = Uri.encodeComponent(audience.trim().toUpperCase());
+    final uri = Uri.parse(
+      '${AppConstants.backendBaseUrl}/emergencies/$safeId/sbar-brief?audience=$safeAudience',
+    );
+    final response = await _safeRequest(
+      _client.get(
+        uri,
+        headers: const {'Content-Type': 'application/json'},
+      ),
+    );
+    _throwIfFailed(response);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
   /// Kích hoạt báo động bí mật Duress PIN (POST /api/emergencies/silent-sos)
   Future<Map<String, dynamic>> triggerSilentSos(String userId) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/emergencies/silent-sos');

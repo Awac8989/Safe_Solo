@@ -767,7 +767,10 @@ function buildDispatchIncidentFromRescue(incident, user, mongoUsers = [], medMap
     shareToken: incident.shareToken || null,
     guardianAckStatus: incident.guardianAckStatus || 'PENDING',
     guardianEscalationStep: Number(incident.guardianEscalationStep || 1),
+    lastGuardianEscalationAt: incident.lastGuardianEscalationAt || null,
     guardianResponsesCount: Array.isArray(incident.guardianResponses) ? incident.guardianResponses.length : 0,
+    guardianResponses: Array.isArray(incident.guardianResponses) ? incident.guardianResponses.slice(-5) : [],
+    omnichannelReport: Array.isArray(incident.omnichannelReport) ? incident.omnichannelReport : [],
     victimFalseAlarmStrikes: Number(user?.falseAlarmStrikes || 0),
     victimPrankWatchlisted: Boolean(
       user?.prankWatchlistUntil && new Date(user.prankWatchlistUntil).getTime() > Date.now(),
