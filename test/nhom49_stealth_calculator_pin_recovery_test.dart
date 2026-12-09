@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:safesolo/core/providers/app_provider.dart';
+import 'package:safesolo/services/ghost_mode_service.dart';
+import 'package:safesolo/services/secure_credential_store.dart';
 import 'package:safesolo/views/security/security_page.dart';
 import 'package:safesolo/views/security/widgets/stealth_pin_setup_sheet.dart';
 import 'package:safesolo/views/settings/settings_page.dart';
@@ -13,8 +15,9 @@ import 'package:safesolo/views/vault/vault_page.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await SecureCredentialStore.instance.clearAll();
   });
 
   AppProvider createSeededProvider({
@@ -305,6 +308,97 @@ void main() {
       await tester.tap(find.byKey(const Key('vault_unlock_submit_btn')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('vault_unlock_pin_input')), findsNothing);
+    });
+
+    testWidgets('5. StealthPage unlocks with all-zero PIN 0000, leading-zero PIN 0123, backspace & Duress 0009 while keeping authentic calculator display', (tester) async {
+      tester.view.physicalSize = const Size(392, 825);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      Future<void> tapKey(String key) async {
+        if (key == '⌫') {
+          await tester.tap(find.byIcon(Icons.backspace_outlined));
+        } else {
+          await tester.tap(find.descendant(of: find.byType(GridView), matching: find.text(key)));
+        }
+        await tester.pump();
+      }
+
+      // 5a. All-zero PIN "0000" unlocks directly from keypad while display stays "0"
+      final providerZero = createSeededProvider(realPin: '0000', duressPin: '0009', stealthMode: true);
+      addTearDown(providerZero.dispose);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppProvider>.value(
+          value: providerZero,
+          child: MaterialApp(
+            initialRoute: '/stealth',
+            routes: {
+              '/': (_) => const Scaffold(body: Text('HOME_UNLOCKED_ZERO')),
+              '/stealth': (_) => const StealthPage(),
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Normal arithmetic 00 + 5 = 5 still works cleanly and doesn't misfire PIN
+      for (final k in ['0', '0', '+', '5', '=']) {
+        await tapKey(k);
+      }
+      expect(find.text('HOME_UNLOCKED_ZERO'), findsNothing);
+      expect(find.descendant(of: find.byType(SingleChildScrollView), matching: find.text('5')), findsOneWidget);
+
+      // Leading-zero Duress PIN "0009" keeps stealth screen active & resets display to "0"
+      for (final k in ['0', '0', '0', '9', '=']) {
+        await tapKey(k);
+      }
+      await tester.pump(const Duration(seconds: 3));
+      GhostModeService.instance.stopGhostMode();
+      expect(find.text('HOME_UNLOCKED_ZERO'), findsNothing);
+      expect(providerZero.security.stealthMode, isTrue);
+
+      // Mistype "0", "0", "1", backspace "⌫", then "0", "0", "=" -> matches "0000" & unlocks!
+      for (final k in ['0', '0', '1', '⌫', '0', '0']) {
+        await tapKey(k);
+      }
+      expect(find.descendant(of: find.byType(SingleChildScrollView), matching: find.text('0')), findsOneWidget);
+      await tapKey('=');
+      await tester.pumpAndSettle();
+      expect(find.text('HOME_UNLOCKED_ZERO'), findsOneWidget);
+      expect(providerZero.security.stealthMode, isFalse);
+    });
+
+    testWidgets('6. StealthPage unlocks directly with leading-zero mixed PIN 0123', (tester) async {
+      tester.view.physicalSize = const Size(392, 825);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final providerLead = createSeededProvider(realPin: '0123', stealthMode: true);
+      addTearDown(providerLead.dispose);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppProvider>.value(
+          value: providerLead,
+          child: MaterialApp(
+            key: const ValueKey('app_0123'),
+            initialRoute: '/stealth',
+            routes: {
+              '/': (_) => const Scaffold(body: Text('HOME_UNLOCKED_0123')),
+              '/stealth': (_) => const StealthPage(),
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final k in ['0', '1', '2', '3', '=']) {
+        await tester.tap(find.descendant(of: find.byType(GridView), matching: find.text(k)));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('HOME_UNLOCKED_0123'), findsOneWidget);
+      expect(providerLead.security.stealthMode, isFalse);
     });
   });
 }

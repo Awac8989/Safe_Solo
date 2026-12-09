@@ -30,6 +30,8 @@ class _StealthPageState extends State<StealthPage> {
   ];
 
   String _display = '0';
+  String _rawPinBuffer = '';
+  bool _pinBufferInvalidated = false;
   bool _resetOnNextInput = false;
   int _failedUnlockAttempts = 0;
   DateTime? _unlockLockedUntil;
@@ -40,6 +42,8 @@ class _StealthPageState extends State<StealthPage> {
     if (key == 'C') {
       setState(() {
         _display = '0';
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = false;
         _resetOnNextInput = false;
       });
       return;
@@ -47,10 +51,17 @@ class _StealthPageState extends State<StealthPage> {
 
     if (key == '⌫') {
       setState(() {
+        if (!_pinBufferInvalidated && _rawPinBuffer.isNotEmpty) {
+          _rawPinBuffer = _rawPinBuffer.substring(0, _rawPinBuffer.length - 1);
+        }
         if (_display.length > 1) {
           _display = _display.substring(0, _display.length - 1);
         } else {
           _display = '0';
+          if (_pinBufferInvalidated) {
+            _rawPinBuffer = '';
+            _pinBufferInvalidated = false;
+          }
         }
       });
       return;
@@ -58,6 +69,8 @@ class _StealthPageState extends State<StealthPage> {
 
     if (key == '±') {
       setState(() {
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = true;
         if (_display == '0' || _display == 'Error') return;
         if (_display.startsWith('-')) {
           _display = _display.substring(1);
@@ -81,6 +94,8 @@ class _StealthPageState extends State<StealthPage> {
     // Các toán tử số học
     if (['+', '-', '×', '÷'].contains(key)) {
       setState(() {
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = true;
         _resetOnNextInput = false;
         if (_display == 'Error') {
           _display = '0';
@@ -99,6 +114,8 @@ class _StealthPageState extends State<StealthPage> {
     // Phím dấu chấm thập phân
     if (key == '.') {
       setState(() {
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = true;
         if (_resetOnNextInput) {
           _display = '0.';
           _resetOnNextInput = false;
@@ -116,13 +133,24 @@ class _StealthPageState extends State<StealthPage> {
       return;
     }
 
-    // Phím chữ số (0-9)
+    // Phím chữ số (0-9): giữ nguyên chuỗi số thô trong _rawPinBuffer để PIN bắt đầu bằng 0 (VD: 0000, 0123)
+    // vẫn mở khóa chính xác trong khi màn hình máy tính vẫn hiển thị tự nhiên (chống nhìn trộm).
     setState(() {
-      if (_resetOnNextInput || _display == '0' || _display == 'Error') {
+      final wasFresh = _resetOnNextInput || _display == 'Error';
+      if (wasFresh) {
+        _rawPinBuffer = key;
+        _pinBufferInvalidated = false;
         _display = key;
         _resetOnNextInput = false;
       } else {
-        _display += key;
+        if (!_pinBufferInvalidated && _rawPinBuffer.length < 16) {
+          _rawPinBuffer += key;
+        }
+        if (_display == '0') {
+          _display = key;
+        } else {
+          _display += key;
+        }
       }
     });
   }
@@ -133,6 +161,8 @@ class _StealthPageState extends State<StealthPage> {
       final res = val / 100.0;
       setState(() {
         _display = _formatNumber(res);
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = true;
         _resetOnNextInput = true;
       });
     } catch (_) {
@@ -142,11 +172,19 @@ class _StealthPageState extends State<StealthPage> {
 
   Future<void> _resolvePinOrCalc() async {
     final provider = context.read<AppProvider>();
-    final rawInput = _display.trim();
+    final rawPin = (!_pinBufferInvalidated && _rawPinBuffer.isNotEmpty)
+        ? _rawPinBuffer.trim()
+        : '';
+    final rawDisplay = _display.trim();
+
+    final candidates = <String>[
+      if (RegExp(r'^\d{4,8}$').hasMatch(rawPin)) rawPin,
+      if (rawDisplay != rawPin && RegExp(r'^\d{4,8}$').hasMatch(rawDisplay)) rawDisplay,
+    ];
 
     // Chỉ kiểm tra PIN khi chuỗi nhập vào là dãy số 4-8 chữ số (không lẫn toán tử số học)
-    if (RegExp(r'^\d{4,8}$').hasMatch(rawInput)) {
-      final matched = await provider.verifyStealthPin(rawInput);
+    for (final candidate in candidates) {
+      final matched = await provider.verifyStealthPin(candidate);
       if (!mounted) return;
 
       // 1. PIN CƯỠNG ÉP (Duress PIN): Kích hoạt Silent SOS & Ghost Mode ngầm (vẫn giữ màn hình máy tính vô hại!)
@@ -156,6 +194,8 @@ class _StealthPageState extends State<StealthPage> {
         unawaited(GhostModeService.instance.startGhostMode(triggerSource: 'DURESS_PIN'));
         setState(() {
           _display = '0';
+          _rawPinBuffer = '';
+          _pinBufferInvalidated = false;
           _resetOnNextInput = true;
         });
         return;
@@ -166,6 +206,8 @@ class _StealthPageState extends State<StealthPage> {
         HapticFeedback.mediumImpact();
         _failedUnlockAttempts = 0;
         _unlockLockedUntil = null;
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = false;
         await _performUnlock();
         return;
       }
@@ -176,11 +218,15 @@ class _StealthPageState extends State<StealthPage> {
       final result = _evaluateArithmetic(_display);
       setState(() {
         _display = result;
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = false;
         _resetOnNextInput = true;
       });
     } catch (_) {
       setState(() {
         _display = 'Error';
+        _rawPinBuffer = '';
+        _pinBufferInvalidated = false;
         _resetOnNextInput = true;
       });
     }
