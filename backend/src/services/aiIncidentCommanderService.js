@@ -799,7 +799,7 @@ async function askIncidentAiCopilot(incidentId, question = '', adminUser = {}, q
       const llmText = await circuitBreakerService.executeWithBreaker(
         'GEMINI_LLM',
         async () => {
-          const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+          const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
           const resp = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
             {

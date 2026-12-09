@@ -249,6 +249,7 @@
             <category android:name="android.intent.category.APP_EMAIL" />
         </intent>
         <!-- Required on Android 11+ (API 30+) to bind TextToSpeech & Speech Recognition engines -->
+        <package android:name="com.google.android.tts" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>

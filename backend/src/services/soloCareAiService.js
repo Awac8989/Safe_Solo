@@ -1595,50 +1595,73 @@ class SoloCareAiService {
     }
     contents.push({ role: 'user', parts: userParts });
 
-    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 14000);
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: systemPrompt }] },
-          contents,
-          generationConfig: {
-            temperature,
-            maxOutputTokens,
-            responseMimeType: 'application/json',
+    const primaryModel = (process.env.GEMINI_MODEL || 'gemini-3.5-flash').trim();
+    const candidateModels =
+      primaryModel === 'gemini-3.5-flash-lite'
+        ? [primaryModel]
+        : [primaryModel, 'gemini-3.5-flash-lite'];
+
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const model = candidateModels[i];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      let timer = null;
+      try {
+        const controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), 14000);
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
           },
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!resp.ok) {
-        console.warn(`[SoloCareAI] Gemini API HTTP ${resp.status} (model=${model}) -> using local clinical/RAG fallback`);
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents,
+            generationConfig: {
+              temperature,
+              maxOutputTokens,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          console.warn(
+            `[SoloCareAI] Gemini API HTTP ${resp.status} (model=${model}) -> ${
+              i + 1 < candidateModels.length && [404, 429, 503].includes(resp.status)
+                ? `retrying ${candidateModels[i + 1]}`
+                : 'using local clinical/RAG fallback'
+            }`,
+          );
+          if ([404, 429, 503].includes(resp.status) && i + 1 < candidateModels.length) {
+            continue;
+          }
+          return null;
+        }
+        const data = await resp.json();
+        const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        if (!rawText) return null;
+
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed && typeof parsed.reply === 'string' && parsed.reply.trim()) {
+            return parsed;
+          }
+        } catch (_) {
+          // If Gemini returned plain text instead of strict JSON, still preserve reply cleanly
+          return { reply: rawText };
+        }
+        return null;
+      } catch (_) {
+        if (timer) clearTimeout(timer);
+        if (i + 1 < candidateModels.length) {
+          continue;
+        }
         return null;
       }
-      const data = await resp.json();
-      const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-      if (!rawText) return null;
-
-      try {
-        const parsed = JSON.parse(rawText);
-        if (parsed && typeof parsed.reply === 'string' && parsed.reply.trim()) {
-          return parsed;
-        }
-      } catch (_) {
-        // If Gemini returned plain text instead of strict JSON, still preserve reply cleanly
-        return { reply: rawText };
-      }
-      return null;
-    } catch (_) {
-      return null;
     }
+    return null;
   }
 
   _sanitizePromptSlot(val, maxLen = 220) {

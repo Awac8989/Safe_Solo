@@ -44,6 +44,7 @@ import kotlin.math.sin
  */
 object EmergencyAlarmHelper {
     private const val TAG = "EmergencyAlarmHelper"
+    private const val GOOGLE_TTS_ENGINE = "com.google.android.tts"
     private const val FULLSCREEN_CHANNEL_ID = "safesolo_emergency_fullscreen_v66"
     private const val HERO_DISPATCH_CHANNEL_ID = "safesolo_hero_dispatch_alarm_v66"
     private const val CHECKIN_GENTLE_CHANNEL_ID = "safesolo_checkin_gentle_v27"
@@ -77,6 +78,8 @@ object EmergencyAlarmHelper {
     private var aiAudioManagerRef: AudioManager? = null
     private var aiTtsEventListener: ((Map<String, Any?>) -> Unit)? = null
     private var aiUtteranceListenerAttached = false
+    @Volatile
+    private var ttsEnginePackage: String? = null
 
     private var sirenThread: Thread? = null
     private var strobeThread: Thread? = null
@@ -315,10 +318,10 @@ object EmergencyAlarmHelper {
                     val engine = tts ?: return
                     try {
                         if (toggle % 2 == 0) {
-                            engine.language = Locale("vi", "VN")
+                            applyLocaleAndVoice(engine, Locale("vi", "VN"), null)
                             engine.speak(msgVi, TextToSpeech.QUEUE_FLUSH, null, "safesolo_vi_$toggle")
                         } else {
-                            engine.language = Locale.US
+                            applyLocaleAndVoice(engine, Locale.US, null)
                             engine.speak(msgEn, TextToSpeech.QUEUE_FLUSH, null, "safesolo_en_$toggle")
                         }
                         toggle++
@@ -332,20 +335,17 @@ object EmergencyAlarmHelper {
             mainHandler.post(r)
         }
 
-        if (tts != null && ttsReady) {
-            speakLoop()
-            return true
-        }
-
-        tts = TextToSpeech(appCtx) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ttsReady = true
-                tts?.setSpeechRate(0.95f)
+        ensureTtsEngineForLocale(
+            context = appCtx,
+            locale = Locale("vi", "VN"),
+            onReady = { engine ->
+                engine.setSpeechRate(0.95f)
                 if (isBystanderSpeaking) speakLoop()
-            } else {
-                Log.w(TAG, "TTS init failed status=$status")
+            },
+            onError = { err ->
+                Log.w(TAG, "TTS init failed: $err")
             }
-        }
+        )
         return true
     }
 
@@ -961,28 +961,25 @@ object EmergencyAlarmHelper {
     }
 
     private fun speakCheckinVietnameseOnce(context: Context, text: String) {
-        val speakNow = {
-            mainHandler.postDelayed({
-                try {
-                    val engine = tts ?: return@postDelayed
-                    engine.language = Locale("vi", "VN")
-                    engine.setSpeechRate(0.92f)
-                    engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "safesolo_checkin_voice")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Checkin TTS speak error: ${e.message}")
-                }
-            }, 900L)
-        }
-        if (tts != null && ttsReady) {
-            speakNow()
-            return
-        }
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ttsReady = true
-                speakNow()
+        val viLocale = Locale("vi", "VN")
+        ensureTtsEngineForLocale(
+            context = context,
+            locale = viLocale,
+            onReady = { engine ->
+                mainHandler.postDelayed({
+                    try {
+                        applyLocaleAndVoice(engine, viLocale, null)
+                        engine.setSpeechRate(0.92f)
+                        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "safesolo_checkin_voice")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Checkin TTS speak error: ${e.message}")
+                    }
+                }, 900L)
+            },
+            onError = { err ->
+                Log.w(TAG, "Checkin TTS init failed: $err")
             }
-        }
+        )
     }
 
     fun setAiTtsEventListener(listener: ((Map<String, Any?>) -> Unit)?) {
@@ -1155,6 +1152,147 @@ object EmergencyAlarmHelper {
         return chunks.filter { it.isNotEmpty() }
     }
 
+    private fun isPackageInstalled(context: Context, packageName: String): Boolean {
+        return try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(packageName, 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isVoiceInstalled(voice: Voice): Boolean {
+        val features = try {
+            voice.features
+        } catch (_: Exception) {
+            null
+        }
+        return features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
+    }
+
+    private fun isLocaleSupported(engine: TextToSpeech, locale: Locale): Boolean {
+        return try {
+            val availability = engine.isLanguageAvailable(locale)
+            if (availability >= TextToSpeech.LANG_AVAILABLE) {
+                true
+            } else {
+                val targetLang = locale.language.lowercase(Locale.US)
+                engine.voices?.any {
+                    it.locale?.language?.lowercase(Locale.US) == targetLang && isVoiceInstalled(it)
+                } == true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun applyLocaleAndVoice(engine: TextToSpeech, locale: Locale, requestedVoiceName: String? = null) {
+        var langRes = try {
+            engine.setLanguage(locale)
+        } catch (_: Exception) {
+            TextToSpeech.LANG_NOT_SUPPORTED
+        }
+        if (langRes < TextToSpeech.LANG_AVAILABLE && locale.language.equals("vi", ignoreCase = true)) {
+            langRes = try {
+                engine.setLanguage(Locale.forLanguageTag("vi-VN"))
+            } catch (_: Exception) {
+                langRes
+            }
+            if (langRes < TextToSpeech.LANG_AVAILABLE) {
+                langRes = try {
+                    engine.setLanguage(Locale("vi"))
+                } catch (_: Exception) {
+                    langRes
+                }
+            }
+        }
+        val bestVoice = selectBestVoice(engine, locale, requestedVoiceName)
+        if (bestVoice != null) {
+            try {
+                engine.voice = bestVoice
+            } catch (_: Exception) {}
+        }
+        Log.i(
+            TAG,
+            "TTS configured engine=${ttsEnginePackage ?: "default"} lang=${locale.toLanguageTag()} langRes=$langRes voice=${bestVoice?.name ?: "default"}"
+        )
+    }
+
+    /**
+     * Nhóm 70: Tự động ưu tiên Google Speech Services (`com.google.android.tts`) cho tiếng Việt trên máy Samsung
+     * (vì Samsung SMT mặc định thường thiếu gói giọng `vi-VN`), fallback an toàn về engine mặc định nếu cần.
+     */
+    private fun ensureTtsEngineForLocale(
+        context: Context,
+        locale: Locale,
+        onReady: (TextToSpeech) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val wantsVi = locale.language.equals("vi", ignoreCase = true)
+        val hasGoogleTts = wantsVi && isPackageInstalled(appCtx, GOOGLE_TTS_ENGINE)
+
+        val current = tts
+        if (current != null && ttsReady) {
+            if (!hasGoogleTts || ttsEnginePackage == GOOGLE_TTS_ENGINE || isLocaleSupported(current, locale)) {
+                onReady(current)
+                return
+            }
+            Log.i(TAG, "Switching TTS engine from ${ttsEnginePackage ?: "default"} to $GOOGLE_TTS_ENGINE for vi-VN")
+            try {
+                current.stop()
+                current.shutdown()
+            } catch (_: Exception) {}
+            tts = null
+            ttsReady = false
+            ttsEnginePackage = null
+            aiUtteranceListenerAttached = false
+        }
+
+        fun initDefaultEngine() {
+            aiUtteranceListenerAttached = false
+            ttsEnginePackage = null
+            tts = TextToSpeech(appCtx) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    ttsEnginePackage = "default"
+                    val eng = tts
+                    if (eng != null) onReady(eng) else onError("TTS_NULL_AFTER_INIT")
+                } else {
+                    onError("TTS_INIT_FAILED_$status")
+                }
+            }
+        }
+
+        if (hasGoogleTts) {
+            aiUtteranceListenerAttached = false
+            ttsEnginePackage = null
+            tts = TextToSpeech(
+                appCtx,
+                { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        ttsReady = true
+                        ttsEnginePackage = GOOGLE_TTS_ENGINE
+                        val eng = tts
+                        if (eng != null) onReady(eng) else initDefaultEngine()
+                    } else {
+                        Log.w(TAG, "Google TTS init failed status=$status, falling back to default engine")
+                        try {
+                            tts?.shutdown()
+                        } catch (_: Exception) {}
+                        tts = null
+                        ttsReady = false
+                        initDefaultEngine()
+                    }
+                },
+                GOOGLE_TTS_ENGINE
+            )
+        } else {
+            initDefaultEngine()
+        }
+    }
+
     private fun selectBestVoice(engine: TextToSpeech, locale: Locale, requestedVoiceName: String?): Voice? {
         val voices = try {
             engine.voices
@@ -1162,16 +1300,18 @@ object EmergencyAlarmHelper {
             null
         } ?: return null
 
+        val installedVoices = voices.filter { isVoiceInstalled(it) }
+
         if (!requestedVoiceName.isNullOrBlank()) {
-            val exact = voices.firstOrNull { it.name.equals(requestedVoiceName, ignoreCase = true) }
+            val exact = installedVoices.firstOrNull { it.name.equals(requestedVoiceName, ignoreCase = true) }
             if (exact != null) return exact
         }
 
         val targetLang = locale.language.lowercase(Locale.US)
-        val matching = voices.filter {
+        val matching = installedVoices.filter {
             it.locale?.language?.lowercase(Locale.US) == targetLang && !it.isNetworkConnectionRequired
         }.ifEmpty {
-            voices.filter { it.locale?.language?.lowercase(Locale.US) == targetLang }
+            installedVoices.filter { it.locale?.language?.lowercase(Locale.US) == targetLang }
         }
         if (matching.isEmpty()) return null
 
@@ -1225,57 +1365,49 @@ object EmergencyAlarmHelper {
 
     fun getAvailableAiVoices(context: Context, languageTag: String = "vi-VN", callback: (List<Map<String, Any>>) -> Unit) {
         val targetLang = if (languageTag.lowercase(Locale.US).startsWith("en")) "en" else "vi"
-        val readVoices = {
+        val targetLocale = if (targetLang == "en") Locale.US else Locale("vi", "VN")
+        val readVoices = { engine: TextToSpeech ->
             mainHandler.post {
-                val engine = tts
                 val result = mutableListOf<Map<String, Any>>()
-                if (engine != null) {
-                    try {
-                        val voices = engine.voices?.filter {
-                            it.locale?.language?.lowercase(Locale.US) == targetLang
-                        }?.sortedWith(
-                            compareByDescending<Voice> { it.quality }
-                                .thenBy { it.isNetworkConnectionRequired }
-                                .thenBy { it.name }
-                        ) ?: emptyList()
+                try {
+                    val voices = engine.voices?.filter {
+                        it.locale?.language?.lowercase(Locale.US) == targetLang && isVoiceInstalled(it)
+                    }?.sortedWith(
+                        compareByDescending<Voice> { it.quality }
+                            .thenBy { it.isNetworkConnectionRequired }
+                            .thenBy { it.name }
+                    ) ?: emptyList()
 
-                        voices.forEachIndexed { idx, v ->
-                            val qualityLabel = when {
-                                v.quality >= Voice.QUALITY_VERY_HIGH -> "Rất cao"
-                                v.quality >= Voice.QUALITY_HIGH -> "Cao"
-                                else -> "Tiêu chuẩn"
-                            }
-                            val offlineLabel = if (v.isNetworkConnectionRequired) "Online" else "Offline"
-                            result.add(
-                                mapOf(
-                                    "name" to v.name,
-                                    "locale" to (v.locale?.toLanguageTag() ?: languageTag),
-                                    "quality" to v.quality,
-                                    "isNetwork" to v.isNetworkConnectionRequired,
-                                    "label" to "Giọng ${targetLang.uppercase(Locale.US)} #${idx + 1} ($qualityLabel · $offlineLabel)"
-                                )
-                            )
+                    voices.forEachIndexed { idx, v ->
+                        val qualityLabel = when {
+                            v.quality >= Voice.QUALITY_VERY_HIGH -> "Rất cao"
+                            v.quality >= Voice.QUALITY_HIGH -> "Cao"
+                            else -> "Tiêu chuẩn"
                         }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "getAvailableAiVoices error: ${e.message}")
+                        val offlineLabel = if (v.isNetworkConnectionRequired) "Online" else "Offline"
+                        result.add(
+                            mapOf(
+                                "name" to v.name,
+                                "locale" to (v.locale?.toLanguageTag() ?: languageTag),
+                                "quality" to v.quality,
+                                "isNetwork" to v.isNetworkConnectionRequired,
+                                "label" to "Giọng ${targetLang.uppercase(Locale.US)} #${idx + 1} ($qualityLabel · $offlineLabel)"
+                            )
+                        )
                     }
+                } catch (e: Exception) {
+                    Log.w(TAG, "getAvailableAiVoices error: ${e.message}")
                 }
                 callback(result)
             }
         }
 
-        if (tts != null && ttsReady) {
-            readVoices()
-            return
-        }
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ttsReady = true
-                readVoices()
-            } else {
-                mainHandler.post { callback(emptyList()) }
-            }
-        }
+        ensureTtsEngineForLocale(
+            context = context,
+            locale = targetLocale,
+            onReady = { engine -> readVoices(engine) },
+            onError = { mainHandler.post { callback(emptyList()) } }
+        )
     }
 
     /**
@@ -1315,10 +1447,9 @@ object EmergencyAlarmHelper {
         val sessionSeq = ++aiSpeechSessionSeq
         activeAiTotalChunks = segments.size
 
-        val speakNow = {
+        val speakNow = { engine: TextToSpeech ->
             mainHandler.post {
                 try {
-                    val engine = tts ?: return@post
                     ensureAiUtteranceListener(engine)
                     requestAiAudioFocus(context)
                     engine.setAudioAttributes(
@@ -1330,11 +1461,7 @@ object EmergencyAlarmHelper {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
-                    engine.language = locale
-                    val bestVoice = selectBestVoice(engine, locale, voiceName)
-                    if (bestVoice != null) {
-                        engine.voice = bestVoice
-                    }
+                    applyLocaleAndVoice(engine, locale, voiceName)
                     val total = segments.size
                     if (usageType == "cheerful") {
                         // Chế độ Vui vẻ: chia nhỏ theo câu và phát tuần tự có nhấn nhá pitch/rate từng câu
@@ -1374,19 +1501,12 @@ object EmergencyAlarmHelper {
             }
         }
 
-        if (tts != null && ttsReady) {
-            speakNow()
-            return true
-        }
-        aiUtteranceListenerAttached = false
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ttsReady = true
-                speakNow()
-            } else {
-                emitAiTtsEvent("error", 0, segments.size, "TTS_INIT_FAILED_$status")
-            }
-        }
+        ensureTtsEngineForLocale(
+            context = context,
+            locale = locale,
+            onReady = { engine -> speakNow(engine) },
+            onError = { err -> emitAiTtsEvent("error", 0, segments.size, err) }
+        )
         return true
     }
 
