@@ -314,10 +314,14 @@ test('Nhóm 68.2: chatService getOrCreateDirectRoom, ensureRoomAccess, getInbox 
     await chatService.ensureRoomAccess('u_admin', room._id, { allowReadOnly: false });
     await chatService.ensureRoomAccess('u_hero', room._id, { allowReadOnly: false });
 
-    // Inbox for BOTH accounts marks isAdminDirect=true, canMessage=true, canCall=true
+    // Inbox for BOTH accounts marks isAdminDirect=true, canMessage=true, canCall=true,
+    // and Nhóm 73 categorizes non-friend Admin-Direct rooms as UNFRIENDED (isMutualFriend=false)
     const adminInbox = await chatService.getInbox('u_admin', null);
     assert.equal(adminInbox.length, 1);
     assert.equal(adminInbox[0].isAdminDirect, true);
+    assert.equal(adminInbox[0].isMutualFriend, false);
+    assert.equal(adminInbox[0].isUnfriendedDirect, true);
+    assert.equal(adminInbox[0].chatCategory, 'UNFRIENDED');
     assert.equal(adminInbox[0].canDirectCommunicate, true);
     assert.equal(adminInbox[0].canMessage, true);
     assert.equal(adminInbox[0].canCall, true);
@@ -326,12 +330,18 @@ test('Nhóm 68.2: chatService getOrCreateDirectRoom, ensureRoomAccess, getInbox 
     const heroInbox = await chatService.getInbox('u_hero', null);
     assert.equal(heroInbox.length, 1);
     assert.equal(heroInbox[0].isAdminDirect, true);
+    assert.equal(heroInbox[0].isMutualFriend, false);
+    assert.equal(heroInbox[0].chatCategory, 'UNFRIENDED');
     assert.equal(heroInbox[0].canDirectCommunicate, true);
     assert.equal(heroInbox[0].canMessage, true);
     assert.equal(heroInbox[0].canCall, true);
 
-    // Contacts for Admin includes non-blocked Hero & Stranger (excludes blocked & inactive)
-    const adminContacts = await chatService.getChatContacts('u_admin', null);
+    // Nhóm 73: Default getChatContacts returns ONLY accepted 2-way friends (zero strangers/non-friends)
+    assert.deepEqual(await chatService.getChatContacts('u_admin', null), []);
+    assert.deepEqual(await chatService.getChatContacts('u_hero', null), []);
+
+    // Explicit includeAdminDirectory=true still unlocks Admin directory & Admin support lookup
+    const adminContacts = await chatService.getChatContacts('u_admin', null, { includeAdminDirectory: true });
     const adminContactIds = adminContacts.map((c) => c.id);
     assert.ok(adminContactIds.includes('u_hero'));
     assert.ok(adminContactIds.includes('u_stranger'));
@@ -342,8 +352,8 @@ test('Nhóm 68.2: chatService getOrCreateDirectRoom, ensureRoomAccess, getInbox 
     assert.equal(heroEntry.canCall, true);
     assert.equal(heroEntry.relationshipType, 'HERO_OPS');
 
-    // Contacts for Hero includes active Admin ONLY (not u_stranger!)
-    const heroContacts = await chatService.getChatContacts('u_hero', null);
+    // Contacts for Hero with includeAdminDirectory=true includes active Admin ONLY (not u_stranger!)
+    const heroContacts = await chatService.getChatContacts('u_hero', null, { includeAdminDirectory: true });
     const heroContactIds = heroContacts.map((c) => c.id);
     assert.deepEqual(heroContactIds, ['u_admin']);
     assert.equal(heroContacts[0].isAdminDirect, true);

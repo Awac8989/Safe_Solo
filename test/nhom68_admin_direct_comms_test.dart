@@ -102,12 +102,22 @@ void main() {
         },
       ];
 
-      final filtered = MessengerPage.filterAcceptedContacts(
+      // Nhóm 73: Default filterAcceptedContacts strictly keeps accepted mutual friends only
+      final filteredDefault = MessengerPage.filterAcceptedContacts(
         rawContacts,
         hasLoadedFriends: true,
         isAcceptedFriend: (id) => id == 'friend-1',
       );
-      expect(filtered.map((e) => e['id']).toList(), ['admin-1', 'friend-1']);
+      expect(filteredDefault.map((e) => e['id']).toList(), ['friend-1']);
+
+      // Opt-in includeAdminDirect=true still unlocks Admin-Direct contact entry
+      final filteredWithAdmin = MessengerPage.filterAcceptedContacts(
+        rawContacts,
+        hasLoadedFriends: true,
+        isAcceptedFriend: (id) => id == 'friend-1',
+        includeAdminDirect: true,
+      );
+      expect(filteredWithAdmin.map((e) => e['id']).toList(), ['admin-1', 'friend-1']);
 
       expect(
         MessengerPage.resolveDirectRoomIsFriend(

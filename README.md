@@ -7,7 +7,7 @@
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com"><img src="https://img.shields.io/badge/☁️_Azure_Web_Admin_TOC-LIVE_24%2F7-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white" alt="Azure Live 24/7" /></a>
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com/api/health"><img src="https://img.shields.io/badge/⚡_Backend_API_Health-HTTP_200_OK-10B981?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Azure API Health" /></a>
   <a href="https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk"><img src="https://img.shields.io/badge/📱_Tải_APK_Android_(Azure)-42.27_MiB-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
-  <img src="https://img.shields.io/badge/🧪_Automated_Tests-600%2F600_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="600/600 Tests Pass" />
+  <img src="https://img.shields.io/badge/🧪_Automated_Tests-606%2F606_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="606/606 Tests Pass" />
 </p>
 
 <p align="center">

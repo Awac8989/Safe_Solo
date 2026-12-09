@@ -55,6 +55,7 @@ class MessengerPage extends StatefulWidget {
     required bool hasLoadedFriends,
     required bool Function(String userId) isAcceptedFriend,
     List<Map<String, dynamic>> acceptedFriendsFallback = const [],
+    bool includeAdminDirect = false,
   }) {
     final result = <Map<String, dynamic>>[];
     final seenIds = <String>{};
@@ -67,7 +68,7 @@ class MessengerPage extends StatefulWidget {
       if (relStatus == 'BLOCKED') continue;
 
       final isAdminDirect = raw['isAdminDirect'] == true || relStatus == 'ADMIN_DIRECT';
-      if (isAdminDirect) {
+      if (includeAdminDirect && isAdminDirect) {
         seenIds.add(id);
         result.add(Map<String, dynamic>.from(raw));
         continue;
@@ -137,6 +138,61 @@ class MessengerPage extends StatefulWidget {
     return true;
   }
 
+  /// Nhóm 73: Xác định phòng DIRECT có thực sự là bạn bè đã kết bạn 2 chiều (`ACCEPTED`) không.
+  /// Không bị ghi đè bởi `isAdminDirect`, nên phòng Admin chưa kết bạn vẫn bị tách khỏi mục Bạn bè.
+  @visibleForTesting
+  static bool resolveDirectRoomIsMutualFriend(
+    Map<String, dynamic> room, {
+    required String peerId,
+    required bool hasLoadedFriends,
+    required bool Function(String userId) isAcceptedFriend,
+  }) {
+    final roomType = (room['roomType'] ?? 'DIRECT').toString().toUpperCase();
+    if (roomType != 'DIRECT') return false;
+    final relStatus = (room['relationStatus'] ?? '').toString().trim().toUpperCase();
+    if (relStatus == 'BLOCKED' || room['isBlocked'] == true) return false;
+    if (room['isMutualFriend'] is bool) return room['isMutualFriend'] as bool;
+    if (room['isFriend'] is bool) return room['isFriend'] as bool;
+    if (relStatus.isNotEmpty) return relStatus == 'ACCEPTED';
+    final cleanPeerId = peerId.trim();
+    if (hasLoadedFriends && cleanPeerId.isNotEmpty) {
+      return isAcceptedFriend(cleanPeerId);
+    }
+    // Legacy fallback cho payload widget test tối giản không có isFriend/relationStatus & chưa load FriendService
+    return true;
+  }
+
+  /// Nhóm 73: Phân loại phòng chat vào 1 trong 5 nhóm chuẩn:
+  /// `FRIENDS` | `FAMILY` | `SOS` | `UNFRIENDED` | `BLOCKED`.
+  @visibleForTesting
+  static String classifyInboxRoom(
+    Map<String, dynamic> room, {
+    required bool hasLoadedFriends,
+    required bool Function(String userId) isAcceptedFriend,
+  }) {
+    final type = (room['roomType'] ?? 'DIRECT').toString().toUpperCase();
+    if (type == 'INCIDENT' || room['isIncidentChannel'] == true) {
+      return 'SOS';
+    }
+    if (room['isFamilyRoom'] == true || type == 'GROUP') {
+      return 'FAMILY';
+    }
+    final relStatus = (room['relationStatus'] ?? '').toString().trim().toUpperCase();
+    final serverCategory = (room['chatCategory'] ?? '').toString().trim().toUpperCase();
+    if (relStatus == 'BLOCKED' || room['isBlocked'] == true || serverCategory == 'BLOCKED') {
+      return 'BLOCKED';
+    }
+    final peer = room['peer'] is Map ? room['peer'] as Map : null;
+    final peerId = (peer?['id'] ?? '').toString();
+    final isMutual = resolveDirectRoomIsMutualFriend(
+      room,
+      peerId: peerId,
+      hasLoadedFriends: hasLoadedFriends,
+      isAcceptedFriend: isAcceptedFriend,
+    );
+    return isMutual ? 'FRIENDS' : 'UNFRIENDED';
+  }
+
   /// Nhóm 52: Nhãn vai trò gọn dưới avatar chip, không cắt giữa từ ('Hiệp sĩ' -> 'Hiệp').
   @visibleForTesting
   static String formatContactRoleSubtitle(Map<String, dynamic> contact) {
@@ -174,7 +230,7 @@ class _MessengerPageState extends State<MessengerPage> {
   List<Map<String, dynamic>> _contacts = [];
   List<Map<String, dynamic>> _activeNotes = [];
   Map<String, dynamic>? _familyHub;
-  String _inboxFilter = 'ALL';
+  String _inboxFilter = 'FRIENDS';
   bool _isLoading = false;
   bool _familyActionBusy = false;
   bool _handledPendingNav = false;
@@ -401,20 +457,22 @@ class _MessengerPageState extends State<MessengerPage> {
     final peerPhone = (peer?['phoneNumber'] ?? fallbackPeerPhone ?? '').toString();
     final peerOnline = peer?['isOnline'] == true;
     final roomType = (room['roomType'] ?? 'DIRECT').toString();
-    final isFriend = MessengerPage.resolveDirectRoomIsFriend(
+    final isDirect = roomType.toUpperCase() == 'DIRECT';
+    final isMutualFriend = MessengerPage.resolveDirectRoomIsMutualFriend(
       room,
       peerId: peerId,
       hasLoadedFriends: FriendService.instance.hasLoadedFriends,
       isAcceptedFriend: FriendService.instance.isAcceptedFriend,
     );
-    final relationStatus = (room['relationStatus'] ?? (isFriend ? 'ACCEPTED' : 'NONE')).toString();
+    final isFriend = isDirect ? isMutualFriend : true;
+    final relationStatus = (room['relationStatus'] ?? (isMutualFriend ? 'ACCEPTED' : 'NONE')).toString();
     final isAdminDirect = room['isAdminDirect'] == true ||
         relationStatus.trim().toUpperCase() == 'ADMIN_DIRECT';
     final isReadOnly = (room['status'] ?? 'ACTIVE').toString() == 'READ_ONLY' || room['canMessage'] == false;
     final friendConnId = room['friendConnectionId']?.toString();
     final isFamilyRoom = room['isFamilyRoom'] == true ||
         (roomType == 'GROUP' && (title.contains('Gia đình') || room['metadata']?['isFamilyCircle'] == true));
-    final isFamilyContact = isFriend &&
+    final isFamilyContact = isMutualFriend &&
         (room['isFamilyContact'] == true ||
             (room['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS'));
     final rawParticipants = room['participants'] is List ? room['participants'] as List : const [];
@@ -712,8 +770,8 @@ class _MessengerPageState extends State<MessengerPage> {
     }
   }
 
-  List<Map<String, dynamic>> get _filteredRooms {
-    final activeBase = _rooms.where((r) {
+  List<Map<String, dynamic>> get _baseActiveRooms {
+    return _rooms.where((r) {
       final type = (r['roomType'] ?? 'DIRECT').toString().toUpperCase();
       final status = (r['status'] ?? 'ACTIVE').toString().toUpperCase();
       final hasLastMsg = (r['lastMessageType'] != null &&
@@ -723,34 +781,38 @@ class _MessengerPageState extends State<MessengerPage> {
       if (type == 'INCIDENT' && status == 'READ_ONLY' && !hasLastMsg && unread == 0) {
         return false;
       }
-      return true;
-    }).toList();
-    if (_inboxFilter == 'ALL') return activeBase;
-    return activeBase.where((r) {
-      final type = (r['roomType'] ?? 'DIRECT').toString().toUpperCase();
-      final peer = r['peer'] is Map ? r['peer'] as Map : null;
-      final peerId = (peer?['id'] ?? '').toString();
-      final isFriend = MessengerPage.resolveDirectRoomIsFriend(
+      final category = MessengerPage.classifyInboxRoom(
         r,
-        peerId: peerId,
         hasLoadedFriends: FriendService.instance.hasLoadedFriends,
         isAcceptedFriend: FriendService.instance.isAcceptedFriend,
       );
-      final isDirectFamily = type == 'DIRECT' &&
-          isFriend &&
+      if (category == 'BLOCKED') return false;
+      return true;
+    }).toList();
+  }
+
+  List<Map<String, dynamic>> _roomsForFilter(String filterCode) {
+    final activeBase = _baseActiveRooms;
+    return activeBase.where((r) {
+      final category = MessengerPage.classifyInboxRoom(
+        r,
+        hasLoadedFriends: FriendService.instance.hasLoadedFriends,
+        isAcceptedFriend: FriendService.instance.isAcceptedFriend,
+      );
+      final isDirectFamily = category == 'FRIENDS' &&
           (r['isFamilyContact'] == true ||
               (r['relationshipType']?.toString().toUpperCase() == 'GUARDIAN_SOS'));
-      final isFamily = r['isFamilyRoom'] == true || type == 'GROUP' || isDirectFamily;
-      final isSos = type == 'INCIDENT' || r['isIncidentChannel'] == true;
-      switch (_inboxFilter) {
-        case 'FAMILY':
-          return isFamily;
+      switch (filterCode) {
         case 'FRIENDS':
-          return type == 'DIRECT' && isFriend && !isFamily;
+          return category == 'FRIENDS';
+        case 'FAMILY':
+          return category == 'FAMILY' || isDirectFamily;
         case 'SOS':
-          return isSos;
+          return category == 'SOS';
+        case 'UNFRIENDED':
+          return category == 'UNFRIENDED';
         default:
-          return true;
+          return category == 'FRIENDS';
       }
     }).toList();
   }
@@ -759,9 +821,12 @@ class _MessengerPageState extends State<MessengerPage> {
     final selected = _inboxFilter == code;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
-      padding: const EdgeInsets.only(right: 7),
+      padding: const EdgeInsets.only(right: 6),
       child: ChoiceChip(
         key: chipKey,
+        showCheckmark: false,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
         label: Text(
           label,
           style: TextStyle(
@@ -1297,40 +1362,162 @@ class _MessengerPageState extends State<MessengerPage> {
 
             // Real Backend Inbox Rooms
             if (_rooms.isNotEmpty) ...[
-              Text(
-                strings.text('Cuộc trò chuyện trực tiếp', 'Direct & Family Chats'),
-                style: AppTextStyles.title.copyWith(fontSize: 15),
+              Builder(
+                builder: (context) {
+                  final friendsRooms = _roomsForFilter('FRIENDS');
+                  final familyRooms = _roomsForFilter('FAMILY');
+                  final sosRooms = _roomsForFilter('SOS');
+                  final unfriendedRooms = _roomsForFilter('UNFRIENDED');
+                  final effectiveFilter =
+                      (_inboxFilter == 'UNFRIENDED' && unfriendedRooms.isEmpty) ? 'FRIENDS' : _inboxFilter;
+                  final visibleRooms = _roomsForFilter(effectiveFilter);
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              strings.text('Cuộc trò chuyện', 'Chats'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyles.title.copyWith(fontSize: 15),
+                            ),
+                          ),
+                          if (effectiveFilter == 'FRIENDS')
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: AppColors.primary.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                strings.text('Chỉ bạn bè', 'Friends only'),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 38,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            _buildInboxFilterChip(
+                              'FRIENDS',
+                              friendsRooms.isNotEmpty ? '🤝 Bạn bè (${friendsRooms.length})' : '🤝 Bạn bè',
+                              const Key('inbox_filter_friends'),
+                            ),
+                            _buildInboxFilterChip(
+                              'FAMILY',
+                              familyRooms.isNotEmpty ? '🏠 Gia đình (${familyRooms.length})' : '🏠 Gia đình',
+                              const Key('inbox_filter_family'),
+                            ),
+                            _buildInboxFilterChip(
+                              'SOS',
+                              sosRooms.isNotEmpty ? '🚨 Khẩn cấp (${sosRooms.length})' : '🚨 Khẩn cấp',
+                              const Key('inbox_filter_sos'),
+                            ),
+                            if (unfriendedRooms.isNotEmpty)
+                              _buildInboxFilterChip(
+                                'UNFRIENDED',
+                                '🔒 Chưa kết bạn (${unfriendedRooms.length})',
+                                const Key('inbox_filter_unfriended'),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      if (effectiveFilter == 'UNFRIENDED') ...[
+                        AppCard(
+                          key: const Key('inbox_unfriended_notice'),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.lock_outline_rounded, color: Color(0xFFB45309), size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  strings.text(
+                                    'Các cuộc trò chuyện chưa kết bạn 2 chiều đã được ẩn khỏi mục Bạn bè. Kết bạn để chuyển về hộp thư chính.',
+                                    'Unfriended chats are hidden from Friends. Add friend to move them to Friends.',
+                                  ),
+                                  style: AppTextStyles.caption.copyWith(
+                                    color: AppTheme.textSecondary(context),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (visibleRooms.isEmpty)
+                        AppCard(
+                          key: effectiveFilter == 'FRIENDS'
+                              ? const Key('inbox_friends_empty_card')
+                              : null,
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            children: [
+                              Text(
+                                effectiveFilter == 'FAMILY'
+                                    ? 'Chưa có phòng chat Gia đình trong bộ lọc này. Chạm "Nhóm Gia đình" ở trên để mở ngay!'
+                                    : effectiveFilter == 'SOS'
+                                        ? 'Không có phòng cứu hộ SOS nào.'
+                                        : 'Chưa có cuộc trò chuyện với bạn bè đã kết bạn.',
+                                textAlign: TextAlign.center,
+                                style: AppTextStyles.caption.copyWith(
+                                  color: AppTheme.textSecondary(context),
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                              if (effectiveFilter == 'FRIENDS' && unfriendedRooms.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Đã ẩn ${unfriendedRooms.length} cuộc trò chuyện chưa kết bạn.',
+                                  textAlign: TextAlign.center,
+                                  style: AppTextStyles.caption.copyWith(
+                                    color: AppTheme.textSecondary(context),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                              if (effectiveFilter == 'FRIENDS') ...[
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  onPressed: () {
+                                    Navigator.of(context)
+                                        .push(MaterialPageRoute<void>(builder: (_) => const FriendsHubPage()))
+                                        .then((_) {
+                                      if (mounted && !WatchSyncManager.kIsTesting) {
+                                        unawaited(_refreshAll(silent: true));
+                                      }
+                                    });
+                                  },
+                                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                                  label: const Text('Kết bạn ngay'),
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      else
+                        for (final room in visibleRooms) ...[
+                          _buildRealRoomTile(room),
+                          const SizedBox(height: 10),
+                        ],
+                    ],
+                  );
+                },
               ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 36,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    _buildInboxFilterChip('ALL', 'Tất cả', const Key('inbox_filter_all')),
-                    _buildInboxFilterChip('FAMILY', '🏠 Gia đình', const Key('inbox_filter_family')),
-                    _buildInboxFilterChip('FRIENDS', '🤝 Bạn bè', const Key('inbox_filter_friends')),
-                    _buildInboxFilterChip('SOS', '🚨 Khẩn cấp', const Key('inbox_filter_sos')),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (_filteredRooms.isEmpty)
-                AppCard(
-                  padding: const EdgeInsets.all(14),
-                  child: Text(
-                    _inboxFilter == 'FAMILY'
-                        ? 'Chưa có phòng chat Gia đình trong bộ lọc này. Chạm "Nhóm Gia đình" ở trên để mở ngay!'
-                        : 'Không có cuộc trò chuyện nào trong mục này.',
-                    textAlign: TextAlign.center,
-                    style: AppTextStyles.caption.copyWith(color: AppTheme.textSecondary(context)),
-                  ),
-                )
-              else
-                for (final room in _filteredRooms) ...[
-                  _buildRealRoomTile(room),
-                  const SizedBox(height: 10),
-                ],
             ] else if (!hasRealBackendData) ...[
               // Offline / Unauthenticated fallback threads so UI is always useful
               Text(
@@ -1424,7 +1611,7 @@ class _MessengerPageState extends State<MessengerPage> {
     final isGroup = (room['roomType'] ?? '').toString() == 'GROUP';
     final isFamilyRoom = room['isFamilyRoom'] == true || isGroup;
     final memberCount = (room['memberCount'] as num?)?.toInt() ?? 0;
-    final isFriend = MessengerPage.resolveDirectRoomIsFriend(
+    final isMutualFriend = MessengerPage.resolveDirectRoomIsMutualFriend(
       room,
       peerId: peerId,
       hasLoadedFriends: FriendService.instance.hasLoadedFriends,
@@ -1432,7 +1619,11 @@ class _MessengerPageState extends State<MessengerPage> {
     );
     final isAdminDirect = room['isAdminDirect'] == true ||
         (room['relationStatus'] ?? '').toString().trim().toUpperCase() == 'ADMIN_DIRECT';
-    final canCall = !isIncident && !isGroup && peerId.isNotEmpty && isFriend && room['canCall'] != false;
+    final canCall = !isIncident &&
+        !isGroup &&
+        peerId.isNotEmpty &&
+        (isMutualFriend || isAdminDirect) &&
+        room['canCall'] != false;
     final initials = title.trim().isNotEmpty ? title.trim()[0].toUpperCase() : 'G';
     final appProvider = context.read<AppProvider>();
     final liveUnread = appProvider.unreadCountForRoom(roomId);
@@ -1545,6 +1736,26 @@ class _MessengerPageState extends State<MessengerPage> {
                   ],
                 ),
                 const SizedBox(height: 3),
+                if (isDirect && !isMutualFriend && isAdminDirect) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 3),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      '🛡️ Quản trị viên',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
                 Row(
                   children: [
                     Expanded(
@@ -1615,7 +1826,7 @@ class _MessengerPageState extends State<MessengerPage> {
               ),
               icon: const Icon(Icons.videocam_rounded, color: Color(0xFF3B82F6), size: 21),
             ),
-          ] else if (isDirect && !isFriend) ...[
+          ] else if (isDirect && !isMutualFriend && !isAdminDirect) ...[
             const SizedBox(width: 6),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

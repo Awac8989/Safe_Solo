@@ -31,7 +31,7 @@ class MessengerActiveNotesBar extends StatelessWidget {
 
     return SizedBox(
       key: const Key('messenger_active_notes_bar'),
-      height: 100,
+      height: 108,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 2),

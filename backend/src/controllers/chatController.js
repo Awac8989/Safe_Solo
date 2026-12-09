@@ -374,7 +374,8 @@ class ChatController {
     try {
       const userId = req.user.id;
       const io = getIoFromReq(req);
-      const rooms = await chatService.getInbox(userId, io);
+      const scope = String(req.query?.scope || 'all').trim().toLowerCase();
+      const rooms = await chatService.getInbox(userId, io, { scope });
       res.json({
         success: true,
         data: { rooms },
@@ -391,7 +392,10 @@ class ChatController {
     try {
       const userId = req.user.id;
       const io = getIoFromReq(req);
-      const contacts = await chatService.getChatContacts(userId, io);
+      const includeAdminDirectory = ['1', 'true', 'yes'].includes(
+        String(req.query?.includeAdminDirectory || '').trim().toLowerCase(),
+      );
+      const contacts = await chatService.getChatContacts(userId, io, { includeAdminDirectory });
       res.json({
         success: true,
         data: { contacts },

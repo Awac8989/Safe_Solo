@@ -1424,7 +1424,7 @@ class ChatService {
     return online;
   }
 
-  async getChatContacts(userId, io = null) {
+  async getChatContacts(userId, io = null, { includeAdminDirectory = false } = {}) {
     const FriendConnection = require('../models/FriendConnection');
     const friendService = require('./friendService');
     const cleanUserId = String(userId || '').trim();
@@ -1488,15 +1488,17 @@ class ChatService {
 
     const [friendUsers, rawExtraUsers] = await Promise.all([
       friendIds.length > 0 ? runSafeUserFind({ _id: { $in: friendIds } }) : Promise.resolve([]),
-      isCurrentAdmin
-        ? runSafeUserFind(
-            { _id: { $ne: cleanUserId }, isActive: { $ne: false } },
-            { sort: { updatedAt: -1 }, limit: 50 },
-          )
-        : runSafeUserFind(
-            { _id: { $ne: cleanUserId }, role: { $in: ['admin', 'superadmin'] }, isActive: { $ne: false } },
-            { limit: 10 },
-          ),
+      !includeAdminDirectory
+        ? Promise.resolve([])
+        : isCurrentAdmin
+          ? runSafeUserFind(
+              { _id: { $ne: cleanUserId }, isActive: { $ne: false } },
+              { sort: { updatedAt: -1 }, limit: 50 },
+            )
+          : runSafeUserFind(
+              { _id: { $ne: cleanUserId }, role: { $in: ['admin', 'superadmin'] }, isActive: { $ne: false } },
+              { limit: 10 },
+            ),
     ]);
 
     // Double-filter in JS so both real MongoDB and lightweight unit-test stubs behave identically
@@ -1610,7 +1612,7 @@ class ChatService {
     return contacts;
   }
 
-  async getInbox(userId, io = null) {
+  async getInbox(userId, io = null, { scope = 'all' } = {}) {
     const FriendConnection = require('../models/FriendConnection');
     const cleanUserId = String(userId || '').trim();
     const onlineSet = this.getOnlineUserIdSet(io);
@@ -1653,6 +1655,9 @@ class ChatService {
     for (const r of allRooms) {
       for (const pid of r.participantIds || []) {
         if (pid) allUserIds.add(String(pid));
+      }
+      if (r.metadata?.ownerId) {
+        allUserIds.add(String(r.metadata.ownerId));
       }
     }
 
@@ -1793,10 +1798,31 @@ class ChatService {
         const onlineCount = participants.filter((p) => p.isOnline).length;
         const memberCount = isGroup ? (participants.length || (room.participantIds || []).length) : (room.participantIds || []).length;
 
+        const ownerId = room.metadata?.ownerId ? String(room.metadata.ownerId) : '';
+        const ownerDoc = ownerId && ownerId !== cleanUserId ? peerMap.get(ownerId) : null;
+        const familyDisplayTitle =
+          isFamilyRoom && ownerDoc?.fullName
+            ? `Gia đình · ${ownerDoc.fullName}`
+            : room.title || 'Gia đình SafeSolo';
+
         const displayTitle =
           isDirect && peer
             ? peer.fullName
-            : room.title || (isIncident ? 'Phòng Cứu Hộ SOS' : 'Gia đình SafeSolo');
+            : isFamilyRoom
+              ? familyDisplayTitle
+              : room.title || (isIncident ? 'Phòng Cứu Hộ SOS' : 'Gia đình SafeSolo');
+
+        const isMutualFriend = Boolean(isDirect && isFriend);
+        const isUnfriendedDirect = Boolean(isDirect && !isFriend);
+        const chatCategory = isIncident
+          ? 'SOS'
+          : isFamilyRoom || isGroup
+            ? 'FAMILY'
+            : isDirect && isBlocked
+              ? 'BLOCKED'
+              : isDirect && isFriend
+                ? 'FRIENDS'
+                : 'UNFRIENDED';
 
         const lastReadAt = getUserLastReadAt(room, cleanUserId);
         let unreadCount = 0;
@@ -1827,6 +1853,10 @@ class ChatService {
           relationshipType: isDirect ? (rel?.relationshipType || 'CLOSE_FRIEND') : (isFamilyRoom ? 'GUARDIAN_SOS' : 'GROUP'),
           isIncidentChannel: isIncident,
           isFriend,
+          isMutualFriend,
+          isBlocked: Boolean(isDirect && isBlocked),
+          isUnfriendedDirect,
+          chatCategory,
           isAdminDirect,
           canDirectCommunicate,
           relationStatus,
@@ -1848,6 +1878,21 @@ class ChatService {
     );
 
     enrichedRooms.sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
+    const normalizedScope = String(scope || 'all').trim().toLowerCase();
+    if (normalizedScope === 'friends') {
+      return enrichedRooms.filter((r) => r.chatCategory === 'FRIENDS');
+    }
+    if (normalizedScope === 'family') {
+      return enrichedRooms.filter(
+        (r) => r.chatCategory === 'FAMILY' || (r.chatCategory === 'FRIENDS' && r.isFamilyContact),
+      );
+    }
+    if (normalizedScope === 'sos') {
+      return enrichedRooms.filter((r) => r.chatCategory === 'SOS');
+    }
+    if (normalizedScope === 'unfriended') {
+      return enrichedRooms.filter((r) => r.chatCategory === 'UNFRIENDED');
+    }
     return enrichedRooms;
   }
 

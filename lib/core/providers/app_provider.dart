@@ -1510,6 +1510,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     for (final room in rooms) {
       final rid = (room['id'] ?? room['_id'] ?? '').toString().trim();
       if (rid.isEmpty) continue;
+      final roomType = (room['roomType'] ?? 'DIRECT').toString().toUpperCase();
+      final relStatus = (room['relationStatus'] ?? '').toString().trim().toUpperCase();
+      final chatCategory = (room['chatCategory'] ?? '').toString().trim().toUpperCase();
+      final isHiddenNonFriend = relStatus == 'BLOCKED' ||
+          room['isBlocked'] == true ||
+          chatCategory == 'BLOCKED' ||
+          chatCategory == 'UNFRIENDED' ||
+          (roomType == 'DIRECT' && room['isFriend'] == false);
+      if (isHiddenNonFriend) continue;
       seenIds.add(rid);
       final rawUnread = (room['unreadCount'] as num?)?.toInt() ?? 0;
       final effective = (_activeChatRoomId == rid) ? 0 : (rawUnread > 0 ? rawUnread : 0);
