@@ -194,6 +194,19 @@ const TOC_EVENTS: Array<{
     severity: "info",
     invalidateKeys: [["admin-overview"], ["disaster-alerts"]],
   },
+  // Nhóm 67: Chống giả lập GPS Hiệp sĩ & Thăng hạng Năng lực 360°
+  {
+    name: "HERO_GPS_SPOOF_ALERT",
+    label: "🚨 PHÁT HIỆN NGHI VẤN GIẢ LẬP GPS HIỆP SĨ — Kiểm tra cách ly HeroShield ngay!",
+    severity: "critical",
+    invalidateKeys: [["hero-fleet"], ["audit-logs"], ["safety-reports"]],
+  },
+  {
+    name: "HERO_RANK_PROMOTED",
+    label: "🏅 Hiệp sĩ vừa được thăng hạng năng lực 360°!",
+    severity: "success",
+    invalidateKeys: [["hero-fleet"]],
+  },
 ];
 
 export function useTocRescueSocket(options?: {

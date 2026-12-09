@@ -29,11 +29,44 @@ class HeroIncomingDispatchPage extends StatefulWidget {
 
 class _HeroIncomingDispatchPageState extends State<HeroIncomingDispatchPage> {
   static const int _initialSeconds = 30;
-  int _secondsLeft = _initialSeconds;
+  late int _totalSeconds;
+  late int _secondsLeft;
   Timer? _countdownTimer;
   bool _isSubmitting = false;
   bool _showDeclineReasons = false;
   String? _statusFeedback;
+
+  int get _ambushRiskScore =>
+      (num.tryParse('${widget.dispatchPayload['ambushRiskScore'] ?? 0}') ?? 0).round();
+
+  bool get _isAmbushOrBuddyRequired =>
+      _ambushRiskScore >= 60 || widget.dispatchPayload['isBuddyDispatchRequired'] == true;
+
+  String? get _etaLabel {
+    final eta = num.tryParse(
+      '${widget.dispatchPayload['estimatedEtaMinutes'] ?? widget.dispatchPayload['predictedEtaMin'] ?? ''}',
+    );
+    if (eta != null && eta > 0) {
+      return '~${eta.round()} phút';
+    }
+    return null;
+  }
+
+  List<String> get _matchReasons {
+    final raw = widget.dispatchPayload['matchReasons'];
+    if (raw is List) {
+      return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).take(3).toList();
+    }
+    return const [];
+  }
+
+  List<String> get _recommendedGear {
+    final raw = widget.dispatchPayload['recommendedGear'];
+    if (raw is List) {
+      return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).take(3).toList();
+    }
+    return const [];
+  }
 
   String get _incidentId =>
       (widget.dispatchPayload['incidentId'] ?? widget.dispatchPayload['id'] ?? '').toString();
@@ -78,6 +111,16 @@ class _HeroIncomingDispatchPageState extends State<HeroIncomingDispatchPage> {
   @override
   void initState() {
     super.initState();
+    int initialLeft = _initialSeconds;
+    final exp = DateTime.tryParse('${widget.dispatchPayload['expiresAt'] ?? ''}');
+    if (exp != null) {
+      final diffSec = exp.difference(DateTime.now()).inSeconds;
+      if (diffSec >= 5 && diffSec <= 45) {
+        initialLeft = diffSec;
+      }
+    }
+    _totalSeconds = initialLeft;
+    _secondsLeft = initialLeft;
     unawaited(NativeAlarmBridge.instance.setEmergencyLockScreenMode(true));
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
@@ -200,31 +243,61 @@ class _HeroIncomingDispatchPageState extends State<HeroIncomingDispatchPage> {
                 // Header badge + countdown ring
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: accent, width: 1.5),
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: accent, width: 1.5),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.emergency_share_rounded, color: accent, size: 15),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                isP1 ? 'P1 · NGUY KỊCH' : _severityLevel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: accent,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      child: Row(
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.45)),
+                      ),
+                      child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.emergency_share_rounded, color: accent, size: 16),
-                          const SizedBox(width: 6),
+                          Icon(Icons.notifications_active_rounded, color: Color(0xFF34D399), size: 13),
+                          SizedBox(width: 4),
                           Text(
-                            isP1 ? 'P1 · NGUY KỊCH' : _severityLevel,
+                            'DND',
                             style: TextStyle(
-                              color: accent,
+                              color: Color(0xFF34D399),
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w800,
-                              fontSize: 12.5,
-                              letterSpacing: 0.6,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                       decoration: BoxDecoration(
@@ -238,12 +311,23 @@ class _HeroIncomingDispatchPageState extends State<HeroIncomingDispatchPage> {
                           color: Colors.white,
                           fontWeight: FontWeight.w900,
                           fontSize: 16,
+                          fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: (_secondsLeft / (_totalSeconds > 0 ? _totalSeconds : 1)).clamp(0.0, 1.0),
+                    minHeight: 5,
+                    backgroundColor: Colors.white12,
+                    valueColor: AlwaysStoppedAnimation<Color>(accent),
+                  ),
+                ),
+                const SizedBox(height: 14),
 
                 // Main Dispatch Card (Tier-1 Fuzzed Info ONLY — Zero PII Leak)
                 Expanded(
@@ -307,14 +391,99 @@ class _HeroIncomingDispatchPageState extends State<HeroIncomingDispatchPage> {
                               const SizedBox(width: 10),
                               Expanded(
                                 child: _MetricPill(
-                                  icon: Icons.shield_outlined,
-                                  label: 'Bảo mật Tầng 1',
-                                  value: 'Tọa độ làm mờ',
+                                  icon: _etaLabel != null ? Icons.timer_rounded : Icons.shield_outlined,
+                                  label: _etaLabel != null ? 'Dự kiến ETA' : 'Bảo mật Tầng 1',
+                                  value: _etaLabel ?? 'Tọa độ làm mờ',
                                   color: const Color(0xFF60A5FA),
                                 ),
                               ),
                             ],
                           ),
+                          if (_isAmbushOrBuddyRequired) ...[
+                            const SizedBox(height: 12),
+                            Container(
+                              key: const Key('hero_dispatch_ambush_banner'),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF7F1D1D).withValues(alpha: 0.55),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFFF87171), width: 1.4),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Icon(Icons.gpp_maybe_rounded, color: Color(0xFFFDE047), size: 19),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'CẢNH BÁO AN TOÀN 3S (Rủi ro $_ambushRiskScore/100): Yêu cầu đi đôi Buddy-Pair, không tiến vào một mình khi chưa xác minh!',
+                                      style: const TextStyle(
+                                        color: Color(0xFFFEE2E2),
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          if (_matchReasons.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: _matchReasons
+                                  .map(
+                                    (reason) => Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF38BDF8).withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.45)),
+                                      ),
+                                      child: Text(
+                                        '✓ $reason',
+                                        style: const TextStyle(
+                                          color: Color(0xFFBAE6FD),
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                          ],
+                          if (_recommendedGear.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              key: const Key('hero_dispatch_recommended_gear'),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF065F46).withValues(alpha: 0.25),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.45)),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Icon(Icons.medical_services_rounded, color: Color(0xFF34D399), size: 17),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Trang bị gợi ý: ${_recommendedGear.join(" · ")}',
+                                      style: const TextStyle(
+                                        color: Color(0xFFD1FAE5),
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 14),
                           Container(
                             padding: const EdgeInsets.all(14),

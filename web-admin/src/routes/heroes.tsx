@@ -50,6 +50,8 @@ function HeroFleetPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [gearFilter, setGearFilter] = useState<string>("ALL");
+  const [tierFilter, setTierFilter] = useState<string>("ALL");
   const [bountyModalHero, setBountyModalHero] = useState<HeroFleetItem | null>(null);
   const [bountyAmount, setBountyAmount] = useState(200000);
   const [bountyReason, setBountyReason] = useState("Hỗ trợ xăng xe & chi phí sơ cứu tại chỗ");
@@ -172,8 +174,24 @@ function HeroFleetPage() {
       hero.phone.toLowerCase().includes(search.toLowerCase()) ||
       hero.zone.toLowerCase().includes(search.toLowerCase());
     const matchesStatus = statusFilter === "ALL" || hero.status === statusFilter;
-    return matchesSearch && matchesStatus;
+    const gearUpper = (hero.equippedGear || []).map((g) => String(g || "").toUpperCase());
+    const matchesGear =
+      gearFilter === "ALL" ||
+      (gearFilter === "AED" && gearUpper.some((g) => g.includes("AED"))) ||
+      (gearFilter === "TOURNIQUET" && gearUpper.some((g) => g.includes("TOURNIQUET") || g.includes("IFAK") || g.includes("GARO"))) ||
+      (gearFilter === "FIRST_AID" && gearUpper.some((g) => g.includes("FIRST_AID") || g.includes("SƠ CỨU") || g.includes("MASK")));
+    const ts = Number(hero.trustScore ?? 70);
+    const matchesTier =
+      tierFilter === "ALL" ||
+      (tierFilter === "ELITE" && ts >= 92) ||
+      (tierFilter === "TRUSTED" && ts >= 80) ||
+      (tierFilter === "WATCHLIST" && ts < 60);
+    return matchesSearch && matchesStatus && matchesGear && matchesTier;
   });
+
+  const topLeaderboard = [...fleet]
+    .sort((a, b) => (b.rescuesCount ?? 0) - (a.rescuesCount ?? 0) || (b.trustScore ?? 0) - (a.trustScore ?? 0))
+    .slice(0, 5);
 
   const handleExport = () => {
     exportWorkbook("safesolo-hero-fleet-report.xlsx", [
@@ -264,23 +282,27 @@ function HeroFleetPage() {
           </div>
 
           <div className="rounded-xl border border-sky-500/30 bg-sky-950/15 p-3 shadow-sm">
-            <div className="text-[11px] font-medium text-sky-400">Ca cứu hộ tháng này</div>
-            <div className="mt-1 text-2xl font-bold text-sky-400">{stats?.totalRescuesThisMonth ?? 148}</div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">100% đánh giá tốt</div>
+            <div className="text-xs font-medium text-sky-400">Ca cứu hộ tháng này</div>
+            <div className="mt-1 text-2xl font-bold text-sky-400 tabular-nums">{stats?.totalRescuesThisMonth ?? 0}</div>
+            <div className="text-xs text-muted-foreground mt-0.5">
+              {(stats?.totalRescuesThisMonth ?? 0) > 0 ? "Dữ liệu ca thực tế" : "Chưa có ca trong kỳ"}
+            </div>
           </div>
 
           <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/15 p-3 shadow-sm">
-            <div className="text-[11px] font-medium text-indigo-400">Thời gian tiếp cận (ETA)</div>
-            <div className="mt-1 text-2xl font-bold text-indigo-400 font-mono">{stats?.averageResponseTimeMinutes ?? 2.8}p</div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">Kỷ lục mạng lưới</div>
+            <div className="text-xs font-medium text-indigo-400">Thời gian tiếp cận (ETA)</div>
+            <div className="mt-1 text-2xl font-bold text-indigo-400 font-mono tabular-nums">
+              {stats?.averageResponseTimeMinutes != null ? `${stats.averageResponseTimeMinutes}p` : "—"}
+            </div>
+            <div className="text-xs text-muted-foreground mt-0.5">Trung bình mạng lưới</div>
           </div>
 
           <div className="rounded-xl border border-amber-500/30 bg-amber-950/15 p-3 shadow-sm">
-            <div className="text-[11px] font-medium text-amber-400">Quỹ hỗ trợ cứu trợ</div>
-            <div className="mt-1 text-lg font-bold font-mono text-amber-300">
-              {(stats?.bountyFundPoolVND ?? 45000000).toLocaleString("vi-VN")}đ
+            <div className="text-xs font-medium text-amber-400">Quỹ hỗ trợ cứu trợ</div>
+            <div className="mt-1 text-lg font-bold font-mono text-amber-300 tabular-nums">
+              {(stats?.bountyFundPoolVND ?? 0).toLocaleString("vi-VN")}đ
             </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">Tài trợ cộng đồng</div>
+            <div className="text-xs text-muted-foreground mt-0.5">Tài trợ cộng đồng</div>
           </div>
         </div>
 
@@ -311,6 +333,28 @@ function HeroFleetPage() {
               <option value="QUARANTINED">Đang cách ly an toàn (Auto-Quarantine)</option>
               <option value="SUSPENDED">Đang tạm đình chỉ quyền Hiệp sĩ</option>
             </select>
+            <select
+              aria-label="Lọc theo trang bị cứu hộ"
+              value={gearFilter}
+              onChange={(e) => setGearFilter(e.target.value)}
+              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs outline-none"
+            >
+              <option value="ALL">Tất cả trang bị</option>
+              <option value="AED">Có máy AED</option>
+              <option value="TOURNIQUET">Có Garô / IFAK</option>
+              <option value="FIRST_AID">Có Túi sơ cứu / CPR</option>
+            </select>
+            <select
+              aria-label="Lọc theo bậc tin cậy"
+              value={tierFilter}
+              onChange={(e) => setTierFilter(e.target.value)}
+              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs outline-none"
+            >
+              <option value="ALL">Tất cả bậc tin cậy</option>
+              <option value="ELITE">Tinh nhuệ (≥ 92)</option>
+              <option value="TRUSTED">Đáng tin cậy (≥ 80)</option>
+              <option value="WATCHLIST">Cần theo dõi (&lt; 60)</option>
+            </select>
           </div>
 
           <button
@@ -334,6 +378,45 @@ function HeroFleetPage() {
             <span className="rounded bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
               {deadZones.length} KHU VỰC CẦN TĂNG CƯỜNG
             </span>
+          </div>
+        )}
+
+        {/* 2.6 NHÓM 67 — TOP 5 BẢNG XẾP HẠNG HIỆP SĨ TRỰC TIẾP */}
+        {topLeaderboard.length > 0 && (
+          <div className="rounded-xl border border-amber-500/30 bg-card p-3.5 shadow-sm space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-foreground">
+                <Medal className="h-4 w-4 text-amber-400" />
+                <span>Top 5 Bảng Xếp Hạng Hiệp Sĩ (Số ca &amp; Điểm Tin Cậy)</span>
+              </div>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                Hiển thị {filteredFleet.length}/{fleet.length} Hiệp sĩ
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              {topLeaderboard.map((hero, idx) => (
+                <div
+                  key={`lb-${hero.id}`}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/70 px-2.5 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-foreground truncate">
+                      {idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`} {hero.name}
+                    </div>
+                    <div className="text-xs text-muted-foreground tabular-nums">
+                      {hero.rescuesCount ?? 0} ca · Uy tín {hero.trustScore ?? 70}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDispatchModalHero(hero)}
+                    className="shrink-0 rounded-md border border-primary/40 bg-primary/15 px-2 py-1 text-xs font-bold text-primary hover:bg-primary/25 cursor-pointer"
+                  >
+                    Điều động
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 

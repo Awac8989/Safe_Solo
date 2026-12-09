@@ -404,15 +404,27 @@ class RadarService {
             { upsert: true, new: true },
           );
 
-          const fuzzedPayload = serializeIncidentForFuzzedAlert(incident, {
-            distanceKm: volunteer.distanceKm,
-            responderRoleOffered: roleOffered,
-            isRingExpanded: Boolean(options.isRingExpanded),
-            isReassigned: Boolean(options.isReassigned),
-            isBackupRequest: Boolean(options.isBackupRequest),
-            backupNote: options.backupNote || null,
-            expiresAt,
-          });
+          const recommendedGear = recommendGearForIncident(incident.incidentType);
+          const estimatedEtaMinutes = Math.max(
+            1,
+            Math.round(Number(volunteer.predictedEtaMin || Math.max(1, (Number(volunteer.distanceKm || 0.5) / 22) * 60))),
+          );
+          const fuzzedPayload = {
+            ...serializeIncidentForFuzzedAlert(incident, {
+              distanceKm: volunteer.distanceKm,
+              responderRoleOffered: roleOffered,
+              isRingExpanded: Boolean(options.isRingExpanded),
+              isReassigned: Boolean(options.isReassigned),
+              isBackupRequest: Boolean(options.isBackupRequest),
+              backupNote: options.backupNote || null,
+              expiresAt,
+            }),
+            estimatedEtaMinutes,
+            matchReasons: Array.isArray(volunteer.matchReasons) ? volunteer.matchReasons.slice(0, 3) : [],
+            recommendedGear,
+            ambushRiskScore: Number(incident.ambushRisk?.score || 0),
+            isBuddyDispatchRequired: Boolean(incident.ambushRisk?.requireBuddyPair || Number(incident.ambushRisk?.score || 0) >= 60),
+          };
 
           if (io) {
             io.to(`user:${volunteer.id}`).emit('HERO_DISPATCH_REQUEST', fuzzedPayload);
@@ -422,7 +434,7 @@ class RadarService {
           // Luôn bắn FCM High-Priority để đánh thức màn hình khóa kể cả khi app đang tắt/nền
           await fcmService.sendHeroDispatchPush(volunteer.id, fuzzedPayload);
 
-          // Nhóm 34: Đẩy lệnh điều phối 30s trực tiếp lên cổ tay Hiệp sĩ (Galaxy Watch 5)
+          // Nhóm 34 + 67: Đẩy lệnh điều phối 30s kèm ETA, trang bị gợi ý & cảnh báo bẫy lên cổ tay Hiệp sĩ (Galaxy Watch 5)
           try {
             const watchRoutes = require('../routes/watchRoutes');
             void watchRoutes.enqueueCommandForUser(
@@ -433,6 +445,10 @@ class RadarService {
                 incidentType: incident.incidentType,
                 severityLevel: incident.severityLevel || 'P1_CRITICAL',
                 distanceKm: volunteer.distanceKm ?? null,
+                estimatedEtaMinutes,
+                recommendedGear,
+                ambushRiskScore: fuzzedPayload.ambushRiskScore,
+                isBuddyDispatchRequired: fuzzedPayload.isBuddyDispatchRequired,
                 responderRoleOffered: roleOffered,
                 approxAddress: fuzzedPayload.approxAddress || incident.address || 'Khu vực lân cận',
                 expiresAt,
@@ -1034,11 +1050,18 @@ class RadarService {
         const batteryScore = battery >= 30 ? 100 : battery >= 20 ? 70 : 25;
 
         // 5. Trang bị thực tế & Phương tiện phù hợp tình huống (10%) + Kinh nghiệm (5%)
-        const heroGear = new Set(Array.isArray(item.heroEquipment) ? item.heroEquipment : []);
+        // Nhóm 67: Chuẩn hóa mã trang bị Mobile <-> Backend (IFAK_TOURNIQUET -> TOURNIQUET, AED_PORTABLE -> PORTABLE_AED...)
+        const normalizedGearList = normalizeHeroEquipment(item.heroEquipment);
+        const heroGear = new Set(normalizedGearList);
         const vehicle = item.heroVehicleType || 'MOTORBIKE';
         const incTypeUpper = String(options.incidentType || '').toUpperCase();
-        let equipmentScore = heroGear.has('FIRST_AID_KIT') ? 70 : 40;
-        if (incTypeUpper.includes('CARDIAC') && heroGear.has('PORTABLE_AED')) equipmentScore = 100;
+        let equipmentScore =
+          heroGear.has('FIRST_AID_KIT') || heroGear.has('POCKET_MASK') || heroGear.has('TOURNIQUET')
+            ? 75
+            : 40;
+        if ((incTypeUpper.includes('CARDIAC') || incTypeUpper.includes('ARREST')) && heroGear.has('PORTABLE_AED')) {
+          equipmentScore = 100;
+        }
         if (
           (incTypeUpper.includes('TRAUMA') || incTypeUpper.includes('BLEED') || incTypeUpper.includes('ACCIDENT')) &&
           heroGear.has('TOURNIQUET')
@@ -1050,17 +1073,25 @@ class RadarService {
         }
 
         const rescuesScore = Math.min(100, Number(item.rescuesCount || 0) * 10);
+        const rankBonusMap = { COMMANDER: 6, PLATINUM: 4, GOLD: 3, SILVER: 1, BRONZE: 0, PROBATION: 0 };
+        const rankBonus = rankBonusMap[String(item.heroRank || 'BRONZE').toUpperCase()] || 0;
+        const strikePenalty = Math.min(18, Math.max(0, Number(item.heroStrikes || 0)) * 3);
 
         const baseDispatchScore = Math.min(
           100,
-          Math.round(
-            distScore * 0.35 +
-              skillMatchScore * 0.28 +
-              trustScore * 0.14 +
-              batteryScore * 0.08 +
-              equipmentScore * 0.10 +
-              rescuesScore * 0.05 +
-              professionBonus * 0.4,
+          Math.max(
+            0,
+            Math.round(
+              distScore * 0.35 +
+                skillMatchScore * 0.28 +
+                trustScore * 0.14 +
+                batteryScore * 0.08 +
+                equipmentScore * 0.10 +
+                rescuesScore * 0.05 +
+                professionBonus * 0.4 +
+                rankBonus -
+                strikePenalty,
+            ),
           ),
         );
 
@@ -1087,6 +1118,14 @@ class RadarService {
           100,
           Math.round(baseDispatchScore * 0.65 + mlDispatch.mlDispatchScore * 0.35),
         );
+        const estimatedEtaMinutes = Math.max(1, Math.round(Number(mlDispatch.predictedEtaMin || 2)));
+        const matchReasons = [];
+        matchReasons.push(distanceKm < 1 ? `Gần ${Math.round(distanceKm * 1000)}m` : `Cách ${distanceKm.toFixed(1)} km`);
+        if (heroGear.has('PORTABLE_AED')) matchReasons.push('Có máy AED');
+        else if (heroGear.has('TOURNIQUET')) matchReasons.push('Có Garô IFAK');
+        else if (heroGear.has('FIRST_AID_KIT')) matchReasons.push('Có Túi sơ cứu');
+        if (rankBonus >= 3) matchReasons.push(`Hạng ${String(item.heroRank).toUpperCase()}`);
+        else if (trustScore >= 90) matchReasons.push(`Uy tín ${Math.round(trustScore)}/100`);
 
         return {
           ...sanitizeCrossPartyUser(item),
@@ -1095,9 +1134,12 @@ class RadarService {
           dispatchScore,
           baseDispatchScore,
           predictedEtaMin: mlDispatch.predictedEtaMin,
+          estimatedEtaMinutes,
           acceptProbability: mlDispatch.acceptProbability,
           mlDispatchScore: mlDispatch.mlDispatchScore,
           dispatchReasonVi: mlDispatch.dispatchReasonVi,
+          matchReasons: matchReasons.slice(0, 3),
+          recommendedGear: recommendGearForIncident(options.incidentType),
           skillMatchScore,
           equipmentScore,
           professionBonus,
@@ -1108,7 +1150,7 @@ class RadarService {
           heroTier: currentTier,
           heroSkills: actualSkills,
           heroVehicleType: vehicle,
-          heroEquipment: Array.from(heroGear),
+          heroEquipment: normalizedGearList,
           isBusy: false,
         };
       })
@@ -2349,10 +2391,14 @@ class RadarService {
       this.triggerProximityBeacon(incidentId, volunteerId).catch(() => null);
     }
 
-    // Tự động chuyển ON_SCENE 1 lần duy nhất khi khoảng cách <= 25 mét (không spam HERO_ARRIVED mỗi ping)
+    // Nhóm 67: Tự động chuyển ON_SCENE 1 lần duy nhất khi khoảng cách <= 50 mét
+    // (kèm chốt chống GPS trạm phát sóng nhiễu: bỏ qua nếu accuracyMeters > 65m)
+    const gpsAccMeters = Number(options.accuracyMeters ?? options.accuracy);
+    const isAccuracyAcceptableForAutoArrive = !Number.isFinite(gpsAccMeters) || gpsAccMeters <= 65;
     let justArrived = false;
     if (
-      distanceMeters <= 25 &&
+      distanceMeters <= 50 &&
+      isAccuracyAcceptableForAutoArrive &&
       (incident.status === 'ACCEPTED' || incident.status === 'EN_ROUTE')
     ) {
       incident.status = 'ON_SCENE';
@@ -2360,8 +2406,13 @@ class RadarService {
       RescueIncident.appendHashedAudit(incident, {
         action: 'HERO_ON_SCENE',
         actorId: volunteerId,
-        details: `Hiệp sĩ đã tiếp cận trong phạm vi ${distanceMeters}m`,
-        metadata: { distanceMeters, speedKmh: safeSpeedKmh },
+        details: `Hiệp sĩ đã tiếp cận trong phạm vi ${distanceMeters}m (Auto-Arrival <= 50m)`,
+        metadata: {
+          distanceMeters,
+          speedKmh: safeSpeedKmh,
+          autoArrivalThresholdMeters: 50,
+          ...(Number.isFinite(gpsAccMeters) ? { accuracyMeters: gpsAccMeters } : {}),
+        },
       });
     }
 
@@ -2426,6 +2477,24 @@ class RadarService {
         }
       }
     }
+
+    // Nhóm 67: Đồng bộ khoảng cách & ETA trực tiếp lên cổ tay Hiệp sĩ (Galaxy Watch 5)
+    try {
+      const watchRoutes = require('../routes/watchRoutes');
+      void watchRoutes.enqueueCommandForUser(
+        String(volunteerId),
+        'HERO_MISSION_SYNC',
+        {
+          incidentId: String(incidentId),
+          status: incident.status,
+          distanceMeters,
+          etaMinutes: Math.max(1, Math.ceil(etaSeconds / 60)),
+          address: incident.approxAddress || 'Đang tới hiện trường',
+          justArrived,
+        },
+        { issuedBy: 'HeroTelemetry', replaceKey: `HERO_MISSION_${incidentId}`, ttlMs: 30000 },
+      );
+    } catch (_) {}
 
     return {
       status: incident.status,
@@ -4508,4 +4577,50 @@ class RadarService {
   }
 }
 
-module.exports = new RadarService();
+/**
+ * Nhóm 67: Chuẩn hóa mã trang bị cứu hộ giữa Flutter Mobile & Backend Dispatch.
+ */
+function normalizeHeroEquipment(gearList) {
+  if (!Array.isArray(gearList)) return [];
+  const normalized = new Set();
+  for (const raw of gearList) {
+    const code = String(raw || '').trim().toUpperCase();
+    if (!code) continue;
+    if (code === 'AED_PORTABLE' || code === 'PORTABLE_AED' || code === 'AED') {
+      normalized.add('PORTABLE_AED');
+    } else if (code === 'IFAK_TOURNIQUET' || code === 'TOURNIQUET' || code === 'IFAK') {
+      normalized.add('TOURNIQUET');
+    } else if (code === 'FIRST_AID_KIT' || code === 'FIRST_AID' || code === 'TRAUMA_KIT') {
+      normalized.add('FIRST_AID_KIT');
+    } else if (code === 'POCKET_MASK' || code === 'CPR_MASK') {
+      normalized.add('POCKET_MASK');
+    } else if (code === 'GLOVES_NITRILE' || code === 'GLOVES') {
+      normalized.add('GLOVES_NITRILE');
+    } else {
+      normalized.add(code);
+    }
+  }
+  return Array.from(normalized);
+}
+
+/**
+ * Nhóm 67: Gợi ý trang bị cần mang theo tình huống (Tầng 1 — tuyệt đối không chứa PII nạn nhân).
+ */
+function recommendGearForIncident(incidentType = '') {
+  const upper = String(incidentType || '').toUpperCase();
+  if (upper.includes('CARDIAC') || upper.includes('ARREST') || upper.includes('CPR')) {
+    return ['Máy sốc tim AED', 'Mặt nạ thổi ngạt CPR', 'Găng tay y tế'];
+  }
+  if (upper.includes('TRAUMA') || upper.includes('BLEED') || upper.includes('ACCIDENT') || upper.includes('HEMORRHAGE')) {
+    return ['Garô cầm máu IFAK', 'Băng gạc vô trùng', 'Găng tay y tế'];
+  }
+  if (upper.includes('STROKE') || upper.includes('COMA') || upper.includes('FAINT')) {
+    return ['Bộ kiểm tra BE-FAST', 'Mặt nạ thổi ngạt CPR', 'Đèn pin kiểm tra đồng tử'];
+  }
+  return ['Túi sơ cứu cơ bản', 'Găng tay y tế', 'Còi & đèn pin 3S'];
+}
+
+const radarServiceInstance = new RadarService();
+radarServiceInstance.normalizeHeroEquipment = normalizeHeroEquipment;
+radarServiceInstance.recommendGearForIncident = recommendGearForIncident;
+module.exports = radarServiceInstance;

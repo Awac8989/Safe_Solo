@@ -27,6 +27,7 @@ router.post('/evaluations/peer', auth, (req, res, next) =>
   controller.submitPeerEndorsement(req, res, next),
 );
 router.get('/profile/me', auth, (req, res, next) => controller.getMyProfile(req, res, next));
+router.get('/leaderboard', auth, (req, res, next) => controller.getLeaderboard(req, res, next));
 router.post('/certificates/issue', auth, (req, res, next) =>
   controller.issueMyCertificate(req, res, next),
 );

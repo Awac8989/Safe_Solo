@@ -12,16 +12,28 @@ import '../../../services/watch_sync_manager.dart';
 /// ============================================================================
 
 class HeroReputationAndCertificateSheet extends StatefulWidget {
-  const HeroReputationAndCertificateSheet({super.key, this.initialProfile});
+  const HeroReputationAndCertificateSheet({
+    super.key,
+    this.initialProfile,
+    this.initialLeaderboard,
+  });
 
   final Map<String, dynamic>? initialProfile;
+  final Map<String, dynamic>? initialLeaderboard;
 
-  static Future<void> show(BuildContext context, {Map<String, dynamic>? initialProfile}) {
+  static Future<void> show(
+    BuildContext context, {
+    Map<String, dynamic>? initialProfile,
+    Map<String, dynamic>? initialLeaderboard,
+  }) {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => HeroReputationAndCertificateSheet(initialProfile: initialProfile),
+      builder: (_) => HeroReputationAndCertificateSheet(
+        initialProfile: initialProfile,
+        initialLeaderboard: initialLeaderboard,
+      ),
     );
   }
 
@@ -32,15 +44,33 @@ class HeroReputationAndCertificateSheet extends StatefulWidget {
 
 class _HeroReputationAndCertificateSheetState extends State<HeroReputationAndCertificateSheet> {
   Map<String, dynamic>? _profile;
+  Map<String, dynamic>? _leaderboardData;
+  int _activeTab = 0; // 0: Hồ sơ & Huy hiệu, 1: Bảng xếp hạng
   bool _loading = false;
+  bool _loadingLeaderboard = false;
   bool _issuingCert = false;
 
   @override
   void initState() {
     super.initState();
     _profile = widget.initialProfile;
+    _leaderboardData = widget.initialLeaderboard;
     if (_profile == null && !WatchSyncManager.kIsTesting) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    }
+  }
+
+  Future<void> _loadLeaderboard() async {
+    if (_loadingLeaderboard || WatchSyncManager.kIsTesting) return;
+    final userId = context.read<AppProvider>().user?.id ?? '';
+    if (userId.isEmpty) return;
+    setState(() => _loadingLeaderboard = true);
+    try {
+      final data = await ApiService.instance.getHeroLeaderboard(userId: userId, limit: 20);
+      if (mounted) setState(() => _leaderboardData = data);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingLeaderboard = false);
     }
   }
 
@@ -164,6 +194,69 @@ class _HeroReputationAndCertificateSheetState extends State<HeroReputationAndCer
                 child: Center(child: CircularProgressIndicator()),
               )
             else ...[
+              // Nhóm 67: Bộ chuyển 2 Tab (Hồ sơ & Huy hiệu | Bảng xếp hạng)
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 44,
+                      child: OutlinedButton.icon(
+                        key: const Key('hero_tab_profile'),
+                        onPressed: () => setState(() => _activeTab = 0),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: _activeTab == 0
+                              ? const Color(0xFF0EA5E9).withValues(alpha: isDark ? 0.25 : 0.14)
+                              : cardBg,
+                          foregroundColor: _activeTab == 0
+                              ? (isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1))
+                              : muted,
+                          side: BorderSide(
+                            color: _activeTab == 0 ? const Color(0xFF0EA5E9) : border,
+                            width: _activeTab == 0 ? 1.6 : 1,
+                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.badge_rounded, size: 17),
+                        label: const Text('Hồ sơ & Huy hiệu', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SizedBox(
+                      height: 44,
+                      child: OutlinedButton.icon(
+                        key: const Key('hero_tab_leaderboard'),
+                        onPressed: () {
+                          setState(() => _activeTab = 1);
+                          if (_leaderboardData == null) {
+                            _loadLeaderboard();
+                          }
+                        },
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: _activeTab == 1
+                              ? const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.25 : 0.14)
+                              : cardBg,
+                          foregroundColor: _activeTab == 1
+                              ? (isDark ? const Color(0xFFFDE68A) : const Color(0xFFB45309))
+                              : muted,
+                          side: BorderSide(
+                            color: _activeTab == 1 ? const Color(0xFFF59E0B) : border,
+                            width: _activeTab == 1 ? 1.6 : 1,
+                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.leaderboard_rounded, size: 17),
+                        label: const Text('Bảng xếp hạng', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_activeTab == 1) ...[
+                _buildLeaderboardTab(isDark: isDark, fg: fg, muted: muted, cardBg: cardBg, border: border),
+              ] else ...[
               // Rank & KPI Card
               Container(
                 padding: const EdgeInsets.all(14),
@@ -214,6 +307,9 @@ class _HeroReputationAndCertificateSheetState extends State<HeroReputationAndCer
                   ],
                 ),
               ),
+              const SizedBox(height: 14),
+              // Nhóm 67: Thẻ tiến trình thăng hạng kế tiếp
+              _buildNextRankProgressCard(p, isDark: isDark, fg: fg, muted: muted, cardBg: cardBg, border: border),
               const SizedBox(height: 14),
               // 8 Evidence-Backed Badges
               Text(
@@ -387,9 +483,220 @@ class _HeroReputationAndCertificateSheetState extends State<HeroReputationAndCer
                   ),
               ],
             ],
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildNextRankProgressCard(
+    Map<String, dynamic> profile, {
+    required bool isDark,
+    required Color fg,
+    required Color muted,
+    required Color cardBg,
+    required Color border,
+  }) {
+    final raw = profile['nextRankProgress'] is Map
+        ? Map<String, dynamic>.from(profile['nextRankProgress'] as Map)
+        : null;
+    final currentRank = (raw?['currentRank'] ?? profile['heroRank'] ?? 'BRONZE').toString();
+    final nextRank = raw?['nextRank']?.toString();
+    final nextRankTitle = (raw?['nextRankTitle'] ?? (nextRank ?? 'Hạng kế tiếp')).toString();
+    final pct = ((raw?['overallProgressPct'] as num?)?.toInt() ?? 0).clamp(0, 100);
+    final isMax = raw?['isMaxRank'] == true;
+    final hints = (raw?['remainingHints'] as List? ?? const [])
+        .map((e) => e.toString())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    return Container(
+      key: const Key('hero_next_rank_progress_card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.trending_up_rounded, color: Color(0xFF10B981), size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  isMax
+                      ? 'Cấp bậc cao nhất ($currentRank)'
+                      : 'Tiến trình thăng hạng: $currentRank → ${nextRank ?? nextRankTitle}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: fg, fontSize: 13, fontWeight: FontWeight.w800),
+                ),
+              ),
+              Text(
+                '$pct%',
+                style: const TextStyle(
+                  color: Color(0xFF10B981),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w900,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: pct / 100.0,
+              minHeight: 7,
+              backgroundColor: isDark ? Colors.white12 : const Color(0xFFE2E8F0),
+              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF10B981)),
+            ),
+          ),
+          if (hints.isNotEmpty) ...[
+            const SizedBox(height: 7),
+            Text(
+              hints.take(2).join(' · '),
+              style: TextStyle(color: muted, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLeaderboardTab({
+    required bool isDark,
+    required Color fg,
+    required Color muted,
+    required Color cardBg,
+    required Color border,
+  }) {
+    if (_loadingLeaderboard) {
+      return const Padding(
+        padding: EdgeInsets.all(24),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    final items = (_leaderboardData?['leaderboard'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    if (items.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: border),
+        ),
+        child: Column(
+          children: [
+            Icon(Icons.emoji_events_outlined, size: 32, color: muted),
+            const SizedBox(height: 8),
+            Text(
+              'Chưa có dữ liệu bảng xếp hạng Hiệp sĩ.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w700),
+            ),
+          ],
+        ),
+      );
+    }
+
+    String medalFor(int pos) {
+      if (pos == 1) return '🥇';
+      if (pos == 2) return '🥈';
+      if (pos == 3) return '🥉';
+      return '#$pos';
+    }
+
+    return Column(
+      key: const Key('hero_leaderboard_list'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final entry in items)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: ((entry['rankPosition'] as num?)?.toInt() ?? 99) <= 3
+                    ? const Color(0xFFF59E0B).withValues(alpha: 0.65)
+                    : border,
+              ),
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 34,
+                  child: Text(
+                    medalFor((entry['rankPosition'] as num?)?.toInt() ?? 0),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        (entry['displayName'] ?? 'Hiệp sĩ SafeSolo').toString(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${entry['heroRank'] ?? 'BRONZE'} · ${entry['rescuesCount'] ?? 0} ca · 360° ${entry['avgScore360'] ?? 0}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: muted, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      '${entry['meritPoints'] ?? 0}M',
+                      style: const TextStyle(
+                        color: Color(0xFF0EA5E9),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w900,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    Text(
+                      entry['isOnlineForRescue'] == true ? '● Trực chiến' : 'Ngoại tuyến',
+                      style: TextStyle(
+                        color: entry['isOnlineForRescue'] == true
+                            ? const Color(0xFF10B981)
+                            : muted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 

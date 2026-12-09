@@ -38,6 +38,16 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
   @override
   void initState() {
     super.initState();
+    final exp = DateTime.tryParse('${widget.dispatch['expiresAt'] ?? ''}');
+    if (exp != null) {
+      final diffSec = exp.difference(DateTime.now()).inSeconds;
+      if (diffSec >= 5 && diffSec <= 45) {
+        _secondsLeft = diffSec;
+      }
+    }
+    try {
+      HapticFeedback.heavyImpact();
+    } catch (_) {}
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -68,6 +78,9 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
     final ambushScore = (widget.dispatch['ambushRiskScore'] as num?)?.toInt() ?? 0;
     final isAmbushWarning = ambushScore >= 60 || widget.dispatch['isBuddyDispatchRequired'] == true;
     final aiCue = widget.dispatch['aiCue']?.toString();
+    final etaMin = (widget.dispatch['estimatedEtaMinutes'] as num?)?.round();
+    final rawGear = widget.dispatch['recommendedGear'];
+    final firstGear = rawGear is List && rawGear.isNotEmpty ? rawGear.first.toString() : null;
 
     return Container(
       key: const Key('watch_hero_dispatch_overlay'),
@@ -99,6 +112,7 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
                         color: const Color(0xFFFDE047),
                         fontSize: isCompact ? 9.5 : 11,
                         fontWeight: FontWeight.w900,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ),
@@ -131,13 +145,27 @@ class _WatchHeroDispatchOverlayState extends State<WatchHeroDispatchOverlay> {
                 ),
               ),
               Text(
-                '${distKm != null ? '${distKm.toStringAsFixed(1)} km · ' : ''}$role',
+                '${distKm != null ? '${distKm.toStringAsFixed(1)} km · ' : ''}${etaMin != null && etaMin > 0 ? '~${etaMin}p · ' : ''}$role',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: const Color(0xFF7DD3FC),
                   fontSize: isCompact ? 10.5 : 11.5,
                   fontWeight: FontWeight.w700,
                 ),
               ),
+              if (firstGear != null && firstGear.isNotEmpty)
+                Text(
+                  'Mang: $firstGear',
+                  key: const Key('watch_hero_gear_hint'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: const Color(0xFF6EE7B7),
+                    fontSize: isCompact ? 9.5 : 10.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               Text(
                 address,
                 textAlign: TextAlign.center,
@@ -339,6 +367,9 @@ class WatchContextMissionTile extends StatelessWidget {
     final status = mission['status']?.toString().toUpperCase() ?? 'EN_ROUTE';
     final address = mission['address']?.toString() ?? 'Đang tới hiện trường';
     final handshake = mission['handshakeCode']?.toString();
+    final distanceM = (mission['distanceMeters'] as num?)?.round();
+    final etaMin = (mission['etaMinutes'] as num?)?.round();
+    final inAutoArriveZone = distanceM != null && distanceM <= 50;
 
     return Container(
       width: double.infinity,
@@ -376,6 +407,32 @@ class WatchContextMissionTile extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(color: Colors.white, fontSize: 11),
           ),
+          if (distanceM != null)
+            Container(
+              key: const Key('watch_hero_distance_eta_pill'),
+              margin: const EdgeInsets.only(top: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: inAutoArriveZone ? const Color(0xFF065F46) : const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: inAutoArriveZone ? const Color(0xFF34D399) : const Color(0xFF38BDF8),
+                ),
+              ),
+              child: Text(
+                inAutoArriveZone
+                    ? '✓ Trong vùng ≤50m (${distanceM}m)'
+                    : '${distanceM}m${etaMin != null && etaMin > 0 ? ' · ~${etaMin}p' : ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: inAutoArriveZone ? const Color(0xFFA7F3D0) : const Color(0xFFBAE6FD),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
           if (handshake != null && handshake.isNotEmpty)
             Text(
               'Mã khớp: $handshake',

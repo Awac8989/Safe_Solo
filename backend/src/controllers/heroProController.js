@@ -18,6 +18,7 @@ const {
   issueCivicMeritCertificate,
   verifyCivicMeritCertificate,
   getHeroProProfile,
+  getHeroLeaderboard,
 } = require('../services/heroEvaluationRewardService');
 const {
   generateMissionBriefing,
@@ -278,6 +279,21 @@ class HeroProController {
     try {
       const heroId = req.user?.id || req.user?._id;
       const data = await getHeroProProfile(heroId);
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // GET /api/hero-pro/leaderboard
+  async getLeaderboard(req, res, next) {
+    try {
+      const requesterId = req.user?.id || req.user?._id || null;
+      const data = await getHeroLeaderboard({
+        limit: req.query?.limit,
+        track: req.query?.track,
+        requesterId,
+      });
       res.status(200).json({ success: true, data });
     } catch (error) {
       next(error);

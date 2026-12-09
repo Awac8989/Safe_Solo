@@ -2747,6 +2747,27 @@ class ApiService {
     return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
   }
 
+  /// Nhóm 67: Lấy Bảng xếp hạng Hiệp sĩ thực chứng (Zero PII) kèm thứ hạng hiện tại của bản thân
+  Future<Map<String, dynamic>> getHeroLeaderboard({
+    required String userId,
+    int limit = 20,
+    String? track,
+    String? token,
+  }) async {
+    final q = <String, String>{
+      'limit': '$limit',
+      if (track != null && track.trim().isNotEmpty && track.toUpperCase() != 'ALL')
+        'track': track.trim().toUpperCase(),
+    };
+    final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/leaderboard')
+        .replace(queryParameters: q);
+    final resp = await _safeRequest(
+      _client.get(uri, headers: _heroProHeaders(userId: userId, token: token)),
+    );
+    _throwIfFailed(resp);
+    return (jsonDecode(resp.body) as Map<String, dynamic>)['data'] as Map<String, dynamic>? ?? {};
+  }
+
   Future<Map<String, dynamic>> issueMyCivicMeritCertificate({required String userId, String? token}) async {
     final uri = Uri.parse('${AppConstants.backendBaseUrl}/hero-pro/certificates/issue');
     final resp = await _safeRequest(

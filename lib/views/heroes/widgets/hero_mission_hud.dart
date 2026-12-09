@@ -52,6 +52,8 @@ class HeroMissionHud extends StatefulWidget {
   final bool initialBreakGlassUnlocked;
   final List<Map<String, dynamic>> teamResponders;
   final String? aedNavigationUrl;
+  final int? victimHeartRate;
+  final int? victimSpO2;
   final VoidCallback? onOpenClaimSheet;
   final VoidCallback? onOpenWarRoomChat;
   final VoidCallback onMissionEnded;
@@ -83,6 +85,8 @@ class HeroMissionHud extends StatefulWidget {
     this.initialBreakGlassUnlocked = false,
     this.teamResponders = const [],
     this.aedNavigationUrl,
+    this.victimHeartRate,
+    this.victimSpO2,
     this.onOpenClaimSheet,
     this.onOpenWarRoomChat,
     required this.onMissionEnded,
@@ -588,6 +592,118 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
     }
   }
 
+  Future<void> _openQuickSbar115Sheet() async {
+    Map<String, dynamic>? sbar;
+    if (!WatchSyncManager.kIsTesting && widget.incidentId.isNotEmpty) {
+      try {
+        sbar = await ApiService.instance.fetchIncidentSbarBrief(widget.incidentId, audience: '115');
+      } catch (_) {
+        sbar = null;
+      }
+    }
+    if (!mounted) return;
+    final vitalsStr = [
+      if (widget.victimHeartRate != null && widget.victimHeartRate! > 0) '${widget.victimHeartRate} BPM',
+      if (widget.victimSpO2 != null && widget.victimSpO2! > 0) 'SpO₂ ${widget.victimSpO2}%',
+    ].join(' · ');
+    final fallbackScript =
+        '[SBAR 115] S: ${widget.victimName} (${widget.emergencyType}) tại ${widget.address}. '
+        'B: Nhóm máu ${widget.bloodType}; Dị ứng: ${widget.allergies.isNotEmpty ? widget.allergies.join(', ') : 'Chưa ghi nhận'}; '
+        'Bệnh nền: ${widget.chronicConditions.isNotEmpty ? widget.chronicConditions.join(', ') : 'Chưa ghi nhận'}. '
+        '${vitalsStr.isNotEmpty ? 'A: Sinh hiệu $vitalsStr. ' : ''}'
+        '${widget.medicalNotes.isNotEmpty ? 'Ghi chú: ${widget.medicalNotes}' : ''}';
+    final displayText = (sbar?['radioScript30s']?.toString().trim().isNotEmpty == true)
+        ? sbar!['radioScript30s'].toString().trim()
+        : fallbackScript.trim();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.assignment_rounded, color: Color(0xFFFBBF24)),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'PHIẾU BÀN GIAO SBAR 115',
+                      style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                key: const Key('hero_hud_sbar_content'),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: SelectableText(
+                  displayText,
+                  style: const TextStyle(color: Colors.white, fontSize: 13.5, height: 1.5),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 46,
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: displayText));
+                          TopToast.show(context, message: 'Đã sao chép phiếu SBAR 115');
+                        },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white38),
+                        ),
+                        icon: const Icon(Icons.copy_rounded, size: 18),
+                        label: const Text('Sao chép'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SizedBox(
+                      height: 46,
+                      child: ElevatedButton.icon(
+                        onPressed: () => _callNumber('115'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFDC2626),
+                          foregroundColor: Colors.white,
+                        ),
+                        icon: const Icon(Icons.call_rounded, size: 18),
+                        label: const Text('Gọi 115'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final phases = const ['1. Di chuyển', '2. 3S & Mã', '3. Sơ cứu', '4. Giao 115', '5. Debrief'];
@@ -603,45 +719,133 @@ class _HeroMissionHudState extends State<HeroMissionHud> {
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: AppColors.primary.withValues(alpha: 0.45)),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _roleLabel(),
-                      style: const TextStyle(color: Color(0xFF34D399), fontSize: 11, fontWeight: FontWeight.w800),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _roleLabel(),
+                          style: const TextStyle(color: Color(0xFF34D399), fontSize: 11.5, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${widget.victimName} · ${widget.emergencyType}',
+                          style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.distanceMeters != null
+                              ? 'Cách ${widget.distanceMeters!.round()}m · ${widget.address}'
+                              : widget.address,
+                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${widget.victimName} · ${widget.emergencyType}',
-                      style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      widget.distanceMeters != null
-                          ? 'Cách ${widget.distanceMeters!.round()}m · ${widget.address}'
-                          : widget.address,
-                      style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    child: Text(
+                      'T+${_formatElapsed(widget.elapsedSeconds)}',
+                      style: const TextStyle(
+                        color: Color(0xFFFCA5A5),
+                        fontWeight: FontWeight.w900,
+                        fontFamily: 'monospace',
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEF4444).withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'T+${_formatElapsed(widget.elapsedSeconds)}',
-                  style: const TextStyle(color: Color(0xFFFCA5A5), fontWeight: FontWeight.w900, fontFamily: 'monospace'),
-                ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (widget.victimHeartRate != null && widget.victimHeartRate! > 0)
+                    Container(
+                      key: const Key('hero_hud_victim_hr_chip'),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE11D48).withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0xFFFB7185).withValues(alpha: 0.5)),
+                      ),
+                      child: Text(
+                        '♥ ${widget.victimHeartRate} BPM',
+                        style: const TextStyle(
+                          color: Color(0xFFFECDD3),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  if (widget.victimSpO2 != null && widget.victimSpO2! > 0)
+                    Container(
+                      key: const Key('hero_hud_victim_spo2_chip'),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0284C7).withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.5)),
+                      ),
+                      child: Text(
+                        'SpO₂ ${widget.victimSpO2}%',
+                        style: const TextStyle(
+                          color: Color(0xFFBAE6FD),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  if (widget.distanceMeters != null && widget.distanceMeters! <= 50)
+                    Container(
+                      key: const Key('hero_hud_auto_arrival_chip'),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF059669).withValues(alpha: 0.24),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0xFF34D399)),
+                      ),
+                      child: const Text(
+                        '✓ Vùng tiếp cận ≤ 50m',
+                        style: TextStyle(color: Color(0xFFA7F3D0), fontSize: 12, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  SizedBox(
+                    height: 36,
+                    child: OutlinedButton.icon(
+                      key: const Key('hero_hud_quick_sbar_btn'),
+                      onPressed: _openQuickSbar115Sheet,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFFDE68A),
+                        side: const BorderSide(color: Color(0xFFFBBF24)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      icon: const Icon(Icons.assignment_rounded, size: 15),
+                      label: const Text(
+                        'SBAR 115',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

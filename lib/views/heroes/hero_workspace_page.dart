@@ -244,6 +244,15 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
     if (!mounted) return;
     if (eventName == 'HERO_DISPATCH_REQUEST' || eventName == 'INCIDENT_RING_EXPANDED') {
       unawaited(_fetchNearbyIncidents());
+    } else if (eventName == 'HERO_ARRIVED') {
+      final incId = '${data['incidentId'] ?? ''}';
+      if (_activeMission != null && (incId.isEmpty || _activeMission!.id == incId)) {
+        TopToast.show(
+          context,
+          message: '✓ Tự động xác nhận đã tiếp cận hiện trường (≤ 50m)!',
+          icon: Icons.where_to_vote_rounded,
+        );
+      }
     } else if (eventName == 'RADAR_INCIDENT_RESOLVED' ||
         eventName == 'HERO_MISSION_CANCELLED_TIMEOUT' ||
         eventName == 'HERO_REPLACED_BY_VICTIM') {
@@ -285,6 +294,16 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
         ? Map<String, dynamic>.from((packet['microLocation'] ?? inc['microLocation']) as Map)
         : const <String, dynamic>{};
 
+    final vitalsSrc = inc['vitalsSnapshot'] is Map
+        ? Map<String, dynamic>.from(inc['vitalsSnapshot'] as Map)
+        : (packet['vitals'] is Map
+            ? Map<String, dynamic>.from(packet['vitals'] as Map)
+            : (victim['lastVitals'] is Map
+                ? Map<String, dynamic>.from(victim['lastVitals'] as Map)
+                : const <String, dynamic>{}));
+    final parsedHr = int.tryParse('${vitalsSrc['heartRate'] ?? inc['heartRate'] ?? 0}') ?? 0;
+    final parsedSpo2 = int.tryParse('${vitalsSrc['spO2'] ?? vitalsSrc['spo2'] ?? inc['spO2'] ?? 0}') ?? 0;
+
     final item = HeroIncidentItem(
       id: (inc['id'] ?? inc['_id'] ?? '').toString(),
       victimName: (victim['fullName'] ?? inc['victimName'] ?? 'Nạn nhân SafeSolo').toString(),
@@ -292,8 +311,8 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       emergencyType: (inc['incidentType'] ?? 'Cấp cứu SOS').toString(),
       address: (inc['approxAddress'] ?? 'Đang cập nhật địa chỉ').toString(),
       distanceMeters: (resp['distanceMeters'] as num?)?.toDouble() ?? 0,
-      heartRateBpm: 0,
-      spO2Percent: 0,
+      heartRateBpm: parsedHr,
+      spO2Percent: parsedSpo2,
       triggerTime: 'Vừa nhận ca',
       severity: (inc['severityLevel'] ?? 'P1_CRITICAL').toString(),
       notes: (med['emergencyNotes'] ?? '').toString(),
@@ -1649,6 +1668,8 @@ class _HeroWorkspacePageState extends State<HeroWorkspacePage> with SingleTicker
       distanceMeters: m.distanceMeters,
       elapsedSeconds: _activeCallSeconds,
       responderRole: _activeResponderRole,
+      victimHeartRate: m.heartRateBpm > 0 ? m.heartRateBpm : null,
+      victimSpO2: m.spO2Percent > 0 ? m.spO2Percent : null,
       bloodType: (med['bloodType'] ?? 'Chưa cập nhật').toString(),
       allergies: med['allergies'] is List
           ? List<String>.from((med['allergies'] as List).map((e) => e.toString()))

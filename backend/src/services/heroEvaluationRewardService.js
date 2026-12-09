@@ -700,6 +700,10 @@ async function getHeroProProfile(heroId) {
   }));
 
   const escrowPendingCount = ledgers.filter((l) => l.status === 'ESCROW_PENDING_AUDIT').length;
+  const nextRankProgress = computeNextRankProgress({
+    ...hero,
+    heroRank: currentRankCode,
+  });
 
   return {
     heroId: hero._id,
@@ -710,6 +714,7 @@ async function getHeroProProfile(heroId) {
     heroRank: currentRankCode,
     heroRankTitle: currentRank.title,
     nextRank,
+    nextRankProgress,
     probationMissionsRemaining: Number(hero.probationMissionsRemaining || 0),
     rescuesCount: Number(hero.rescuesCount || 0),
     trustScore: Number(hero.trustScore || 0),
@@ -811,6 +816,168 @@ async function resolveEscrowAudit(ledgerId, action, adminId, note = '') {
   return ledger.toObject();
 }
 
+/**
+ * Nhóm 67: Tính tiến trình thăng hạng Hiệp sĩ kế tiếp (0-100%) dựa trên
+ * số ca cứu hộ, điểm Merit và điểm năng lực 360° thực tế.
+ */
+function computeNextRankProgress(heroDoc = {}) {
+  const rankCodeRaw = String(heroDoc?.heroRank || '').toUpperCase();
+  const currentCode =
+    rankCodeRaw && rankCodeRaw !== 'NONE'
+      ? rankCodeRaw
+      : heroDoc?.isKycVerified
+        ? 'BRONZE'
+        : 'PROBATION';
+  const currentIdx = HERO_RANKS.findIndex((r) => r.code === currentCode);
+  const safeIdx = currentIdx >= 0 ? currentIdx : 0;
+  const currentRank = HERO_RANKS[safeIdx] || HERO_RANKS[0];
+  const nextRank = HERO_RANKS[safeIdx + 1] || null;
+
+  const rescuesDone = Math.max(0, Number(heroDoc?.rescuesCount || 0));
+  const meritDone = Math.max(0, Number(heroDoc?.heroMeritPoints || 0));
+  const avg360Done = Math.max(0, Number(heroDoc?.heroCompetencyAvg || 0));
+
+  if (!nextRank) {
+    return {
+      currentRank: currentRank.code,
+      currentRankTitle: currentRank.title,
+      nextRank: null,
+      nextRankTitle: 'Đã đạt cấp bậc cao nhất',
+      rescuesDone,
+      rescuesTarget: rescuesDone,
+      meritDone,
+      meritTarget: meritDone,
+      avg360Done,
+      avg360Target: 92,
+      overallProgressPct: 100,
+      isMaxRank: true,
+      remainingHints: ['Bạn đã đạt cấp bậc Chỉ huy Hiệp sĩ (COMMANDER)!'],
+    };
+  }
+
+  const targetsByRank = {
+    BRONZE: { rescues: 1, merit: 50, avg360: 70 },
+    SILVER: { rescues: 5, merit: 180, avg360: 82 },
+    GOLD: { rescues: 15, merit: 550, avg360: 88 },
+    PLATINUM: { rescues: 30, merit: 1200, avg360: 92 },
+    COMMANDER: { rescues: 50, merit: 2400, avg360: 94 },
+  };
+  const target = targetsByRank[nextRank.code] || {
+    rescues: Math.max(1, Number(nextRank.minRescues || 5)),
+    merit: Math.max(50, Number(nextRank.minMerit || 180)),
+    avg360: Math.max(70, Number(nextRank.minAvg360 || 80)),
+  };
+
+  const rescuesRatio = Math.min(1, rescuesDone / Math.max(1, target.rescues));
+  const meritRatio = Math.min(1, meritDone / Math.max(1, target.merit));
+  const avg360Ratio = Math.min(1, avg360Done / Math.max(1, target.avg360));
+  const overallProgressPct = Math.round((rescuesRatio * 0.45 + meritRatio * 0.35 + avg360Ratio * 0.2) * 100);
+
+  const remainingHints = [];
+  if (rescuesDone < target.rescues) {
+    remainingHints.push(`Cần thêm ${target.rescues - rescuesDone} ca cứu hộ hợp lệ`);
+  }
+  if (meritDone < target.merit) {
+    remainingHints.push(`Cần thêm ${target.merit - meritDone} điểm Merit`);
+  }
+  if (avg360Done < target.avg360) {
+    remainingHints.push(`Giữ điểm 360° đạt tối thiểu ${target.avg360}/100`);
+  }
+  if (remainingHints.length === 0) {
+    remainingHints.push(`Đủ điều kiện thăng hạng ${nextRank.title}!`);
+  }
+
+  return {
+    currentRank: currentRank.code,
+    currentRankTitle: currentRank.title,
+    nextRank: nextRank.code,
+    nextRankTitle: nextRank.title,
+    rescuesDone,
+    rescuesTarget: target.rescues,
+    meritDone,
+    meritTarget: target.merit,
+    avg360Done,
+    avg360Target: target.avg360,
+    overallProgressPct: Math.min(100, Math.max(0, overallProgressPct)),
+    isMaxRank: false,
+    remainingHints,
+  };
+}
+
+/**
+ * Nhóm 67: Bảng xếp hạng Hiệp sĩ cộng đồng (Zero PII Leak — tuyệt đối không trả SĐT, Email, CCCD, GPS).
+ */
+async function getHeroLeaderboard({ limit = 20, track = null, requesterId = null } = {}) {
+  const safeLimit = Math.min(50, Math.max(1, Number(limit) || 20));
+  const trustService = require('./trustService');
+  const filter = {
+    isHero: true,
+    isKycVerified: true,
+    isActive: { $ne: false },
+  };
+  if (track && String(track).trim() && String(track).toUpperCase() !== 'ALL') {
+    filter.professionCategory = String(track).trim().toUpperCase();
+  }
+
+  const rawHeroes = await User.find(filter)
+    .select(
+      '_id fullName heroRank heroTier professionCategory rescuesCount heroCompetencyAvg heroMeritPoints trustScore heroBadges isOnlineForRescue heroStrikes cmeCredits',
+    )
+    .lean();
+
+  const sorted = (Array.isArray(rawHeroes) ? rawHeroes : [])
+    .slice()
+    .sort((a, b) => {
+      const mDiff = Number(b.heroMeritPoints || 0) - Number(a.heroMeritPoints || 0);
+      if (mDiff !== 0) return mDiff;
+      const cDiff = Number(b.heroCompetencyAvg || 0) - Number(a.heroCompetencyAvg || 0);
+      if (cDiff !== 0) return cDiff;
+      const rDiff = Number(b.rescuesCount || 0) - Number(a.rescuesCount || 0);
+      if (rDiff !== 0) return rDiff;
+      return Number(b.trustScore || 0) - Number(a.trustScore || 0);
+    });
+
+  const formatEntry = (h, index) => {
+    const reliability = trustService.computeHeroReliabilityTier(h);
+    const rankCode = h.heroRank && h.heroRank !== 'NONE' ? h.heroRank : 'BRONZE';
+    const rankMeta = HERO_RANKS.find((r) => r.code === rankCode) || HERO_RANKS[1] || { title: rankCode };
+    return {
+      rankPosition: index + 1,
+      heroId: String(h._id),
+      displayName: String(h.fullName || 'Hiệp sĩ SafeSolo').trim(),
+      heroRank: rankCode,
+      heroRankTitle: rankMeta.title,
+      heroTier: h.heroTier || 'TIER_BLS_FIRST_AID',
+      professionCategory: h.professionCategory || 'COMMUNITY_VOLUNTEER',
+      rescuesCount: Number(h.rescuesCount || 0),
+      avgScore360: Number(h.heroCompetencyAvg || 0),
+      meritPoints: Number(h.heroMeritPoints || 0),
+      cmeCredits: Number(h.cmeCredits || 0),
+      trustScore: reliability.score,
+      reliabilityTier: reliability.tier,
+      reliabilityLabelVi: reliability.labelVi,
+      badgesCount: Array.isArray(h.heroBadges) ? h.heroBadges.length : 0,
+      isOnlineForRescue: Boolean(h.isOnlineForRescue),
+    };
+  };
+
+  const leaderboard = sorted.slice(0, safeLimit).map(formatEntry);
+  let myStanding = null;
+  if (requesterId) {
+    const idx = sorted.findIndex((h) => String(h._id) === String(requesterId));
+    if (idx >= 0) {
+      myStanding = formatEntry(sorted[idx], idx);
+    }
+  }
+
+  return {
+    totalVerifiedHeroes: sorted.length,
+    leaderboard,
+    myStanding,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
 module.exports = {
   computeTelemetrySlaScore,
   computeWeighted360,
@@ -822,6 +989,8 @@ module.exports = {
   issueCivicMeritCertificate,
   verifyCivicMeritCertificate,
   getHeroProProfile,
+  computeNextRankProgress,
+  getHeroLeaderboard,
   listEscrowAuditQueue,
   resolveEscrowAudit,
 };
