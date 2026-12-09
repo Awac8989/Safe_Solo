@@ -1426,6 +1426,7 @@ class ChatService {
 
   async getChatContacts(userId, io = null) {
     const FriendConnection = require('../models/FriendConnection');
+    const friendService = require('./friendService');
     const cleanUserId = String(userId || '').trim();
     const currentUser = await User.findById(cleanUserId).lean().catch(() => null);
     const sensitive = currentUser ? decryptUserSensitivePayload(currentUser) : { emergencyContacts: [] };
@@ -1436,28 +1437,85 @@ class ChatService {
     );
     const onlineSet = this.getOnlineUserIdSet(io);
 
-    // Chỉ hiển thị danh sách BẠN BÈ ĐÃ KẾT BẠN 2 CHIỀU (ACCEPTED) — không trả về người lạ
-    const acceptedConns = await FriendConnection.find({
-      status: 'ACCEPTED',
-      $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
-    }).lean();
+    const [acceptedConns, blockedConns] = await Promise.all([
+      FriendConnection.find({
+        status: 'ACCEPTED',
+        $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
+      }).lean(),
+      FriendConnection.find({
+        status: 'BLOCKED',
+        $or: [{ requesterId: cleanUserId }, { recipientId: cleanUserId }],
+      })
+        .lean()
+        .catch(() => []),
+    ]);
+
+    const blockedSet = new Set(
+      Array.isArray(currentUser?.blockedHeroIds)
+        ? currentUser.blockedHeroIds.map((id) => String(id))
+        : [],
+    );
+    for (const bc of blockedConns || []) {
+      const otherId = String(bc.requesterId === cleanUserId ? bc.recipientId : bc.requesterId);
+      if (otherId) blockedSet.add(otherId);
+    }
+
     const friendMap = new Map();
     const friendIds = [];
-    for (const c of acceptedConns) {
+    for (const c of acceptedConns || []) {
       const otherId = String(c.requesterId === cleanUserId ? c.recipientId : c.requesterId);
-      if (otherId && otherId !== cleanUserId) {
+      if (otherId && otherId !== cleanUserId && !blockedSet.has(otherId)) {
         friendMap.set(otherId, c);
         friendIds.push(otherId);
       }
     }
 
-    if (friendIds.length === 0) {
+    const isCurrentAdmin = Boolean(
+      currentUser && currentUser.isActive !== false && friendService.isAdminRole(currentUser.role),
+    );
+
+    const runSafeUserFind = async (queryObj, { sort = null, limit = null } = {}) => {
+      try {
+        let q = User.find(queryObj);
+        if (sort && q && typeof q.sort === 'function') q = q.sort(sort);
+        if (limit && q && typeof q.limit === 'function') q = q.limit(limit);
+        if (q && typeof q.lean === 'function') return (await q.lean()) || [];
+        return (await q) || [];
+      } catch (_) {
+        return [];
+      }
+    };
+
+    const [friendUsers, rawExtraUsers] = await Promise.all([
+      friendIds.length > 0 ? runSafeUserFind({ _id: { $in: friendIds } }) : Promise.resolve([]),
+      isCurrentAdmin
+        ? runSafeUserFind(
+            { _id: { $ne: cleanUserId }, isActive: { $ne: false } },
+            { sort: { updatedAt: -1 }, limit: 50 },
+          )
+        : runSafeUserFind(
+            { _id: { $ne: cleanUserId }, role: { $in: ['admin', 'superadmin'] }, isActive: { $ne: false } },
+            { limit: 10 },
+          ),
+    ]);
+
+    // Double-filter in JS so both real MongoDB and lightweight unit-test stubs behave identically
+    const extraDirectUsers = (rawExtraUsers || []).filter((u) => {
+      if (!u) return false;
+      const id = String(u._id || u.id || '').trim();
+      if (!id || id === cleanUserId || friendMap.has(id) || blockedSet.has(id)) return false;
+      if (u.isActive === false) return false;
+      if (Array.isArray(u.blockedHeroIds) && u.blockedHeroIds.includes(cleanUserId)) return false;
+      if (!isCurrentAdmin && !friendService.isAdminRole(u.role)) return false;
+      return true;
+    });
+
+    if (friendUsers.length === 0 && extraDirectUsers.length === 0) {
       return [];
     }
 
-    const friendUsers = await User.find({ _id: { $in: friendIds } }).lean();
     const nowMs = Date.now();
-    const contacts = friendUsers.map((u) => {
+    const friendContacts = friendUsers.map((u) => {
       const id = String(u._id);
       const phone = String(u.phoneNumber || '').trim();
       const digits = phone.replace(/\D/g, '');
@@ -1468,6 +1526,7 @@ class ChatService {
       );
       const isEmergencyContact = (digits && emergencyPhones.has(digits)) || relType === 'GUARDIAN_SOS';
       const isSleeping = Boolean(u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > nowMs);
+      const isPeerAdmin = u.isActive !== false && friendService.isAdminRole(u.role);
       return {
         id,
         connectionId: friendConn?._id ? String(friendConn._id) : '',
@@ -1477,12 +1536,17 @@ class ChatService {
         avatar: u.avatar || null,
         role: u.role || 'USER',
         relationshipType: relType,
-        roleLabel: relType === 'GUARDIAN_SOS'
-          ? '🛡️ Bảo hộ SOS'
-          : relType === 'NEIGHBOR'
-            ? '🏘️ Hàng xóm'
-            : '🤝 Bạn bè',
+        roleLabel: isPeerAdmin
+          ? '🛡️ Quản trị viên'
+          : relType === 'GUARDIAN_SOS'
+            ? '🛡️ Bảo hộ SOS'
+            : relType === 'NEIGHBOR'
+              ? '🏘️ Hàng xóm'
+              : '🤝 Bạn bè',
         isFriend: true,
+        isAdminDirect: Boolean(isCurrentAdmin || isPeerAdmin),
+        canDirectCommunicate: true,
+        relationStatus: 'ACCEPTED',
         canMessage: true,
         canCall: true,
         isFavorite,
@@ -1494,8 +1558,50 @@ class ChatService {
       };
     });
 
+    const directAdminContacts = extraDirectUsers.map((u) => {
+      const id = String(u._id);
+      const phone = String(u.phoneNumber || '').trim();
+      const isPeerAdmin = u.isActive !== false && friendService.isAdminRole(u.role);
+      const isPeerHero = Boolean(u.isHero || String(u.role || '').toLowerCase() === 'hero');
+      const isSleeping = Boolean(u.sleepModeUntil && new Date(u.sleepModeUntil).getTime() > nowMs);
+      const relType = isPeerAdmin ? 'ADMIN_SUPPORT' : isPeerHero ? 'HERO_OPS' : 'ADMIN_DIRECT';
+      const roleLabel = isPeerAdmin
+        ? '🛡️ Quản trị viên'
+        : isPeerHero
+          ? '🦸 Hiệp sĩ'
+          : '👤 Người dùng';
+      return {
+        id,
+        connectionId: '',
+        safeId: u.safeId || '',
+        fullName: u.fullName || u.email || phone || 'Người dùng SafeSolo',
+        phoneNumber: phone,
+        avatar: u.avatar || null,
+        role: u.role || 'USER',
+        relationshipType: relType,
+        roleLabel,
+        isFriend: false,
+        isAdminDirect: true,
+        canDirectCommunicate: true,
+        relationStatus: 'ADMIN_DIRECT',
+        canMessage: true,
+        canCall: true,
+        isFavorite: false,
+        isEmergencyContact: false,
+        isOnline: onlineSet.has(id),
+        isSleeping,
+        sleepModeUntil: u.sleepModeUntil || null,
+        currentStatus: u.currentStatus || 'SAFE',
+      };
+    });
+
+    const contacts = [...friendContacts, ...directAdminContacts];
+
     contacts.sort((a, b) => {
       if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+      const aAdminSupport = a.relationshipType === 'ADMIN_SUPPORT';
+      const bAdminSupport = b.relationshipType === 'ADMIN_SUPPORT';
+      if (aAdminSupport !== bAdminSupport) return aAdminSupport ? -1 : 1;
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
       if (a.isEmergencyContact !== b.isEmergencyContact) return a.isEmergencyContact ? -1 : 1;
       return a.fullName.localeCompare(b.fullName, 'vi');
@@ -1605,6 +1711,10 @@ class ChatService {
       }
     }
 
+    const friendService = require('./friendService');
+    const meDoc = peerMap.get(cleanUserId);
+    const isMeAdmin = Boolean(meDoc && meDoc.isActive !== false && friendService.isAdminRole(meDoc.role));
+
     const enrichedRooms = await Promise.all(
       allRooms.map(async (room) => {
         const lastRaw = lastMsgByRoomId
@@ -1626,8 +1736,13 @@ class ChatService {
         const otherId = (room.participantIds || []).find((pid) => pid && pid !== cleanUserId) || null;
         const peerDoc = otherId ? peerMap.get(String(otherId)) : null;
         const rel = otherId ? relationByPeer.get(String(otherId)) : null;
-        const relationStatus = isDirect ? (rel?.status || 'NONE') : 'GROUP';
-        const isFriend = isDirect ? relationStatus === 'ACCEPTED' : false;
+        const rawRelationStatus = isDirect ? (rel?.status || 'NONE') : 'GROUP';
+        const isFriend = isDirect ? rawRelationStatus === 'ACCEPTED' : false;
+        const isPeerAdmin = Boolean(peerDoc && peerDoc.isActive !== false && friendService.isAdminRole(peerDoc.role));
+        const isBlocked = rawRelationStatus === 'BLOCKED';
+        const isAdminDirect = Boolean(isDirect && !isBlocked && (isMeAdmin || isPeerAdmin));
+        const canDirectCommunicate = Boolean(isDirect && (isFriend || isAdminDirect));
+        const relationStatus = isAdminDirect && !isFriend ? 'ADMIN_DIRECT' : rawRelationStatus;
         const isFamilyContact = isDirect && isFriend && rel?.relationshipType === 'GUARDIAN_SOS';
         const isRoomActive = room.status !== 'READ_ONLY';
 
@@ -1637,7 +1752,7 @@ class ChatService {
               id: String(peerDoc._id),
               safeId: peerDoc.safeId || '',
               fullName: peerDoc.fullName || peerDoc.phoneNumber || 'Người thân',
-              phoneNumber: isIncident ? '' : (isFriend ? (peerDoc.phoneNumber || '') : ''),
+              phoneNumber: isIncident ? '' : (canDirectCommunicate ? (peerDoc.phoneNumber || '') : ''),
               avatar: peerDoc.avatar || null,
               role: peerDoc.role || 'USER',
               isOnline: onlineSet.has(String(peerDoc._id)),
@@ -1712,10 +1827,12 @@ class ChatService {
           relationshipType: isDirect ? (rel?.relationshipType || 'CLOSE_FRIEND') : (isFamilyRoom ? 'GUARDIAN_SOS' : 'GROUP'),
           isIncidentChannel: isIncident,
           isFriend,
+          isAdminDirect,
+          canDirectCommunicate,
           relationStatus,
           friendConnectionId: rel?.connectionId || null,
-          canMessage: isDirect ? (isFriend && isRoomActive) : isRoomActive,
-          canCall: isDirect ? (isFriend && isRoomActive) : false,
+          canMessage: isDirect ? (canDirectCommunicate && isRoomActive) : isRoomActive,
+          canCall: isDirect ? (canDirectCommunicate && isRoomActive) : false,
           unreadCount,
           lastReadAt: lastReadAt ? lastReadAt.toISOString() : null,
           lastMessagePreview: this.formatPreviewText(lastDecoded),

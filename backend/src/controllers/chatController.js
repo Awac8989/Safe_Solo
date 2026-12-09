@@ -409,6 +409,7 @@ class ChatController {
       const userId = req.user.id;
       let targetUserId = String(req.body?.targetUserId || '').trim();
       const targetPhone = String(req.body?.targetPhone || '').trim();
+      const targetEmail = String(req.body?.targetEmail || '').trim().toLowerCase();
 
       if (!targetUserId && targetPhone) {
         const digits = targetPhone.replace(/\D/g, '');
@@ -424,10 +425,24 @@ class ChatController {
         targetUserId = String(found._id);
       }
 
+      if (!targetUserId && targetEmail) {
+        const escaped = targetEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const found =
+          (await User.findOne({ email: targetEmail }).lean()) ||
+          (await User.findOne({ email: new RegExp(`^${escaped}$`, 'i') }).lean());
+        if (!found) {
+          return res.status(404).json({
+            success: false,
+            error: 'Không tìm thấy tài khoản SafeSolo cho email này',
+          });
+        }
+        targetUserId = String(found._id);
+      }
+
       if (!targetUserId) {
         return res.status(400).json({
           success: false,
-          error: 'Vui lòng cung cấp targetUserId hoặc targetPhone',
+          error: 'Vui lòng cung cấp targetUserId, targetPhone hoặc targetEmail',
         });
       }
 

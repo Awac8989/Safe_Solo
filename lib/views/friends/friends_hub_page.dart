@@ -88,7 +88,7 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
     }
   }
 
-  void _callFriend(Map<String, dynamic> friend, SafeCallType type) {
+  void _callFriend(Map<String, dynamic> friend, SafeCallType type, {bool bypassFriendship = false}) {
     final me = context.read<AppProvider>().user;
     if (me == null) return;
     SafeCallService.instance.startOutgoingCall(
@@ -99,6 +99,7 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
       calleeName: (friend['fullName'] ?? 'Người thân').toString(),
       calleePhone: (friend['phoneNumber'] ?? '').toString(),
       type: type,
+      bypassFriendship: bypassFriendship || me.isAdmin,
       context: context,
     );
   }
@@ -783,8 +784,8 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
         ),
         const SizedBox(height: 18),
 
-        // Search by SafeID / Phone
-        Text('Tìm & Kết bạn theo SafeID hoặc SĐT', style: AppTextStyles.title),
+        // Search by SafeID / Phone / Email
+        Text('Tìm & Kết bạn theo SafeID, SĐT hoặc Email', style: AppTextStyles.title),
         const SizedBox(height: 8),
         Row(
           children: [
@@ -794,7 +795,7 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
                 controller: _searchCtrl,
                 style: TextStyle(color: AppTheme.textPrimary(context)),
                 decoration: InputDecoration(
-                  hintText: 'Nhập SS-843958 hoặc 0913843958',
+                  hintText: 'Nhập SafeID, SĐT hoặc Email...',
                   filled: true,
                   fillColor: Theme.of(context).brightness == Brightness.dark ? AppDarkColors.input : Colors.white,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
@@ -832,9 +833,16 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
   Widget _buildLookupCard(Map<String, dynamic> lookup) {
     final u = Map<String, dynamic>.from(lookup['user'] as Map? ?? const {});
     final status = (lookup['relationStatus'] ?? 'NONE').toString();
+    final isAdminDirect = (lookup['isAdminDirect'] == true ||
+            lookup['canDirectCommunicate'] == true ||
+            (context.read<AppProvider>().user?.isAdmin ?? false)) &&
+        status != 'SELF' &&
+        status != 'BLOCKED';
     final name = (u['fullName'] ?? 'Người dùng SafeSolo').toString();
     final safeId = (u['safeId'] ?? '').toString();
     final phone = (u['phoneNumber'] ?? '').toString();
+    final email = (u['email'] ?? '').toString();
+    final subLabel = [safeId, phone.isNotEmpty ? phone : email].where((e) => e.isNotEmpty).join(' · ');
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
@@ -865,7 +873,7 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
                       ),
                     ),
                     Text(
-                      '$safeId · $phone',
+                      subLabel.isNotEmpty ? subLabel : safeId,
                       style: AppTextStyles.caption.copyWith(
                         color: AppTextStyles.textSecondary(context),
                       ),
@@ -876,12 +884,26 @@ class _FriendsHubPageState extends State<FriendsHubPage> with SingleTickerProvid
             ],
           ),
           const SizedBox(height: 10),
-          if (status == 'ACCEPTED')
+          if (status != 'ACCEPTED' && isAdminDirect) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Text(
+                '🛡️ Đặc quyền Admin · Nhắn tin & gọi không cần kết bạn',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.primary),
+              ),
+            ),
+          ],
+          if (status == 'ACCEPTED' || isAdminDirect)
             Row(
               children: [
                 Expanded(
                   child: ElevatedButton.icon(
-                    onPressed: () => _callFriend(u, SafeCallType.voice),
+                    onPressed: () => _callFriend(u, SafeCallType.voice, bypassFriendship: isAdminDirect),
                     icon: const Icon(Icons.call_rounded, size: 17),
                     label: const Text('Gọi thoại'),
                   ),

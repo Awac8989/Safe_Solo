@@ -331,7 +331,11 @@ class SafeCallService extends ChangeNotifier {
   }
 
   /// Kiểm tra nhanh trạng thái kết bạn 2 chiều trước khi cho phép thực hiện cuộc gọi.
-  bool isFriendshipRequiredForCall(String calleeId) {
+  bool isFriendshipRequiredForCall(
+    String calleeId, {
+    bool bypassFriendship = false,
+  }) {
+    if (bypassFriendship) return false;
     final friendSvc = FriendService.instance;
     if (!friendSvc.hasLoadedFriends) return false;
     return !friendSvc.isAcceptedFriend(calleeId);
@@ -347,12 +351,13 @@ class SafeCallService extends ChangeNotifier {
     String calleePhone = '',
     String? roomId,
     required SafeCallType type,
+    bool bypassFriendship = false,
     BuildContext? context,
   }) async {
     _lastRejectReason = null;
     _lastRejectMessage = null;
 
-    if (isFriendshipRequiredForCall(calleeId)) {
+    if (isFriendshipRequiredForCall(calleeId, bypassFriendship: bypassFriendship)) {
       final relStatus = FriendService.instance.relationStatusFor(calleeId);
       final targetLabel = calleeName.isNotEmpty ? calleeName : 'người dùng này';
       final msg = relStatus == 'PENDING_OUTGOING'

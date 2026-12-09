@@ -2166,20 +2166,19 @@ async function sendFamilyPing(req, res) {
       ? String(fromUserId || req.headers['x-user-id'] || '').trim()
       : '';
 
-  // Bắt buộc đã kết bạn 2 chiều (hoặc người bảo hộ đã xác thực) mới được gửi hỏi thăm / tạo hộp thoại
+  // Bắt buộc đã kết bạn 2 chiều (hoặc người bảo hộ đã xác thực / đặc quyền Admin trực tiếp)
   if (resolvedFromUserId && resolvedFromUserId !== String(id)) {
     const friendService = require('../services/friendService');
-    const isFriend = await friendService.areAcceptedFriends(resolvedFromUserId, String(id));
-    if (!isFriend) {
+    const perm = await friendService.canDirectCommunicate(resolvedFromUserId, String(id));
+    if (!perm.allowed) {
       const { resolveGuardiansForUser } = require('../services/guardianResolverService');
       const guardians = await resolveGuardiansForUser(String(id)).catch(() => []);
       const isGuardian = guardians.some((g) => String(g.userId || '') === resolvedFromUserId);
       if (!isGuardian) {
-        const rel = await friendService.getRelationshipState(resolvedFromUserId, String(id));
         return res.status(403).json({
           success: false,
-          code: rel.status === 'BLOCKED' ? 'BLOCKED_BY_USER' : 'FRIENDSHIP_REQUIRED',
-          relationStatus: rel.status,
+          code: perm.status === 'BLOCKED' ? 'BLOCKED_BY_USER' : 'FRIENDSHIP_REQUIRED',
+          relationStatus: perm.status,
           error: 'Bạn cần kết bạn trước khi gửi lời hỏi thăm tới người dùng này.',
         });
       }

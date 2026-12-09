@@ -128,6 +128,7 @@ class User {
     this.lastKnownLocation,
     this.emergencyContacts = const [],
     this.isKycVerified = false,
+    this.role = 'user',
     this.isHero = false,
     this.heroTier = 'NONE',
     this.professionCategory,
@@ -168,6 +169,7 @@ class User {
   final AppLocation? lastKnownLocation;
   final List<EmergencyContact> emergencyContacts;
   final bool isKycVerified;
+  final String role;
   final bool isHero;
   final String heroTier;
   final String? professionCategory;
@@ -194,6 +196,10 @@ class User {
 
   String get fullName => name;
   String get phone => phoneNumber;
+  bool get isAdmin {
+    final normalized = role.trim().toLowerCase();
+    return normalized == 'admin' || normalized == 'superadmin';
+  }
 
   int get graceHours => (timerIntervalMinutes / 60).round();
 
@@ -213,6 +219,7 @@ class User {
     AppLocation? lastKnownLocation,
     List<EmergencyContact>? emergencyContacts,
     bool? isKycVerified,
+    String? role,
     bool? isHero,
     String? heroTier,
     String? professionCategory,
@@ -255,6 +262,7 @@ class User {
       lastKnownLocation: lastKnownLocation ?? this.lastKnownLocation,
       emergencyContacts: emergencyContacts ?? this.emergencyContacts,
       isKycVerified: isKycVerified ?? this.isKycVerified,
+      role: role ?? this.role,
       isHero: isHero ?? this.isHero,
       heroTier: heroTier ?? this.heroTier,
       professionCategory: professionCategory ?? this.professionCategory,
@@ -301,6 +309,7 @@ class User {
     'lastKnownLocation': lastKnownLocation?.toJson(),
     'emergencyContacts': emergencyContacts.map((item) => item.toJson()).toList(),
     'isKycVerified': isKycVerified,
+    'role': role,
     'isHero': isHero,
     'heroTier': heroTier,
     'professionCategory': professionCategory,
@@ -365,6 +374,7 @@ class User {
           )
           .toList(),
       isKycVerified: json['isKycVerified'] as bool? ?? false,
+      role: (json['role'] ?? 'user').toString(),
       isHero: json['isHero'] as bool? ?? false,
       heroTier: json['heroTier'] as String? ?? 'NONE',
       professionCategory: json['professionCategory'] as String?,
@@ -413,6 +423,7 @@ class User {
           )
           .toList(),
       isKycVerified: model.isKycVerified,
+      role: model.role,
       isHero: model.isHero,
       heroTier: model.heroTier,
       professionCategory: model.professionCategory,
@@ -2302,6 +2313,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       List.unmodifiable(_interactionEvents);
   LiveJourneyModel? get activeJourney => _activeJourney;
   bool get isKycVerified => _user?.isKycVerified ?? false;
+  bool get isAdmin => _user?.isAdmin ?? false;
   int get lastCheckIn => (_user?.lastCheckinTime ?? DateTime.now()).millisecondsSinceEpoch;
   int get graceHours => _user?.graceHours ?? 12;
   int? get vacationUntil =>

@@ -62,9 +62,18 @@ class MessengerPage extends StatefulWidget {
     for (final raw in rawContacts) {
       final id = (raw['id'] ?? raw['_id'] ?? '').toString().trim();
       if (id.isEmpty || seenIds.contains(id)) continue;
-      if (raw['isFriend'] == false) continue;
 
       final relStatus = (raw['relationStatus'] ?? '').toString().trim().toUpperCase();
+      if (relStatus == 'BLOCKED') continue;
+
+      final isAdminDirect = raw['isAdminDirect'] == true || relStatus == 'ADMIN_DIRECT';
+      if (isAdminDirect) {
+        seenIds.add(id);
+        result.add(Map<String, dynamic>.from(raw));
+        continue;
+      }
+
+      if (raw['isFriend'] == false) continue;
       if (relStatus.isNotEmpty && relStatus != 'ACCEPTED') continue;
 
       final flaggedFriend = raw['isFriend'] == true;
@@ -112,8 +121,14 @@ class MessengerPage extends StatefulWidget {
   }) {
     final roomType = (room['roomType'] ?? 'DIRECT').toString().toUpperCase();
     if (roomType != 'DIRECT') return true;
-    if (room['isFriend'] is bool) return room['isFriend'] as bool;
     final relStatus = (room['relationStatus'] ?? '').toString().trim().toUpperCase();
+    if (relStatus != 'BLOCKED' &&
+        (room['isAdminDirect'] == true ||
+            room['canDirectCommunicate'] == true ||
+            relStatus == 'ADMIN_DIRECT')) {
+      return true;
+    }
+    if (room['isFriend'] is bool) return room['isFriend'] as bool;
     if (relStatus.isNotEmpty) return relStatus == 'ACCEPTED';
     final cleanPeerId = peerId.trim();
     if (hasLoadedFriends && cleanPeerId.isNotEmpty) {
@@ -127,6 +142,12 @@ class MessengerPage extends StatefulWidget {
   static String formatContactRoleSubtitle(Map<String, dynamic> contact) {
     final relType = (contact['relationshipType'] ?? '').toString().trim().toUpperCase();
     switch (relType) {
+      case 'ADMIN_SUPPORT':
+        return 'Quản trị viên';
+      case 'HERO_OPS':
+        return 'Hiệp sĩ';
+      case 'ADMIN_DIRECT':
+        return 'Người dùng';
       case 'GUARDIAN_SOS':
         return 'Gia đình';
       case 'NEIGHBOR':
@@ -137,6 +158,7 @@ class MessengerPage extends StatefulWidget {
     final rawLabel = (contact['roleLabel'] ?? '').toString().trim();
     if (rawLabel.isEmpty) return 'Bạn bè';
     final lower = rawLabel.toLowerCase();
+    if (lower.contains('quản trị')) return 'Quản trị viên';
     if (lower.contains('bảo hộ') || lower.contains('gia đình')) return 'Gia đình';
     if (lower.contains('hàng xóm')) return 'Hàng xóm';
     if (lower.contains('bạn')) return 'Bạn bè';
@@ -386,6 +408,8 @@ class _MessengerPageState extends State<MessengerPage> {
       isAcceptedFriend: FriendService.instance.isAcceptedFriend,
     );
     final relationStatus = (room['relationStatus'] ?? (isFriend ? 'ACCEPTED' : 'NONE')).toString();
+    final isAdminDirect = room['isAdminDirect'] == true ||
+        relationStatus.trim().toUpperCase() == 'ADMIN_DIRECT';
     final isReadOnly = (room['status'] ?? 'ACTIVE').toString() == 'READ_ONLY' || room['canMessage'] == false;
     final friendConnId = room['friendConnectionId']?.toString();
     final isFamilyRoom = room['isFamilyRoom'] == true ||
@@ -413,6 +437,7 @@ class _MessengerPageState extends State<MessengerPage> {
           peerPhone: peerPhone,
           peerOnline: peerOnline,
           isFriend: isFriend,
+          isAdminDirect: isAdminDirect,
           relationStatus: relationStatus,
           isReadOnly: isReadOnly,
           friendConnectionId: friendConnId,
@@ -436,6 +461,7 @@ class _MessengerPageState extends State<MessengerPage> {
     required String peerName,
     String peerPhone = '',
     String? roomId,
+    bool isAdminDirect = false,
     required SafeCallType type,
   }) {
     final me = context.read<AppProvider>().user;
@@ -449,6 +475,7 @@ class _MessengerPageState extends State<MessengerPage> {
       calleePhone: peerPhone,
       roomId: roomId,
       type: type,
+      bypassFriendship: me.isAdmin || isAdminDirect,
       context: context,
     );
   }
@@ -1403,6 +1430,8 @@ class _MessengerPageState extends State<MessengerPage> {
       hasLoadedFriends: FriendService.instance.hasLoadedFriends,
       isAcceptedFriend: FriendService.instance.isAcceptedFriend,
     );
+    final isAdminDirect = room['isAdminDirect'] == true ||
+        (room['relationStatus'] ?? '').toString().trim().toUpperCase() == 'ADMIN_DIRECT';
     final canCall = !isIncident && !isGroup && peerId.isNotEmpty && isFriend && room['canCall'] != false;
     final initials = title.trim().isNotEmpty ? title.trim()[0].toUpperCase() : 'G';
     final appProvider = context.read<AppProvider>();
@@ -1568,6 +1597,7 @@ class _MessengerPageState extends State<MessengerPage> {
                 peerName: title,
                 peerPhone: peerPhone,
                 roomId: roomId,
+                isAdminDirect: isAdminDirect,
                 type: SafeCallType.voice,
               ),
               icon: const Icon(Icons.call_rounded, color: AppColors.primary, size: 20),
@@ -1580,6 +1610,7 @@ class _MessengerPageState extends State<MessengerPage> {
                 peerName: title,
                 peerPhone: peerPhone,
                 roomId: roomId,
+                isAdminDirect: isAdminDirect,
                 type: SafeCallType.video,
               ),
               icon: const Icon(Icons.videocam_rounded, color: Color(0xFF3B82F6), size: 21),
@@ -1619,6 +1650,7 @@ class RealChatRoomScreen extends StatefulWidget {
     this.localThreadId,
     this.initialMessages,
     this.isFriend = true,
+    this.isAdminDirect = false,
     this.relationStatus = 'ACCEPTED',
     this.isReadOnly = false,
     this.friendConnectionId,
@@ -1641,6 +1673,7 @@ class RealChatRoomScreen extends StatefulWidget {
   final String? localThreadId;
   final List<Map<String, dynamic>>? initialMessages;
   final bool isFriend;
+  final bool isAdminDirect;
   final String relationStatus;
   final bool isReadOnly;
   final String? friendConnectionId;
@@ -2848,13 +2881,14 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
       calleePhone: widget.peerPhone,
       roomId: widget.roomId,
       type: type,
+      bypassFriendship: me.isAdmin || widget.isAdminDirect,
       context: context,
     );
   }
 
   bool get _canCommunicateInDirectRoom {
     if (widget.roomType != 'DIRECT') return !_isReadOnly;
-    return _isFriend && !_isReadOnly;
+    return (_isFriend || widget.isAdminDirect) && !_isReadOnly;
   }
 
   Future<void> _handleAddOrAcceptFriend() async {
@@ -2995,18 +3029,24 @@ class _RealChatRoomScreenState extends State<RealChatRoomScreen> {
                           ? (widget.memberCount > 0 || widget.participants.isNotEmpty
                               ? '${widget.memberCount > 0 ? widget.memberCount : widget.participants.length} thành viên · ${widget.onlineCount} online'
                               : 'Nhóm Gia đình SafeSolo · Mã hóa')
-                          : widget.roomType == 'DIRECT' && !_isFriend
+                          : widget.roomType == 'DIRECT' && !_isFriend && !widget.isAdminDirect
                               ? '🔒 Chưa kết bạn · Chỉ xem'
-                              : widget.peerOnline
-                                  ? '● Đang hoạt động'
-                                  : 'SafeSolo Messenger · Mã hóa',
+                              : widget.isAdminDirect && widget.roomType == 'DIRECT'
+                                  ? (widget.peerOnline
+                                      ? '● Đang hoạt động · Quản trị viên'
+                                      : '🛡️ Quản trị viên · Liên hệ trực tiếp')
+                                  : widget.peerOnline
+                                      ? '● Đang hoạt động'
+                                      : 'SafeSolo Messenger · Mã hóa',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11,
-                        color: widget.roomType == 'DIRECT' && !_isFriend
+                        color: widget.roomType == 'DIRECT' && !_isFriend && !widget.isAdminDirect
                             ? const Color(0xFFD97706)
-                            : (widget.peerOnline || (widget.roomType == 'GROUP' && widget.onlineCount > 0))
+                            : (widget.peerOnline ||
+                                    widget.isAdminDirect ||
+                                    (widget.roomType == 'GROUP' && widget.onlineCount > 0))
                                 ? const Color(0xFF16A34A)
                                 : textSecondary,
                         fontWeight: FontWeight.w600,

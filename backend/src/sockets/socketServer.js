@@ -373,33 +373,33 @@ function initializeSocket(server) {
         // continue to friendship check
       }
 
-      // Bắt buộc kết bạn 2 chiều (FriendConnection.status === 'ACCEPTED') mới được nghe/gọi
+      // Bắt buộc kết bạn 2 chiều (FriendConnection.status === 'ACCEPTED') hoặc đặc quyền Admin trực tiếp
       try {
         const friendService = require('../services/friendService');
-        const rel = await friendService.getRelationshipState(callerId, calleeId);
-        if (rel.status === 'BLOCKED') {
-          socket.emit('call:rejected', {
-            callId: payload.callId || null,
-            calleeId,
-            reason: 'BLOCKED_BY_USER',
-            relationStatus: 'BLOCKED',
-            message: 'Không thể gọi điện vì kết nối giữa hai người đang bị chặn.',
-          });
-          return;
-        }
-        if (rel.status !== 'ACCEPTED') {
+        const perm = await friendService.canDirectCommunicate(callerId, calleeId);
+        if (!perm.allowed) {
+          if (perm.status === 'BLOCKED') {
+            socket.emit('call:rejected', {
+              callId: payload.callId || null,
+              calleeId,
+              reason: 'BLOCKED_BY_USER',
+              relationStatus: 'BLOCKED',
+              message: 'Không thể gọi điện vì kết nối giữa hai người đang bị chặn.',
+            });
+            return;
+          }
           const msg =
-            rel.status === 'PENDING_OUTGOING'
+            perm.status === 'PENDING_OUTGOING'
               ? 'Lời mời kết bạn đang chờ chấp nhận. Hai bạn phải là bạn bè mới có thể nghe gọi.'
-              : rel.status === 'PENDING_INCOMING'
+              : perm.status === 'PENDING_INCOMING'
                 ? 'Người này đã gửi lời mời kết bạn cho bạn. Hãy chấp nhận kết bạn trước khi gọi điện.'
                 : 'Bạn cần kết bạn với người này trước khi gọi thoại hoặc gọi video.';
           socket.emit('call:rejected', {
             callId: payload.callId || null,
             calleeId,
             reason: 'FRIENDSHIP_REQUIRED',
-            relationStatus: rel.status,
-            connectionId: rel.connection?._id ? String(rel.connection._id) : null,
+            relationStatus: perm.status,
+            connectionId: perm.connection?._id ? String(perm.connection._id) : null,
             message: msg,
           });
           return;

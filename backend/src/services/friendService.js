@@ -66,9 +66,40 @@ function verifyQrToken(token, userId, safeId) {
   return parts[1] === expectedSig;
 }
 
+const ADMIN_DIRECT_ROLES = new Set(['admin', 'superadmin']);
+
+function isAdminRole(role) {
+  return ADMIN_DIRECT_ROLES.has(String(role || '').trim().toLowerCase());
+}
+
+function escapeRegexLiteral(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function findUsersByIdsSafe(ids) {
+  const cleanIds = [...new Set((ids || []).map((id) => String(id || '').trim()).filter(Boolean))];
+  if (cleanIds.length === 0) return [];
+  try {
+    const query = User.find({ _id: { $in: cleanIds } });
+    if (query && typeof query.select === 'function') {
+      const selected = query.select('_id role isActive');
+      if (selected && typeof selected.lean === 'function') {
+        return (await selected.lean()) || [];
+      }
+      return (await selected) || [];
+    }
+    if (query && typeof query.lean === 'function') {
+      return (await query.lean()) || [];
+    }
+    return (await query) || [];
+  } catch (_) {
+    return [];
+  }
+}
+
 function parseLookupInput(rawQuery) {
   const raw = String(rawQuery || '').trim();
-  if (!raw) return { safeId: '', phone: '', userId: '', qrToken: '' };
+  if (!raw) return { safeId: '', phone: '', email: '', userId: '', qrToken: '' };
 
   // Handle URI format: safesolo://connect?id=SS-843958&t=...
   if (raw.includes('://') || raw.includes('connect?')) {
@@ -86,6 +117,7 @@ function parseLookupInput(rawQuery) {
       return {
         safeId: upper.startsWith('SS-') ? upper : (upper ? `SS-${upper}` : ''),
         phone: '',
+        email: '',
         userId: uidParam,
         qrToken: tokenParam,
       };
@@ -97,16 +129,21 @@ function parseLookupInput(rawQuery) {
   const upper = raw.toUpperCase().replace(/\s+/g, '');
   if (/^SS-?[A-Z0-9]{6}$/.test(upper)) {
     const clean = upper.startsWith('SS-') ? upper : `SS-${upper.slice(2)}`;
-    return { safeId: clean, phone: '', userId: '', qrToken: '' };
+    return { safeId: clean, phone: '', email: '', userId: '', qrToken: '' };
   }
 
   // UUID check
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
-    return { safeId: '', phone: '', userId: raw, qrToken: '' };
+    return { safeId: '', phone: '', email: '', userId: raw, qrToken: '' };
+  }
+
+  // Email lookup (e.g. minhquandoan66@gmail.com)
+  if (raw.includes('@') && !raw.includes('://')) {
+    return { safeId: '', phone: '', email: raw.toLowerCase(), userId: '', qrToken: '' };
   }
 
   // Treat as phone number
-  return { safeId: '', phone: raw, userId: '', qrToken: '' };
+  return { safeId: '', phone: raw, email: '', userId: '', qrToken: '' };
 }
 
 function isUserSleeping(userDoc) {
@@ -206,6 +243,13 @@ class FriendService {
       }
     } else if (parsed.userId) {
       target = await User.findById(parsed.userId);
+    } else if (parsed.email) {
+      target = await User.findOne({ email: parsed.email });
+      if (!target) {
+        target = await User.findOne({
+          email: new RegExp(`^${escapeRegexLiteral(parsed.email)}$`, 'i'),
+        });
+      }
     } else if (parsed.phone) {
       const variants = normalizePhoneVariants(parsed.phone);
       target = await User.findOne({
@@ -217,7 +261,7 @@ class FriendService {
     }
 
     if (!target) {
-      throw new AppError('Không tìm thấy tài khoản SafeSolo tương ứng với mã QR / SafeID / SĐT này', 404);
+      throw new AppError('Không tìm thấy tài khoản SafeSolo tương ứng với mã QR / SafeID / SĐT / Email này', 404);
     }
 
     const targetId = String(target._id);
@@ -245,12 +289,19 @@ class FriendService {
       }
     }
 
+    const isAdminDirect =
+      relationStatus !== 'SELF' &&
+      relationStatus !== 'BLOCKED' &&
+      (await this.hasAdminDirectPrivilege(currentUserId, targetId));
+    const canDirectCommunicate = Boolean(relationStatus === 'ACCEPTED' || isAdminDirect);
+
     return {
       user: {
         id: targetId,
         safeId: targetSafeId,
-        fullName: target.fullName || target.phoneNumber || 'Người dùng SafeSolo',
+        fullName: target.fullName || target.phoneNumber || target.email || 'Người dùng SafeSolo',
         phoneNumber: target.phoneNumber || '',
+        email: target.email || '',
         avatar: target.avatar || null,
         role: target.role || 'user',
         isHero: Boolean(target.isHero || target.role === 'hero'),
@@ -260,6 +311,8 @@ class FriendService {
         currentStatus: target.currentStatus || 'SAFE',
       },
       relationStatus,
+      isAdminDirect,
+      canDirectCommunicate,
       connectionId: conn ? String(conn._id) : null,
       relationshipType: conn?.relationshipType || 'CLOSE_FRIEND',
       qrVerified,
@@ -1038,6 +1091,49 @@ class FriendService {
     return state.status === 'ACCEPTED';
   }
 
+  isAdminRole(role) {
+    return isAdminRole(role);
+  }
+
+  async hasAdminDirectPrivilege(userIdA, userIdB) {
+    const cleanA = String(userIdA || '').trim();
+    const cleanB = String(userIdB || '').trim();
+    if (!cleanA || !cleanB || cleanA === cleanB) return false;
+    const docs = await findUsersByIdsSafe([cleanA, cleanB]);
+    if (!Array.isArray(docs) || docs.length === 0) return false;
+    const idSet = new Set([cleanA, cleanB]);
+    return docs.some(
+      (u) => u && idSet.has(String(u._id || u.id || '')) && u.isActive !== false && isAdminRole(u.role),
+    );
+  }
+
+  async canDirectCommunicate(userIdA, userIdB) {
+    const cleanA = String(userIdA || '').trim();
+    const cleanB = String(userIdB || '').trim();
+    if (!cleanA || !cleanB) {
+      return { allowed: false, status: 'NONE', isAdminDirect: false, connection: null };
+    }
+    if (cleanA === cleanB) {
+      return { allowed: true, status: 'SELF', isAdminDirect: false, connection: null };
+    }
+    const state = await this.getRelationshipState(cleanA, cleanB);
+    if (state.status === 'ACCEPTED') {
+      return { allowed: true, status: 'ACCEPTED', isAdminDirect: false, connection: state.connection };
+    }
+    if (state.status === 'BLOCKED') {
+      return { allowed: false, status: 'BLOCKED', isAdminDirect: false, connection: state.connection };
+    }
+    if (await this.hasAdminDirectPrivilege(cleanA, cleanB)) {
+      return {
+        allowed: true,
+        status: 'ADMIN_DIRECT',
+        isAdminDirect: true,
+        connection: state.connection || null,
+      };
+    }
+    return { allowed: false, status: state.status, isAdminDirect: false, connection: state.connection };
+  }
+
   async assertAcceptedFriends(userIdA, userIdB, actionLabel = 'nhắn tin và gọi điện') {
     const cleanA = String(userIdA || '').trim();
     const cleanB = String(userIdB || '').trim();
@@ -1056,6 +1152,13 @@ class FriendService {
         403,
         { code: 'BLOCKED_BY_USER', relationStatus: 'BLOCKED', targetUserId: cleanB },
       );
+    }
+    if (await this.hasAdminDirectPrivilege(cleanA, cleanB)) {
+      return {
+        status: 'ADMIN_DIRECT',
+        isAdminDirect: true,
+        connection: state.connection || null,
+      };
     }
     const hint =
       state.status === 'PENDING_OUTGOING'

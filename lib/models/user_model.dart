@@ -75,6 +75,7 @@ class UserModel {
     this.lastKnownLocation,
     this.isKycVerified = false,
     this.isProfileSetup,
+    this.role = 'user',
     this.isHero = false,
     this.heroTier = 'NONE',
     this.professionCategory,
@@ -114,7 +115,13 @@ class UserModel {
   final List<EmergencyContactModel> emergencyContacts;
   final bool isKycVerified;
   final bool? isProfileSetup;
+  final String role;
   final bool isHero;
+
+  bool get isAdmin {
+    final normalized = role.trim().toLowerCase();
+    return normalized == 'admin' || normalized == 'superadmin';
+  }
   final String heroTier;
   final String? professionCategory;
   final String credentialNumber;
@@ -149,6 +156,7 @@ class UserModel {
     return UserModel(
       isKycVerified: json['isKycVerified'] as bool? ?? false,
       isProfileSetup: json['isProfileSetup'] is bool ? json['isProfileSetup'] as bool : null,
+      role: (json['role'] ?? 'user').toString(),
       isHero: json['isHero'] as bool? ?? false,
       heroTier: json['heroTier'] as String? ?? 'NONE',
       professionCategory: json['professionCategory'] as String?,

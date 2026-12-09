@@ -410,6 +410,11 @@ class _UniversalQrScannerScreenState extends State<UniversalQrScannerScreen>
     final targetPhone = (user['phoneNumber'] ?? '').toString();
     final isOnline = user['isOnline'] == true;
     final relationStatus = (lookup['relationStatus'] ?? 'NONE').toString();
+    final isAdminDirect = (lookup['isAdminDirect'] == true ||
+            lookup['canDirectCommunicate'] == true ||
+            (context.read<AppProvider>().user?.isAdmin ?? false)) &&
+        relationStatus != 'SELF' &&
+        relationStatus != 'BLOCKED';
     final qrVerified = lookup['qrVerified'] == true;
     final qrToken = lookup['qrToken']?.toString();
 
@@ -474,10 +479,13 @@ class _UniversalQrScannerScreenState extends State<UniversalQrScannerScreen>
                       'Đây là mã QR SafeID của chính bạn!',
                       style: TextStyle(color: Colors.white70),
                     )
-                  else if (relationStatus == 'ACCEPTED') ...[
-                    const Text(
-                      'Hai bạn đã kết nối trên SafeSolo ✅',
-                      style: TextStyle(color: Color(0xFF6EE7B7), fontWeight: FontWeight.w700),
+                  else if (relationStatus == 'ACCEPTED' || isAdminDirect) ...[
+                    Text(
+                      relationStatus == 'ACCEPTED'
+                          ? 'Hai bạn đã kết nối trên SafeSolo ✅'
+                          : '🛡️ Đặc quyền Admin · Nhắn tin & gọi không cần kết bạn',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Color(0xFF6EE7B7), fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 14),
                     Row(
@@ -496,6 +504,7 @@ class _UniversalQrScannerScreenState extends State<UniversalQrScannerScreen>
                                   calleeName: targetName,
                                   calleePhone: targetPhone,
                                   type: SafeCallType.voice,
+                                  bypassFriendship: isAdminDirect || me.isAdmin,
                                 );
                               }
                             },
