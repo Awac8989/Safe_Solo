@@ -7,7 +7,7 @@
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com"><img src="https://img.shields.io/badge/☁️_Azure_Web_Admin_TOC-LIVE_24%2F7-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white" alt="Azure Live 24/7" /></a>
   <a href="https://safesolo-102342.eastasia.cloudapp.azure.com/api/health"><img src="https://img.shields.io/badge/⚡_Backend_API_Health-HTTP_200_OK-10B981?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Azure API Health" /></a>
   <a href="https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk"><img src="https://img.shields.io/badge/📱_Tải_APK_Android_(Azure)-42.27_MiB-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" /></a>
-  <img src="https://img.shields.io/badge/🧪_Automated_Tests-566%2F566_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="566/566 Tests Pass" />
+  <img src="https://img.shields.io/badge/🧪_Automated_Tests-574%2F574_PASS_(100%25)-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="574/574 Tests Pass" />
 </p>
 
 <p align="center">
@@ -28,8 +28,8 @@ Các gói cài đặt **Release APK** dưới đây đã được biên dịch t
 
 | Gói cài đặt (`releases/`) | Thiết bị tương thích | Dung lượng | Tải trực tiếp | Mã kiểm tra `SHA-256` (16 ký tự đầu) |
 | :--- | :--- | :---: | :---: | :--- |
-| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **42,27 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `1FD0444996157935` |
-| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **36,30 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `AF2DAD62B4B22593` |
+| [**`SafeSolo-v1.0.0-Azure-arm64-v8a.apk`**](releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) *(Khuyến nghị)* | **Hầu hết điện thoại Android hiện đại (64-bit)** *(Samsung Galaxy A71/A53/S/A, Xiaomi, Oppo, Vivo, Pixel...)* | **42,27 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-arm64-v8a.apk) | `71A3FBDEC1FD9CAE` |
+| [**`SafeSolo-v1.0.0-Azure-armeabi-v7a.apk`**](releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | **Đồng hồ Wear OS (Samsung Galaxy Watch 5)** & điện thoại Android 32-bit đời cũ | **36,31 MiB** | 👉 [Tải ngay (.apk)](https://github.com/Awac8989/Safe_Solo/raw/main/releases/SafeSolo-v1.0.0-Azure-armeabi-v7a.apk) | `DD67AEF8D7FD05FA` |
 
 > [!TIP]
 > **Hướng dẫn cài đặt nhanh trên điện thoại Android (3 bước):**
@@ -258,7 +258,7 @@ SafeSolo/
 ├── lib/                                    # Mã nguồn ứng dụng Flutter (Mobile App + Wear OS 4 Galaxy Watch 5)
 ├── releases/                               # Gói cài đặt Release APK kết nối sẵn máy chủ Azure 24/7
 │   ├── SafeSolo-v1.0.0-Azure-arm64-v8a.apk     # Bản 64-bit cho điện thoại Android (42,27 MiB — Khuyến nghị)
-│   └── SafeSolo-v1.0.0-Azure-armeabi-v7a.apk   # Bản 32-bit cho Wear OS Galaxy Watch 5 & thiết bị cũ (36,30 MiB)
+│   └── SafeSolo-v1.0.0-Azure-armeabi-v7a.apk   # Bản 32-bit cho Wear OS Galaxy Watch 5 & thiết bị cũ (36,31 MiB)
 ├── scripts/                                # Pipeline huấn luyện 6 mô hình ML (scripts/ml/), sinh Test Cases & Demo orchestrator
 ├── test/                                   # 83 tệp kiểm thử tự động Flutter (453/453 PASS)
 ├── web-admin/                              # Cổng Điều hành Web Admin TOC (React 19, TanStack Start, MapLibre GL)
