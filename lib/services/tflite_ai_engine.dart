@@ -170,7 +170,9 @@ class TfLiteAiEngine {
     if (isNightShieldActive || (isHomeWifiOrAnchor && isSleepingHours)) {
       if (heartRate <= 85 && !hasRecentFallSignal && bmaiScore < 0.4) {
         reasons.add('Khiên Đêm đang bật hoặc đang ngủ tại nhà an toàn');
-        final relaxedMinutes = math.min(840, baseIntervalMinutes + 240); // Thêm 4 tiếng
+        final relaxedMinutes = baseIntervalMinutes >= 840
+            ? baseIntervalMinutes
+            : math.min(840, baseIntervalMinutes + 240); // Thêm 4 tiếng, không co ngắn chu kỳ lớn hơn 14h
         return AdaptiveDeadManResult(
           level: AdaptiveRiskLevel.relaxed,
           recommendedIntervalMinutes: relaxedMinutes,

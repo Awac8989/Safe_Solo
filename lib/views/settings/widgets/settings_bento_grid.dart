@@ -36,7 +36,12 @@ class SettingsBentoGrid extends StatelessWidget {
         ? strings.text('Đang tắt', 'Off')
         : provider.isVacation
             ? strings.text('Tạm nghỉ', 'Paused')
-            : (u?.checkinScheduleTimes.join(', ') ?? '21:00');
+            : u?.checkinMode == 'INTERVAL'
+                ? strings.text(
+                    'Chu kỳ ${provider.graceHours}h',
+                    'Every ${provider.graceHours}h',
+                  )
+                : (u?.checkinScheduleTimes.join(', ') ?? '21:00');
 
     return Column(
       key: const Key('settings_bento_grid'),

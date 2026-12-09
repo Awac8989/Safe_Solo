@@ -748,9 +748,9 @@ async function checkin(req, res) {
         ['PEDOMETER_BURST', 'CHARGER_UNPLUGGED', 'SCREEN_UNLOCK', 'WAKE_UP_PULSE', 'HOME_WIFI', 'SAFE_GEOFENCE'].includes(normalizedPassiveSource);
 
       if (isSmartPassiveTrigger) {
-        // Check-in thụ động thông minh: Tự động ghi nhận là "Đang an toàn" và tự gia hạn timer thêm 1 chu kỳ đầy đủ (12h/24h/48h)
+        // Check-in thụ động thông minh: Tự động ghi nhận là "Đang an toàn" và gia hạn theo đúng chế độ SCHEDULED/INTERVAL hiện tại
         const cycleMinutes = Number(userDoc.timerIntervalMinutes) || 720;
-        const newDeadline = new Date(Date.now() + cycleMinutes * 60 * 1000);
+        const newDeadline = computeNextCheckinDeadline(userDoc, now, { deferQuietHours: false });
 
         userDoc.consecutiveSoftCheckins = 0; // Reset soft check-in counter vì người dùng đã có dấu hiệu sinh tồn thực tế
         userDoc.snoozeCountToday = 0;
@@ -1076,8 +1076,20 @@ async function updateTimer(req, res) {
     return res.status(404).json({ message: 'User not found' });
   }
 
-  userDoc.timerIntervalMinutes = interval;
-  userDoc.nextDeadline = new Date(Date.now() + interval * 60 * 1000);
+  const now = new Date();
+  const roundedInterval = Math.round(interval);
+  userDoc.timerIntervalMinutes = roundedInterval;
+  userDoc.checkinMode = 'INTERVAL';
+  userDoc.nextDeadline = new Date(now.getTime() + roundedInterval * 60 * 1000);
+  userDoc.checkinStage = 'SAFE';
+  userDoc.deadmanStage = 0;
+  userDoc.deadmanEscalationTriggeredAt = null;
+  userDoc.lastReminderAt = null;
+  userDoc.lastWarningAt = null;
+  userDoc.lastActivityAt = now;
+  if (userDoc.currentStatus !== 'SOS') {
+    userDoc.currentStatus = 'SAFE';
+  }
   await userDoc.save();
 
   await createAlertEvent({
@@ -1086,8 +1098,8 @@ async function updateTimer(req, res) {
     status: 'TIMER_UPDATED',
     source: 'SYSTEM',
     title: 'Cap nhat chu ky check-in',
-    message: `Chu ky moi: ${interval} phut`,
-    metadata: { timerIntervalMinutes: interval },
+    message: `Chu ky moi: ${roundedInterval} phut`,
+    metadata: { timerIntervalMinutes: roundedInterval, checkinMode: 'INTERVAL' },
   });
 
   return res.json({ message: 'Timer updated', user: mapUserDoc(userDoc) });
@@ -2682,11 +2694,20 @@ async function updateCheckinSchedule(req, res) {
         body.checkinScheduleTimes,
         preset.scheduleTimes,
       );
+      if (body.checkinMode !== 'INTERVAL') {
+        userDoc.checkinMode = 'SCHEDULED';
+      }
     }
     if (body.timerIntervalMinutes !== undefined) {
       const iv = Number(body.timerIntervalMinutes);
       if (Number.isFinite(iv) && iv >= 30) {
         userDoc.timerIntervalMinutes = Math.round(iv);
+      }
+    }
+    if (body.timezoneOffsetMinutes !== undefined) {
+      const tz = Number(body.timezoneOffsetMinutes);
+      if (Number.isFinite(tz)) {
+        userDoc.timezoneOffsetMinutes = Math.round(Math.max(-720, Math.min(840, tz)));
       }
     }
     if (typeof body.quietHoursStart === 'string' && /^\d{1,2}:\d{2}$/.test(body.quietHoursStart.trim())) {
@@ -2733,18 +2754,28 @@ async function updateCheckinSchedule(req, res) {
 
     // Tính lại nextDeadline & checkinStage chuẩn xác
     userDoc.lastActivityAt = now;
+    userDoc.deadmanStage = 0;
+    userDoc.deadmanEscalationTriggeredAt = null;
+    userDoc.lastReminderAt = null;
+    userDoc.lastWarningAt = null;
     if (userDoc.checkinEnabled === false) {
       userDoc.checkinStage = 'PAUSED';
     } else if (userDoc.checkinPausedUntil && userDoc.checkinPausedUntil > now) {
       userDoc.checkinStage = 'PAUSED';
       userDoc.currentStatus = 'SAFE';
-      userDoc.nextDeadline = computeNextCheckinDeadline(userDoc, now, { earlyWindowMinutes: 0 });
+      userDoc.nextDeadline = computeNextCheckinDeadline(userDoc, now, {
+        earlyWindowMinutes: 0,
+        deferQuietHours: false,
+      });
     } else {
       userDoc.checkinStage = 'SAFE';
       if (userDoc.currentStatus !== 'SOS') {
         userDoc.currentStatus = 'SAFE';
       }
-      userDoc.nextDeadline = computeNextCheckinDeadline(userDoc, now, { earlyWindowMinutes: 0 });
+      userDoc.nextDeadline = computeNextCheckinDeadline(userDoc, now, {
+        earlyWindowMinutes: 0,
+        deferQuietHours: false,
+      });
     }
 
     await userDoc.save();

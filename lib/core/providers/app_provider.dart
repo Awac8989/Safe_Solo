@@ -1785,10 +1785,71 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     );
   }
 
+  /// Tính mốc điểm danh kế tiếp ở phía local (dùng cho fallback offline & kiểm thử)
+  /// đồng bộ hoàn toàn với `computeNextCheckinDeadline` phía backend.
+  static DateTime computeLocalNextCheckinDeadline({
+    required String checkinMode,
+    required int timerIntervalMinutes,
+    required List<String> checkinScheduleTimes,
+    DateTime? pausedUntil,
+    DateTime? now,
+  }) {
+    final baseNow = now ?? DateTime.now();
+    final effectiveNow =
+        (pausedUntil != null && pausedUntil.isAfter(baseNow)) ? pausedUntil : baseNow;
+
+    if (checkinMode == 'INTERVAL') {
+      final safeMins = timerIntervalMinutes.clamp(30, 168 * 60);
+      return effectiveNow.add(Duration(minutes: safeMins));
+    }
+
+    final parsedMinutes = <int>{};
+    for (final raw in checkinScheduleTimes) {
+      final parts = raw.trim().split(':');
+      if (parts.length != 2) continue;
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      if (h != null && m != null && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        parsedMinutes.add(h * 60 + m);
+      }
+    }
+    final sorted = (parsedMinutes.isEmpty ? <int>[21 * 60] : parsedMinutes.toList())
+      ..sort();
+
+    for (var dayOffset = 0; dayOffset <= 2; dayOffset++) {
+      for (final slotMin in sorted) {
+        final candidate = DateTime(
+          effectiveNow.year,
+          effectiveNow.month,
+          effectiveNow.day + dayOffset,
+          slotMin ~/ 60,
+          slotMin % 60,
+        );
+        if (candidate.isAfter(effectiveNow)) {
+          return candidate;
+        }
+      }
+    }
+    return effectiveNow.add(const Duration(hours: 24));
+  }
+
+  void _syncTimerToWatch() {
+    if (kIsWeb || WatchSyncManager.kIsTesting) return;
+    try {
+      final nextDl = effectiveNextDeadline;
+      final diffSec = nextDl.difference(DateTime.now()).inSeconds;
+      WatchSyncManager.instance.sendTimerSync(
+        remainingSeconds: diffSec > 0 ? diffSec : 60,
+        deadline: nextDl.toIso8601String(),
+      );
+    } catch (_) {}
+  }
+
   Future<void> updateCheckinSchedule({
     bool? checkinEnabled,
     String? checkinMode,
     List<String>? checkinScheduleTimes,
+    int? timerIntervalMinutes,
     String? personaType,
     bool applyPersonaPreset = false,
     String? quietHoursStart,
@@ -1816,6 +1877,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       if (checkinMode != null) 'checkinMode': checkinMode,
       if (checkinScheduleTimes != null)
         'checkinScheduleTimes': checkinScheduleTimes,
+      if (timerIntervalMinutes != null)
+        'timerIntervalMinutes': timerIntervalMinutes,
+      'timezoneOffsetMinutes': DateTime.now().timeZoneOffset.inMinutes,
       if (personaType != null) 'personaType': personaType,
       if (applyPersonaPreset) 'applyPersonaPreset': true,
       if (quietHoursStart != null) 'quietHoursStart': quietHoursStart,
@@ -1842,10 +1906,27 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       } else if (pauseDurationHours != null && pauseDurationHours > 0) {
         pausedUntil = DateTime.now().add(Duration(hours: pauseDurationHours));
       }
+      final nextMode = checkinMode ??
+          (checkinScheduleTimes != null ? 'SCHEDULED' : current.checkinMode);
+      final nextSlots = checkinScheduleTimes ?? current.checkinScheduleTimes;
+      final nextInterval = timerIntervalMinutes ?? current.timerIntervalMinutes;
+      final computedDeadline = computeLocalNextCheckinDeadline(
+        checkinMode: nextMode,
+        timerIntervalMinutes: nextInterval,
+        checkinScheduleTimes: nextSlots,
+        pausedUntil: pausedUntil ?? current.sleepModeUntil,
+      );
       _user = current.copyWith(
         checkinEnabled: checkinEnabled,
-        checkinMode: checkinMode,
-        checkinScheduleTimes: checkinScheduleTimes,
+        checkinMode: nextMode,
+        checkinScheduleTimes: nextSlots,
+        timerIntervalMinutes: nextInterval,
+        nextDeadline: computedDeadline,
+        checkinStage: checkinEnabled == false
+            ? 'PAUSED'
+            : (pausedUntil != null && pausedUntil.isAfter(DateTime.now())
+                ? 'PAUSED'
+                : 'SAFE'),
         personaType: personaType,
         quietHoursStart: quietHoursStart,
         quietHoursEnd: quietHoursEnd,
@@ -1860,6 +1941,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
     await _saveToStorage();
     await syncNativeCheckinAlarms();
+    _syncTimerToWatch();
     notifyListeners();
   }
 
@@ -2409,15 +2491,23 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     );
   }
 
-  /// Mốc hạn tiếp theo có áp dụng rủi ro thích ứng (tự co ngắn khi nguy cơ cao)
+  /// Mốc hạn tiếp theo: tôn trọng tuyệt đối lịch/chu kỳ người dùng đã cài đặt (`_user.nextDeadline`).
+  /// Chỉ co ngắn khi ở chế độ mô phỏng Demo Sandbox (`_simulatedAdaptiveRiskLevel`) hoặc cảnh báo sinh trắc nguy kịch thật sự (`highThreat`).
   DateTime get effectiveNextDeadline {
     final state = adaptiveDeadManState;
-    if (state.level == AdaptiveRiskLevel.highThreat ||
-        state.level == AdaptiveRiskLevel.elevated ||
-        state.level == AdaptiveRiskLevel.relaxed) {
+    if (_simulatedAdaptiveRiskLevel != null) {
       return state.adaptedDeadline;
     }
-    return _user?.nextDeadline ?? state.adaptedDeadline;
+    final userDeadline = _user?.nextDeadline;
+    final fallbackDeadline = (_user?.lastCheckinTime ?? DateTime.now()).add(
+      Duration(minutes: _user?.timerIntervalMinutes ?? 720),
+    );
+    final baseDeadline = userDeadline ?? fallbackDeadline;
+    if (state.level == AdaptiveRiskLevel.highThreat &&
+        state.adaptedDeadline.isBefore(baseDeadline)) {
+      return state.adaptedDeadline;
+    }
+    return baseDeadline;
   }
 
   void simulateAdaptiveThreatLevel(AdaptiveRiskLevel? level) {
@@ -3823,21 +3913,6 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
       if (updated != null) {
         _user = User.fromUserModel(updated, email: current.email);
-        
-        // --- AI / ML On-device: Adaptive Check-in Prediction (chỉ áp dụng cho chế độ INTERVAL) ---
-        if (_user!.checkinMode == 'INTERVAL' &&
-            type != 'SNOOZE' &&
-            type != 'SOFT_PASSIVE' &&
-            !isDuress) {
-           final predictedInterval = TfLiteAiEngine.instance.predictOptimalCheckinInterval([0.65], _user!.timerIntervalMinutes);
-           if (predictedInterval != _user!.timerIntervalMinutes) {
-              unawaited(_api.updateTimer(_user!.id, predictedInterval).then((upd) {
-                 _user = User.fromUserModel(upd, email: _user!.email);
-                 _saveToStorage();
-                 notifyListeners();
-              }).catchError((_) {}));
-           }
-        }
       }
       unawaited(NativeAlarmBridge.instance.stopCheckinSound());
       _homeAnchor = AppLocation(
@@ -3901,16 +3976,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       _restartRuntimeAutomation();
       unawaited(syncNativeCheckinAlarms());
 
-      // Đồng bộ hạn chót mới sang Galaxy Watch 5
-      try {
-        final nextDl = _user?.nextDeadline ?? DateTime.now().add(const Duration(hours: 12));
-        final diffSec = nextDl.difference(DateTime.now()).inSeconds;
-        final dlStr = '${nextDl.hour.toString().padLeft(2, '0')}:${nextDl.minute.toString().padLeft(2, '0')}';
-        WatchSyncManager.instance.sendTimerSync(
-          remainingSeconds: diffSec > 0 ? diffSec : 7200,
-          deadline: dlStr,
-        );
-      } catch (_) {}
+      // Đồng bộ hạn chót mới (ISO-8601) sang Galaxy Watch 5
+      _syncTimerToWatch();
     });
   }
 
@@ -4374,19 +4441,33 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
     final clampedHours = hours.clamp(1, 168);
     await _runBusy(() async {
+      final fallbackDeadline = DateTime.now().add(Duration(hours: clampedHours));
       if (!WatchSyncManager.kIsTesting) {
         try {
           final updated = await _api.updateTimer(current.id, clampedHours * 60);
           _user = User.fromUserModel(updated, email: current.email);
         } catch (_) {
-          _user = current.copyWith(timerIntervalMinutes: clampedHours * 60);
+          _user = current.copyWith(
+            timerIntervalMinutes: clampedHours * 60,
+            checkinMode: 'INTERVAL',
+            nextDeadline: fallbackDeadline,
+            checkinStage: 'SAFE',
+            currentStatus: current.currentStatus == 'SOS' ? 'SOS' : 'SAFE',
+          );
         }
       } else {
-        _user = current.copyWith(timerIntervalMinutes: clampedHours * 60);
+        _user = current.copyWith(
+          timerIntervalMinutes: clampedHours * 60,
+          checkinMode: 'INTERVAL',
+          nextDeadline: fallbackDeadline,
+          checkinStage: 'SAFE',
+          currentStatus: current.currentStatus == 'SOS' ? 'SOS' : 'SAFE',
+        );
       }
       await _evaluateSafetyAutomation();
       await _saveToStorage();
       unawaited(syncNativeCheckinAlarms());
+      _syncTimerToWatch();
     });
   }
 

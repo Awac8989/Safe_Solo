@@ -9,6 +9,10 @@ const WatchDeviceBinding = require('../models/WatchDeviceBinding');
 const User = require('../models/User');
 const SystemLog = require('../models/SystemLog');
 const { createAlertEvent } = require('../services/alertEventService');
+const {
+  applyActiveProofToUserDoc,
+  computeNextCheckinDeadline,
+} = require('../services/checkinPolicyService');
 const { requireAdminAuth, requireAdminRole } = require('../middleware/adminAuth');
 const authOrAdmin = require('../middleware/authOrAdmin');
 const { getJwtSecret } = require('../config/securityEnv');
@@ -1261,9 +1265,10 @@ router.post('/packet', requireWatchOrUserAuth, async (req, res) => {
           }
         }
         medUser.lastCheckinTime = now;
-        const intervalMin = Number(medUser.timerIntervalMinutes || 720);
-        medUser.nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
+        medUser.nextDeadline = computeNextCheckinDeadline(medUser, now);
         medUser.currentStatus = 'SAFE';
+        medUser.checkinStage = 'SAFE';
+        medUser.deadmanStage = 0;
         if (matched) {
           medUser.markModified('dailyMedications');
         }
@@ -1280,22 +1285,18 @@ router.post('/packet', requireWatchOrUserAuth, async (req, res) => {
       const checkinUser = await User.findById(resolvedUserId);
       if (checkinUser) {
         const now = new Date();
-        const intervalMin = Number(checkinUser.timerIntervalMinutes || 720);
-        const nextDeadline = new Date(now.getTime() + intervalMin * 60 * 1000);
         const rawMood = String(packet.payload?.mood || 'calm').trim();
         const normalizedMood = ['happy', 'calm', 'tired', 'sick', 'anxious'].includes(rawMood.toLowerCase())
           ? rawMood.toLowerCase()
           : 'calm';
         const checkinSource = String(packet.payload?.source || 'WATCH_5_TILE');
-        checkinUser.lastCheckinTime = now;
-        checkinUser.nextDeadline = nextDeadline;
-        checkinUser.currentStatus = 'SAFE';
+        const nextDeadline = applyActiveProofToUserDoc(checkinUser, now);
         checkinUser.currentMood = normalizedMood;
-        checkinUser.checkinStage = 0;
-        checkinUser.consecutiveSoftCheckins = 0;
-        checkinUser.lastReminderAt = null;
-        checkinUser.lastWarningAt = null;
         await checkinUser.save();
+        const remainingSeconds = Math.max(
+          60,
+          Math.round((nextDeadline.getTime() - now.getTime()) / 1000),
+        );
         const CheckInHistory = require('../models/CheckInHistory');
         await CheckInHistory.create({
           userId: String(resolvedUserId),
@@ -1306,7 +1307,7 @@ router.post('/packet', requireWatchOrUserAuth, async (req, res) => {
           source: checkinSource,
         }).catch(() => { });
         deviceTimers.set(deviceId, {
-          remainingSeconds: intervalMin * 60,
+          remainingSeconds,
           deadline: nextDeadline.toISOString(),
           updatedAt: Date.now(),
         });
@@ -1315,7 +1316,7 @@ router.post('/packet', requireWatchOrUserAuth, async (req, res) => {
           userId: resolvedUserId,
           action: 'TIMER_SYNC',
           payload: {
-            remainingSeconds: intervalMin * 60,
+            remainingSeconds,
             deadline: nextDeadline.toISOString(),
             mood: normalizedMood,
             source: checkinSource,

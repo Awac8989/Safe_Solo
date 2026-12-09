@@ -224,7 +224,12 @@ class _SettingsPageState extends State<SettingsPage> {
               ? strings.text('Đang tắt', 'Off')
               : provider.isVacation
                   ? strings.text('Tạm nghỉ', 'Paused')
-                  : (provider.user?.checkinScheduleTimes.join(', ') ?? '21:00'),
+                  : provider.user?.checkinMode == 'INTERVAL'
+                      ? strings.text(
+                          'Chu kỳ ${_formatHours(strings, provider.graceHours)}',
+                          'Every ${_formatHours(strings, provider.graceHours)}',
+                        )
+                      : (provider.user?.checkinScheduleTimes.join(', ') ?? '21:00'),
           onTap: () => _showSmartScheduleSheet(context),
         ),
       if (_matchesQuery('han diem danh an toan chu ky thoi gian grace hours'))
@@ -246,10 +251,21 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
           onChanged: (value) => setState(() => _graceHoursDraft = value),
           onChangeEnd: (value) async {
+            final targetHours = value.round();
+            final appProvider = context.read<AppProvider>();
             await _runGuarded(
-              () => context.read<AppProvider>().setGraceHours(value.round()),
+              () => appProvider.setGraceHours(targetHours),
             );
-            if (mounted) setState(() => _graceHoursDraft = null);
+            if (!mounted) return;
+            setState(() => _graceHoursDraft = null);
+            TopToast.show(
+              this.context,
+              message: strings.text(
+                'Đã cập nhật hạn điểm danh: ${_formatHours(strings, targetHours)}',
+                'Safety check-in window updated: ${_formatHours(strings, targetHours)}',
+              ),
+              icon: Icons.schedule_rounded,
+            );
           },
         ),
       if (_matchesQuery('gio ngu yen tinh khong lam phien quiet hours'))
@@ -1284,11 +1300,40 @@ class _SettingsPageState extends State<SettingsPage> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Bật bảo vệ điểm danh định kỳ', style: TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: const Text('Tự động nhắc theo khung giờ cố định, không làm phiền giờ ngủ.'),
+                      subtitle: const Text('Tự động nhắc theo khung giờ cố định hoặc chu kỳ giờ bạn chọn.'),
                       value: u?.checkinEnabled ?? true,
                       onChanged: (val) => _runGuarded(
                         () => provider.updateCheckinSchedule(checkinEnabled: val),
                       ),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          key: const Key('schedule_mode_scheduled_chip'),
+                          label: const Text('Theo giờ cố định', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                          selected: (u?.checkinMode ?? 'SCHEDULED') != 'INTERVAL',
+                          onSelected: (_) => _runGuarded(
+                            () => provider.updateCheckinSchedule(checkinMode: 'SCHEDULED'),
+                          ),
+                        ),
+                        ChoiceChip(
+                          key: const Key('schedule_mode_interval_chip'),
+                          label: Text(
+                            'Theo chu kỳ (${provider.graceHours}h)',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          selected: u?.checkinMode == 'INTERVAL',
+                          onSelected: (_) => _runGuarded(
+                            () => provider.updateCheckinSchedule(
+                              checkinMode: 'INTERVAL',
+                              timerIntervalMinutes: provider.graceHours * 60,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const Divider(),
                     Text('1. Chọn Hồ sơ mẫu (1 chạm)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: titleColor)),
@@ -1338,8 +1383,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       children: [
                         for (final slot in (u?.checkinScheduleTimes ?? const ['21:00']))
                           InputChip(
+                            key: Key('schedule_slot_chip_$slot'),
                             avatar: const Icon(Icons.alarm_rounded, size: 16),
                             label: Text(slot, style: const TextStyle(fontWeight: FontWeight.w700)),
+                            onPressed: () => _editFixedCheckinSlot(ctx, provider, slot),
                             onDeleted: (u?.checkinScheduleTimes.length ?? 1) > 1
                                 ? () {
                                     final next = List<String>.from(u?.checkinScheduleTimes ?? const ['21:00'])
@@ -1355,12 +1402,20 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                       ],
                     ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Chạm vào mốc giờ để sửa trực tiếp, hoặc bấm "Thêm giờ" để thêm mốc phụ.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: dark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                      ),
+                    ),
                     const SizedBox(height: 16),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.notifications_active_outlined, color: Color(0xFF0284C7)),
                       title: const Text('Giờ nhắc nhẹ mỗi ngày', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                      subtitle: const Text('Gửi thông báo nhắc điểm danh êm dịu mỗi ngày', style: TextStyle(fontSize: 12)),
+                      subtitle: const Text('Chỉ gửi thông báo nhắc phụ hằng ngày (không đổi hạn đếm ngược)', style: TextStyle(fontSize: 12)),
                       trailing: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
@@ -1431,14 +1486,60 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _editFixedCheckinSlot(
+    BuildContext context,
+    AppProvider provider,
+    String oldSlot,
+  ) async {
+    final initial = _parseTimeOfDay(oldSlot);
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: initial,
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+          child: child!,
+        );
+      },
+    );
+    if (picked == null || !mounted) return;
+    final formatted = _formatTimeOfDay(picked);
+    final current = List<String>.from(provider.user?.checkinScheduleTimes ?? const ['21:00']);
+    final idx = current.indexOf(oldSlot);
+    if (idx >= 0) {
+      current[idx] = formatted;
+    } else {
+      current.add(formatted);
+    }
+    final deduped = current.toSet().toList()..sort();
+    await _runGuarded(
+      () => provider.updateCheckinSchedule(
+        checkinMode: 'SCHEDULED',
+        checkinScheduleTimes: deduped,
+      ),
+    );
+    if (mounted) {
+      TopToast.show(
+        this.context,
+        message: 'Đã đổi giờ điểm danh sang $formatted',
+        icon: Icons.alarm_on_rounded,
+      );
+    }
+  }
+
   Future<void> _addFixedCheckinSlot(BuildContext context, AppProvider provider) async {
     final picked = await showTimePicker(
       context: context,
       initialTime: const TimeOfDay(hour: 21, minute: 0),
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+          child: child!,
+        );
+      },
     );
     if (picked == null || !mounted) return;
-    final formatted =
-        '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+    final formatted = _formatTimeOfDay(picked);
     final current = List<String>.from(provider.user?.checkinScheduleTimes ?? const ['21:00']);
     if (!current.contains(formatted)) {
       current.add(formatted);
@@ -1450,6 +1551,13 @@ class _SettingsPageState extends State<SettingsPage> {
         checkinScheduleTimes: current,
       ),
     );
+    if (mounted) {
+      TopToast.show(
+        this.context,
+        message: 'Đã thêm mốc điểm danh $formatted',
+        icon: Icons.alarm_add_rounded,
+      );
+    }
   }
 
   Future<void> _pickQuietHours(BuildContext context, {required bool isStart}) async {
@@ -1972,8 +2080,13 @@ class _SettingsPageState extends State<SettingsPage> {
     final days = hours ~/ 24;
     final remainHours = hours % 24;
     if (days == 0) return '${hours}h';
-    if (remainHours == 0) return strings.text('$days ngày', '$days days');
-    return strings.text('$days ngày $remainHours h', '$days days $remainHours h');
+    if (remainHours == 0) {
+      return strings.text('${hours}h ($days ngày)', '${hours}h (${days}d)');
+    }
+    return strings.text(
+      '${hours}h ($days ngày ${remainHours}h)',
+      '${hours}h (${days}d ${remainHours}h)',
+    );
   }
 
   static TimeOfDay _parseTimeOfDay(String value) {

@@ -943,6 +943,23 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               style: AppTextStyles.timer.copyWith(fontSize: 54),
             ),
           ),
+          if (!appProvider.isVacation) ...[
+            const SizedBox(height: 4),
+            Center(
+              child: Text(
+                strings.text(
+                  'Hạn tiếp theo: ${_formatTime(nextDeadline.toLocal())} · ${user?.checkinMode == 'INTERVAL' ? 'Chu kỳ ${appProvider.graceHours}h' : 'Lịch cố định'}',
+                  'Next check-in: ${_formatTime(nextDeadline.toLocal())} · ${user?.checkinMode == 'INTERVAL' ? 'Every ${appProvider.graceHours}h' : 'Fixed schedule'}',
+                ),
+                key: const Key('home_next_deadline_label'),
+                style: AppTextStyles.caption.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? AppDarkColors.textSecondary : AppColors.textSecondary,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 6),
           Center(
             child: _buildAdaptiveRiskBadge(context, appProvider, strings),

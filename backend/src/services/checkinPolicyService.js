@@ -260,7 +260,7 @@ function deferOutOfQuietHours(dateUtc, startStr, endStr, wakeBufferMinutes = 30,
  * - SCHEDULED: Neo chặt vào các khung giờ cố định trong ngày (theo múi giờ người dùng, mặc định UTC+7).
  * - INTERVAL: Cộng timerIntervalMinutes từ now, đồng thời tự động dời khỏi Giờ Yên Tĩnh.
  */
-function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMinutes = 120 } = {}) {
+function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMinutes = 120, deferQuietHours = false } = {}) {
   const preset = getPresetForPersona(user.personaType);
   const mode = user.checkinMode === 'INTERVAL' ? 'INTERVAL' : 'SCHEDULED';
   const quietStart = user.quietHoursStart || preset.quietHoursStart;
@@ -277,7 +277,9 @@ function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMi
   if (mode === 'INTERVAL') {
     const intervalMin = Math.max(30, Number(user.timerIntervalMinutes || 720));
     const rawNext = new Date(effectiveNow.getTime() + intervalMin * 60 * 1000);
-    return deferOutOfQuietHours(rawNext, quietStart, quietEnd, 30, offsetMs);
+    return deferQuietHours
+      ? deferOutOfQuietHours(rawNext, quietStart, quietEnd, 30, offsetMs)
+      : rawNext;
   }
 
   const scheduleTimes = normalizeScheduleTimes(
@@ -300,7 +302,9 @@ function computeNextCheckinDeadline(user = {}, now = new Date(), { earlyWindowMi
         offsetMs,
       );
       if (candidate.getTime() > thresholdMs) {
-        return deferOutOfQuietHours(candidate, quietStart, quietEnd, 30, offsetMs);
+        return deferQuietHours
+          ? deferOutOfQuietHours(candidate, quietStart, quietEnd, 30, offsetMs)
+          : candidate;
       }
     }
   }

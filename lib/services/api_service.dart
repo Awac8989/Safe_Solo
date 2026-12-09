@@ -280,7 +280,7 @@ class ApiService {
     final response = await _safeRequest(
       _client.patch(
         uri,
-        headers: {'Content-Type': 'application/json', 'x-api-key': 'android-app-key-abc'},
+        headers: _userHeaders(userId),
         body: jsonEncode({'timerIntervalMinutes': timerIntervalMinutes}),
       ),
     );
